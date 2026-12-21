@@ -8,7 +8,8 @@ namespace Headless.Authentication;
 
 /// <summary>
 /// Verifies an RFC 6238 TOTP code against a subject's encrypted authenticator secret stored in
-/// <see cref="ITotpStore"/> and enforces monotonic time-step usage (RFC 6238 §5.2). Issues no sessions or tokens.
+/// <see cref="ITotpStore"/> and enforces enrollment-bound monotonic time-step usage (RFC 6238 §5.2). Issues no
+/// sessions or tokens.
 /// </summary>
 internal sealed class TotpCredentialVerifier(
     ITotpStore store,
@@ -65,13 +66,21 @@ internal sealed class TotpCredentialVerifier(
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }
 
-        // Monotonic step advancement: rejects exact replays AND older steps within the drift window.
+        // Bind step advancement to authenticator.EnrollmentId so a concurrent disable + re-enrollment can never have
+        // its step advanced by a code from the previous secret.
         var advanced = await _store
-            .TryAdvanceStepAsync(subjectId, matchedStep.Value, cancellationToken)
+            .TryAdvanceStepAsync(subjectId, authenticator.EnrollmentId, matchedStep.Value, cancellationToken)
             .ConfigureAwait(false);
 
         if (!advanced)
         {
+            var latest = await _store.GetAsync(subjectId, cancellationToken).ConfigureAwait(false);
+
+            if (latest is not { IsConfirmed: true } || latest.EnrollmentId != authenticator.EnrollmentId)
+            {
+                return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
+            }
+
             return CredentialVerificationResult.Failure(
                 CredentialVerificationFailureReason.ReplayDetected,
                 "This TOTP code has already been used or superseded by a newer time step."

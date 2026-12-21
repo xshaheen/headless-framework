@@ -131,11 +131,45 @@ public static class SetupAuthenticationIdentity
                     ICredentialVerifier<PasswordCredential>,
                     IdentityPasswordCredentialVerifier<TUser>
                 >();
-                services.TryAddScoped<ICredentialVerifier<TotpCredential>, IdentityTotpCredentialVerifier<TUser>>();
                 services.TryAddScoped<
                     ICredentialVerifier<PasskeyCredential>,
                     IdentityPasskeyCredentialVerifier<TUser>
                 >();
+
+                // When AddTotp() registered the standalone encrypted verifiers, wrap them with Identity account
+                // eligibility, lockout accounting, and subject mapping; preserve custom app-registered verifiers.
+                if (_HasStandaloneVerifier<TotpCredentialVerifier>(services))
+                {
+                    _ReplaceIfDefaultVerifier<TotpCredential>(
+                        services,
+                        static sp => new IdentityEncryptedTotpCredentialVerifier<TUser>(
+                            sp.GetRequiredService<TotpCredentialVerifier>(),
+                            sp.GetRequiredService<UserManager<TUser>>(),
+                            sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                            sp.GetRequiredService<TimeProvider>(),
+                            sp.GetService<SignInManager<TUser>>()
+                        )
+                    );
+                }
+                else
+                {
+                    services.TryAddScoped<ICredentialVerifier<TotpCredential>, IdentityTotpCredentialVerifier<TUser>>();
+                }
+
+                if (_HasStandaloneVerifier<RecoveryCodeCredentialVerifier>(services))
+                {
+                    _ReplaceIfDefaultVerifier<RecoveryCodeCredential>(
+                        services,
+                        static sp => new IdentityRecoveryCodeCredentialVerifier<TUser>(
+                            sp.GetRequiredService<RecoveryCodeCredentialVerifier>(),
+                            sp.GetRequiredService<UserManager<TUser>>(),
+                            sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                            sp.GetRequiredService<TimeProvider>(),
+                            sp.GetService<SignInManager<TUser>>()
+                        )
+                    );
+                }
+
                 return;
             }
 
@@ -166,16 +200,41 @@ public static class SetupAuthenticationIdentity
             );
 
             services.TryAddKeyedScoped<ICredentialVerifier<TotpCredential>>(realm, (sp, _) =>
-                new IdentityTotpCredentialVerifier<TUser>(
-                    sp.GetRequiredService<UserManager<TUser>>(),
-                    sp.GetKeyedService<IIdentitySubjectMapper<TUser>>(realm)
-                        ?? sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
-                    sp.GetRequiredService<ITotpReplayGuard>(),
-                    sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
-                    optionsName: realm
-                )
-            );
+            {
+                var subjectMapper = sp.GetKeyedService<IIdentitySubjectMapper<TUser>>(realm)
+                    ?? sp.GetRequiredService<IIdentitySubjectMapper<TUser>>();
+
+                return sp.GetService<TotpCredentialVerifier>() is { } encryptedTotp
+                    ? new IdentityEncryptedTotpCredentialVerifier<TUser>(
+                        encryptedTotp,
+                        sp.GetRequiredService<UserManager<TUser>>(),
+                        subjectMapper,
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetService<SignInManager<TUser>>()
+                    )
+                    : new IdentityTotpCredentialVerifier<TUser>(
+                        sp.GetRequiredService<UserManager<TUser>>(),
+                        subjectMapper,
+                        sp.GetRequiredService<ITotpReplayGuard>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetRequiredService<IOptionsMonitor<IdentityVerifierOptions>>(),
+                        optionsName: realm
+                    );
+            });
+
+            if (_HasStandaloneVerifier<RecoveryCodeCredentialVerifier>(services))
+            {
+                services.TryAddKeyedScoped<ICredentialVerifier<RecoveryCodeCredential>>(realm, (sp, _) =>
+                    new IdentityRecoveryCodeCredentialVerifier<TUser>(
+                        sp.GetRequiredService<RecoveryCodeCredentialVerifier>(),
+                        sp.GetRequiredService<UserManager<TUser>>(),
+                        sp.GetKeyedService<IIdentitySubjectMapper<TUser>>(realm)
+                            ?? sp.GetRequiredService<IIdentitySubjectMapper<TUser>>(),
+                        sp.GetRequiredService<TimeProvider>(),
+                        sp.GetService<SignInManager<TUser>>()
+                    )
+                );
+            }
 
             services.TryAddKeyedScoped<ICredentialVerifier<PasskeyCredential>>(realm, (sp, _) =>
                 new IdentityPasskeyCredentialVerifier<TUser>(
@@ -188,6 +247,48 @@ public static class SetupAuthenticationIdentity
                     sp.GetService<IHttpContextAccessor>()
                 )
             );
+        }
+
+        private static bool _HasStandaloneVerifier<TVerifier>(IServiceCollection services)
+        {
+            foreach (var descriptor in services)
+            {
+                if (!descriptor.IsKeyedService && descriptor.ServiceType == typeof(TVerifier))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void _ReplaceIfDefaultVerifier<TCredential>(
+            IServiceCollection services,
+            Func<IServiceProvider, ICredentialVerifier<TCredential>> factory
+        )
+        {
+            // Only replace the default factory registered by AddTotp (ServiceType == ICredentialVerifier<T>,
+            // ImplementationFactory != null, ImplementationType == null). A custom app verifier registered via
+            // AddVerifier<TCredential, TCustom>() uses ImplementationType and is preserved untouched.
+            for (var i = 0; i < services.Count; i++)
+            {
+                var descriptor = services[i];
+
+                if (descriptor.IsKeyedService || descriptor.ServiceType != typeof(ICredentialVerifier<TCredential>))
+                {
+                    continue;
+                }
+
+                if (descriptor.ImplementationType is not null)
+                {
+                    return;
+                }
+
+                services[i] = ServiceDescriptor.Scoped(factory);
+                return;
+            }
+
+            services.TryAddScoped(factory);
         }
     }
 }

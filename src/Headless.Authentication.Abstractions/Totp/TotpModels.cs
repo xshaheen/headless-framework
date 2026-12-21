@@ -120,6 +120,12 @@ public sealed record TotpAuthenticatorStoreRecord
 {
     public required string SubjectId { get; init; }
     public string? TenantId { get; init; }
+
+    /// <summary>
+    /// Immutable identifier of this specific enrollment secret, regenerated on every replacement so confirmation and
+    /// step advancement can never target a superseded or re-enrolled secret.
+    /// </summary>
+    public required Guid EnrollmentId { get; init; }
     public required ReadOnlyMemory<byte> EncryptedSecret { get; init; }
     public required DateTimeOffset SetupAt { get; init; }
     public DateTimeOffset? ConfirmedAt { get; init; }
@@ -138,6 +144,38 @@ public sealed record TotpStorePendingRequest
 {
     public required string SubjectId { get; init; }
     public string? TenantId { get; init; }
+    public required Guid EnrollmentId { get; init; }
     public required ReadOnlyMemory<byte> EncryptedSecret { get; init; }
     public Guid? SetupSessionId { get; init; }
+}
+
+/// <summary>Outcome of atomically beginning or resuming a pending TOTP setup.</summary>
+[PublicAPI]
+public enum TotpPendingUpsertStatus
+{
+    /// <summary>The subject already has a confirmed authenticator; nothing was modified.</summary>
+    AlreadyConfirmed = 0,
+
+    /// <summary>A new or replaced pending setup row was persisted.</summary>
+    Created = 1,
+
+    /// <summary>An existing unexpired pending setup created by the same session was returned unchanged.</summary>
+    Reused = 2,
+}
+
+/// <summary>Atomic result of <see cref="ITotpStore.BeginOrReusePendingAsync"/>.</summary>
+[PublicAPI]
+public sealed record TotpPendingUpsertResult
+{
+    public required TotpPendingUpsertStatus Status { get; init; }
+    public TotpAuthenticatorStoreRecord? Record { get; init; }
+}
+
+/// <summary>Atomic result of consuming one single-use recovery code against a confirmed enrollment.</summary>
+[PublicAPI]
+public sealed record TotpRecoveryCodeConsumeResult
+{
+    public required string SubjectId { get; init; }
+    public string? TenantId { get; init; }
+    public required Guid EnrollmentId { get; init; }
 }

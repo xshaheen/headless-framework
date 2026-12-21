@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.Checks;
 using Headless.Encryption;
 
 namespace Headless.Authentication;
@@ -69,6 +70,33 @@ internal sealed class TotpOptionsValidator : AbstractValidator<TotpOptions>
             .NotEmpty()
             .Must(static value => !string.IsNullOrWhiteSpace(value))
             .WithMessage("TotpOptions.EncryptionPurpose is required.");
-        RuleFor(x => x.EncryptionScope).NotNull().MaximumLength(DataKeyFieldLimits.ScopeMaxLength);
+        RuleFor(x => x.EncryptionScope)
+            .NotNull()
+            .MaximumLength(DataKeyFieldLimits.ScopeMaxLength)
+            .Must(static scope =>
+            {
+                if (scope is null)
+                {
+                    return false;
+                }
+
+                if (scope.Length == 0)
+                {
+                    return true;
+                }
+
+                try
+                {
+                    Argument.IsPortableKey(scope);
+                    return true;
+                }
+                catch (ArgumentException)
+                {
+                    return false;
+                }
+            })
+            .WithMessage(
+                "TotpOptions.EncryptionScope must be empty (HostScope) or a valid portable key without leading/trailing whitespace, NUL, or unpaired surrogates."
+            );
     }
 }

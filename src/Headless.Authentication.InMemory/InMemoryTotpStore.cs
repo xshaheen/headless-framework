@@ -7,8 +7,8 @@ namespace Headless.Authentication.InMemory;
 
 /// <summary>
 /// Thread-safe in-memory <see cref="ITotpStore"/> for development and testing. Mirrors the exact atomic semantics of
-/// <c>RelationalTotpStore</c> (protected pending upsert, setup-lifetime confirmation, monotonic step advancement, and
-/// single-use recovery-code consumption).
+/// <c>RelationalTotpStore</c> (begin-or-reuse pending setup, enrollment-bound confirmation and monotonic step
+/// advancement, and atomic recovery-code consumption). Never silently evicts confirmed authenticators.
 /// </summary>
 internal sealed class InMemoryTotpStore(
     TimeProvider timeProvider,
@@ -35,12 +35,14 @@ internal sealed class InMemoryTotpStore(
         }
     }
 
-    public Task<TotpAuthenticatorStoreRecord?> UpsertPendingAsync(
+    public Task<TotpPendingUpsertResult> BeginOrReusePendingAsync(
         TotpStorePendingRequest request,
+        TimeSpan setupLifetime,
         CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(request);
+        Argument.IsPositive(setupLifetime);
         cancellationToken.ThrowIfCancellationRequested();
 
         var now = _timeProvider.GetUtcNow();
@@ -51,36 +53,64 @@ internal sealed class InMemoryTotpStore(
             {
                 if (existing.ConfirmedAt.HasValue)
                 {
-                    return Task.FromResult<TotpAuthenticatorStoreRecord?>(null);
+                    return Task.FromResult(
+                        new TotpPendingUpsertResult { Status = TotpPendingUpsertStatus.AlreadyConfirmed }
+                    );
+                }
+
+                if (
+                    request.SetupSessionId is { } sessionId
+                    && existing.SetupSessionId == sessionId
+                    && existing.SetupAt + setupLifetime > now
+                )
+                {
+                    return Task.FromResult(
+                        new TotpPendingUpsertResult
+                        {
+                            Status = TotpPendingUpsertStatus.Reused,
+                            Record = existing.ToRecord(now),
+                        }
+                    );
                 }
 
                 existing.TenantId = request.TenantId;
+                existing.EnrollmentId = request.EnrollmentId;
                 existing.EncryptedSecret = request.EncryptedSecret.ToArray();
                 existing.SetupAt = now;
                 existing.SetupSessionId = request.SetupSessionId;
                 existing.LastUsedStep = null;
 
-                return Task.FromResult<TotpAuthenticatorStoreRecord?>(existing.ToRecord(now));
+                return Task.FromResult(
+                    new TotpPendingUpsertResult
+                    {
+                        Status = TotpPendingUpsertStatus.Created,
+                        Record = existing.ToRecord(now),
+                    }
+                );
             }
 
-            _EvictIfFullLocked();
+            _EnsureCapacityForNewPendingLocked();
 
             var created = new Entry
             {
                 SubjectId = request.SubjectId,
                 TenantId = request.TenantId,
+                EnrollmentId = request.EnrollmentId,
                 EncryptedSecret = request.EncryptedSecret.ToArray(),
                 SetupAt = now,
                 SetupSessionId = request.SetupSessionId,
             };
             _entries[request.SubjectId] = created;
 
-            return Task.FromResult<TotpAuthenticatorStoreRecord?>(created.ToRecord(now));
+            return Task.FromResult(
+                new TotpPendingUpsertResult { Status = TotpPendingUpsertStatus.Created, Record = created.ToRecord(now) }
+            );
         }
     }
 
     public Task<DateTimeOffset?> TryConfirmAsync(
         string subjectId,
+        Guid enrollmentId,
         long matchedStep,
         IReadOnlyList<ReadOnlyMemory<byte>> recoveryCodeHashes,
         TimeSpan setupLifetime,
@@ -88,6 +118,7 @@ internal sealed class InMemoryTotpStore(
     )
     {
         Argument.IsNotNullOrWhiteSpace(subjectId);
+        Argument.IsNotEmpty(enrollmentId);
         Argument.IsNotNull(recoveryCodeHashes);
         Argument.IsPositive(setupLifetime);
         cancellationToken.ThrowIfCancellationRequested();
@@ -98,6 +129,7 @@ internal sealed class InMemoryTotpStore(
         {
             if (
                 !_entries.TryGetValue(subjectId, out var entry)
+                || entry.EnrollmentId != enrollmentId
                 || entry.ConfirmedAt.HasValue
                 || entry.SetupAt + setupLifetime <= now
             )
@@ -119,14 +151,24 @@ internal sealed class InMemoryTotpStore(
         }
     }
 
-    public Task<bool> TryAdvanceStepAsync(string subjectId, long step, CancellationToken cancellationToken)
+    public Task<bool> TryAdvanceStepAsync(
+        string subjectId,
+        Guid enrollmentId,
+        long step,
+        CancellationToken cancellationToken
+    )
     {
         Argument.IsNotNullOrWhiteSpace(subjectId);
+        Argument.IsNotEmpty(enrollmentId);
         cancellationToken.ThrowIfCancellationRequested();
 
         lock (_gate)
         {
-            if (!_entries.TryGetValue(subjectId, out var entry) || !entry.ConfirmedAt.HasValue)
+            if (
+                !_entries.TryGetValue(subjectId, out var entry)
+                || entry.EnrollmentId != enrollmentId
+                || !entry.ConfirmedAt.HasValue
+            )
             {
                 return Task.FromResult(false);
             }
@@ -141,7 +183,7 @@ internal sealed class InMemoryTotpStore(
         }
     }
 
-    public Task<bool> TryConsumeRecoveryCodeAsync(
+    public Task<TotpRecoveryCodeConsumeResult?> TryConsumeRecoveryCodeAsync(
         string subjectId,
         ReadOnlyMemory<byte> codeHash,
         CancellationToken cancellationToken
@@ -154,12 +196,23 @@ internal sealed class InMemoryTotpStore(
 
         lock (_gate)
         {
-            if (!_entries.TryGetValue(subjectId, out var entry) || !entry.ConfirmedAt.HasValue)
+            if (
+                !_entries.TryGetValue(subjectId, out var entry)
+                || !entry.ConfirmedAt.HasValue
+                || !entry.RecoveryCodeHashes.Remove(hex)
+            )
             {
-                return Task.FromResult(false);
+                return Task.FromResult<TotpRecoveryCodeConsumeResult?>(null);
             }
 
-            return Task.FromResult(entry.RecoveryCodeHashes.Remove(hex));
+            return Task.FromResult<TotpRecoveryCodeConsumeResult?>(
+                new TotpRecoveryCodeConsumeResult
+                {
+                    SubjectId = entry.SubjectId,
+                    TenantId = entry.TenantId,
+                    EnrollmentId = entry.EnrollmentId,
+                }
+            );
         }
     }
 
@@ -213,7 +266,7 @@ internal sealed class InMemoryTotpStore(
         }
     }
 
-    private void _EvictIfFullLocked()
+    private void _EnsureCapacityForNewPendingLocked()
     {
         var max = _optionsMonitor.CurrentValue.MaxAuthenticators;
 
@@ -222,7 +275,7 @@ internal sealed class InMemoryTotpStore(
             return;
         }
 
-        // Prefer evicting the oldest unconfirmed pending setup first so confirmed enrollments stay intact.
+        // Only evict unconfirmed pending setups; never silently disable confirmed MFA enrollments.
         string? candidate = null;
         var oldest = DateTimeOffset.MaxValue;
 
@@ -235,28 +288,25 @@ internal sealed class InMemoryTotpStore(
             }
         }
 
-        if (candidate is null)
-        {
-            foreach (var (key, entry) in _entries)
-            {
-                if (entry.SetupAt < oldest)
-                {
-                    oldest = entry.SetupAt;
-                    candidate = key;
-                }
-            }
-        }
-
         if (candidate is not null)
         {
             _entries.Remove(candidate);
+            return;
         }
+
+        throw new InvalidOperationException(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"In-memory TOTP store capacity ({max}) is full with confirmed authenticators. Increase InMemoryAuthenticationOptions.MaxAuthenticators."
+            )
+        );
     }
 
     private sealed class Entry
     {
         public required string SubjectId { get; init; }
         public string? TenantId { get; set; }
+        public required Guid EnrollmentId { get; set; }
         public required byte[] EncryptedSecret { get; set; }
         public required DateTimeOffset SetupAt { get; set; }
         public DateTimeOffset? ConfirmedAt { get; set; }
@@ -269,6 +319,7 @@ internal sealed class InMemoryTotpStore(
             {
                 SubjectId = SubjectId,
                 TenantId = TenantId,
+                EnrollmentId = EnrollmentId,
                 EncryptedSecret = (byte[])EncryptedSecret.Clone(),
                 SetupAt = SetupAt,
                 ConfirmedAt = ConfirmedAt,

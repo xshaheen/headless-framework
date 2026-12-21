@@ -159,8 +159,14 @@ public static class SetupAuthentication
                 }
 
                 services.TryAddScoped<ITotpService, TotpService>();
-                services.TryAddScoped<ICredentialVerifier<TotpCredential>, TotpCredentialVerifier>();
-                services.TryAddScoped<ICredentialVerifier<RecoveryCodeCredential>, RecoveryCodeCredentialVerifier>();
+                services.TryAddScoped<TotpCredentialVerifier>();
+                services.TryAddScoped<RecoveryCodeCredentialVerifier>();
+                services.TryAddScoped<ICredentialVerifier<TotpCredential>>(static sp =>
+                    sp.GetRequiredService<TotpCredentialVerifier>()
+                );
+                services.TryAddScoped<ICredentialVerifier<RecoveryCodeCredential>>(static sp =>
+                    sp.GetRequiredService<RecoveryCodeCredentialVerifier>()
+                );
             }
 
             if (setup.StorageExtensions.Count == 1)

@@ -5,8 +5,8 @@ using Headless.Checks;
 namespace Headless.Authentication;
 
 /// <summary>
-/// Verifies and atomically consumes a single-use MFA recovery code against <see cref="ITotpStore"/>. Issues no
-/// sessions or tokens.
+/// Verifies and atomically consumes a single-use MFA recovery code against <see cref="ITotpStore"/>, returning the
+/// confirmed enrollment's tenant atomically with consumption. Issues no sessions or tokens.
 /// </summary>
 internal sealed class RecoveryCodeCredentialVerifier(ITotpStore store, TimeProvider timeProvider)
     : ICredentialVerifier<RecoveryCodeCredential>
@@ -41,12 +41,11 @@ internal sealed class RecoveryCodeCredentialVerifier(ITotpStore store, TimeProvi
             .TryConsumeRecoveryCodeAsync(subjectId, hash, cancellationToken)
             .ConfigureAwait(false);
 
-        if (!consumed)
+        if (consumed is null)
         {
             return CredentialVerificationResult.Failure(CredentialVerificationFailureReason.InvalidCredentials);
         }
 
-        var authenticator = await _store.GetAsync(subjectId, cancellationToken).ConfigureAwait(false);
         var now = _timeProvider.GetUtcNow();
 
         AuthenticationMethodProof[] proofs =
@@ -63,8 +62,8 @@ internal sealed class RecoveryCodeCredentialVerifier(ITotpStore store, TimeProvi
         return CredentialVerificationResult.Success(
             new VerifiedSubject
             {
-                SubjectId = subjectId,
-                TenantId = authenticator?.TenantId ?? context.TenantId,
+                SubjectId = consumed.SubjectId,
+                TenantId = consumed.TenantId ?? context.TenantId,
                 Proofs = proofs,
             }
         );

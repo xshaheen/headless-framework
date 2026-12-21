@@ -11,12 +11,14 @@ namespace Headless.Authentication;
 internal sealed class TotpService(
     ITotpStore store,
     IFieldEncryptor fieldEncryptor,
+    IGuidGenerator guidGenerator,
     TimeProvider timeProvider,
     IOptionsMonitor<TotpOptions> optionsMonitor
 ) : ITotpService
 {
     private readonly ITotpStore _store = Argument.IsNotNull(store);
     private readonly IFieldEncryptor _fieldEncryptor = Argument.IsNotNull(fieldEncryptor);
+    private readonly IGuidGenerator _guidGenerator = Argument.IsNotNull(guidGenerator);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly IOptionsMonitor<TotpOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
 
@@ -39,67 +41,46 @@ internal sealed class TotpService(
         }
 
         var setupLifetime = SqlPortable.Truncate(options.SetupLifetime);
-        var existing = await _store.GetAsync(request.SubjectId, cancellationToken).ConfigureAwait(false);
+        var candidateKey = TotpAlgorithm.NewSharedKey();
+        var candidateEncrypted = await _EncryptSecretAsync(candidateKey, request.SubjectId, options, cancellationToken)
+            .ConfigureAwait(false);
 
-        if (existing is { IsConfirmed: true })
+        // Single atomic store operation: concurrent first requests from the same session share one winning secret,
+        // another session replaces it with a fresh EnrollmentId, and confirmed enrollments fail without mutation.
+        var outcome = await _store
+            .BeginOrReusePendingAsync(
+                new TotpStorePendingRequest
+                {
+                    SubjectId = request.SubjectId,
+                    TenantId = request.TenantId,
+                    EnrollmentId = _guidGenerator.Create(),
+                    EncryptedSecret = candidateEncrypted,
+                    SetupSessionId = request.SessionId,
+                },
+                setupLifetime,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (outcome.Status == TotpPendingUpsertStatus.AlreadyConfirmed || outcome.Record is null)
         {
             throw new InvalidOperationException(
                 "A confirmed TOTP authenticator already exists for this subject. Disable it before enrolling a new one."
             );
         }
 
-        // Reuse an unexpired pending secret only for the same session (e.g., page reload while scanning QR);
-        // another session gets a fresh secret so it cannot observe the key the owner is scanning.
-        if (
-            existing is not null
-            && request.SessionId is { } sessionId
-            && existing.SetupSessionId == sessionId
-            && existing.SetupAt + setupLifetime > existing.StoreNow
-        )
-        {
-            var decrypted = await _DecryptSecretAsync(
-                    existing.EncryptedSecret,
-                    request.SubjectId,
-                    options,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            return new TotpSetupResult
-            {
-                SharedKey = decrypted,
-                ProvisioningUri = TotpAlgorithm.BuildProvisioningUri(issuer, request.AccountLabel, decrypted),
-                ExpiresAt = existing.SetupAt + setupLifetime,
-                ReusedPendingSetup = true,
-            };
-        }
-
-        var sharedKey = TotpAlgorithm.NewSharedKey();
-        var encrypted = await _EncryptSecretAsync(sharedKey, request.SubjectId, options, cancellationToken)
-            .ConfigureAwait(false);
-
-        var stored = await _store
-            .UpsertPendingAsync(
-                new TotpStorePendingRequest
-                {
-                    SubjectId = request.SubjectId,
-                    TenantId = request.TenantId,
-                    EncryptedSecret = encrypted,
-                    SetupSessionId = request.SessionId,
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false)
-            ?? throw new InvalidOperationException(
-                "A confirmed TOTP authenticator already exists for this subject. Disable it before enrolling a new one."
-            );
+        var reused = outcome.Status == TotpPendingUpsertStatus.Reused;
+        var sharedKey = reused
+            ? await _DecryptSecretAsync(outcome.Record.EncryptedSecret, request.SubjectId, options, cancellationToken)
+                .ConfigureAwait(false)
+            : candidateKey;
 
         return new TotpSetupResult
         {
             SharedKey = sharedKey,
             ProvisioningUri = TotpAlgorithm.BuildProvisioningUri(issuer, request.AccountLabel, sharedKey),
-            ExpiresAt = stored.SetupAt + setupLifetime,
-            ReusedPendingSetup = false,
+            ExpiresAt = outcome.Record.SetupAt + setupLifetime,
+            ReusedPendingSetup = reused,
         };
     }
 
@@ -136,7 +117,6 @@ internal sealed class TotpService(
         }
 
         var now = _timeProvider.GetUtcNow();
-
         var sharedKey = await _DecryptSecretAsync(existing.EncryptedSecret, subjectId, options, cancellationToken)
             .ConfigureAwait(false);
         var matchedStep = TotpAlgorithm.Verify(sharedKey, code, now, options.AllowedDriftSteps);
@@ -153,8 +133,17 @@ internal sealed class TotpService(
         );
         var hashes = _HashRecoveryCodes(subjectId, recoveryCodes);
 
+        // Bind confirmation to existing.EnrollmentId so a concurrent BeginSetupAsync that replaced the secret can
+        // never be confirmed using a code from the superseded secret.
         var confirmedAt = await _store
-            .TryConfirmAsync(subjectId, matchedStep.Value, hashes, setupLifetime, cancellationToken)
+            .TryConfirmAsync(
+                subjectId,
+                existing.EnrollmentId,
+                matchedStep.Value,
+                hashes,
+                setupLifetime,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (confirmedAt is null)
@@ -169,6 +158,11 @@ internal sealed class TotpService(
             if (latest.IsConfirmed)
             {
                 return TotpConfirmResult.Failure(TotpConfirmFailureReason.AlreadyConfirmed);
+            }
+
+            if (latest.EnrollmentId != existing.EnrollmentId)
+            {
+                return TotpConfirmResult.Failure(TotpConfirmFailureReason.InvalidCode);
             }
 
             return TotpConfirmResult.Failure(TotpConfirmFailureReason.SetupExpired);

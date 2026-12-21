@@ -1657,12 +1657,13 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             );
         await wrongSubjectAct.Should().ThrowAsync<FieldDecryptionException>();
 
-        // 5. Wrong code fails confirmation; valid code confirms and returns 10 unique recovery codes.
-        var badConfirm = await totpService.ConfirmSetupAsync(subjectId, "000000", AbortToken);
+        // 5. Deterministic wrong code fails confirmation; valid code confirms and returns 10 unique recovery codes.
+        var confirmCode = TotpAlgorithm.ComputeCode(rotated.SharedKey, host.TimeProvider.GetUtcNow());
+        var wrongCode = _MakeDifferentSixDigitCode(confirmCode, rotated.SharedKey, host.TimeProvider.GetUtcNow());
+        var badConfirm = await totpService.ConfirmSetupAsync(subjectId, wrongCode, AbortToken);
         badConfirm.Succeeded.Should().BeFalse();
         badConfirm.FailureReason.Should().Be(TotpConfirmFailureReason.InvalidCode);
 
-        var confirmCode = TotpAlgorithm.ComputeCode(rotated.SharedKey, host.TimeProvider.GetUtcNow());
         var confirmed = await totpService.ConfirmSetupAsync(subjectId, confirmCode, AbortToken);
         confirmed.Succeeded.Should().BeTrue();
         confirmed.ConfirmedAt.Should().NotBeNull();
@@ -1850,6 +1851,159 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
         newCodeAfterDisable.Succeeded.Should().BeFalse();
+
+        // 6. Regenerating recovery codes without an enrolled authenticator returns null cleanly (no open-reader error).
+        (await totpService.RegenerateRecoveryCodesAsync(subjectId, AbortToken)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_handle_concurrent_totp_begin_confirm_enrollment_fencing_and_disable_without_races()
+    {
+        await using var host = await CreateHostAsync();
+        var subjectId = "totp-race-user";
+        var sessionId = Guid.NewGuid();
+
+        // 1. Concurrent first BeginSetupAsync calls from the same session all observe the exact same winning secret.
+        var concurrentSetups = await Task.WhenAll(
+            Enumerable
+                .Range(0, 8)
+                .Select(async _ =>
+                {
+                    await using var s = host.Services.CreateAsyncScope();
+                    var svc = s.ServiceProvider.GetRequiredService<ITotpService>();
+                    return await svc.BeginSetupAsync(
+                        new TotpSetupRequest
+                        {
+                            SubjectId = subjectId,
+                            AccountLabel = "race@example.com",
+                            SessionId = sessionId,
+                        },
+                        AbortToken
+                    );
+                })
+        );
+        concurrentSetups.Select(static r => r.SharedKey).Distinct(StringComparer.Ordinal).Should().ContainSingle();
+
+        // 2. Replacing the pending setup from another session bumps EnrollmentId so confirming the old enrollment fails.
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var svc = scope.ServiceProvider.GetRequiredService<ITotpService>();
+            var store = scope.ServiceProvider.GetRequiredService<ITotpStore>();
+
+            var firstRecord = await store.GetAsync(subjectId, AbortToken);
+            firstRecord.Should().NotBeNull();
+            var oldEnrollmentId = firstRecord!.EnrollmentId;
+
+            var replaced = await svc.BeginSetupAsync(
+                new TotpSetupRequest
+                {
+                    SubjectId = subjectId,
+                    AccountLabel = "race@example.com",
+                    SessionId = Guid.NewGuid(),
+                },
+                AbortToken
+            );
+            var secondRecord = await store.GetAsync(subjectId, AbortToken);
+            secondRecord!.EnrollmentId.Should().NotBe(oldEnrollmentId);
+
+            // Regenerate while still pending returns null cleanly.
+            (await svc.RegenerateRecoveryCodesAsync(subjectId, AbortToken)).Should().BeNull();
+
+            // Stale EnrollmentId cannot confirm the replaced secret.
+            var staleConfirm = await store.TryConfirmAsync(
+                subjectId,
+                oldEnrollmentId,
+                matchedStep: TotpAlgorithm.GetTimeStep(host.TimeProvider.GetUtcNow()),
+                recoveryCodeHashes: [TotpAlgorithm.HashRecoveryCode(subjectId, "ABCD-EFGH-JKLM-NPQR")],
+                setupLifetime: TimeSpan.FromMinutes(15),
+                AbortToken
+            );
+            staleConfirm.Should().BeNull();
+
+            // 3. Concurrent ConfirmSetupAsync calls on the active pending setup: strictly 1 wins, rest get AlreadyConfirmed.
+            var validCode = TotpAlgorithm.ComputeCode(replaced.SharedKey, host.TimeProvider.GetUtcNow());
+            var confirmRace = await Task.WhenAll(
+                Enumerable
+                    .Range(0, 8)
+                    .Select(async _ =>
+                    {
+                        await using var s = host.Services.CreateAsyncScope();
+                        var cSvc = s.ServiceProvider.GetRequiredService<ITotpService>();
+                        return await cSvc.ConfirmSetupAsync(subjectId, validCode, AbortToken);
+                    })
+            );
+            confirmRace.Count(static r => r.Succeeded).Should().Be(1);
+            confirmRace
+                .Where(static r => !r.Succeeded)
+                .Should()
+                .AllSatisfy(r => r.FailureReason.Should().Be(TotpConfirmFailureReason.AlreadyConfirmed));
+
+            // 4. Stale EnrollmentId cannot advance step on a re-enrolled authenticator.
+            var confirmedRecord = await store.GetAsync(subjectId, AbortToken);
+            var confirmedEnrollmentId = confirmedRecord!.EnrollmentId;
+            (await svc.DisableAsync(subjectId, AbortToken)).Should().BeTrue();
+
+            var reEnrolled = await svc.BeginSetupAsync(
+                new TotpSetupRequest { SubjectId = subjectId, AccountLabel = "race@example.com" },
+                AbortToken
+            );
+            var reCode = TotpAlgorithm.ComputeCode(reEnrolled.SharedKey, host.TimeProvider.GetUtcNow());
+            (await svc.ConfirmSetupAsync(subjectId, reCode, AbortToken)).Succeeded.Should().BeTrue();
+
+            var staleAdvance = await store.TryAdvanceStepAsync(
+                subjectId,
+                confirmedEnrollmentId,
+                TotpAlgorithm.GetTimeStep(host.TimeProvider.GetUtcNow()) + 10,
+                AbortToken
+            );
+            staleAdvance.Should().BeFalse();
+
+            // 5. Concurrent RegenerateRecoveryCodesAsync + DisableAsync complete cleanly without deadlocks.
+            var disableTask = Task.Run(
+                async () =>
+                {
+                    await using var s = host.Services.CreateAsyncScope();
+                    return await s
+                        .ServiceProvider.GetRequiredService<ITotpService>()
+                        .DisableAsync(subjectId, AbortToken);
+                },
+                AbortToken
+            );
+            var regenTask = Task.Run(
+                async () =>
+                {
+                    await using var s = host.Services.CreateAsyncScope();
+                    return await s
+                        .ServiceProvider.GetRequiredService<ITotpService>()
+                        .RegenerateRecoveryCodesAsync(subjectId, AbortToken);
+                },
+                AbortToken
+            );
+            await Task.WhenAll(disableTask, regenTask);
+            (await disableTask).Should().BeTrue();
+        }
+    }
+
+    private static string _MakeDifferentSixDigitCode(string validCode, string sharedKey, DateTimeOffset now)
+    {
+        HashSet<string> accepted =
+        [
+            validCode,
+            TotpAlgorithm.ComputeCode(sharedKey, now - TimeSpan.FromSeconds(30)),
+            TotpAlgorithm.ComputeCode(sharedKey, now + TimeSpan.FromSeconds(30)),
+        ];
+
+        for (var i = 0; i < 10; i++)
+        {
+            var candidate = i.ToString(CultureInfo.InvariantCulture) + validCode[1..];
+
+            if (!accepted.Contains(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new InvalidOperationException("Could not synthesize an invalid TOTP code.");
     }
 
     protected sealed class TestHostScope(

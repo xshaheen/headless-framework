@@ -122,7 +122,8 @@ public static class SetupAuthenticationPostgreSql
             ));
             services.TryAddSingleton<ITotpStore>(sp => new RelationalTotpStore(
                 PostgreSqlDialect.Instance,
-                sp.GetRequiredService<IOptions<PostgreSqlAuthenticationOptions>>().Value
+                sp.GetRequiredService<IOptions<PostgreSqlAuthenticationOptions>>().Value,
+                sp.GetRequiredService<TimeProvider>()
             ));
         }
     }

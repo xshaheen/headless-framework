@@ -32,7 +32,7 @@ internal static class JwtTokenSourceResolver
                 await inner(context).ConfigureAwait(false);
             }
 
-            if (context.Token is null && context.Result is null)
+            if (string.IsNullOrEmpty(context.Token) && context.Result is null)
             {
                 Apply(context, options);
             }

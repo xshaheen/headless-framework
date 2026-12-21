@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Authentication.AspNetCore.Internal;
 using Headless.Checks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -90,6 +91,7 @@ public static class SameOriginRequestValidator
             return false;
         }
 
+        var isSelf = false;
         var originIsAllowed = false;
 
         if (hasOrigin)
@@ -100,7 +102,14 @@ public static class SameOriginRequestValidator
             }
 
             var value = origin[0]!;
-            var isSelf = string.Equals(value, _RequestOrigin(request), StringComparison.OrdinalIgnoreCase);
+
+            // Reject opaque ("null") and malformed origins before evaluating allowlists or custom predicates.
+            if (!_IsValidHttpOrigin(value))
+            {
+                return false;
+            }
+
+            isSelf = string.Equals(value, _RequestOrigin(request), StringComparison.OrdinalIgnoreCase);
             originIsAllowed =
                 !isSelf
                 && (_IsAllowed(value, options.AllowedOrigins) || options.IsOriginAllowed?.Invoke(value) == true);
@@ -120,10 +129,11 @@ public static class SameOriginRequestValidator
 
             var site = fetchSite[0];
 
-            // 'same-site' covers sibling subdomains the API may not trust, so it passes only with an explicitly
-            // allowed Origin. 'cross-site', 'none', and unknown values always fail closed.
+            // 'same-origin' must never contradict a non-self Origin header; 'same-site' covers sibling subdomains the
+            // API may not trust, so it passes only with an explicitly allowed Origin. 'cross-site', 'none', and unknown
+            // values always fail closed.
             var siteAllowed =
-                string.Equals(site, "same-origin", StringComparison.Ordinal)
+                (string.Equals(site, "same-origin", StringComparison.Ordinal) && (!hasOrigin || isSelf))
                 || (string.Equals(site, "same-site", StringComparison.Ordinal) && originIsAllowed);
 
             if (!siteAllowed)
@@ -134,6 +144,15 @@ public static class SameOriginRequestValidator
 
         return options.RequiredHeaderName is not { } requiredHeader
             || !string.IsNullOrWhiteSpace(headers[requiredHeader].ToString());
+    }
+
+    private static bool _IsValidHttpOrigin(string origin)
+    {
+        return HttpSyntax.DescribeOriginProblem(origin) is null
+            && (
+                origin.StartsWith(Uri.UriSchemeHttps + "://", StringComparison.OrdinalIgnoreCase)
+                || origin.StartsWith(Uri.UriSchemeHttp + "://", StringComparison.OrdinalIgnoreCase)
+            );
     }
 
     private static string _RequestOrigin(HttpRequest request)

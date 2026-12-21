@@ -4,8 +4,8 @@ namespace Headless.Authentication;
 
 /// <summary>
 /// Provider contract for durable encrypted TOTP authenticators and hashed single-use recovery codes. All clock-based
-/// setup expiry checks, monotonic step advancement, and single-use recovery-code consumption execute atomically on the
-/// store clock.
+/// setup expiry checks, enrollment-bound confirmation, monotonic step advancement, and single-use recovery-code
+/// consumption execute atomically on the store clock.
 /// </summary>
 [PublicAPI]
 public interface ITotpStore
@@ -14,22 +14,25 @@ public interface ITotpStore
     Task<TotpAuthenticatorStoreRecord?> GetAsync(string subjectId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Inserts or replaces a pending (unconfirmed) authenticator row on the store clock. Returns <see langword="null"/>
-    /// without modifying storage if the subject already has a confirmed authenticator.
+    /// Atomically inserts a new pending authenticator, reuses an existing unexpired pending authenticator created by
+    /// the same <see cref="TotpStorePendingRequest.SetupSessionId"/>, replaces an expired or different-session pending
+    /// authenticator, or reports <see cref="TotpPendingUpsertStatus.AlreadyConfirmed"/> without mutating storage.
     /// </summary>
-    Task<TotpAuthenticatorStoreRecord?> UpsertPendingAsync(
+    Task<TotpPendingUpsertResult> BeginOrReusePendingAsync(
         TotpStorePendingRequest request,
+        TimeSpan setupLifetime,
         CancellationToken cancellationToken
     );
 
     /// <summary>
-    /// Atomically confirms a pending authenticator when it has not expired past <paramref name="setupLifetime"/> on the
-    /// store clock, records <paramref name="matchedStep"/> as the newest used step, clears <c>SetupSessionId</c>, and
-    /// persists <paramref name="recoveryCodeHashes"/> in one transaction. Returns the confirmed timestamp, or
-    /// <see langword="null"/> if not found, already confirmed, or expired.
+    /// Atomically confirms the exact pending enrollment <paramref name="enrollmentId"/> when it has not expired past
+    /// <paramref name="setupLifetime"/> on the store clock, records <paramref name="matchedStep"/> as the newest used
+    /// step, clears <c>SetupSessionId</c>, and persists <paramref name="recoveryCodeHashes"/> in one transaction.
+    /// Returns the confirmed timestamp, or <see langword="null"/> if not found, superseded, already confirmed, or expired.
     /// </summary>
     Task<DateTimeOffset?> TryConfirmAsync(
         string subjectId,
+        Guid enrollmentId,
         long matchedStep,
         IReadOnlyList<ReadOnlyMemory<byte>> recoveryCodeHashes,
         TimeSpan setupLifetime,
@@ -37,16 +40,18 @@ public interface ITotpStore
     );
 
     /// <summary>
-    /// Atomically advances <c>LastUsedStep</c> to <paramref name="step"/> on a confirmed authenticator when
-    /// <c>LastUsedStep</c> is null or strictly less than <paramref name="step"/> (RFC 6238 §5.2 monotonic replay guard).
+    /// Atomically advances <c>LastUsedStep</c> to <paramref name="step"/> on the exact confirmed enrollment
+    /// <paramref name="enrollmentId"/> when <c>LastUsedStep</c> is null or strictly less than <paramref name="step"/>
+    /// (RFC 6238 §5.2 monotonic replay guard).
     /// </summary>
-    Task<bool> TryAdvanceStepAsync(string subjectId, long step, CancellationToken cancellationToken);
+    Task<bool> TryAdvanceStepAsync(string subjectId, Guid enrollmentId, long step, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Atomically deletes and consumes one unused recovery code matching <paramref name="codeHash"/> for a confirmed
-    /// authenticator.
+    /// Atomically verifies a confirmed authenticator and deletes one unused recovery code matching
+    /// <paramref name="codeHash"/> inside one transaction, returning the confirmed enrollment's identity and tenant
+    /// (or <see langword="null"/> if no confirmed enrollment or matching code existed).
     /// </summary>
-    Task<bool> TryConsumeRecoveryCodeAsync(
+    Task<TotpRecoveryCodeConsumeResult?> TryConsumeRecoveryCodeAsync(
         string subjectId,
         ReadOnlyMemory<byte> codeHash,
         CancellationToken cancellationToken
@@ -65,6 +70,6 @@ public interface ITotpStore
     /// <summary>Counts unused recovery codes currently stored for <paramref name="subjectId"/>.</summary>
     Task<int> CountRecoveryCodesAsync(string subjectId, CancellationToken cancellationToken);
 
-    /// <summary>Deletes the authenticator row and all recovery codes for <paramref name="subjectId"/>.</summary>
+    /// <summary>Deletes the authenticator row (and cascades deletion of all recovery codes) for <paramref name="subjectId"/>.</summary>
     Task<bool> DisableAsync(string subjectId, CancellationToken cancellationToken);
 }

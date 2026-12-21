@@ -58,6 +58,7 @@ internal sealed class AuthenticatorColumns(ISqlDialect dialect)
 {
     public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
     public string TenantId { get; } = dialect.Quote(dialect.Name("TenantId"));
+    public string EnrollmentId { get; } = dialect.Quote(dialect.Name("EnrollmentId"));
     public string EncryptedSecret { get; } = dialect.Quote(dialect.Name("EncryptedSecret"));
     public string SetupAt { get; } = dialect.Quote(dialect.Name("SetupAt"));
     public string ConfirmedAt { get; } = dialect.Quote(dialect.Name("ConfirmedAt"));

@@ -126,6 +126,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
             CREATE TABLE IF NOT EXISTS {authenticatorsTable} (
                 {a.SubjectId} varchar({TotpFieldLimits.SubjectIdMaxLength}) COLLATE "C" NOT NULL,
                 {a.TenantId} varchar({TotpFieldLimits.TenantIdMaxLength}) COLLATE "C" NULL,
+                {a.EnrollmentId} uuid NOT NULL,
                 {a.EncryptedSecret} bytea NOT NULL,
                 {a.SetupAt} timestamptz NOT NULL,
                 {a.ConfirmedAt} timestamptz NULL,

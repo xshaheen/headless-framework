@@ -153,6 +153,7 @@ internal static class SqlServerAuthenticationSchemaContribution
                 CREATE TABLE {authenticatorsTable} (
                     {a.SubjectId} nvarchar({TotpFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NOT NULL,
                     {a.TenantId} nvarchar({TotpFieldLimits.TenantIdMaxLength}) COLLATE {_KeyCollation} NULL,
+                    {a.EnrollmentId} uniqueidentifier NOT NULL,
                     {a.EncryptedSecret} varbinary(max) NOT NULL,
                     {a.SetupAt} datetimeoffset(7) NOT NULL,
                     {a.ConfirmedAt} datetimeoffset(7) NULL,
