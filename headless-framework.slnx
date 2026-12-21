@@ -715,6 +715,12 @@
         <Project Path="tests\Headless.Sms.VictoryLink.Tests.Unit\Headless.Sms.VictoryLink.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Sms.Vodafone.Tests.Unit\Headless.Sms.Vodafone.Tests.Unit.csproj" />
     </Folder>
+    <Folder Name="/ConfigurationSchema/">
+        <Project Path="src/Headless.ConfigurationSchema.Generator/Headless.ConfigurationSchema.Generator.csproj" />
+    </Folder>
+    <Folder Name="/ConfigurationSchema/Tests/">
+        <Project Path="tests/Headless.ConfigurationSchema.Generator.Tests.Unit/Headless.ConfigurationSchema.Generator.Tests.Unit.csproj" />
+    </Folder>
     <Folder Name="/Solution Items/">
         <File Path=".editorconfig" />
         <File Path=".gitattributes" />
