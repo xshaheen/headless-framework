@@ -12,6 +12,12 @@ public sealed record SessionRecord
     /// <summary>Optional tenant identifier bound to this session.</summary>
     public string? TenantId { get; init; }
 
+    /// <summary>
+    /// Optional JWT trust-domain realm bound to this session at creation (<see langword="null"/> for the default
+    /// realm). Refresh, step-up, and scope updates enforce exact realm matching so credentials cannot cross realms.
+    /// </summary>
+    public string? Realm { get; init; }
+
     /// <summary>Subject identifier that owns this session (maps to JWT <c>sub</c> and <c>user_id</c>).</summary>
     public required string SubjectId { get; init; }
 

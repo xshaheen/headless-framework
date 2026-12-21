@@ -52,6 +52,7 @@ internal sealed class MagicLinkCredentialVerifier(IChallengeService challengeSer
                     Method = AuthenticationMethodNames.MagicLink,
                     AssuranceLevel = AssuranceLevel.Aal1,
                     ProvedAt = provedAt,
+                    Category = AuthenticationFactorCategory.Possession,
                 },
             ],
         };

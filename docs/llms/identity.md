@@ -15,7 +15,7 @@ Register it with `services.AddHeadlessDbContext<TDbContext, TUser, TRole, TKey, 
 
 Use this package only when the application uses the Headless save pipeline. An Identity-only project uses `Microsoft.AspNetCore.Identity.EntityFrameworkCore` directly.
 
-For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.md#headlessapiidentity). For sign-in challenges, credential verifiers (password, replay-guarded TOTP, .NET 10 passkeys), rotating sessions, JWT/JWKS issuance, impersonation, and step-up gates, see [Authentication](authentication.md).
+For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.md#headlessapiidentity). For sign-in challenges, credential verifiers (password, replay-guarded TOTP, .NET 10 passkeys), rotating sessions, JWT/JWKS issuance, OpenIddict / external OIDC integration recipes, impersonation, and step-up gates, see [Authentication](authentication.md#where-headless-fits-with-oauth-20-and-oidc).
 
 ## Invalidate cached credentials
 

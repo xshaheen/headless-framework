@@ -10,6 +10,7 @@ public sealed record SessionStoreCreateRequest
 {
     public required Guid SessionId { get; init; }
     public string? TenantId { get; init; }
+    public string? Realm { get; init; }
     public required string SubjectId { get; init; }
     public string? AccountId { get; init; }
     public string? AccountType { get; init; }
@@ -19,6 +20,12 @@ public sealed record SessionStoreCreateRequest
     public required string KeyId { get; init; }
     public required TimeSpan IdleLifetime { get; init; }
     public required TimeSpan AbsoluteLifetime { get; init; }
+
+    /// <summary>
+    /// Optional hard upper bound for <see cref="SessionRecord.AbsoluteExpiresAt"/> enforced directly against the store
+    /// clock. When in the past on the store clock, creation fails.
+    /// </summary>
+    public DateTimeOffset? AbsoluteExpiresAtCap { get; init; }
     public required IReadOnlyList<AuthenticationMethodProof> FactorProofs { get; init; }
     public SessionImpersonation? Impersonation { get; init; }
     public SessionDeviceMetadata? DeviceMetadata { get; init; }

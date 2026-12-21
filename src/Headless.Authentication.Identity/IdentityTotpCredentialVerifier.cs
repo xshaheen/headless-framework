@@ -84,12 +84,21 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
 
         if (options.EnableTotpReplayProtection)
         {
+            var resolvedUserId = await _userManager.GetUserIdAsync(user).ConfigureAwait(false);
+            var canonicalCode = int.TryParse(
+                normalizedCode,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var numericCode
+            )
+                ? numericCode.ToString("D6", CultureInfo.InvariantCulture)
+                : normalizedCode;
             var replaySubject = string.IsNullOrEmpty(_optionsName)
-                ? credential.SubjectId
-                : $"{_optionsName}:{credential.SubjectId}";
+                ? resolvedUserId
+                : $"{_optionsName}:{resolvedUserId}";
 
             var acquired = await _replayGuard
-                .TryAcquireAsync(replaySubject, normalizedCode, options.TotpReplayWindow, cancellationToken)
+                .TryAcquireAsync(replaySubject, canonicalCode, options.TotpReplayWindow, cancellationToken)
                 .ConfigureAwait(false);
 
             if (!acquired)
@@ -101,20 +110,17 @@ internal sealed class IdentityTotpCredentialVerifier<TUser>(
             }
         }
 
+        // TOTP on its own proves one possession factor (AAL1); combining it with a knowledge or inherence factor on
+        // the session elevates the session's assurance level to AAL2 and emits "mfa".
         var now = _timeProvider.GetUtcNow();
         AuthenticationMethodProof[] proofs =
         [
             new AuthenticationMethodProof
             {
                 Method = AuthenticationMethodNames.Totp,
-                AssuranceLevel = AssuranceLevel.Aal2,
+                AssuranceLevel = AssuranceLevel.Aal1,
                 ProvedAt = now,
-            },
-            new AuthenticationMethodProof
-            {
-                Method = AuthenticationMethodNames.MultiFactor,
-                AssuranceLevel = AssuranceLevel.Aal2,
-                ProvedAt = now,
+                Category = AuthenticationFactorCategory.Possession,
             },
         ];
 

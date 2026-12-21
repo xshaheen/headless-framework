@@ -89,8 +89,27 @@ internal sealed class StepUpAuthorizationHandler(
         if (sessionStore is not null && context.User.TryGetSessionId(out var sessionId))
         {
             session = await sessionStore.GetActiveAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var principalSub = context.User.FindFirst(JwtClaimTypes.Subject)?.Value
+                ?? context.User.FindFirst(UserClaimTypes.UserId)?.Value;
 
-            if (session is null)
+            var realmMatches = true;
+
+            if (
+                session is not null
+                && context.User.FindFirst(JwtClaimTypes.Issuer)?.Value is { } tokenIssuer
+                && _serviceProvider.GetService<JwtSigningKeyRegistry>() is { } keyRegistry
+            )
+            {
+                var (realmOptions, _) = keyRegistry.GetRealm(session.Realm);
+                realmMatches = string.Equals(realmOptions.Issuer, tokenIssuer, StringComparison.Ordinal);
+            }
+
+            if (
+                session is null
+                || string.IsNullOrEmpty(principalSub)
+                || !string.Equals(session.SubjectId, principalSub, StringComparison.Ordinal)
+                || !realmMatches
+            )
             {
                 var error = context.User.IsImpersonating()
                     ? AuthenticationErrors.ImpersonationInactive()
@@ -101,12 +120,40 @@ internal sealed class StepUpAuthorizationHandler(
         }
 
         var evaluator = _serviceProvider.GetService<IAuthenticationFlowEvaluator>();
-        var subjectFromClaims = session is null ? _BuildSubjectFromClaims(context.User) : null;
+        var (subjectFromClaims, statelessNonMetaCount) = session is null
+            ? _BuildSubjectFromClaims(context.User, _timeProvider)
+            : (null, 0);
         var roles = context.User.FindAll(UserClaimTypes.Roles).Select(static c => c.Value).ToArray();
         var accountType = session?.AccountType ?? context.User.FindFirst(UserClaimTypes.AccountType)?.Value;
 
         foreach (var requirement in requirements)
         {
+            // In stateless claim mode, scalar OIDC `auth_time` records only the latest authentication event across all
+            // factors, not per-factor proof times. Fail closed when MaxAge is combined with a factor-specific or
+            // multi-factor requirement over multiple distinct `amr` methods so a fresh password cannot falsely refresh
+            // a stale second factor.
+            if (
+                session is null
+                && requirement.Requirement.MaxAge.HasValue
+                && statelessNonMetaCount > 1
+                && (
+                    requirement.Requirement.RequiredMethods.Count > 0
+                    || requirement.Requirement.MinimumAssurance >= AssuranceLevel.Aal2
+                )
+            )
+            {
+                var stepUpError = AuthenticationErrors.StepUpRequired();
+                var denied = FlowEvaluationResult.RequireStepUp(
+                    requirement.Requirement.MinimumAssurance,
+                    requirement.Requirement.RequiredMethods,
+                    requirement.Requirement.MaxAge
+                );
+                context.Fail(
+                    new StepUpAuthorizationFailureReason(this, stepUpError.Code, stepUpError.Description, denied)
+                );
+                continue;
+            }
+
             var decision = evaluator is not null
                 ? await evaluator
                     .EvaluateAsync(
@@ -136,7 +183,10 @@ internal sealed class StepUpAuthorizationHandler(
         }
     }
 
-    private static VerifiedSubject _BuildSubjectFromClaims(ClaimsPrincipal principal)
+    private static (VerifiedSubject Subject, int NonMetaMethodCount) _BuildSubjectFromClaims(
+        ClaimsPrincipal principal,
+        TimeProvider timeProvider
+    )
     {
         var subjectId = principal.FindFirst(JwtClaimTypes.Subject)?.Value
             ?? principal.FindFirst(UserClaimTypes.UserId)?.Value
@@ -144,27 +194,46 @@ internal sealed class StepUpAuthorizationHandler(
 
         var acr = principal.FindFirst(JwtClaimTypes.AuthenticationContextClassReference)?.Value;
         var assurance = _ParseAcr(acr);
+        var now = timeProvider.GetUtcNow();
 
-        // Fail closed on missing or unparseable auth_time: keep DateTimeOffset.MinValue so MaxAge checks never
-        // falsely pass by synthesizing the current wall-clock time.
+        // Fail closed on missing, non-positive, unparseable, or future auth_time claims so MaxAge checks never
+        // falsely pass.
         var authTimeClaim = principal.FindFirst(JwtClaimTypes.AuthenticationTime)?.Value;
-        var provedAt = long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch)
-            ? DateTimeOffset.FromUnixTimeSeconds(epoch)
-            : DateTimeOffset.MinValue;
+        var provedAt = DateTimeOffset.MinValue;
 
-        var amrClaims = principal.FindAll(JwtClaimTypes.AuthenticationMethod).Select(static c => c.Value).ToList();
+        if (long.TryParse(authTimeClaim, CultureInfo.InvariantCulture, out var epoch) && epoch > 0)
+        {
+            var parsed = DateTimeOffset.FromUnixTimeSeconds(epoch);
+
+            if (parsed <= now + TimeSpan.FromMinutes(5))
+            {
+                provedAt = parsed;
+            }
+        }
+
+        var amrClaims = principal
+            .FindAll(JwtClaimTypes.AuthenticationMethod)
+            .Select(static c => c.Value)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
         var proofs = new List<AuthenticationMethodProof>(amrClaims.Count);
+        var nonMetaCount = 0;
 
         foreach (var method in amrClaims)
         {
-            proofs.Add(
-                new AuthenticationMethodProof
-                {
-                    Method = method,
-                    AssuranceLevel = assurance,
-                    ProvedAt = provedAt,
-                }
-            );
+            var proof = new AuthenticationMethodProof
+            {
+                Method = method,
+                AssuranceLevel = assurance,
+                ProvedAt = provedAt,
+            };
+
+            if (VerifiedSubject.ResolveFactorCategory(proof) != AuthenticationFactorCategory.Metadata)
+            {
+                nonMetaCount++;
+            }
+
+            proofs.Add(proof);
         }
 
         if (proofs.Count == 0 && assurance > AssuranceLevel.None)
@@ -177,9 +246,10 @@ internal sealed class StepUpAuthorizationHandler(
                     ProvedAt = provedAt,
                 }
             );
+            nonMetaCount = 1;
         }
 
-        return new VerifiedSubject
+        var subject = new VerifiedSubject
         {
             SubjectId = subjectId,
             TenantId = principal.FindFirst(UserClaimTypes.TenantId)?.Value,
@@ -188,6 +258,8 @@ internal sealed class StepUpAuthorizationHandler(
             Roles = [.. principal.FindAll(UserClaimTypes.Roles).Select(static c => c.Value)],
             Proofs = proofs,
         };
+
+        return (subject, nonMetaCount);
     }
 
     private static AssuranceLevel _ParseAcr(string? acr)

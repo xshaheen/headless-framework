@@ -271,6 +271,53 @@ internal sealed class InMemoryChallengeStore(
         }
     }
 
+    public Task<bool> TryAcquireReplayMarkerAsync(
+        Guid markerId,
+        string purpose,
+        string target,
+        string? subjectId,
+        TimeSpan window,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotEmpty(markerId);
+        Argument.IsNotNullOrWhiteSpace(purpose);
+        Argument.IsNotNullOrWhiteSpace(target);
+        Argument.IsPositive(window);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_gate)
+        {
+            var now = _timeProvider.GetUtcNow();
+
+            if (_challenges.TryGetValue(markerId, out var existing) && existing.Record.ExpiresAt > now)
+            {
+                return Task.FromResult(false);
+            }
+
+            _EvictIfAtCapacityLocked(now);
+
+            var record = new ChallengeRecord
+            {
+                ChallengeId = markerId,
+                TenantId = null,
+                Purpose = purpose,
+                Target = target,
+                SubjectId = subjectId,
+                Attempts = 0,
+                MaxAttempts = 1,
+                CreatedAt = now,
+                ExpiresAt = now + window,
+                ConsumedAt = null,
+                RevokedAt = null,
+                Metadata = null,
+            };
+
+            _challenges[markerId] = new StoredChallenge(record, new byte[32], "replay");
+            return Task.FromResult(true);
+        }
+    }
+
     public Task<int> PurgeExpiredAsync(TimeSpan consumedRetention, int batchSize, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

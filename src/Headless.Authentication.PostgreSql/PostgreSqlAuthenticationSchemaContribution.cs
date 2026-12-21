@@ -67,6 +67,7 @@ internal static class PostgreSqlAuthenticationSchemaContribution
             CREATE TABLE IF NOT EXISTS {sessionsTable} (
                 {s.SessionId} uuid NOT NULL,
                 {s.TenantId} varchar({SessionFieldLimits.TenantIdMaxLength}) COLLATE "C" NULL,
+                {s.Realm} varchar({SessionFieldLimits.RealmMaxLength}) COLLATE "C" NULL,
                 {s.SubjectId} varchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE "C" NOT NULL,
                 {s.AccountId} varchar({SessionFieldLimits.AccountIdMaxLength}) COLLATE "C" NULL,
                 {s.AccountType} varchar({SessionFieldLimits.AccountTypeMaxLength}) COLLATE "C" NULL,

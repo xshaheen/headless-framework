@@ -25,6 +25,7 @@ internal sealed class RelationalSessionStore : ISessionStore
     private readonly string _selectAllColumns;
     private readonly string _selectAllPrefixed;
     private readonly string _insertSql;
+    private readonly string _insertCappedSql;
     private readonly string _getSql;
     private readonly string _getActiveSql;
     private readonly string _lockedReadSql;
@@ -56,6 +57,7 @@ internal sealed class RelationalSessionStore : ISessionStore
         [
             c.SessionId,
             c.TenantId,
+            c.Realm,
             c.SubjectId,
             c.AccountId,
             c.AccountType,
@@ -93,6 +95,7 @@ internal sealed class RelationalSessionStore : ISessionStore
                 [
                     "@SessionId",
                     "@TenantId",
+                    "@Realm",
                     "@SubjectId",
                     "@AccountId",
                     "@AccountType",
@@ -120,6 +123,41 @@ internal sealed class RelationalSessionStore : ISessionStore
                 [c.CreatedAt, c.IdleExpiresAt, c.AbsoluteExpiresAt]
             )
         );
+
+        if (_isPostgreSql)
+        {
+            var pgIdle = dialect.ShiftByDuration("clock.now", "IdleLifetime");
+            var pgAbs = dialect.ShiftByDuration("clock.now", "AbsoluteLifetime");
+            var pgClampedAbs = $"CASE WHEN @AbsoluteExpiresAtCap < {pgAbs} THEN @AbsoluteExpiresAtCap ELSE {pgAbs} END";
+            var pgClampedIdle = $"CASE WHEN {pgIdle} < ({pgClampedAbs}) THEN {pgIdle} ELSE ({pgClampedAbs}) END";
+
+            _insertCappedSql = $"""
+                WITH clock AS (SELECT clock_timestamp() AS now)
+                INSERT INTO {_table} ({_selectAllColumns})
+                SELECT @SessionId, @TenantId, @Realm, @SubjectId, @AccountId, @AccountType, @LifetimeClass, @AllowRefresh, @SessionSalt, @KeyId, 1, clock.now, NULL, {pgClampedIdle}, {pgClampedAbs}, NULL, NULL, NULL, NULL, @FactorProofsJson, @ImpersonatorSessionId, @ImpersonatorSubjectId, @ImpersonationReason, @ActorChainJson, @DeviceMetadataJson, @MetadataJson
+                FROM clock
+                WHERE @AbsoluteExpiresAtCap > clock.now
+                RETURNING {c.CreatedAt}, {c.IdleExpiresAt}, {c.AbsoluteExpiresAt};
+                """;
+        }
+        else
+        {
+            var sqlIdle = dialect.ShiftByDuration("@now", "IdleLifetime");
+            var sqlAbs = dialect.ShiftByDuration("@now", "AbsoluteLifetime");
+            var sqlClampedAbs =
+                $"CASE WHEN @AbsoluteExpiresAtCap < {sqlAbs} THEN @AbsoluteExpiresAtCap ELSE {sqlAbs} END";
+            var sqlClampedIdle = $"CASE WHEN {sqlIdle} < ({sqlClampedAbs}) THEN {sqlIdle} ELSE ({sqlClampedAbs}) END";
+
+            _insertCappedSql = $"""
+                DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
+                IF @AbsoluteExpiresAtCap > @now
+                BEGIN
+                    INSERT INTO {_table} ({_selectAllColumns})
+                    OUTPUT INSERTED.{c.CreatedAt}, INSERTED.{c.IdleExpiresAt}, INSERTED.{c.AbsoluteExpiresAt}
+                    VALUES (@SessionId, @TenantId, @Realm, @SubjectId, @AccountId, @AccountType, @LifetimeClass, @AllowRefresh, @SessionSalt, @KeyId, 1, @now, NULL, {sqlClampedIdle}, {sqlClampedAbs}, NULL, NULL, NULL, NULL, @FactorProofsJson, @ImpersonatorSessionId, @ImpersonatorSubjectId, @ImpersonationReason, @ActorChainJson, @DeviceMetadataJson, @MetadataJson);
+                END
+                """;
+        }
 
         _getSql = $"SELECT {_selectAllColumns} FROM {_table} WHERE {c.SessionId} = @SessionId;";
 
@@ -210,13 +248,21 @@ internal sealed class RelationalSessionStore : ISessionStore
                     ? AuthenticationJsonSerializer.SerializeActorClaim(request.Impersonation.ActorChain)
                     : null;
 
-                await using var command = _Command(connection, transaction, _insertSql);
+                var sql = request.AbsoluteExpiresAtCap.HasValue ? _insertCappedSql : _insertSql;
+
+                await using var command = _Command(connection, transaction, sql);
                 _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, request.SessionId);
                 _dialect.AddParameter(
                     command,
                     "TenantId",
                     SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
                     request.TenantId
+                );
+                _dialect.AddParameter(
+                    command,
+                    "Realm",
+                    SqlColumnType.KeyText(SessionFieldLimits.RealmMaxLength),
+                    request.Realm
                 );
                 _dialect.AddParameter(
                     command,
@@ -247,6 +293,12 @@ internal sealed class RelationalSessionStore : ISessionStore
                 );
                 _dialect.AddDuration(command, "IdleLifetime", request.IdleLifetime);
                 _dialect.AddDuration(command, "AbsoluteLifetime", request.AbsoluteLifetime);
+
+                if (request.AbsoluteExpiresAtCap is { } cap)
+                {
+                    _dialect.AddParameter(command, "AbsoluteExpiresAtCap", SqlColumnType.Timestamp, cap);
+                }
+
                 _dialect.AddParameter(command, "FactorProofsJson", SqlColumnType.Json, factorProofsJson);
                 _dialect.AddParameter(
                     command,
@@ -274,6 +326,14 @@ internal sealed class RelationalSessionStore : ISessionStore
 
                 if (!await reader.ReadAsync(ct).ConfigureAwait(false))
                 {
+                    if (request.AbsoluteExpiresAtCap.HasValue)
+                    {
+                        throw new ArgumentOutOfRangeException(
+                            nameof(request),
+                            "AbsoluteExpiresAtCap must be in the future on the store clock."
+                        );
+                    }
+
                     throw new InvalidOperationException("Session insert returned no row.");
                 }
 
@@ -285,6 +345,7 @@ internal sealed class RelationalSessionStore : ISessionStore
                 {
                     SessionId = request.SessionId,
                     TenantId = request.TenantId,
+                    Realm = request.Realm,
                     SubjectId = request.SubjectId,
                     AccountId = request.AccountId,
                     AccountType = request.AccountType,
@@ -1232,6 +1293,8 @@ internal sealed class RelationalSessionStore : ISessionStore
             ? null
             : reader.GetString(i);
         i++;
+        var realm = await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(i);
+        i++;
         var subjectId = reader.GetString(i++);
         var accountId = await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false)
             ? null
@@ -1321,6 +1384,7 @@ internal sealed class RelationalSessionStore : ISessionStore
         {
             SessionId = sessionId,
             TenantId = tenantId,
+            Realm = realm,
             SubjectId = subjectId,
             AccountId = accountId,
             AccountType = accountType,

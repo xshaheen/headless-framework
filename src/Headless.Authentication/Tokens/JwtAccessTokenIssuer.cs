@@ -55,15 +55,16 @@ internal sealed class JwtAccessTokenIssuer(
         var lifetime = _ResolveLifetime(options, session, request.AccessTokenLifetime);
         var expiresAt = now + lifetime;
 
-        // Clamp access token expiry so it never outlives the session's absolute deadline.
+        // Clamp access token expiry so it never outlives the session's absolute deadline, and refuse already-expired
+        // sessions rather than extending them.
+        if (session.AbsoluteExpiresAt <= now)
+        {
+            throw new InvalidOperationException("Cannot issue an access token for an already-expired session.");
+        }
+
         if (expiresAt > session.AbsoluteExpiresAt)
         {
             expiresAt = session.AbsoluteExpiresAt;
-        }
-
-        if (expiresAt <= now)
-        {
-            expiresAt = now.AddSeconds(1);
         }
 
         var tokenId = _guidGenerator.Create().ToString("N");
@@ -84,11 +85,6 @@ internal sealed class JwtAccessTokenIssuer(
             if (!string.IsNullOrWhiteSpace(subject.AccountId))
             {
                 customClaims.Add(new Claim(UserClaimTypes.AccountId, subject.AccountId));
-            }
-
-            if (!string.IsNullOrWhiteSpace(subject.SecurityStamp))
-            {
-                customClaims.Add(new Claim(UserClaimTypes.SecurityStamp, subject.SecurityStamp));
             }
 
             foreach (var role in subject.Roles)
@@ -204,6 +200,7 @@ internal sealed class JwtAccessTokenIssuer(
         var descriptor = new SecurityTokenDescriptor
         {
             Issuer = options.Issuer,
+            TokenType = options.TokenType,
             IssuedAt = now.UtcDateTime,
             NotBefore = emitNotBefore ? now.UtcDateTime : null,
             Expires = expiresAt.UtcDateTime,

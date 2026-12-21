@@ -56,10 +56,27 @@ public sealed class FlowPolicyAndVerifiersTests : TestBase
         otpResult.Succeeded.Should().BeTrue();
         otpResult.Subject!.SubjectId.Should().Be("user-otp");
         otpResult.Subject.TenantId.Should().Be("tenant-x");
+        // Single SMS OTP (otp + sms metadata) MUST remain AAL1 — never falsely elevated to AAL2/MFA!
+        otpResult.Subject.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
         otpResult
             .Subject.Proofs.Select(static p => p.Method)
             .Should()
             .Contain([AuthenticationMethodNames.OneTimePasscode, AuthenticationMethodNames.Sms]);
+
+        // Combining password (Knowledge) with SMS OTP (Possession + Metadata) elevates to AAL2.
+        VerifiedSubject
+            .ComputeAssuranceLevel([
+                new AuthenticationMethodProof
+                {
+                    Method = AuthenticationMethodNames.Password,
+                    AssuranceLevel = AssuranceLevel.Aal1,
+                    ProvedAt = clock.GetUtcNow(),
+                    Category = AuthenticationFactorCategory.Knowledge,
+                },
+                .. otpResult.Subject.Proofs,
+            ])
+            .Should()
+            .Be(AssuranceLevel.Aal2);
 
         var linkIssued = await challenges.IssueAsync(
             new ChallengeIssueRequest

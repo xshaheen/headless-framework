@@ -7,6 +7,7 @@ namespace Headless.Authentication;
 public static class SessionFieldLimits
 {
     public const int TenantIdMaxLength = 64;
+    public const int RealmMaxLength = 128;
     public const int SubjectIdMaxLength = 128;
     public const int AccountIdMaxLength = 128;
     public const int AccountTypeMaxLength = 64;

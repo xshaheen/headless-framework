@@ -17,12 +17,15 @@ namespace Headless.Authentication;
 #pragma warning disable CA2100 // SQL text comes from ISqlDialect over validated schema/table names; all values are parameters.
 internal sealed class RelationalChallengeStore : IChallengeStore
 {
+    private static readonly ReadOnlyMemory<byte> _ReplaySentinelHash = Enumerable.Repeat((byte)0x5A, 32).ToArray();
+
     private readonly ISqlDialect _dialect;
     private readonly RelationalAuthenticationOptions _options;
     private readonly TimeProvider _timeProvider;
     private readonly string _table;
     private readonly ChallengeColumns _c;
     private readonly string _insertSql;
+    private readonly string _acquireReplayMarkerSql;
     private readonly string _invalidateExactWithTenantSql;
     private readonly string _invalidateExactNullTenantSql;
     private readonly string _revokeByTargetWithTenantSql;
@@ -53,25 +56,28 @@ internal sealed class RelationalChallengeStore : IChallengeStore
 
         var expiresExpr = dialect.ShiftByDuration(SqlDialectTokens.Now, "TimeToLive");
 
+        string[] insertCols =
+        [
+            c.ChallengeId,
+            c.TenantId,
+            c.Purpose,
+            c.Target,
+            c.SubjectId,
+            c.SecretHash,
+            c.KeyId,
+            c.Attempts,
+            c.MaxAttempts,
+            c.CreatedAt,
+            c.ExpiresAt,
+            c.ConsumedAt,
+            c.RevokedAt,
+            c.MetadataJson,
+        ];
+
         _insertSql = dialect.Render(
             new SqlInsert(
                 _table,
-                [
-                    c.ChallengeId,
-                    c.TenantId,
-                    c.Purpose,
-                    c.Target,
-                    c.SubjectId,
-                    c.SecretHash,
-                    c.KeyId,
-                    c.Attempts,
-                    c.MaxAttempts,
-                    c.CreatedAt,
-                    c.ExpiresAt,
-                    c.ConsumedAt,
-                    c.RevokedAt,
-                    c.MetadataJson,
-                ],
+                insertCols,
                 [
                     "@ChallengeId",
                     "@TenantId",
@@ -89,6 +95,47 @@ internal sealed class RelationalChallengeStore : IChallengeStore
                     "@MetadataJson",
                 ],
                 [c.CreatedAt, c.ExpiresAt]
+            )
+        );
+
+        var windowExpiresExpr = dialect.ShiftByDuration(SqlDialectTokens.Now, "Window");
+        _acquireReplayMarkerSql = dialect.Render(
+            new SqlUpsert(
+                _table,
+                [new(c.ChallengeId, "ChallengeId")],
+                [
+                    c.TenantId,
+                    c.Purpose,
+                    c.Target,
+                    c.SubjectId,
+                    c.SecretHash,
+                    c.KeyId,
+                    c.Attempts,
+                    c.MaxAttempts,
+                    c.CreatedAt,
+                    c.ExpiresAt,
+                    c.ConsumedAt,
+                    c.RevokedAt,
+                    c.MetadataJson,
+                ],
+                [
+                    "NULL",
+                    "@Purpose",
+                    "@Target",
+                    "@SubjectId",
+                    "@SecretHash",
+                    "@KeyId",
+                    "0",
+                    "1",
+                    SqlDialectTokens.Now,
+                    windowExpiresExpr,
+                    "NULL",
+                    "NULL",
+                    "NULL",
+                ],
+                $"{c.CreatedAt} = {SqlDialectTokens.Now}, {c.ExpiresAt} = {windowExpiresExpr}, {c.ConsumedAt} = NULL, {c.RevokedAt} = NULL",
+                $"{SqlDialectTokens.Stored}.{c.ExpiresAt} <= {SqlDialectTokens.Now}",
+                []
             )
         );
 
@@ -589,6 +636,61 @@ internal sealed class RelationalChallengeStore : IChallengeStore
                 }
 
                 return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<bool> TryAcquireReplayMarkerAsync(
+        Guid markerId,
+        string purpose,
+        string target,
+        string? subjectId,
+        TimeSpan window,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotEmpty(markerId);
+        Argument.IsNotNullOrWhiteSpace(purpose);
+        Argument.IsNotNullOrWhiteSpace(target);
+        Argument.IsPositive(window);
+
+        return _RunAsync(
+            "auth.challenge.acquire_replay_marker",
+            async (connection, transaction, ct) =>
+            {
+                await using var command = _Command(connection, transaction, _acquireReplayMarkerSql);
+                _dialect.AddParameter(command, "ChallengeId", SqlColumnType.Guid, markerId);
+                _dialect.AddParameter(
+                    command,
+                    "Purpose",
+                    SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+                    purpose
+                );
+                _dialect.AddParameter(
+                    command,
+                    "Target",
+                    SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
+                    target
+                );
+                _dialect.AddParameter(
+                    command,
+                    "SubjectId",
+                    SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
+                    subjectId
+                );
+                _dialect.AddParameter(command, "SecretHash", SqlColumnType.FixedBinary(32), _ReplaySentinelHash);
+                _dialect.AddParameter(
+                    command,
+                    "KeyId",
+                    SqlColumnType.KeyText(ChallengeFieldLimits.KeyIdMaxLength),
+                    "replay"
+                );
+                _dialect.AddDuration(command, "Window", SqlPortable.Truncate(window));
+
+                var scalar = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+                var outcome = (SqlUpsertOutcome)Convert.ToInt32(scalar, CultureInfo.InvariantCulture);
+                return outcome is SqlUpsertOutcome.Inserted or SqlUpsertOutcome.Updated;
             },
             cancellationToken
         );

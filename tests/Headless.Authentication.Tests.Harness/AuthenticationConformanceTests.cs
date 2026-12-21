@@ -1336,6 +1336,161 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
         registeredHook.ReuseDetectedIds.Should().Contain(issued.Session.SessionId);
     }
 
+    [Fact]
+    public async Task should_enforce_realm_isolation_atomic_replay_markers_and_store_clock_absolute_cap()
+    {
+        await using var host = await CreateHostAsync(configureExtra: auth =>
+        {
+            auth.AddJwtRealm("admin", j =>
+            {
+                j.Issuer = "https://admin.conformance.test";
+                j.Audiences = ["admin-api"];
+                j.AddSymmetricKey("admin-k1", "admin-conformance-signing-key-at-least-32-bytes-001");
+            });
+        });
+
+        await using var scope = host.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var challengeStore = scope.ServiceProvider.GetRequiredService<IChallengeStore>();
+
+        // 1. Cross-realm session isolation: default-realm session cannot refresh, step up, or update scope in "admin".
+        var tenantIssued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("tenant-user", "t1", host.TimeProvider.GetUtcNow()),
+                Realm = null,
+            },
+            AbortToken
+        );
+        tenantIssued.Session.Realm.Should().BeNull();
+
+        var crossRealmRefresh = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = tenantIssued.RefreshToken, Realm = "admin" },
+            AbortToken
+        );
+        crossRealmRefresh.Succeeded.Should().BeFalse();
+        crossRealmRefresh.FailureReason.Should().Be(SessionRefreshFailureReason.InvalidToken);
+        crossRealmRefresh.Session.Should().BeNull();
+
+        var crossRealmStepUp = await sessions.StepUpAsync(
+            new SessionStepUpRequest
+            {
+                SessionId = tenantIssued.Session.SessionId,
+                Realm = "admin",
+                Proofs =
+                [
+                    new AuthenticationMethodProof
+                    {
+                        Method = AuthenticationMethodNames.Totp,
+                        AssuranceLevel = AssuranceLevel.Aal1,
+                        ProvedAt = host.TimeProvider.GetUtcNow(),
+                        Category = AuthenticationFactorCategory.Possession,
+                    },
+                ],
+            },
+            AbortToken
+        );
+        crossRealmStepUp.Should().BeNull();
+
+        var crossRealmScope = await sessions.UpdateScopeAsync(
+            new SessionScopeUpdateRequest
+            {
+                SessionId = tenantIssued.Session.SessionId,
+                Realm = "admin",
+                UpdateTenantId = true,
+                TenantId = "t2",
+            },
+            AbortToken
+        );
+        crossRealmScope.Should().BeNull();
+
+        // Session remained untouched at gen 1 and still refreshes cleanly in its originating realm.
+        var sameRealmRefresh = await sessions.RefreshAsync(
+            new SessionRefreshRequest { RefreshToken = tenantIssued.RefreshToken, Realm = null },
+            AbortToken
+        );
+        sameRealmRefresh.Succeeded.Should().BeTrue();
+        sameRealmRefresh.Session!.Generation.Should().Be(2);
+
+        // Admin-realm session cannot refresh into the default realm either.
+        var adminIssued = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("admin-user", null, host.TimeProvider.GetUtcNow()),
+                Realm = "admin",
+            },
+            AbortToken
+        );
+        adminIssued.Session.Realm.Should().Be("admin");
+        (
+            await sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = adminIssued.RefreshToken, Realm = null },
+                AbortToken
+            )
+        )
+            .FailureReason.Should()
+            .Be(SessionRefreshFailureReason.InvalidToken);
+
+        // 2. Atomic replay marker acquisition under 20 concurrent identical submissions -> strictly 1 winner.
+        var markerId = Guid.NewGuid();
+        var concurrentAcquires = await Task.WhenAll(
+            Enumerable
+                .Range(0, 20)
+                .Select(_ =>
+                    challengeStore.TryAcquireReplayMarkerAsync(
+                        markerId,
+                        ChallengePurpose.TotpReplay,
+                        "digest-atomic-race",
+                        "user-race",
+                        TimeSpan.FromSeconds(60),
+                        AbortToken
+                    )
+                )
+        );
+        concurrentAcquires.Count(static ok => ok).Should().Be(1);
+        concurrentAcquires.Count(static ok => !ok).Should().Be(19);
+
+        // Once the window expires on the store clock, the same marker can be re-acquired.
+        await host.AdvanceAsync(TimeSpan.FromSeconds(65), AbortToken);
+        (
+            await challengeStore.TryAcquireReplayMarkerAsync(
+                markerId,
+                ChallengePurpose.TotpReplay,
+                "digest-atomic-race",
+                "user-race",
+                TimeSpan.FromSeconds(60),
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+
+        // 3. AbsoluteExpiresAtCap clamps directly on the store clock and rejects past caps.
+        var pastCap = () =>
+            sessions.IssueAsync(
+                new SessionIssueRequest
+                {
+                    Subject = _MakeSubject("cap-past", "t1", host.TimeProvider.GetUtcNow()),
+                    CustomAbsoluteExpiresAt = host.TimeProvider.GetUtcNow().AddMinutes(-1),
+                },
+                AbortToken
+            );
+        await pastCap.Should().ThrowAsync<ArgumentOutOfRangeException>();
+
+        var futureCap = tenantIssued.Session.CreatedAt.AddMinutes(30);
+
+        var capped = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = _MakeSubject("cap-user", "t1", host.TimeProvider.GetUtcNow()),
+                CustomAbsoluteExpiresAt = futureCap,
+            },
+            AbortToken
+        );
+        capped.Session.AbsoluteExpiresAt.Should().BeOnOrBefore(futureCap);
+        capped.Session.IdleExpiresAt.Should().BeOnOrBefore(capped.Session.AbsoluteExpiresAt);
+    }
+
     private sealed class ToggleRefreshValidator : ISessionRefreshValidator
     {
         public SessionRefreshValidationResult NextResult { get; set; } = SessionRefreshValidationResult.Allow();

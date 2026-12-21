@@ -91,6 +91,18 @@ internal sealed class ImpersonationManager(
             ? parent.FactorProofs
             : [];
 
+        var targetRealm = string.IsNullOrWhiteSpace(request.TargetRealm) ? null : request.TargetRealm;
+
+        if (targetRealm is not null)
+        {
+            Argument.IsPortableKey(targetRealm, paramName: nameof(request.TargetRealm));
+            Argument.IsLessThanOrEqualTo(
+                targetRealm.Length,
+                SessionFieldLimits.RealmMaxLength,
+                paramName: nameof(request.TargetRealm)
+            );
+        }
+
         var sessionId = _guidGenerator.Create();
         var sessionSalt = RandomNumberGenerator.GetBytes(32);
 
@@ -100,6 +112,7 @@ internal sealed class ImpersonationManager(
                 {
                     SessionId = sessionId,
                     TenantId = request.TargetSubject.TenantId,
+                    Realm = targetRealm,
                     SubjectId = request.TargetSubject.SubjectId,
                     AccountId = request.TargetSubject.AccountId,
                     AccountType = request.TargetSubject.AccountType,
@@ -133,7 +146,7 @@ internal sealed class ImpersonationManager(
                     Session = stored.Session,
                     Subject = request.TargetSubject,
                     IsRefresh = false,
-                    Realm = request.TargetRealm,
+                    Realm = stored.Session.Realm,
                     AccessTokenLifetime = request.AccessTokenLifetime,
                     AdditionalClaims = request.AdditionalClaims,
                 },

@@ -5,25 +5,34 @@ packages: Authentication.Abstractions, Authentication, Authentication.InMemory, 
 
 # Authentication
 
-> Sign-in infrastructure for self-issuing and OpenIddict hosts: hashed purpose-bound challenges, credential verifiers, single-row rotating sessions with HMAC counter refresh tokens, RFC 8693 impersonation, JWT/JWKS issuance, flow policy, and MVC and Minimal API step-up gates.
+> First-party sign-in and session infrastructure for self-issuing APIs and OAuth/OIDC hosts: hashed purpose-bound challenges, credential verifiers, single-row rotating sessions with HMAC counter refresh tokens, RFC 8693 `act` impersonation, RFC 9068 `at+jwt` JWT/JWKS issuance, flow policy, and MVC and Minimal API step-up gates.
 
 ## Orientation
 
-Register the family through `services.AddHeadlessAuthentication(auth => ...)`. Capabilities are opt-in so each host installs only what it owns:
+`Headless.Authentication.*` is **not** an OAuth 2.0 authorization server or OIDC Identity Provider. It intentionally does **not** implement `/authorize`, `/token`, `/userinfo`, `/.well-known/openid-configuration`, PKCE, consent screens, client registration, token exchange, introspection, or protocol logout. Those stay with OpenIddict, Duende, Keycloak, or an external IdP.
 
-- **Self-issuing API hosts** enable `AddChallenges`, `AddSessions`, `AddJwtTokens`, `AddFlowPolicy`, a durable store (`UsePostgreSql` or `UseSqlServer`), `AddIdentityVerifiers<TUser>` when backed by ASP.NET Core Identity, and `AddAspNetCore` plus `AddHeadlessJwtBearer`.
-- **OpenIddict hosts** enable only `AddChallenges`, a store, and verifiers (`AddIdentityVerifiers<TUser>`). Never enable `AddSessions` alongside OpenIddict, because OpenIddict owns refresh-token issuance and rotation.
-- **Application code owns all HTTP auth endpoints** (sign-in, refresh, sign-out, OTP send/verify, step-up, impersonation). The framework owns the security invariants and provides an optional `MapHeadlessJwks()` helper.
+Instead, Headless owns the security invariants of sign-in, challenges, sessions, and first-party JWTs behind opt-in capabilities registered through `services.AddHeadlessAuthentication(auth => ...)`:
+
+### Where Headless fits with OAuth 2.0 and OIDC
+
+| Scenario | Headless owns | Other owner |
+| --- | --- | --- |
+| **First-party API, SPA, mobile, or BFF** | Challenges, verifiers, sessions, rotation, reuse detection, `at+jwt` JWT/JWKS, impersonation, step-up gates | Application endpoints, client token/cookie storage, CSRF, sign-in UX & policy |
+| **OAuth/OIDC server (OpenIddict or Duende)** | Challenges (`AddChallenges`) and credential verifiers (`AddIdentityVerifiers<TUser>`, OTP, magic link) | Authorization server owns OAuth grants, clients, consent, access tokens, and refresh rotation |
+| **External OAuth/OIDC IdP login (Google, Apple, Entra ID)** | Local `ICredentialVerifier<T>` mapping `(issuer, sub)` to `VerifiedSubject` and optional local `ISessionManager` session | OIDC client middleware / native SDK validates upstream protocol & signature |
+| **OIDC resource-server microservice** | Optional authorization gates (`AddAspNetCore()` alone: `[RequiresStepUp]`, `[DisallowImpersonation]`) | Resource server's standard `AddJwtBearer` validates trusted issuer, audience, keys, and permissions |
 
 ## Agent Rules
 
-- Feed every credential verifier (`ICredentialVerifier<TCredential>`) into the single `ISessionManager.IssueAsync` path on self-issuing hosts. Never write a verifier that mints sessions or tokens directly.
-- Never enable `AddSessions` on an OpenIddict host. Call `IChallengeService` and `ICredentialVerifier<T>` from your OpenIddict custom grant handler instead.
-- Do not compare challenge or session expiry against the host clock in application code. The relational stores evaluate expiry, idle deadlines, absolute deadlines, and grace windows on the database clock.
+- Feed every credential verifier (`ICredentialVerifier<TCredential>`) through `IAuthenticationFlowEvaluator.EvaluateAsync` and then the single `ISessionManager.IssueAsync` path on self-issuing hosts. `ISessionManager` does not run flow policy automatically, and verifiers must never mint sessions or tokens directly.
+- Never enable `AddSessions` on an OpenIddict or Duende host. Call `IChallengeService` and `ICredentialVerifier<T>` from your custom grant or interactive login handler instead so refresh rotation is never duplicated.
+- Do not compare challenge or session expiry against the host clock in application code. Relational stores evaluate expiry, idle deadlines, absolute deadlines (including `CustomAbsoluteExpiresAt`), and grace windows on the database clock.
 - Leave `TenantId = null` on challenge verification (`VerifyAsync`, `VerifyOpaqueTokenAsync`, `VerifyByTargetAsync`) and session lookups (`GetAsync`, `RefreshAsync`) when sign-in runs before a tenant is ambient. Enter `ICurrentTenant.Change(result.Challenge.TenantId)` before touching tenant-owned EF Core entities so `GuardTenantWrites()` passes.
 - Supply high-entropy server peppers (at least 32 characters) for `ChallengeOptions.Pepper` and `SessionOptions.Pepper` from secrets management, never hard-coded in source. Rotate peppers by moving the old pepper into `PreviousPeppers` and bumping `ActiveKeyId`.
-- Register asymmetric signing keys (`AddRsaPemKey` or `AddECDsaPemKey`) when external services validate tokens through `IJwksProvider` or `MapHeadlessJwks()`. Symmetric keys (`AddSymmetricKey`) are never exported in JWKS.
-- Put `UseAuthentication()` and `UseAuthorization()` after `UseRouting()` when using `[RequiresStepUp]` on MVC controllers/actions or `.RequireStepUp(...)` on Minimal API endpoints.
+- Register asymmetric signing keys (`AddRsaPemKey` with >= 2048-bit RSA or `AddECDsaPemKey` matching `ES256`/P-256, `ES384`/P-384, `ES512`/P-521) when external services validate tokens via JWKS. Symmetric keys (`AddSymmetricKey`: >= 32/48/64 UTF-8 bytes for `HS256`/`HS384`/`HS512`) are never exported in JWKS.
+- Never auto-link an external OIDC login by email address alone, and never blindly import upstream roles or assurance levels into local claims. Bind external logins by `(issuer, sub)` and require explicit authenticated linking.
+- Never set `JwtBearerOptions.EventsType` on a scheme registered with `AddHeadlessJwtBearer(...)`: ASP.NET Core replaces `options.Events` and would bypass liveness checks, so Headless fails fast at configuration time. Attach callbacks on `options.Events` instead.
+- Put `UseAuthentication()` and `UseAuthorization()` after `UseRouting()` when using `[RequiresStepUp]`, `[DisallowImpersonation]`, `.RequireStepUp(...)`, or `.RequireNonImpersonatedSession()`.
 - Run `resources provision` as a deploy step when using `UsePostgreSql` or `UseSqlServer`. Host startup verifies the tables and does not create them.
 
 ## Core Concepts
@@ -38,30 +47,170 @@ Register the family through `services.AddHeadlessAuthentication(auth => ...)`. C
 
 ### Single-row rotating sessions
 
-Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessions` holding a 32-byte `session_salt`, `key_id`, monotonic `generation` (starting at 1), `rotated_at`, `idle_expires_at`, immutable `absolute_expires_at`, `lifetime_class`, `allow_refresh`, `account_id`, `factor_proofs_json`, `metadata_json`, revocation audit columns (`revocation_detail`, `revoked_by_subject_id`), and optional impersonation binding. Refresh tokens are HMAC-signed counter tokens (`rt1.{sessionId:N}.{generation}.{keyId}.{mac}`), so no per-token child rows grow over time.
+Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessions` holding a 32-byte `session_salt`, `key_id`, originating `realm`, monotonic `generation` (starting at 1), `rotated_at`, `idle_expires_at`, immutable `absolute_expires_at`, `lifetime_class`, `allow_refresh`, `account_id`, `factor_proofs_json`, `metadata_json`, revocation audit columns (`revocation_detail`, `revoked_by_subject_id`), and optional impersonation binding. Refresh tokens are HMAC-signed counter tokens (`rt1.{sessionId:N}.{generation}.{keyId}.{mac}`), so no per-token child rows grow over time.
 
-- **CAS rotation:** presenting the current generation increments `generation`, stamps `rotated_at` on the database clock, merges `DeviceMetadata` (including `Properties`) and `MetadataUpdates`, and slides `idle_expires_at` clamped to `absolute_expires_at`. `LifetimeClass`, `AbsoluteExpiresAt`, and `FactorProofs` always carry across rotation.
+- **Realm isolation:** every session persists its originating `Realm` (`null` for the default realm). `RefreshAsync`, `StepUpAsync`, and `UpdateScopeAsync` enforce exact realm match before mutating or minting, so a refresh token from one trust domain can never mint a JWT in another. Explicit cross-realm transitions happen only through authorized `IImpersonationManager.StartAsync` (`TargetRealm`).
+- **CAS rotation:** presenting the current generation increments `generation`, stamps `rotated_at` on the database clock, merges `DeviceMetadata` (including `Properties`) and `MetadataUpdates`, and slides `idle_expires_at` clamped to `absolute_expires_at`. `LifetimeClass`, `AbsoluteExpiresAt`, `Realm`, and `FactorProofs` always carry across rotation.
 - **Pre-rotation validation & lifecycle hooks:** register `ISessionRefreshValidator` (`auth.AddRefreshValidator<T>()`) to run account/lockout/security-stamp checks after HMAC verification and before committing rotation (failing with `SessionRefreshFailureReason.ValidationRejected` without advancing `generation`, with an option to revoke). Register `ISessionLifecycleHook` (`auth.AddLifecycleHook<T>()`) to observe issuance, rotation, reuse revocation, and explicit revocation.
 - **Grace window:** presenting `generation - 1` within `SessionOptions.GraceWindow` follows `SessionOptions.GracePolicy`: `SessionGracePolicy.Reissue` returns the current generation's refresh token and a fresh access JWT without advancing `generation` or extending `rotated_at`; `SessionGracePolicy.Conflict` returns `SessionRefreshFailureReason.ConcurrentRefreshConflict` (map to HTTP 409) without revoking the chain.
 - **Reuse detection:** presenting any older generation, or `generation - 1` outside `GraceWindow`, atomically revokes the entire session chain (and cascades `ParentSessionRevoked` to all descendant impersonation sessions up to depth 8), returns `SessionRefreshFailureReason.TokenReuseDetected`, and populates `SessionRefreshResult.Session` for security audit logging.
-- **Scope switching & history:** `UpdateScopeAsync` updates `TenantId`, `AccountId`, `AccountType`, and `Metadata` on an active chain while preserving `AbsoluteExpiresAt` and `FactorProofs`. `ListForSubjectAsync` returns paginated active and ended/revoked sessions (`SessionListQuery`), and `PurgeExpiredAsync` respects `SessionOptions.RevokedRetention` for both expired and revoked rows.
+- **Scope switching & history:** `UpdateScopeAsync` updates `TenantId`, `AccountId`, `AccountType`, and `Metadata` on an active chain while preserving `AbsoluteExpiresAt`, `Realm`, and `FactorProofs`. `ListForSubjectAsync` returns paginated active and ended/revoked sessions (`SessionListQuery`), and `PurgeExpiredAsync` respects `SessionOptions.RevokedRetention` for both expired and revoked rows.
 
-### Step-up and factor proof timestamps
+### Factor categories, assurance levels, and step-up
 
-Each session records `AuthenticationMethodProof { Method, AssuranceLevel, ProvedAt }` per proved factor and carries those timestamps across every refresh rotation. `IAuthenticationFlowEvaluator`, `[RequiresStepUp]`, and `.RequireStepUp(...)` measure `MaxAge` strictly from when the qualifying factor was last proved, never from session creation or last refresh. Calling `ISessionManager.StepUpAsync` merges newly proved factors onto the active session and optionally issues a fresh access JWT (`MintAccessToken = true` by default) without re-exposing the refresh token; `ReplaceFactorProofsAsync` replaces the proof set when factors are downgraded (e.g., MFA disabled).
+Each `AuthenticationMethodProof` records `Method`, `AssuranceLevel`, `ProvedAt`, and `AuthenticationFactorCategory` (`Knowledge`, `Possession`, `Inherence`, `MultiFactor`, `Metadata`, or `None` inferred from built-in method names).
+
+- **No single-factor MFA bypass:** delivery channels (`sms`, `email`), key-storage descriptors (`hwk`, `swk`), and `mfa` carry `AuthenticationFactorCategory.Metadata` when paired with a primary factor and never count as an independent factor. A single SMS OTP (`otp` + `sms`), a non-user-verified passkey (`fido` + `hwk`/`swk`), and a standalone TOTP proof (`totp`) each remain `AssuranceLevel.Aal1`. Combining two distinct factor categories (e.g., `pwd` + `totp`, or `pwd` + SMS `otp`) elevates `AssuranceLevel` to `Aal2` and causes `JwtAccessTokenIssuer` to emit `acr: "aal2"` and `amr: [..., "mfa"]`. A user-verified passkey (`IsUserVerified = true`) satisfies `Aal2` (`MultiFactor`); `Aal3` is reserved for explicit hardware-attestation policy.
+- **Per-factor freshness:** `IAuthenticationFlowEvaluator`, `[RequiresStepUp]`, and `.RequireStepUp(...)` measure `MaxAge` strictly from when the qualifying factor was last proved, never from session creation or last refresh. In store-backed mode (`StepUpValidationMode.StoreWhenAvailable`), `StepUpAuthorizationHandler` reads authoritative per-factor timestamps via `ISessionStore.GetActiveAsync` and binds the session to the token's `sub` and `iss`. In stateless claim mode (`StatelessClaimsOnly` or no `ISessionStore`), scalar OIDC `auth_time` cannot distinguish which method in a multi-factor `amr` array was proved recently, so factor-specific `MaxAge` checks over multiple non-metadata `amr` values fail closed (as do missing or future `auth_time` values).
+- **Step-up & downgrade:** `ISessionManager.StepUpAsync` merges newly proved factors onto the active session and optionally issues a fresh access JWT (`MintAccessToken = true` by default) without re-exposing the refresh token; `ReplaceFactorProofsAsync` replaces the proof set when factors are downgraded (e.g., MFA disabled).
 
 ### Impersonation and liveness
 
-`IImpersonationManager.StartAsync` returns a typed `ImpersonationStartResult` and creates a `ShortLived` impersonation session bound to the administrator's session chain identifier (`ImpersonatorSessionId`), not to a single refresh generation. By default, impersonation sessions set `AllowRefresh = false` and start with empty `FactorProofs` (`CopyImpersonatorFactorProofs = false`) so impersonation tokens stay short-lived and cannot pass target-user step-up gates unless explicitly opted in. Rotating the administrator's own session keeps active impersonations alive; revoking the administrator's chain (or any ancestor in a multi-hop chain up to depth 8) cascades `ParentSessionRevoked` to every descendant. Issued access tokens carry the standard RFC 8693 `act` claim and support cross-realm issuance via `TargetRealm`.
+`IImpersonationManager.StartAsync` returns a typed `ImpersonationStartResult` and creates a `ShortLived` impersonation session bound to the administrator's session chain identifier (`ImpersonatorSessionId`), not to a single refresh generation. By default, impersonation sessions set `AllowRefresh = false` and start with empty `FactorProofs` (`CopyImpersonatorFactorProofs = false`) so impersonation tokens stay short-lived and cannot pass target-user step-up gates unless explicitly opted in. Rotating the administrator's own session keeps active impersonations alive; revoking the administrator's chain (or any ancestor in a multi-hop chain up to depth 8) cascades `ParentSessionRevoked` to every descendant. Issued access tokens carry an RFC 8693-shaped nested `act` JSON claim (conveying actor history; Headless does not implement RFC 8693 token exchange or `may_act`).
 
 By default, `AddHeadlessJwtBearer` validates normal access tokens statelessly, automatically calls `ISessionStore.IsActiveAsync` on incoming requests carrying an `act` claim, and provides `HeadlessAuthenticationAspNetCoreOptions.ValidateSessionLivenessOnAllRequests = true` to check `sid` liveness on every request. Use `[DisallowImpersonation]` (MVC) or `.RequireNonImpersonatedSession()` (Minimal API) to block impersonated callers on sensitive endpoints.
 
-### Multi-realm JWT and Identity hosts
+### JWT profile and multi-realm hosts
 
-Hosts that serve distinct trust domains (e.g., tenant users and platform administrators with separate issuers, signing keys, and Identity user types) can register isolated realms side by side:
+`JwtAccessTokenIssuer` emits signed JWT access tokens typed with `typ: "at+jwt"` (RFC 9068, configurable via `JwtTokenOptions.TokenType`) containing `iss`, `aud`, `sub`, `user_id`, `sid`, `jti`, `iat`, optional `nbf`, `exp` (clamped to `SessionRecord.AbsoluteExpiresAt`; expired sessions are refused), `acr`, `amr` (JSON array), `auth_time` (numeric Unix seconds), optional `tenant_id` / `account_id` / `account_type`, and optional nested `act`. Unlike a full OAuth 2.0 RFC 9068 authorization server, Headless does not invent `client_id` or `scope` claims automatically — add them through `IClaimsEnricher` if your deployment uses them. Identity `SecurityStamp` is never emitted in JWT payloads; keep it server-side for `ISessionRefreshValidator`.
+
+Hosts serving distinct trust domains (e.g., tenant users and platform administrators) register isolated realms side by side:
 
 - Call `auth.AddJwtRealm("admin", j => ...)` alongside `auth.AddJwtTokens(...)`, pass `Realm = "admin"` on `SessionIssueRequest` / `SessionRefreshRequest` / `SessionStepUpRequest` / `ImpersonationStartRequest.TargetRealm`, wire `.AddHeadlessJwtBearer("AdminBearer", realm: "admin")`, and expose `app.MapHeadlessJwks("/admin/.well-known/jwks.json", realm: "admin")`.
 - Call `auth.AddIdentityVerifiers<AdminUser>("admin")` to register keyed `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>`, and `ICredentialVerifier<PasskeyCredential>` resolved via `[FromKeyedServices("admin")]`.
+
+## Integration Recipes
+
+### Recipe 1: First-party self-issuing host (API, SPA, mobile, BFF)
+
+```csharp
+// In your sign-in endpoint: verify -> evaluate flow policy -> issue session.
+var verified = await passwordVerifier.VerifyAsync(
+    new PasswordCredential { Identifier = req.Email, Password = req.Password },
+    new CredentialVerificationContext { TenantId = tenantId },
+    ct
+);
+if (!verified.Succeeded || verified.Subject is null)
+{
+    return Results.Unauthorized();
+}
+
+var decision = await flowEvaluator.EvaluateAsync(
+    new FlowEvaluationContext
+    {
+        Subject = verified.Subject,
+        Roles = verified.Subject.Roles,
+        AccountType = verified.Subject.AccountType,
+        TenantId = verified.Subject.TenantId,
+    },
+    ct
+);
+if (decision.Decision == FlowDecision.RequiresMfa)
+{
+    // Issue a short-lived MFA challenge or pending step-up flow instead of full session.
+    return Results.Accepted("/auth/mfa", new { mfaRequired = true });
+}
+if (!decision.IsAllowed)
+{
+    return Results.Forbid();
+}
+
+var issued = await sessionManager.IssueAsync(
+    new SessionIssueRequest
+    {
+        Subject = verified.Subject,
+        LifetimeClass = req.RememberMe ? SessionLifetimeClass.Persistent : SessionLifetimeClass.Standard,
+        DeviceMetadata = new SessionDeviceMetadata { IpAddress = ip, UserAgent = ua },
+    },
+    ct
+);
+```
+
+- **Token custody:** browser SPAs should keep refresh tokens in a server-side BFF or `HttpOnly; Secure; SameSite=Lax` cookie paired with antiforgery/CSRF protection (`Headless.Api` `AddHeadlessAntiforgery()`); mobile apps should store refresh tokens in Keychain / Keystore.
+- **Claims on refresh:** on `RefreshAsync`, `ClaimsEnrichmentContext.Subject` is `null` (only `Session` is loaded). Load current roles, permissions, and account status from your user store inside `ISessionRefreshValidator` (to block locked/deleted/stamp-changed users before generation increments) and `IClaimsEnricher` (to rebuild fresh claims on every rotated access JWT).
+- **Grace policy trade-off:** use `SessionGracePolicy.Reissue` when multi-tab browser clients can race refresh calls; use `SessionGracePolicy.Conflict` (HTTP 409) when clients serialize refresh locally and retry with the winning token.
+
+### Recipe 2: Underneath an OAuth/OIDC authorization server (OpenIddict / Duende)
+
+Enable **only** challenges, storage, and verifiers — never `AddSessions` or `AddJwtTokens`:
+
+```csharp
+builder.Services.AddHeadlessAuthentication(auth =>
+{
+    auth.UsePostgreSql();
+    auth.AddChallenges(c => c.Pepper = builder.Configuration["Auth:ChallengePepper"]!);
+    auth.AddIdentityVerifiers<AppUser>();
+});
+```
+
+In an OpenIddict custom grant (or interactive login endpoint — prefer Authorization Code + PKCE for browser/mobile interactive flows):
+
+1. Authorize the OAuth client and grant type (`AllowCustomFlow("urn:myapp:otp")`) in OpenIddict first.
+2. Call `ICredentialVerifier<OtpCredential>.VerifyAsync(...)` **once** (never call `IChallengeService.VerifyAsync` separately or the single-use challenge will be consumed twice).
+3. Run your local eligibility/lockout checks and `IAuthenticationFlowEvaluator.EvaluateAsync(...)`.
+4. Build the `ClaimsPrincipal` from `result.Subject`, assign granted scopes/resources (`principal.SetScopes(...)`, `principal.SetResources(...)`), set explicit OpenIddict claim destinations (`principal.SetDestinations(...)`), and call `Results.SignIn(principal, authenticationScheme: OpenIddictServerAspNetCoreDefaults.AuthenticationScheme)`.
+5. On Duende IdentityServer, call the same verifiers inside `IExtensionGrantValidator` or your interactive login page. On Keycloak, keep credential checks behind Keycloak's Java `Authenticator` SPI or an independently authenticated service boundary.
+
+### Recipe 3: External OAuth/OIDC IdP login (Google, Apple, Microsoft / Entra ID)
+
+Let ASP.NET Core's OIDC middleware (or validated native ID-token verification) validate the upstream signature, pinned issuer/metadata, audience, `azp` (where applicable), expiry, `nonce`, and `state`, then wrap the verified upstream identity in a custom `ICredentialVerifier<T>`:
+
+```csharp
+builder.Services.AddHeadlessAuthentication(auth =>
+{
+    auth.UsePostgreSql();
+    auth.AddSessions(s => s.Pepper = sessionPepper);
+    auth.AddJwtTokens(/* ... */);
+    auth.AddVerifier<ExternalOidcCredential, ExternalOidcCredentialVerifier>();
+});
+```
+
+Inside `ExternalOidcCredentialVerifier.VerifyAsync`:
+
+1. Look up the local user strictly by a unique `(Issuer, ExternalSubject)` key (OIDC Core §5.7).
+2. **Never auto-link by email** — even `email_verified: true` from an arbitrary IdP can enable pre-hijacking unless the user explicitly links the provider while already authenticated locally.
+3. Map local roles, tenant, and account status from your own database; never blindly copy upstream `roles`, `acr`, or `amr`.
+4. Return a `VerifiedSubject` with `AuthenticationMethodNames.External` (`AssuranceLevel.Aal1`) and feed it into `IAuthenticationFlowEvaluator` and `ISessionManager.IssueAsync`.
+
+### Recipe 4: Resource-server microservice validating Headless JWTs
+
+A downstream microservice does **not** need `AddJwtTokens` or a database connection to `authentication_sessions`. Configure ordinary ASP.NET Core `AddJwtBearer` against the issuing service's JWKS endpoint, and optionally call `AddAspNetCore()` alone if you want `[RequiresStepUp]` / `[DisallowImpersonation]`:
+
+```csharp
+builder.Services.AddHeadlessAuthentication(auth =>
+{
+    auth.AddAspNetCore(o => o.StepUpValidationMode = StepUpValidationMode.StatelessClaimsOnly);
+});
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.MapInboundClaims = false;
+        options.ConfigurationManager = new ConfigurationManager<OpenIdConnectConfiguration>(
+            "https://auth.example.com/.well-known/jwks.json",
+            new JwksOnlyConfigurationRetriever(), // fetches JWKS JSON into OpenIdConnectConfiguration.JsonWebKeySet
+            new HttpDocumentRetriever()
+        );
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = "https://auth.example.com",
+            ValidateAudience = true,
+            ValidAudience = "orders-api",
+            ValidTypes = [JwtTokenOptions.DefaultTokenType], // "at+jwt"
+            ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
+            RequireExpirationTime = true,
+            RequireSignedTokens = true,
+            NameClaimType = UserClaimTypes.Name,
+            RoleClaimType = UserClaimTypes.Roles,
+        };
+    });
+```
+
+- **JWKS without OIDC discovery:** `MapHeadlessJwks()` publishes RFC 7517 `application/jwk-set+json` only (not `/.well-known/openid-configuration`). Point your resource server at the JWKS URL directly or host a discovery document if external OIDC clients require one.
+- **Zero-downtime key rotation:** follow publish-before-sign: (1) add the new key with `IsActive = false` so JWKS publishes it and wait at least the JWKS `Cache-Control` `max-age` (default 300s) + refresher interval; (2) switch `IsActive = true` on the new key (`IOptionsMonitor` reloads live without restarting); (3) retain the old key with `IsActive = false` for at least `AccessTokenLifetime + ClockSkew + JWKS cache` before removing it.
+- **Offline revocation & `amr` notes:** offline JWT validation cannot see mid-lifetime session revocations until `exp` (keep `AccessTokenLifetime` short, or check `ISessionStore` when immediate revocation is required). Note that `pwd`, `otp`, `hwk`, `swk`, `mfa`, `sms` are RFC 8176 values, whereas `totp`, `link`, `fido`, `email`, and `ext` are Headless-defined `amr` identifiers. OIDC `auth_time`/`max_age` reflects the latest authentication event overall, not per-factor freshness; use store-backed `StepUpValidationMode.StoreWhenAvailable` whenever per-factor `MaxAge` matters.
 
 ## Choosing a Provider
 
@@ -124,35 +273,25 @@ builder.Services.AddHeadlessAuthentication(auth =>
         j.AddRsaPemKey("rsa-2026", builder.Configuration["Auth:RsaPrivateKeyPem"]!);
     });
     auth.AddFlowPolicy(f => f.RolesRequiringMfa = ["admin"]);
+    auth.AddRefreshValidator<AppSessionRefreshValidator>();
     auth.AddClaimsEnricher<AppClaimsEnricher>();
 });
 ```
 
-OpenIddict host setup (challenges and verifiers only; no Headless sessions):
-
-```csharp
-builder.Services.AddHeadlessAuthentication(auth =>
-{
-    auth.UsePostgreSql();
-    auth.AddChallenges(c => c.Pepper = builder.Configuration["Auth:ChallengePepper"]!);
-    auth.AddIdentityVerifiers<AppUser>();
-});
-```
-
-**Verify:** host startup passes option validation (missing/short peppers or missing active signing key fail start loudly), and calling `ISessionManager.IssueAsync` followed by `RefreshAsync` advances `Session.Generation` from `1` to `2`.
+**Verify:** host startup passes option validation (missing/short peppers, invalid key/algorithm pairs, or missing active signing key fail start loudly), and calling `ISessionManager.IssueAsync` followed by `RefreshAsync` advances `Session.Generation` from `1` to `2`.
 
 ### Configuration
 
 - **`ChallengeOptions`**: `DefaultTimeToLive` (10m), `DefaultMaxAttempts` (5), `DefaultNumericCodeLength` (6), `DefaultOpaqueTokenByteLength` (32), `ConsumedRetention` (0s), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
 - **`SessionOptions`**: `StandardIdleLifetime` (7d), `StandardAbsoluteLifetime` (30d), `PersistentIdleLifetime` (30d), `PersistentAbsoluteLifetime` (90d), `ShortLivedIdleLifetime` (1h), `ShortLivedAbsoluteLifetime` (8h), `DefaultImpersonationLifetime` (1h), `MaxImpersonationLifetime` (4h), `AccountTypeLifetimes`, `GraceWindow` (15s), `GracePolicy` (`Reissue`), `RevokedRetention` (7d), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
-- **`JwtTokenOptions`**: `Issuer` (required), `Audiences` (at least one), `AccessTokenLifetime` (15m), `ImpersonationAccessTokenLifetime` (10m), `AccountTypeAccessTokenLifetimes`, `ClockSkew` (1m), `EmitNotBefore` (`null` emits `nbf` when `ClockSkew > 0`), `SigningKeys` (exactly one active key).
+- **`JwtTokenOptions`**: `Issuer` (required), `Audiences` (at least one), `TokenType` (`"at+jwt"`), `AccessTokenLifetime` (15m), `ImpersonationAccessTokenLifetime` (10m), `AccountTypeAccessTokenLifetimes`, `ClockSkew` (1m), `EmitNotBefore` (`null` emits `nbf` when `ClockSkew > 0`), `SigningKeys` (exactly one active key, validated for algorithm compatibility and cryptographic strength).
 - **`SignInFlowPolicyOptions`**: `RolesRequiringMfa`, `AccountTypesRequiringMfa`, `RoleMfaAssuranceLevel` (`Aal2`), `DefaultStepUpMaxAge`.
 
 ### Design and runtime behavior
 
 - `IClaimsEnricher` implementations run on initial issuance, refresh (`ClaimsEnrichmentContext.IsRefresh`), step-up, and scope updates. Enrichers cannot overwrite reserved framework claims (`sub`, `sid`, `jti`, `iss`, `aud`, `iat`, `nbf`, `exp`, `act`, `amr`, `acr`, `auth_time`).
-- `JwtAccessTokenIssuer` emits `account_id` (`UserClaimTypes.AccountId`) whenever `SessionRecord.AccountId` or `VerifiedSubject.AccountId` is set, and automatically includes `amr: "mfa"` whenever the session's computed assurance level is `Aal2` or higher.
-- Access token `exp` is clamped so an access token never outlives `SessionRecord.AbsoluteExpiresAt`.
+- `JwtAccessTokenIssuer` emits `account_id` (`UserClaimTypes.AccountId`) whenever `SessionRecord.AccountId` or `VerifiedSubject.AccountId` is set, never emits `SecurityStamp`, and automatically includes `amr: "mfa"` whenever the session's computed assurance level is `Aal2` or higher.
+- Access token `exp` is clamped so an access token never outlives `SessionRecord.AbsoluteExpiresAt`, and issuance throws if `AbsoluteExpiresAt` has already passed.
 - `IChallengeService.IssueAsync` and `ISessionManager.IssueAsync` validate key fields with `Argument.IsPortableKey` (rejecting surrounding whitespace, NUL, and unpaired UTF-16 surrogates) before touching any provider.
 
 ---
@@ -200,7 +339,12 @@ builder.Services.AddHeadlessAuthentication(auth =>
     auth.UsePostgreSql();
     auth.AddChallenges(c => c.Pepper = challengePepper);
     auth.AddSessions(s => s.Pepper = sessionPepper);
-    auth.AddJwtTokens(j => j.AddSymmetricKey("k1", jwtKey));
+    auth.AddJwtTokens(j =>
+    {
+        j.Issuer = "https://auth.example.com";
+        j.Audiences = ["api"];
+        j.AddRsaPemKey("rsa-2026", rsaPrivateKeyPem);
+    });
 });
 ```
 
@@ -227,7 +371,12 @@ builder.Services.AddHeadlessAuthentication(auth =>
     auth.UseSqlServer();
     auth.AddChallenges(c => c.Pepper = challengePepper);
     auth.AddSessions(s => s.Pepper = sessionPepper);
-    auth.AddJwtTokens(j => j.AddSymmetricKey("k1", jwtKey));
+    auth.AddJwtTokens(j =>
+    {
+        j.Issuer = "https://auth.example.com";
+        j.Audiences = ["api"];
+        j.AddRsaPemKey("rsa-2026", rsaPrivateKeyPem);
+    });
 });
 ```
 
@@ -239,7 +388,7 @@ Overloads: `UseSqlServer()`, `UseSqlServer(string connectionString)`, `UseSqlSer
 
 ## Headless.Authentication.Identity
 
-ASP.NET Core Identity credential verifiers: `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>` (with replay protection), and `ICredentialVerifier<PasskeyCredential>` (.NET 10 WebAuthn assertions).
+ASP.NET Core Identity credential verifiers: `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>` (with atomic replay protection), and `ICredentialVerifier<PasskeyCredential>` (.NET 10 WebAuthn assertions).
 
 ### Setup
 
@@ -265,14 +414,15 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 - `IdentityPasswordCredentialVerifier<TUser>` supports both `Identifier` (trimmed) and direct `SubjectId` lookup (for step-up re-authentication), runs a cached decoy hash verification when a user is missing or has no password, and verifies the password before reporting `LockedOut` or `NotAllowed` so wrong passwords never act as a user-existence or lockout oracle.
 - Replace `IIdentityUserLookup<TUser>` or `IIdentitySubjectMapper<TUser>` in DI to customize identifier resolution (e.g., phone/national-id lookup) or custom subject fields (`AccountType`, `AccountId`, `TenantId`). For multi-user-type hosts, call `AddIdentityVerifiers<TUser>(realm)` to register keyed verifiers under `realm`.
-- When an `IChallengeStore` is registered, Headless automatically wires a durable `IChallengeStore`-backed `ITotpReplayGuard` suitable for multi-replica hosts; otherwise it falls back to a bounded in-memory guard. Register a custom `ITotpReplayGuard` before `AddHeadlessAuthentication` to override it (e.g., with Redis).
-- `IdentityPasskeyCredentialVerifier<TUser>` persists the updated `SignCount` through `UserManager.AddOrUpdatePasskeyAsync` after each verified assertion and maps user-verified device-bound hardware keys to `AssuranceLevel.Aal3` and user-verified synced passkeys to `AssuranceLevel.Aal2`.
+- When an `IChallengeStore` is registered, Headless automatically wires an atomic primary-key-based `ChallengeStoreTotpReplayGuard` suitable for multi-replica hosts (canonicalizing numeric TOTP codes and resolved user IDs); otherwise it falls back to a bounded in-memory guard. Register a custom `ITotpReplayGuard` before `AddHeadlessAuthentication` to override it (e.g., with Redis).
+- `IdentityTotpCredentialVerifier<TUser>` emits a single `Possession` proof (`totp`, `Aal1`); combining it with a knowledge or inherence factor on the session elevates the session to `Aal2` and emits `amr: "mfa"`.
+- `IdentityPasskeyCredentialVerifier<TUser>` persists the updated `SignCount` through `UserManager.AddOrUpdatePasskeyAsync`, maps user-verified passkeys (`IsUserVerified = true`) to `AssuranceLevel.Aal2` (`MultiFactor`), maps non-user-verified passkeys to `AssuranceLevel.Aal1` (`Possession`), and tags `hwk`/`swk` as `Metadata`.
 
 ---
 
 ## Headless.Authentication.AspNetCore
 
-JWT bearer setup with automatic impersonation liveness checks and opt-in session liveness checks, JWKS endpoint mapping, `ClaimsPrincipal` helpers, and MVC and Minimal API step-up gates.
+JWT bearer setup with live key-rotation support, RFC 9068 `at+jwt` + per-key algorithm enforcement, automatic impersonation liveness checks and opt-in session liveness checks, `application/jwk-set+json` JWKS endpoint mapping, `ClaimsPrincipal` helpers, and MVC and Minimal API step-up and non-impersonation gates.
 
 ### Setup
 
@@ -332,6 +482,7 @@ On MVC controllers or actions:
 public IActionResult CreatePayout() => Ok();
 ```
 
-Step-up and impersonation-guard failures attach a typed `StepUpAuthorizationFailureReason` carrying `ErrorCode` (`auth:step_up_required`, `auth:impersonation_not_allowed`, `auth:session_inactive`, `auth:impersonation_inactive`) and optional `EvaluationResult` so custom `IAuthorizationMiddlewareResultHandler` implementations can emit structured problem details. In stateless claim mode (`StepUpValidationMode.StatelessClaimsOnly` or without `ISessionStore`), a missing or unparseable `auth_time` claim fails closed against any `MaxAge` check.
+- `AddAspNetCore()` registers only authorization handlers (`StepUpAuthorizationHandler` and `DisallowImpersonationAuthorizationHandler`) and can be used standalone on OIDC resource servers without `AddJwtTokens()`. `AddHeadlessJwtBearer(...)` wires Headless `JwtBearerOptions` exclusively for schemes registered through it.
+- Step-up and impersonation-guard failures attach a typed `StepUpAuthorizationFailureReason` carrying `ErrorCode` (`auth:step_up_required`, `auth:impersonation_not_allowed`, `auth:session_inactive`, `auth:impersonation_inactive`) and optional `EvaluationResult` so custom `IAuthorizationMiddlewareResultHandler` implementations can emit structured problem details.
 
-**Verify:** send an AAL1 access token to a `[RequiresStepUp]` MVC action and a `.RequireStepUp(...)` Minimal API endpoint and confirm both return 403; after `ISessionManager.StepUpAsync` with TOTP, confirm both return 200; start an impersonation session, stop it via `IImpersonationManager.StopAsync`, and confirm the impersonation token immediately returns 401.
+**Verify:** send an AAL1 access token to a `[RequiresStepUp]` MVC action and a `.RequireStepUp(...)` Minimal API endpoint and confirm both return 403; after `ISessionManager.StepUpAsync` with TOTP, confirm both return 200; start an impersonation session, confirm `[DisallowImpersonation]` returns 403, stop it via `IImpersonationManager.StopAsync`, and confirm the impersonation token immediately returns 401.

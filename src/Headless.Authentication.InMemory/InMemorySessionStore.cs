@@ -26,10 +26,36 @@ internal sealed class InMemorySessionStore(
             var now = _timeProvider.GetUtcNow();
             _EvictIfAtCapacityLocked(now);
 
+            var absoluteExpiresAt = now + request.AbsoluteLifetime;
+
+            if (request.AbsoluteExpiresAtCap is { } cap)
+            {
+                if (cap <= now)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(request),
+                        "AbsoluteExpiresAtCap must be in the future on the store clock."
+                    );
+                }
+
+                if (cap < absoluteExpiresAt)
+                {
+                    absoluteExpiresAt = cap;
+                }
+            }
+
+            var idleExpiresAt = now + request.IdleLifetime;
+
+            if (idleExpiresAt > absoluteExpiresAt)
+            {
+                idleExpiresAt = absoluteExpiresAt;
+            }
+
             var session = new SessionRecord
             {
                 SessionId = request.SessionId,
                 TenantId = request.TenantId,
+                Realm = request.Realm,
                 SubjectId = request.SubjectId,
                 AccountId = request.AccountId,
                 AccountType = request.AccountType,
@@ -38,8 +64,8 @@ internal sealed class InMemorySessionStore(
                 Generation = 1,
                 CreatedAt = now,
                 RotatedAt = null,
-                IdleExpiresAt = now + request.IdleLifetime,
-                AbsoluteExpiresAt = now + request.AbsoluteLifetime,
+                IdleExpiresAt = idleExpiresAt,
+                AbsoluteExpiresAt = absoluteExpiresAt,
                 RevokedAt = null,
                 RevocationReason = null,
                 RevocationDetail = null,

@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Security.Cryptography;
+using System.Text;
 using FluentValidation;
 using Headless.Checks;
 
@@ -45,11 +47,21 @@ public sealed class JwtSigningKeyOptions
 [PublicAPI]
 public sealed class JwtTokenOptions
 {
+    /// <summary>RFC 9068 access-token <c>typ</c> header value (<c>at+jwt</c>).</summary>
+    public const string DefaultTokenType = "at+jwt";
+
     /// <summary>JWT issuer (<c>iss</c> claim). Required.</summary>
     public string Issuer { get; set; } = string.Empty;
 
     /// <summary>JWT audiences (<c>aud</c> claim). At least one required.</summary>
     public List<string> Audiences { get; set; } = [];
+
+    /// <summary>
+    /// JWT <c>typ</c> header emitted on issued access tokens and enforced by <c>AddHeadlessJwtBearer</c> to prevent
+    /// cross-JWT confusion (e.g., presenting an OIDC <c>id_token</c> as an access token). Defaults to <c>"at+jwt"</c>
+    /// per RFC 9068.
+    /// </summary>
+    public string TokenType { get; set; } = DefaultTokenType;
 
     /// <summary>Access token lifetime for normal sessions. Defaults to 15 minutes.</summary>
     public TimeSpan AccessTokenLifetime { get; set; } = TimeSpan.FromMinutes(15);
@@ -148,6 +160,7 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
     public JwtTokenOptionsValidator()
     {
         RuleFor(x => x.Issuer).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
+        RuleFor(x => x.TokenType).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
         RuleFor(x => x.Audiences)
             .NotEmpty()
             .Must(static list => list.TrueForAll(static a => !string.IsNullOrWhiteSpace(a)))
@@ -179,10 +192,93 @@ internal sealed class JwtTokenOptionsValidator : AbstractValidator<JwtTokenOptio
                 key.RuleFor(k => k.Algorithm).NotEmpty();
                 key.RuleFor(k => k.Kind).IsInEnum();
                 key.RuleFor(k => k.Key).NotEmpty();
-                key.RuleFor(k => k.Key)
-                    .MinimumLength(32)
-                    .When(static k => k.Kind == JwtSigningKeyKind.Symmetric)
-                    .WithMessage("Symmetric JWT signing keys must be at least 32 characters.");
+                key.RuleFor(k => k)
+                    .Must(_ValidateKeyMaterialAndAlgorithm)
+                    .WithMessage(
+                        static (_, k) =>
+                            $"Signing key '{k.KeyId}' is incompatible with algorithm '{k.Algorithm}' or fails minimum cryptographic strength requirements."
+                    );
             });
+    }
+
+    private static bool _ValidateKeyMaterialAndAlgorithm(JwtSigningKeyOptions entry)
+    {
+        if (string.IsNullOrWhiteSpace(entry.Key) || string.IsNullOrWhiteSpace(entry.Algorithm))
+        {
+            return false;
+        }
+
+        switch (entry.Kind)
+        {
+            case JwtSigningKeyKind.Symmetric:
+            {
+                var minBytes = entry.Algorithm switch
+                {
+                    "HS256" => 32,
+                    "HS384" => 48,
+                    "HS512" => 64,
+                    _ => -1,
+                };
+                return minBytes > 0 && Encoding.UTF8.GetByteCount(entry.Key) >= minBytes;
+            }
+
+            case JwtSigningKeyKind.RsaPem:
+            {
+                if (entry.Algorithm is not ("RS256" or "RS384" or "RS512" or "PS256" or "PS384" or "PS512"))
+                {
+                    return false;
+                }
+
+                try
+                {
+                    using var rsa = RSA.Create();
+                    rsa.ImportFromPem(entry.Key);
+                    return rsa.KeySize >= 2048;
+                }
+                catch (CryptographicException)
+                {
+                    return false;
+                }
+                catch (ArgumentException)
+                {
+                    return false;
+                }
+            }
+
+            case JwtSigningKeyKind.ECDsaPem:
+            {
+                var expectedOid = entry.Algorithm switch
+                {
+                    "ES256" => "1.2.840.10045.3.1.7",
+                    "ES384" => "1.3.132.0.34",
+                    "ES512" => "1.3.132.0.35",
+                    _ => null,
+                };
+
+                if (expectedOid is null)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    using var ecdsa = ECDsa.Create();
+                    ecdsa.ImportFromPem(entry.Key);
+                    var curve = ecdsa.ExportParameters(includePrivateParameters: false).Curve;
+                    return string.Equals(curve.Oid?.Value, expectedOid, StringComparison.Ordinal);
+                }
+                catch (CryptographicException)
+                {
+                    return false;
+                }
+                catch (ArgumentException)
+                {
+                    return false;
+                }
+            }
+
+            default:
+                return false;
+        }
     }
 }

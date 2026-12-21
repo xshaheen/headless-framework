@@ -44,7 +44,11 @@ public sealed record VerifiedSubject
     /// <summary>Highest assurance level achieved by <see cref="Proofs"/>.</summary>
     public AssuranceLevel AssuranceLevel => ComputeAssuranceLevel(Proofs);
 
-    /// <summary>Computes the effective <see cref="AssuranceLevel"/> from a set of factor proofs.</summary>
+    /// <summary>
+    /// Computes the effective <see cref="AssuranceLevel"/> from a set of factor proofs, ignoring
+    /// <see cref="AuthenticationFactorCategory.Metadata"/> entries and elevating to <see cref="AssuranceLevel.Aal2"/>
+    /// only when at least two independent authentication factors are proved.
+    /// </summary>
     public static AssuranceLevel ComputeAssuranceLevel(IReadOnlyList<AuthenticationMethodProof> proofs)
     {
         if (proofs.Count == 0)
@@ -53,37 +57,70 @@ public sealed record VerifiedSubject
         }
 
         var highest = AssuranceLevel.None;
-        HashSet<string>? distinctMethods = null;
+        HashSet<AuthenticationFactorCategory>? distinctCategories = null;
+        HashSet<string>? distinctCustomMethods = null;
 
         foreach (var proof in proofs)
         {
+            var category = ResolveFactorCategory(proof);
+
+            if (category == AuthenticationFactorCategory.Metadata)
+            {
+                continue;
+            }
+
             if (proof.AssuranceLevel > highest)
             {
                 highest = proof.AssuranceLevel;
             }
 
-            (distinctMethods ??= new HashSet<string>(StringComparer.Ordinal)).Add(proof.Method);
+            if (
+                category
+                is AuthenticationFactorCategory.Knowledge
+                    or AuthenticationFactorCategory.Possession
+                    or AuthenticationFactorCategory.Inherence
+            )
+            {
+                (distinctCategories ??= []).Add(category);
+            }
+            else if (category == AuthenticationFactorCategory.None)
+            {
+                (distinctCustomMethods ??= new HashSet<string>(StringComparer.Ordinal)).Add(proof.Method);
+            }
         }
 
-        // Two or more distinct authentication factors satisfy AAL2 even if each alone is AAL1.
-        if (highest < AssuranceLevel.Aal2 && distinctMethods is { Count: >= 2 })
+        // Two or more independent authentication factor categories satisfy AAL2 even if each alone is AAL1.
+        var independentFactorCount = (distinctCategories?.Count ?? 0) + (distinctCustomMethods?.Count ?? 0);
+
+        if (highest < AssuranceLevel.Aal2 && independentFactorCount >= 2)
         {
-            var nonMetaCount = 0;
-
-            foreach (var method in distinctMethods)
-            {
-                if (!string.Equals(method, AuthenticationMethodNames.MultiFactor, StringComparison.Ordinal))
-                {
-                    nonMetaCount++;
-                }
-            }
-
-            if (nonMetaCount >= 2)
-            {
-                highest = AssuranceLevel.Aal2;
-            }
+            highest = AssuranceLevel.Aal2;
         }
 
         return highest;
+    }
+
+    /// <summary>Resolves the effective <see cref="AuthenticationFactorCategory"/> for a proof.</summary>
+    public static AuthenticationFactorCategory ResolveFactorCategory(AuthenticationMethodProof proof)
+    {
+        if (proof.Category != AuthenticationFactorCategory.None)
+        {
+            return proof.Category;
+        }
+
+        return proof.Method switch
+        {
+            AuthenticationMethodNames.Password => AuthenticationFactorCategory.Knowledge,
+            AuthenticationMethodNames.OneTimePasscode
+            or AuthenticationMethodNames.Totp
+            or AuthenticationMethodNames.MagicLink
+            or AuthenticationMethodNames.Sms
+            or AuthenticationMethodNames.Email
+            or AuthenticationMethodNames.Fido => AuthenticationFactorCategory.Possession,
+            AuthenticationMethodNames.HardwareKey
+            or AuthenticationMethodNames.SoftwareKey
+            or AuthenticationMethodNames.MultiFactor => AuthenticationFactorCategory.Metadata,
+            _ => AuthenticationFactorCategory.None,
+        };
     }
 }

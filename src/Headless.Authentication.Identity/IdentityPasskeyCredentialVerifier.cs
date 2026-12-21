@@ -106,41 +106,34 @@ internal sealed class IdentityPasskeyCredentialVerifier<TUser>(
             );
         }
 
+        // User-verified passkeys satisfy AAL2 (multi-factor); hardware-attestation AAL3 requires explicit attestation
+        // trust policy beyond IsBackupEligible. Key-storage descriptors (hwk/swk) are metadata and never count as a
+        // second factor.
         var passkey = assertionResult.Passkey;
         var now = _timeProvider.GetUtcNow();
-        var assurance = passkey.IsUserVerified
-            ? (!passkey.IsBackupEligible ? AssuranceLevel.Aal3 : AssuranceLevel.Aal2)
-            : AssuranceLevel.Aal1;
+        var assurance = passkey.IsUserVerified ? AssuranceLevel.Aal2 : AssuranceLevel.Aal1;
 
-        var proofs = new List<AuthenticationMethodProof>
-        {
-            new()
+        AuthenticationMethodProof[] proofs =
+        [
+            new AuthenticationMethodProof
             {
                 Method = AuthenticationMethodNames.Fido,
                 AssuranceLevel = assurance,
                 ProvedAt = now,
+                Category = passkey.IsUserVerified
+                    ? AuthenticationFactorCategory.MultiFactor
+                    : AuthenticationFactorCategory.Possession,
             },
-            new()
+            new AuthenticationMethodProof
             {
                 Method = passkey.IsBackupEligible
                     ? AuthenticationMethodNames.SoftwareKey
                     : AuthenticationMethodNames.HardwareKey,
-                AssuranceLevel = assurance,
+                AssuranceLevel = AssuranceLevel.None,
                 ProvedAt = now,
+                Category = AuthenticationFactorCategory.Metadata,
             },
-        };
-
-        if (passkey.IsUserVerified)
-        {
-            proofs.Add(
-                new AuthenticationMethodProof
-                {
-                    Method = AuthenticationMethodNames.MultiFactor,
-                    AssuranceLevel = assurance,
-                    ProvedAt = now,
-                }
-            );
-        }
+        ];
 
         var subject = await _subjectMapper.MapAsync(user, proofs, context, cancellationToken).ConfigureAwait(false);
         return CredentialVerificationResult.Success(subject);

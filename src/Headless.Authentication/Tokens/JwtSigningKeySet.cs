@@ -20,6 +20,7 @@ internal sealed class JwtSigningKeyRegistry : IDisposable
 {
     private readonly IOptionsMonitor<JwtTokenOptions> _optionsMonitor;
     private readonly ConcurrentDictionary<string, JwtSigningKeySet> _sets = new(StringComparer.Ordinal);
+    private readonly ConcurrentBag<JwtSigningKeySet> _retiredSets = [];
     private readonly IDisposable? _changeSubscription;
 
     public JwtSigningKeyRegistry(IOptionsMonitor<JwtTokenOptions> optionsMonitor)
@@ -30,9 +31,11 @@ internal sealed class JwtSigningKeyRegistry : IDisposable
             {
                 var key = name ?? Options.DefaultName;
 
+                // Never dispose a key set while in-flight signing or validation operations may still reference it;
+                // retain retired snapshots until host shutdown disposes the registry.
                 if (_sets.TryRemove(key, out var removed))
                 {
-                    removed.Dispose();
+                    _retiredSets.Add(removed);
                 }
             }
         );
@@ -56,8 +59,15 @@ internal sealed class JwtSigningKeyRegistry : IDisposable
         }
 
         _sets.Clear();
+
+        while (_retiredSets.TryTake(out var retired))
+        {
+            retired.Dispose();
+        }
     }
 }
+
+internal sealed record JwtValidationKeyEntry(SecurityKey Key, string KeyId, string Algorithm);
 
 /// <summary>
 /// Materializes and owns the disposable cryptographic keys built from <see cref="JwtTokenOptions.SigningKeys"/>.
@@ -70,6 +80,8 @@ internal sealed class JwtSigningKeySet : IDisposable
     {
         Argument.IsNotNull(options);
         var validationKeys = new List<SecurityKey>(options.SigningKeys.Count);
+        var validationEntries = new List<JwtValidationKeyEntry>(options.SigningKeys.Count);
+        var algorithms = new HashSet<string>(StringComparer.Ordinal);
         var jwkKeys = new List<JwkKey>();
         SigningCredentials? active = null;
         string? activeKeyId = null;
@@ -80,6 +92,8 @@ internal sealed class JwtSigningKeySet : IDisposable
             {
                 var (signingKey, validationKey, jwk) = _Materialize(entry);
                 validationKeys.Add(validationKey);
+                validationEntries.Add(new JwtValidationKeyEntry(validationKey, entry.KeyId, entry.Algorithm));
+                algorithms.Add(entry.Algorithm);
 
                 if (jwk is not null)
                 {
@@ -103,13 +117,44 @@ internal sealed class JwtSigningKeySet : IDisposable
             ?? throw new InvalidOperationException("No active signing key is configured in JwtTokenOptions.");
         ActiveKeyId = activeKeyId!;
         ValidationKeys = validationKeys;
+        ValidationEntries = validationEntries;
+        ValidAlgorithms = [.. algorithms];
         Jwks = new JwksDocument { Keys = jwkKeys };
     }
 
     public SigningCredentials ActiveSigningCredentials { get; }
     public string ActiveKeyId { get; }
     public IReadOnlyList<SecurityKey> ValidationKeys { get; }
+    public IReadOnlyList<JwtValidationKeyEntry> ValidationEntries { get; }
+    public IReadOnlyList<string> ValidAlgorithms { get; }
     public JwksDocument Jwks { get; }
+
+    public IEnumerable<SecurityKey> ResolveValidationKeys(string? keyId, string? algorithm)
+    {
+        if (string.IsNullOrWhiteSpace(algorithm))
+        {
+            return [];
+        }
+
+        var matched = new List<SecurityKey>();
+
+        foreach (var entry in ValidationEntries)
+        {
+            if (!string.Equals(entry.Algorithm, algorithm, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(keyId) && !string.Equals(entry.KeyId, keyId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            matched.Add(entry.Key);
+        }
+
+        return matched;
+    }
 
     public void Dispose()
     {

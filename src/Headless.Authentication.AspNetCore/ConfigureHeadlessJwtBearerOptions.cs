@@ -5,6 +5,7 @@ using Headless.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Headless.Authentication.AspNetCore;
@@ -18,8 +19,8 @@ internal sealed record HeadlessJwtBearerSchemeRegistration(
 );
 
 /// <summary>
-/// Configures <see cref="JwtBearerOptions"/> for Headless-issued JWTs across one or more named authentication schemes
-/// and JWT realms. Base <see cref="TokenValidationParameters"/> are applied in
+/// Configures <see cref="JwtBearerOptions"/> for Headless-issued JWTs across one or more explicitly registered
+/// authentication schemes and JWT realms. Base <see cref="TokenValidationParameters"/> are applied in
 /// <see cref="IConfigureNamedOptions{TOptions}"/> so caller delegates can override individual parameters, while event
 /// chaining (automatic store liveness for <c>act</c> impersonation tokens, opt-in <c>sid</c> liveness, and optional
 /// <c>Token-Expired</c> header) runs in <see cref="IPostConfigureOptions{TOptions}"/> without clobbering caller events.
@@ -61,7 +62,7 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
             return;
         }
 
-        var (jwtOptions, keySet) = _keyRegistry.GetRealm(realm);
+        var (jwtOptions, _) = _keyRegistry.GetRealm(realm);
 
         options.MapInboundClaims = false;
         options.TimeProvider = _timeProvider;
@@ -72,13 +73,29 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
         tvp.ValidateAudience = true;
         tvp.ValidAudiences = jwtOptions.Audiences;
         tvp.ValidateIssuerSigningKey = true;
-        tvp.IssuerSigningKeys = keySet.ValidationKeys;
+        tvp.ValidTypes = [jwtOptions.TokenType];
         tvp.RequireSignedTokens = true;
         tvp.RequireExpirationTime = true;
         tvp.ValidateLifetime = true;
         tvp.ClockSkew = jwtOptions.ClockSkew;
         tvp.NameClaimType = aspNetCoreOptions.NameClaimType;
         tvp.RoleClaimType = UserClaimTypes.Roles;
+
+        // Resolve validation keys dynamically on every token validation so hot signing-key rotation via
+        // IOptionsMonitor takes effect without host restart AND enforces per-key algorithm pinning.
+        tvp.IssuerSigningKeyResolver = (_, securityToken, kid, _) =>
+        {
+            var (_, liveKeySet) = _keyRegistry.GetRealm(realm);
+            var alg = securityToken is JsonWebToken jwt ? jwt.Alg : null;
+            return liveKeySet.ResolveValidationKeys(kid, alg);
+        };
+
+        tvp.AlgorithmValidator = (algorithm, _, _, _) =>
+        {
+            var (_, liveKeySet) = _keyRegistry.GetRealm(realm);
+            return liveKeySet.ValidAlgorithms.Contains(algorithm, StringComparer.Ordinal);
+        };
+
         tvp.LifetimeValidator = (notBefore, expires, _, parameters) =>
         {
             if (parameters.RequireExpirationTime && !expires.HasValue)
@@ -111,6 +128,17 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
         if (!_TryResolveScheme(name, out var aspNetCoreOptions, out _))
         {
             return;
+        }
+
+        // ASP.NET Core ignores options.Events whenever EventsType is configured, which would silently disable
+        // automatic impersonation/session liveness checks and Token-Expired headers.
+        if (options.EventsType is not null)
+        {
+            throw new InvalidOperationException(
+                $"JwtBearer scheme '{name}' cannot set EventsType when configured via AddHeadlessJwtBearer because "
+                    + "ASP.NET Core replaces options.Events and would bypass Headless liveness enforcement. "
+                    + "Attach custom handlers on options.Events instead."
+            );
         }
 
         var existingEvents = options.Events ?? new JwtBearerEvents();
@@ -225,13 +253,6 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
 
             registration.ConfigureAspNetCore?.Invoke(resolvedOptions);
             realm = resolvedOptions.Realm;
-            return true;
-        }
-
-        if (string.Equals(name, defaultOptions.AuthenticationScheme, StringComparison.Ordinal))
-        {
-            resolvedOptions = defaultOptions;
-            realm = defaultOptions.Realm;
             return true;
         }
 

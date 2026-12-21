@@ -13,7 +13,6 @@ internal sealed class SessionManager(
     ISessionStore store,
     IAccessTokenIssuer accessTokenIssuer,
     IGuidGenerator guidGenerator,
-    TimeProvider timeProvider,
     IOptionsMonitor<SessionOptions> optionsMonitor,
     IEnumerable<ISessionRefreshValidator> refreshValidators,
     IEnumerable<ISessionLifecycleHook> lifecycleHooks,
@@ -23,7 +22,6 @@ internal sealed class SessionManager(
     private readonly ISessionStore _store = Argument.IsNotNull(store);
     private readonly IAccessTokenIssuer _accessTokenIssuer = Argument.IsNotNull(accessTokenIssuer);
     private readonly IGuidGenerator _guidGenerator = Argument.IsNotNull(guidGenerator);
-    private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly IOptionsMonitor<SessionOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
     private readonly IReadOnlyList<ISessionRefreshValidator> _refreshValidators =
     [
@@ -63,6 +61,8 @@ internal sealed class SessionManager(
             nameof(request.Subject.AccountType)
         );
 
+        var realm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+
         var options = _optionsMonitor.CurrentValue;
         var keyRing = _CreateKeyRing(options);
 
@@ -72,22 +72,6 @@ internal sealed class SessionManager(
             request.CustomIdleLifetime,
             request.CustomAbsoluteLifetime
         );
-
-        if (request.CustomAbsoluteExpiresAt is { } absoluteCap)
-        {
-            var remaining = absoluteCap - _timeProvider.GetUtcNow();
-            Argument.IsPositive(remaining, paramName: nameof(request.CustomAbsoluteExpiresAt));
-
-            if (remaining < absolute)
-            {
-                absolute = remaining;
-            }
-
-            if (idle > absolute)
-            {
-                idle = absolute;
-            }
-        }
 
         idle = SqlPortable.Truncate(idle);
         absolute = SqlPortable.Truncate(absolute);
@@ -101,6 +85,7 @@ internal sealed class SessionManager(
                 {
                     SessionId = sessionId,
                     TenantId = request.Subject.TenantId,
+                    Realm = realm,
                     SubjectId = request.Subject.SubjectId,
                     AccountId = request.Subject.AccountId,
                     AccountType = request.Subject.AccountType,
@@ -110,6 +95,7 @@ internal sealed class SessionManager(
                     KeyId = keyRing.ActiveKeyId,
                     IdleLifetime = idle,
                     AbsoluteLifetime = absolute,
+                    AbsoluteExpiresAtCap = request.CustomAbsoluteExpiresAt,
                     FactorProofs = request.Subject.Proofs,
                     DeviceMetadata = request.DeviceMetadata,
                     Metadata = request.Metadata,
@@ -133,7 +119,7 @@ internal sealed class SessionManager(
                     Session = stored.Session,
                     Subject = request.Subject,
                     IsRefresh = false,
-                    Realm = request.Realm,
+                    Realm = stored.Session.Realm,
                     AccessTokenLifetime = request.AccessTokenLifetime,
                     AdditionalClaims = request.AdditionalClaims,
                 },
@@ -177,6 +163,15 @@ internal sealed class SessionManager(
         var keyRing = _CreateKeyRing(options);
 
         if (!RefreshTokenProtector.Verify(keyRing, existing.SessionSalt.Span, in parsed))
+        {
+            return SessionRefreshResult.Failure(SessionRefreshFailureReason.InvalidToken);
+        }
+
+        // Enforce strict trust-domain isolation: a refresh token issued in one realm can never mint tokens or run
+        // validators/rotation in another realm.
+        var requestedRealm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+
+        if (!string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
         {
             return SessionRefreshResult.Failure(SessionRefreshFailureReason.InvalidToken);
         }
@@ -290,7 +285,7 @@ internal sealed class SessionManager(
                     Session = rotated.Record.Session,
                     Subject = null,
                     IsRefresh = true,
-                    Realm = request.Realm,
+                    Realm = rotated.Record.Session.Realm,
                     AccessTokenLifetime = request.AccessTokenLifetime,
                     AdditionalClaims = request.AdditionalClaims,
                 },
@@ -321,6 +316,14 @@ internal sealed class SessionManager(
         Argument.IsNotEmpty(request.SessionId);
         Argument.IsNotNullOrEmpty(request.Proofs);
 
+        var requestedRealm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+        var existing = await _store.GetAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+
+        if (existing is null || !string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         var updated = await _store
             .RecordFactorProofsAsync(request.SessionId, request.Proofs, cancellationToken)
             .ConfigureAwait(false);
@@ -341,7 +344,7 @@ internal sealed class SessionManager(
                         Session = updated,
                         Subject = null,
                         IsRefresh = false,
-                        Realm = request.Realm,
+                        Realm = updated.Realm,
                         AccessTokenLifetime = request.AccessTokenLifetime,
                         AdditionalClaims = request.AdditionalClaims,
                     },
@@ -396,6 +399,14 @@ internal sealed class SessionManager(
             );
         }
 
+        var requestedRealm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+        var existing = await _store.GetAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
+
+        if (existing is null || !string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         var updated = await _store
             .UpdateScopeAsync(
                 new SessionStoreScopeUpdate
@@ -430,7 +441,7 @@ internal sealed class SessionManager(
                         Session = updated,
                         Subject = null,
                         IsRefresh = false,
-                        Realm = request.Realm,
+                        Realm = updated.Realm,
                         AccessTokenLifetime = request.AccessTokenLifetime,
                         AdditionalClaims = request.AdditionalClaims,
                     },
@@ -579,6 +590,18 @@ internal sealed class SessionManager(
         Argument.IsNotNullOrWhiteSpace(value, paramName: paramName);
         Argument.IsPortableKey(value, paramName: paramName);
         Argument.IsLessThanOrEqualTo(value.Length, maxLength, paramName: paramName);
+    }
+
+    private static string? _NormalizeRealm(string? realm, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(realm))
+        {
+            return null;
+        }
+
+        Argument.IsPortableKey(realm, paramName: paramName);
+        Argument.IsLessThanOrEqualTo(realm.Length, SessionFieldLimits.RealmMaxLength, paramName: paramName);
+        return realm;
     }
 
     private static void _ValidatePortableOptional(string? value, int maxLength, string paramName)

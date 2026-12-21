@@ -98,15 +98,20 @@ public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
     {
         /// <summary>
         /// Maps a public GET JWKS endpoint serving <see cref="IJwksProvider.GetJwksAsync"/> for the default or named
-        /// JWT <paramref name="realm"/> (asymmetric public keys only; symmetric secrets are never published).
+        /// JWT <paramref name="realm"/> (asymmetric public keys only; symmetric secrets are never published) with
+        /// <c>application/jwk-set+json</c>.
         /// </summary>
         public IEndpointConventionBuilder MapHeadlessJwks(
             string pattern = "/.well-known/jwks.json",
-            string? realm = null
+            string? realm = null,
+            TimeSpan? cacheDuration = null
         )
         {
             Argument.IsNotNull(endpoints);
             Argument.IsNotNullOrWhiteSpace(pattern);
+
+            var maxAgeSeconds = cacheDuration is { } duration ? Math.Max(0, (int)duration.TotalSeconds) : 300;
+            var cacheControl = string.Create(CultureInfo.InvariantCulture, $"public, max-age={maxAgeSeconds}");
 
             return endpoints
                 .MapGet(
@@ -114,8 +119,8 @@ public static class HeadlessAuthenticationEndpointRouteBuilderExtensions
                     async (IJwksProvider provider, HttpContext context, CancellationToken cancellationToken) =>
                     {
                         var document = await provider.GetJwksAsync(realm, cancellationToken).ConfigureAwait(false);
-                        context.Response.Headers.CacheControl = "public, max-age=300";
-                        return Results.Json(document);
+                        context.Response.Headers.CacheControl = cacheControl;
+                        return Results.Json(document, contentType: "application/jwk-set+json; charset=utf-8");
                     }
                 )
                 .AllowAnonymous();

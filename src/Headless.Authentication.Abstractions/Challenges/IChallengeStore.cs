@@ -91,6 +91,20 @@ public interface IChallengeStore
     );
 
     /// <summary>
+    /// Atomically acquires a single-use replay marker keyed by <paramref name="markerId"/> for
+    /// <paramref name="window"/> on the store clock. Returns <see langword="true"/> if no unexpired marker existed and
+    /// this caller acquired it; returns <see langword="false"/> if an unexpired marker is already active.
+    /// </summary>
+    Task<bool> TryAcquireReplayMarkerAsync(
+        Guid markerId,
+        string purpose,
+        string target,
+        string? subjectId,
+        TimeSpan window,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>
     /// Deletes expired, consumed, or revoked challenges past <paramref name="consumedRetention"/> in a bounded batch
     /// using the store clock.
     /// </summary>

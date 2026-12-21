@@ -57,9 +57,10 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         await using var app = await _BuildAppAsync(rsaPem, clock, validateAllSessionLiveness: false);
         using var client = app.GetTestClient();
 
-        // 1. Public JWKS endpoint returns RSA public key anonymously.
+        // 1. Public JWKS endpoint returns RSA public key anonymously with RFC 7517 application/jwk-set+json.
         var jwksResp = await client.GetAsync("/.well-known/jwks.json", AbortToken);
         jwksResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        jwksResp.Content.Headers.ContentType!.MediaType.Should().Be("application/jwk-set+json");
         var jwksBody = await jwksResp.Content.ReadAsStringAsync(AbortToken);
         using (var doc = JsonDocument.Parse(jwksBody))
         {
@@ -313,6 +314,7 @@ public sealed class AspNetCoreIntegrationTests : TestBase
             {
                 Issuer = "https://tenant.aspnetcore.test",
                 Audience = "tenant-api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
                 Subject = new ClaimsIdentity([new Claim(JwtClaimTypes.Subject, "no-exp-user")]),
                 SigningCredentials = new SigningCredentials(tenantKey, SecurityAlgorithms.RsaSha256),
             }
@@ -321,12 +323,28 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", expLessJwt);
         (await client.GetAsync("/tenant-only", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
+        // 1b. Regression: wrong typ ("JWT" instead of "at+jwt") MUST be rejected with 401 (cross-JWT confusion defense)!
+        var wrongTypJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://tenant.aspnetcore.test",
+                Audience = "tenant-api",
+                TokenType = "JWT",
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Subject = new ClaimsIdentity([new Claim(JwtClaimTypes.Subject, "wrong-typ-user")]),
+                SigningCredentials = new SigningCredentials(tenantKey, SecurityAlgorithms.RsaSha256),
+            }
+        );
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", wrongTypJwt);
+        (await client.GetAsync("/tenant-only", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+
         // 2. Regression: JWT with acr=aal2 & amr=totp but NO auth_time MUST fail closed on MaxAge (403)!
         var noAuthTimeJwt = handler.CreateToken(
             new SecurityTokenDescriptor
             {
                 Issuer = "https://tenant.aspnetcore.test",
                 Audience = "tenant-api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
                 Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
                 Subject = new ClaimsIdentity([
                     new Claim(JwtClaimTypes.Subject, "no-authtime-user"),
@@ -338,6 +356,54 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         );
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", noAuthTimeJwt);
+        (await client.GetAsync("/stateless-maxage", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // 2b. Regression: stateless multi-factor JWT with BOTH pwd and totp + recent auth_time MUST fail closed on
+        // factor-specific MaxAge because scalar auth_time cannot prove which factor was proved recently!
+        var multiMethodStatelessJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://tenant.aspnetcore.test",
+                Audience = "tenant-api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [JwtClaimTypes.Subject] = "multi-method-user",
+                    [JwtClaimTypes.AuthenticationContextClassReference] = "aal2",
+                    [JwtClaimTypes.AuthenticationMethod] = new[]
+                    {
+                        AuthenticationMethodNames.Password,
+                        AuthenticationMethodNames.Totp,
+                        AuthenticationMethodNames.MultiFactor,
+                    },
+                    [JwtClaimTypes.AuthenticationTime] = clock.GetUtcNow().ToUnixTimeSeconds(),
+                },
+                SigningCredentials = new SigningCredentials(tenantKey, SecurityAlgorithms.RsaSha256),
+            }
+        );
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", multiMethodStatelessJwt);
+        (await client.GetAsync("/stateless-maxage", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // 2c. Regression: future auth_time MUST fail closed on MaxAge (403)!
+        var futureAuthTimeJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://tenant.aspnetcore.test",
+                Audience = "tenant-api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Claims = new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    [JwtClaimTypes.Subject] = "future-user",
+                    [JwtClaimTypes.AuthenticationContextClassReference] = "aal2",
+                    [JwtClaimTypes.AuthenticationMethod] = new[] { AuthenticationMethodNames.Totp },
+                    [JwtClaimTypes.AuthenticationTime] = clock.GetUtcNow().AddHours(1).ToUnixTimeSeconds(),
+                },
+                SigningCredentials = new SigningCredentials(tenantKey, SecurityAlgorithms.RsaSha256),
+            }
+        );
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", futureAuthTimeJwt);
         (await client.GetAsync("/stateless-maxage", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // 3. Multi-realm isolation + separate JWKS routes.
@@ -383,6 +449,264 @@ public sealed class AspNetCoreIntegrationTests : TestBase
         expiredResp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         expiredResp.Headers.TryGetValues("Token-Expired", out var values).Should().BeTrue();
         values.Should().Contain("true");
+    }
+
+    [Fact]
+    public async Task should_work_as_oidc_resource_server_without_jwt_issuance_and_reject_events_type_and_mismatched_sid_subject()
+    {
+        using var externalRsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var externalKey = new RsaSecurityKey(externalRsa) { KeyId = "ext-1" };
+
+        // 1. OIDC resource server: AddAspNetCore() WITHOUT AddJwtTokens() + ordinary AddJwtBearer() works cleanly!
+        var rsBuilder = WebApplication.CreateBuilder();
+        rsBuilder.WebHost.UseTestServer();
+        rsBuilder.Services.AddSingleton<TimeProvider>(clock);
+        rsBuilder.Services.AddAuthorization();
+        rsBuilder.Services.AddHeadlessAuthentication(auth => auth.AddAspNetCore());
+        rsBuilder
+            .Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+            .AddJwtBearer(o =>
+            {
+                o.MapInboundClaims = false;
+                o.TimeProvider = clock;
+                o.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidIssuer = "https://idp.external.test",
+                    ValidAudience = "orders-api",
+                    IssuerSigningKey = externalKey,
+                    LifetimeValidator = (_, exp, _, _) => exp.HasValue && exp.Value > clock.GetUtcNow().UtcDateTime,
+                };
+            });
+
+        await using (var rsApp = rsBuilder.Build())
+        {
+            rsApp.UseRouting();
+            rsApp.UseAuthentication();
+            rsApp.UseAuthorization();
+            rsApp.MapGet("/rs-no-imp", () => Results.Ok()).RequireNonImpersonatedSession();
+            await rsApp.StartAsync(AbortToken);
+
+            var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+            var okToken = handler.CreateToken(
+                new SecurityTokenDescriptor
+                {
+                    Issuer = "https://idp.external.test",
+                    Audience = "orders-api",
+                    Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                    Subject = new ClaimsIdentity([new Claim(JwtClaimTypes.Subject, "ext-user")]),
+                    SigningCredentials = new SigningCredentials(externalKey, SecurityAlgorithms.RsaSha256),
+                }
+            );
+
+            using var rsClient = rsApp.GetTestClient();
+            rsClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", okToken);
+            (await rsClient.GetAsync("/rs-no-imp", AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+        }
+
+        // 2. AddHeadlessJwtBearer fails fast if caller sets EventsType (which would bypass Headless liveness events).
+        var badBuilder = WebApplication.CreateBuilder();
+        badBuilder.WebHost.UseTestServer();
+        badBuilder.Services.AddSingleton<TimeProvider>(clock);
+        badBuilder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://bad.test";
+                j.Audiences = ["api"];
+                j.AddSymmetricKey("k1", "bad-events-type-secret-at-least-32-characters-long");
+            });
+            auth.AddAspNetCore();
+        });
+        badBuilder
+            .Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer)
+            .AddHeadlessJwtBearer(configureOptions: o =>
+                o.EventsType = typeof(Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerEvents)
+            );
+
+        await using var badApp = badBuilder.Build();
+        var getOptions = () =>
+            badApp
+                .Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerOptions>>()
+                .Get(AuthenticationConstants.Schemas.Bearer);
+        getOptions.Should().Throw<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task should_support_hot_signing_key_rotation_without_restart_and_reject_mismatched_sid_subject()
+    {
+        using var rsa1 = RSA.Create(2048);
+        using var rsa2 = RSA.Create(2048);
+        var pem1 = rsa1.ExportPkcs8PrivateKeyPem();
+        var pem2 = rsa2.ExportPkcs8PrivateKeyPem();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+
+        var configData = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["Jwt:Issuer"] = "https://rotate.test",
+            ["Jwt:Audiences:0"] = "rotate-api",
+            ["Jwt:SigningKeys:0:KeyId"] = "k1",
+            ["Jwt:SigningKeys:0:Algorithm"] = "RS256",
+            ["Jwt:SigningKeys:0:Kind"] = nameof(JwtSigningKeyKind.RsaPem),
+            ["Jwt:SigningKeys:0:Key"] = pem1,
+            ["Jwt:SigningKeys:0:IsActive"] = "true",
+        };
+        var reloadSource = new ReloadableMemoryConfigSource(configData);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration.Sources.Add(reloadSource);
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddAuthorization();
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s => s.Pepper = "hot-rotate-session-pepper-at-least-32-chars-001");
+            auth.AddJwtTokens(builder.Configuration.GetSection("Jwt"));
+            auth.AddAspNetCore();
+        });
+        builder.Services.AddAuthentication(AuthenticationConstants.Schemas.Bearer).AddHeadlessJwtBearer();
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapGet("/ping", () => Results.Ok()).RequireAuthorization();
+        app.MapGet("/stepup-sid", () => Results.Ok())
+            .RequireStepUp(AssuranceLevel.Aal2, requiredMethods: [AuthenticationMethodNames.Totp]);
+        await app.StartAsync(AbortToken);
+
+        using var client = app.GetTestClient();
+        await using var scope = app.Services.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+
+        var issuedK1 = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "alice",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                            Category = AuthenticationFactorCategory.Knowledge,
+                        },
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Totp,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                            Category = AuthenticationFactorCategory.Possession,
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+        issuedK1.AccessToken.KeyId.Should().Be("k1");
+
+        // Hot-rotate signing keys: keep k1 for verification, activate k2 for signing.
+        reloadSource.Update(
+            new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["Jwt:Issuer"] = "https://rotate.test",
+                ["Jwt:Audiences:0"] = "rotate-api",
+                ["Jwt:SigningKeys:0:KeyId"] = "k1",
+                ["Jwt:SigningKeys:0:Algorithm"] = "RS256",
+                ["Jwt:SigningKeys:0:Kind"] = nameof(JwtSigningKeyKind.RsaPem),
+                ["Jwt:SigningKeys:0:Key"] = pem1,
+                ["Jwt:SigningKeys:0:IsActive"] = "false",
+                ["Jwt:SigningKeys:1:KeyId"] = "k2",
+                ["Jwt:SigningKeys:1:Algorithm"] = "RS256",
+                ["Jwt:SigningKeys:1:Kind"] = nameof(JwtSigningKeyKind.RsaPem),
+                ["Jwt:SigningKeys:1:Key"] = pem2,
+                ["Jwt:SigningKeys:1:IsActive"] = "true",
+            }
+        );
+
+        var issuedK2 = await sessions.IssueAsync(
+            new SessionIssueRequest
+            {
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "bob",
+                    Proofs =
+                    [
+                        new AuthenticationMethodProof
+                        {
+                            Method = AuthenticationMethodNames.Password,
+                            AssuranceLevel = AssuranceLevel.Aal1,
+                            ProvedAt = clock.GetUtcNow(),
+                            Category = AuthenticationFactorCategory.Knowledge,
+                        },
+                    ],
+                },
+            },
+            AbortToken
+        );
+        issuedK2.AccessToken.KeyId.Should().Be("k2");
+
+        // Both the pre-rotation k1 token AND the newly signed k2 token validate without restart or ObjectDisposedException!
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            issuedK1.AccessToken.Token
+        );
+        (await client.GetAsync("/ping", AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.GetAsync("/stepup-sid", AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            issuedK2.AccessToken.Token
+        );
+        (await client.GetAsync("/ping", AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Forged/mismatched `sid` belonging to alice presented under sub=bob MUST be rejected (403)!
+        var handler = new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false };
+        var k2Key = new RsaSecurityKey(rsa2) { KeyId = "k2" };
+        var mismatchedSidJwt = handler.CreateToken(
+            new SecurityTokenDescriptor
+            {
+                Issuer = "https://rotate.test",
+                Audience = "rotate-api",
+                TokenType = JwtTokenOptions.DefaultTokenType,
+                Expires = clock.GetUtcNow().AddMinutes(10).UtcDateTime,
+                Subject = new ClaimsIdentity([
+                    new Claim(JwtClaimTypes.Subject, "bob"),
+                    new Claim(JwtClaimTypes.SessionId, issuedK1.Session.SessionId.ToString("D")),
+                ]),
+                SigningCredentials = new SigningCredentials(k2Key, SecurityAlgorithms.RsaSha256),
+            }
+        );
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", mismatchedSidJwt);
+        (await client.GetAsync("/stepup-sid", AbortToken)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    private sealed class ReloadableMemoryConfigSource(IDictionary<string, string?> initial)
+        : Microsoft.Extensions.Configuration.IConfigurationSource
+    {
+        private readonly Provider _provider = new(initial);
+
+        public Microsoft.Extensions.Configuration.IConfigurationProvider Build(
+            Microsoft.Extensions.Configuration.IConfigurationBuilder builder
+        ) => _provider;
+
+        public void Update(IDictionary<string, string?> next) => _provider.Update(next);
+
+        private sealed class Provider : Microsoft.Extensions.Configuration.ConfigurationProvider
+        {
+            public Provider(IDictionary<string, string?> initial) =>
+                Data = new Dictionary<string, string?>(initial, StringComparer.OrdinalIgnoreCase);
+
+            public void Update(IDictionary<string, string?> next)
+            {
+                Data = new Dictionary<string, string?>(next, StringComparer.OrdinalIgnoreCase);
+                OnReload();
+            }
+        }
     }
 
     private static async Task<WebApplication> _BuildAppAsync(

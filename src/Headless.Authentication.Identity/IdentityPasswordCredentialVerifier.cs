@@ -132,6 +132,7 @@ internal sealed class IdentityPasswordCredentialVerifier<TUser>(
                 Method = AuthenticationMethodNames.Password,
                 AssuranceLevel = AssuranceLevel.Aal1,
                 ProvedAt = now,
+                Category = AuthenticationFactorCategory.Knowledge,
             },
         ];
 

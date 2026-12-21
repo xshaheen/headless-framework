@@ -10,7 +10,8 @@ namespace Headless.Authentication.Internal;
 internal sealed record StoredFactorProof(
     [property: JsonPropertyName("m")] string Method,
     [property: JsonPropertyName("a")] AssuranceLevel AssuranceLevel,
-    [property: JsonPropertyName("t")] DateTimeOffset ProvedAt
+    [property: JsonPropertyName("t")] DateTimeOffset ProvedAt,
+    [property: JsonPropertyName("c")] AuthenticationFactorCategory Category = AuthenticationFactorCategory.None
 );
 
 [JsonSourceGenerationOptions(
@@ -64,7 +65,7 @@ internal static class AuthenticationJsonSerializer
 
         foreach (var proof in proofs)
         {
-            list.Add(new StoredFactorProof(proof.Method, proof.AssuranceLevel, proof.ProvedAt));
+            list.Add(new StoredFactorProof(proof.Method, proof.AssuranceLevel, proof.ProvedAt, proof.Category));
         }
 
         return JsonSerializer.Serialize(list, AuthenticationJsonContext.Default.ListStoredFactorProof);
@@ -93,6 +94,7 @@ internal static class AuthenticationJsonSerializer
                 Method = list[i].Method,
                 AssuranceLevel = list[i].AssuranceLevel,
                 ProvedAt = list[i].ProvedAt,
+                Category = list[i].Category,
             };
         }
 

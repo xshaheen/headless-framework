@@ -27,12 +27,9 @@ public interface ITotpReplayGuard
 
 internal sealed class ChallengeStoreTotpReplayGuard(IChallengeStore challengeStore) : ITotpReplayGuard
 {
-    private static readonly ReadOnlyMemory<byte> _StoredSentinelHash = Enumerable.Repeat((byte)0x5A, 32).ToArray();
-    private static readonly ReadOnlyMemory<byte>[] _ProbeMismatchHashes = [Enumerable.Repeat((byte)0xA5, 32).ToArray()];
-
     private readonly IChallengeStore _challengeStore = Argument.IsNotNull(challengeStore);
 
-    public async Task<bool> TryAcquireAsync(
+    public Task<bool> TryAcquireAsync(
         string subjectId,
         string code,
         TimeSpan window,
@@ -44,50 +41,28 @@ internal sealed class ChallengeStoreTotpReplayGuard(IChallengeStore challengeSto
         Argument.IsPositive(window);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Hash the subject and code so plaintext TOTP codes never reach the database.
-        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{subjectId}|{code}")));
+        // Derive a deterministic primary key from SHA-256(subject|code) so plaintext TOTP codes never reach the
+        // database and concurrent verification requests serialize atomically on the store's primary key.
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"totp_replay|{subjectId}|{code}"));
+        var digest = Convert.ToHexString(hash);
+        var markerId = new Guid(hash.AsSpan(0, 16));
 
-        // Probe the store under its row lock with a non-matching hash so an active, unexpired marker is detected
-        // without consuming it.
-        var existing = await _challengeStore
-            .VerifyAndConsumeByTargetAsync(
-                ChallengePurpose.TotpReplay,
-                digest,
-                tenantId: null,
-                static (_, _) => _ProbeMismatchHashes,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        if (
-            existing.FailureReason
-            is ChallengeVerifyFailureReason.InvalidSecret
-                or ChallengeVerifyFailureReason.MaxAttemptsExceeded
-        )
+        if (markerId == Guid.Empty)
         {
-            return false;
+            hash[0] = 1;
+            markerId = new Guid(hash.AsSpan(0, 16));
         }
 
-        await _challengeStore
-            .CreateAsync(
-                new ChallengeStoreCreateRequest
-                {
-                    ChallengeId = Guid.CreateVersion7(),
-                    TenantId = null,
-                    Purpose = ChallengePurpose.TotpReplay,
-                    Target = digest,
-                    SubjectId = subjectId.Length <= ChallengeFieldLimits.SubjectIdMaxLength ? subjectId : null,
-                    SecretHash = _StoredSentinelHash,
-                    KeyId = "totp-replay",
-                    TimeToLive = window,
-                    MaxAttempts = int.MaxValue,
-                    InvalidateExistingForTarget = true,
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var storedSubjectId = subjectId.Length <= ChallengeFieldLimits.SubjectIdMaxLength ? subjectId : null;
 
-        return true;
+        return _challengeStore.TryAcquireReplayMarkerAsync(
+            markerId,
+            ChallengePurpose.TotpReplay,
+            digest,
+            storedSubjectId,
+            window,
+            cancellationToken
+        );
     }
 }
 

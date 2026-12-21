@@ -85,6 +85,7 @@ internal static class SqlServerAuthenticationSchemaContribution
                 CREATE TABLE {sessionsTable} (
                     {s.SessionId} uniqueidentifier NOT NULL,
                     {s.TenantId} nvarchar({SessionFieldLimits.TenantIdMaxLength}) COLLATE {_KeyCollation} NULL,
+                    {s.Realm} nvarchar({SessionFieldLimits.RealmMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.SubjectId} nvarchar({SessionFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NOT NULL,
                     {s.AccountId} nvarchar({SessionFieldLimits.AccountIdMaxLength}) COLLATE {_KeyCollation} NULL,
                     {s.AccountType} nvarchar({SessionFieldLimits.AccountTypeMaxLength}) COLLATE {_KeyCollation} NULL,

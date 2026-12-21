@@ -76,15 +76,6 @@ public static class SetupAuthenticationAspNetCore
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IAuthorizationHandler, DisallowImpersonationAuthorizationHandler>()
             );
-            services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<IConfigureOptions<JwtBearerOptions>, ConfigureHeadlessJwtBearerOptions>()
-            );
-            services.TryAddEnumerable(
-                ServiceDescriptor.Singleton<
-                    IPostConfigureOptions<JwtBearerOptions>,
-                    ConfigureHeadlessJwtBearerOptions
-                >()
-            );
         }
     }
 }
@@ -110,6 +101,10 @@ public static class SetupAuthenticationJwtBearer
             Argument.IsNotNull(builder);
             Argument.IsNotNullOrWhiteSpace(authenticationScheme);
 
+            builder.Services.AddOptions<
+                HeadlessAuthenticationAspNetCoreOptions,
+                HeadlessAuthenticationAspNetCoreOptionsValidator
+            >();
             builder.Services.AddSingleton(
                 new HeadlessJwtBearerSchemeRegistration(authenticationScheme, realm, configureAspNetCore)
             );

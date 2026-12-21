@@ -28,6 +28,7 @@ internal sealed class SessionColumns(ISqlDialect dialect)
 {
     public string SessionId { get; } = dialect.Quote(dialect.Name("SessionId"));
     public string TenantId { get; } = dialect.Quote(dialect.Name("TenantId"));
+    public string Realm { get; } = dialect.Quote(dialect.Name("Realm"));
     public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
     public string AccountId { get; } = dialect.Quote(dialect.Name("AccountId"));
     public string AccountType { get; } = dialect.Quote(dialect.Name("AccountType"));

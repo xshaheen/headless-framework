@@ -288,8 +288,10 @@ public sealed class JwtAndJwksTests : TestBase
         adminIssued.AccessToken.ExpiresAt.Should().Be(clock.GetUtcNow().AddMinutes(5));
 
         var adminJwt = new JsonWebTokenHandler().ReadJsonWebToken(adminIssued.AccessToken.Token);
+        adminJwt.Typ.Should().Be(JwtTokenOptions.DefaultTokenType);
         adminJwt.Issuer.Should().Be("https://admin.example.test");
         adminJwt.GetClaim(UserClaimTypes.AccountId).Value.Should().Be("acc-admin-42");
+        adminJwt.TryGetClaim(UserClaimTypes.SecurityStamp, out _).Should().BeFalse();
         adminJwt
             .Claims.Where(static c =>
                 string.Equals(c.Type, JwtClaimTypes.AuthenticationMethod, StringComparison.Ordinal)
@@ -319,6 +321,102 @@ public sealed class JwtAndJwksTests : TestBase
         imp.Session!.AccessToken.KeyId.Should().Be("tenant-k1");
         var impJwt = new JsonWebTokenHandler().ReadJsonWebToken(imp.Session.AccessToken.Token);
         impJwt.Issuer.Should().Be("https://tenant.example.test");
+    }
+
+    [Fact]
+    public async Task should_refuse_token_for_expired_session_omit_security_stamp_and_validate_key_algorithms()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth =>
+        {
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://auth.example.test";
+                j.Audiences = ["api"];
+                j.AddSymmetricKey("k1", "symmetric-signing-key-at-least-32-characters-long-003");
+            });
+        });
+
+        await using var sp = services.BuildServiceProvider();
+        await using var scope = sp.CreateAsyncScope();
+        var issuer = scope.ServiceProvider.GetRequiredService<IAccessTokenIssuer>();
+
+        // SecurityStamp on VerifiedSubject must NEVER be emitted in the readable JWT payload.
+        var active = await issuer.IssueAsync(
+            new AccessTokenIssueRequest
+            {
+                Session = new SessionRecord
+                {
+                    SessionId = Guid.NewGuid(),
+                    SubjectId = "u1",
+                    LifetimeClass = SessionLifetimeClass.Standard,
+                    Generation = 1,
+                    CreatedAt = clock.GetUtcNow(),
+                    IdleExpiresAt = clock.GetUtcNow().AddHours(1),
+                    AbsoluteExpiresAt = clock.GetUtcNow().AddHours(2),
+                    FactorProofs = [],
+                },
+                Subject = new VerifiedSubject
+                {
+                    SubjectId = "u1",
+                    SecurityStamp = "secret-identity-security-stamp-never-emit",
+                    Proofs = [],
+                },
+            },
+            AbortToken
+        );
+        var parsed = new JsonWebTokenHandler().ReadJsonWebToken(active.Token);
+        parsed.TryGetClaim(UserClaimTypes.SecurityStamp, out _).Should().BeFalse();
+        parsed.Typ.Should().Be("at+jwt");
+
+        // Expired session MUST throw rather than extending exp by 1s.
+        var expiredCall = () =>
+            issuer.IssueAsync(
+                new AccessTokenIssueRequest
+                {
+                    Session = new SessionRecord
+                    {
+                        SessionId = Guid.NewGuid(),
+                        SubjectId = "u1",
+                        LifetimeClass = SessionLifetimeClass.Standard,
+                        Generation = 1,
+                        CreatedAt = clock.GetUtcNow().AddHours(-2),
+                        IdleExpiresAt = clock.GetUtcNow().AddHours(-1),
+                        AbsoluteExpiresAt = clock.GetUtcNow().AddSeconds(-1),
+                        FactorProofs = [],
+                    },
+                },
+                AbortToken
+            );
+        await expiredCall.Should().ThrowAsync<InvalidOperationException>();
+
+        // Validator rejects incompatible algorithm/key kind, short HS512 key, and mismatched EC curve.
+        var validator = new JwtTokenOptionsValidator();
+
+        using var p256 = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var badCurve = new JwtTokenOptions { Issuer = "https://auth.test", Audiences = ["api"] }.AddECDsaPemKey(
+            "ec1",
+            p256.ExportPkcs8PrivateKeyPem(),
+            algorithm: "ES512"
+        );
+        validator.Validate(badCurve).IsValid.Should().BeFalse();
+
+        var shortHs512 = new JwtTokenOptions { Issuer = "https://auth.test", Audiences = ["api"] }.AddSymmetricKey(
+            "s1",
+            "only-32-bytes-long-not-64-bytes!",
+            algorithm: "HS512"
+        );
+        validator.Validate(shortHs512).IsValid.Should().BeFalse();
+
+        var wrongKindAlg = new JwtTokenOptions { Issuer = "https://auth.test", Audiences = ["api"] }.AddSymmetricKey(
+            "s2",
+            new string('a', 64),
+            algorithm: "RS256"
+        );
+        validator.Validate(wrongKindAlg).IsValid.Should().BeFalse();
     }
 
     private sealed class SpoofingTestClaimsEnricher : IClaimsEnricher

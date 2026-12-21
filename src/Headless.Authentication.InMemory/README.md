@@ -16,3 +16,4 @@ dotnet add package Headless.Authentication.InMemory
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
 - [Authentication guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#headlessauthenticationinmemory)
+- [Where Headless fits with OAuth 2.0 and OIDC](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#where-headless-fits-with-oauth-20-and-oidc)

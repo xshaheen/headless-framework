@@ -40,7 +40,10 @@ public sealed class IdentityVerifiersTests : TestBase
             string token,
             UserManager<TestIdentityUser> manager,
             TestIdentityUser user
-        ) => Task.FromResult(string.Equals(token, "654321", StringComparison.Ordinal));
+        ) =>
+            Task.FromResult(
+                int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var code) && code == 654321
+            );
     }
 
     private sealed class StubPasskeyHandler(
@@ -167,21 +170,29 @@ public sealed class IdentityVerifiersTests : TestBase
             userManager.Options.Tokens.AuthenticatorTokenProvider
         );
 
+        // Standalone TOTP proves one possession factor (AAL1), NOT MFA; combining it with password elevates to AAL2.
         var totpFirst = await totpVerifier.VerifyAsync(
             new TotpCredential { SubjectId = user.Id.ToString(), Code = totpCode },
             CredentialVerificationContext.Empty,
             AbortToken
         );
         totpFirst.Succeeded.Should().BeTrue();
-        totpFirst.Subject!.AssuranceLevel.Should().Be(AssuranceLevel.Aal2);
+        totpFirst.Subject!.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
         totpFirst
             .Subject.Proofs.Select(static p => p.Method)
             .Should()
-            .Contain([AuthenticationMethodNames.Totp, AuthenticationMethodNames.MultiFactor]);
+            .ContainSingle()
+            .Which.Should()
+            .Be(AuthenticationMethodNames.Totp);
 
-        // Replaying the exact same TOTP code inside the 90s window MUST fail with ReplayDetected.
+        VerifiedSubject
+            .ComputeAssuranceLevel([.. ok.Subject!.Proofs, .. totpFirst.Subject.Proofs])
+            .Should()
+            .Be(AssuranceLevel.Aal2);
+
+        // Replaying the exact same TOTP code (or a leading-zero numeric variant) inside the 90s window MUST fail.
         var totpReplay = await totpVerifier.VerifyAsync(
-            new TotpCredential { SubjectId = user.Id.ToString(), Code = totpCode },
+            new TotpCredential { SubjectId = user.Id.ToString(), Code = "00" + totpCode },
             CredentialVerificationContext.Empty,
             AbortToken
         );
@@ -269,20 +280,38 @@ public sealed class IdentityVerifiersTests : TestBase
             AbortToken
         );
 
+        // User-verified passkey yields AAL2 (never unverified AAL3 from !IsBackupEligible alone), with hwk as Metadata.
         result.Succeeded.Should().BeTrue();
-        result.Subject!.AssuranceLevel.Should().Be(AssuranceLevel.Aal3);
+        result.Subject!.AssuranceLevel.Should().Be(AssuranceLevel.Aal2);
         result
             .Subject.Proofs.Select(static p => p.Method)
             .Should()
-            .Contain([
-                AuthenticationMethodNames.Fido,
-                AuthenticationMethodNames.HardwareKey,
-                AuthenticationMethodNames.MultiFactor,
-            ]);
+            .Contain([AuthenticationMethodNames.Fido, AuthenticationMethodNames.HardwareKey]);
 
         var persisted = await userManager.GetPasskeyAsync(targetUser, credId);
         persisted.Should().NotBeNull();
         persisted!.SignCount.Should().Be(2);
+
+        // Non-UV passkey MUST remain AAL1 even though both `fido` and `hwk` are emitted.
+        verifiedPasskey = new UserPasskeyInfo(
+            credId,
+            pubKey,
+            clock.GetUtcNow(),
+            signCount: 3,
+            transports: ["internal"],
+            isUserVerified: false,
+            isBackupEligible: false,
+            isBackedUp: false,
+            attestationObject: [1],
+            clientDataJson: [2]
+        );
+        var nonUvResult = await verifier.VerifyAsync(
+            new PasskeyCredential { CredentialJson = """{"id":"AQIDBAUGBwg"}""", AssertionState = "state" },
+            CredentialVerificationContext.Empty,
+            AbortToken
+        );
+        nonUvResult.Succeeded.Should().BeTrue();
+        nonUvResult.Subject!.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
     }
 
     [Fact]

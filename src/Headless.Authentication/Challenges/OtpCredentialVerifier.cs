@@ -77,6 +77,7 @@ internal sealed class OtpCredentialVerifier(IChallengeService challengeService, 
                 Method = AuthenticationMethodNames.OneTimePasscode,
                 AssuranceLevel = AssuranceLevel.Aal1,
                 ProvedAt = provedAt,
+                Category = AuthenticationFactorCategory.Possession,
             },
         ];
 
@@ -86,8 +87,9 @@ internal sealed class OtpCredentialVerifier(IChallengeService challengeService, 
                 new AuthenticationMethodProof
                 {
                     Method = credential.ChannelMethod,
-                    AssuranceLevel = AssuranceLevel.Aal1,
+                    AssuranceLevel = AssuranceLevel.None,
                     ProvedAt = provedAt,
+                    Category = AuthenticationFactorCategory.Metadata,
                 }
             );
         }
