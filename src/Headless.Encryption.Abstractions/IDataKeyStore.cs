@@ -12,7 +12,10 @@ namespace Headless.Encryption;
 /// Register one through the provider's <c>Use…</c> member on the encryption setup builder; exactly one store is
 /// allowed. Every member is safe to call concurrently from several hosts.
 /// </para>
-/// <para>New members arrive as default interface members, so an existing store keeps compiling.</para>
+/// <para>
+/// All members except <see cref="GetVersionAsync" /> are required; <see cref="GetVersionAsync" /> defaults to
+/// filtering <see cref="ListScopeAsync" />.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public interface IDataKeyStore
@@ -103,6 +106,24 @@ public interface IDataKeyStore
     /// <param name="cancellationToken">Cancels the write.</param>
     /// <returns>The number of keys deleted.</returns>
     Task<int> ShredScopeAsync(string scope, CancellationToken cancellationToken);
+
+    /// <summary>Reads whether <paramref name="scope" /> is currently marked shredded.</summary>
+    /// <param name="scope">The scope, compared ordinally.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// <see langword="true" /> when the scope is marked shredded; <see langword="false" /> when it is live, unknown, or
+    /// was reopened.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="scope" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException"><paramref name="scope" /> is too long or is not portable key text.</exception>
+    Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads every scope currently marked shredded, with no duplicates and in no particular order.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The shredded scopes; empty when none are marked shredded.</returns>
+    Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Deletes version <paramref name="version" /> of a scope's key of <paramref name="kind" />, only while a newer

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Encryption;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -188,6 +189,36 @@ public sealed class InMemoryDataKeyStore : IDataKeyStore
             _shredded.Add(scope);
 
             return Task.FromResult(_keys.RemoveAll(k => string.Equals(k.Scope, scope, StringComparison.Ordinal)));
+        }
+    }
+
+    public Task<bool> IsScopeShreddedAsync(string scope, CancellationToken cancellationToken)
+    {
+        Argument.IsNotNull(scope);
+        Argument.HasMaxLength(scope, DataKeyFieldLimits.ScopeMaxLength);
+        Argument.IsPortableKey(scope);
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        lock (_gate)
+        {
+            return Task.FromResult(_shredded.Contains(scope));
+        }
+    }
+
+    public Task<IReadOnlyList<string>> ListShreddedScopesAsync(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IReadOnlyList<string>>(cancellationToken);
+        }
+
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<string>>([.. _shredded.Order(StringComparer.Ordinal)]);
         }
     }
 
