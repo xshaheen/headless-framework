@@ -1,0 +1,157 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Settings": {
+          "type": "object",
+          "description": "Options controlling the runtime behaviour of the settings management system.",
+          "properties": {
+            "ApplicationSaveLockAcquireTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long to wait when attempting to acquire the per-application save lock. Default: 5 minutes.",
+              "default": "00:05:00"
+            },
+            "ApplicationSaveLockExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long the per-application save lock is held before it expires. Default: 10 minutes.",
+              "default": "00:10:00"
+            },
+            "CommonSettingsUpdatedStampCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the lifetime of the common updated-stamp entry in the distributed cache. Default: 30 days.",
+              "default": "30.00:00:00"
+            },
+            "CommonSettingsUpdatedStampCacheKey": {
+              "type": "string",
+              "description": "Gets or sets the distributed-cache key for the shared updated stamp. When this stamp changes, each application instance refreshes its local in-memory cache. Default: settings:updated_local_stamp.",
+              "default": "settings:updated_local_stamp"
+            },
+            "CrossApplicationsCommonLockAcquireTimeout": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long to wait when attempting to acquire the cross-application common lock. Default: 5 minutes.",
+              "default": "00:05:00"
+            },
+            "CrossApplicationsCommonLockExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long the cross-application common lock is held before it expires. Default: 10 minutes.",
+              "default": "00:10:00"
+            },
+            "CrossApplicationsCommonLockKey": {
+              "type": "string",
+              "description": "Gets or sets the distributed-lock key used to coordinate cross-application setting updates. Default: settings:common_update_lock.",
+              "default": "settings:common_update_lock"
+            },
+            "DynamicDefinitionsMemoryCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets how long the local in-memory definition cache is considered fresh before re-checking the distributed stamp. Default: 30 seconds.",
+              "default": "00:00:30"
+            },
+            "IsDynamicSettingStoreEnabled": {
+              "type": "boolean",
+              "description": "Gets or sets whether IDynamicSettingDefinitionStore is active and should serve definitions from the database. Default: false.",
+              "default": false
+            },
+            "SaveStaticSettingsToDatabase": {
+              "type": "boolean",
+              "description": "Gets or sets whether the SettingDefinitions seeder persists static setting definitions to the database. Default: true.",
+              "default": true
+            },
+            "SettingsHashCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the lifetime of the settings hash stamp in the distributed cache, used to detect changes. Default: 30 days.",
+              "default": "30.00:00:00"
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Configuration options for the settings storage layer (schema name, table names, and startup behaviour).",
+              "properties": {
+                "Schema": {
+                  "type": "string",
+                  "description": "Gets or sets the database schema that contains the settings tables. Defaults to HeadlessStorageDefaults.Schema (headless), the schema every Headless feature shares.",
+                  "default": "headless"
+                },
+                "SettingDefinitionsDefaultValueMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's DefaultValue column. It is independent of SettingValuesValueMaxLength: raise both when stored values and defaults grow together. Default: SettingDefinitionRecordConstants.DefaultValueMaxLength (2000).",
+                  "default": 2000
+                },
+                "SettingDefinitionsDescriptionMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Description column. Default: SettingDefinitionRecordConstants.DescriptionMaxLength (512).",
+                  "default": 512
+                },
+                "SettingDefinitionsDisplayNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's DisplayName column. Default: SettingDefinitionRecordConstants.DisplayNameMaxLength (256).",
+                  "default": 256
+                },
+                "SettingDefinitionsNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Name column. Default: SettingDefinitionRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "SettingDefinitionsProvidersMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the definitions table's Providers column, the comma-joined provider names. Default: SettingDefinitionRecordConstants.ProvidersMaxLength (1024).",
+                  "default": 1024
+                },
+                "SettingDefinitionsTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the table that stores setting definitions. Default: null, which uses the database's conventional name: setting_definitions on PostgreSQL, SettingDefinitions elsewhere. A configured name is used verbatim."
+                },
+                "SettingValuesNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's Name column. Default: SettingValueRecordConstants.NameMaxLength (128).",
+                  "default": 128
+                },
+                "SettingValuesProviderKeyMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's ProviderKey column, the scope a value applies to. Default: SettingValueRecordConstants.ProviderKeyMaxLength (64).",
+                  "default": 64
+                },
+                "SettingValuesProviderNameMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's ProviderName column. Default: SettingValueRecordConstants.ProviderNameMaxLength (64).",
+                  "default": 64
+                },
+                "SettingValuesTableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the name of the table that stores setting values. Default: null, which uses the database's conventional name: setting_values on PostgreSQL, SettingValues elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                },
+                "SettingValuesValueMaxLength": {
+                  "type": "integer",
+                  "description": "Maximum length of the values table's Value column. Default: SettingValueRecordConstants.ValueMaxLength (2000).",
+                  "default": 2000
+                }
+              },
+              "additionalProperties": false
+            },
+            "ValueCacheExpiration": {
+              "type": "string",
+              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "description": "Gets or sets the lifetime of cached setting values in the distributed cache. Default: 5 hours.",
+              "default": "05:00:00"
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

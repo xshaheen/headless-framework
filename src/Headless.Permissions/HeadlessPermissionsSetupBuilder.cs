@@ -22,8 +22,6 @@ public sealed class HeadlessPermissionsSetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    internal PermissionsStorageOptions StorageOptions { get; } = new();
-
     internal IList<IPermissionsStorageOptionsExtension> Extensions { get; } = [];
 
     internal bool RegisterPermissionNamePolicies { get; private set; } = true;
@@ -43,6 +41,18 @@ public sealed class HeadlessPermissionsSetupBuilder
     }
 
     /// <summary>
+    /// Binds the shared <see cref="PermissionsStorageOptions"/> from the canonical
+    /// <see cref="PermissionsStorageOptions.SectionPath"/> (<c>Headless:Permissions:Storage</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessPermissionsSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<PermissionsStorageOptions>().BindSection(PermissionsStorageOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>
     /// Configures shared storage options (schema name, table names).
     /// Calls are applied in order and composed with provider-specific defaults.
     /// </summary>
@@ -50,14 +60,14 @@ public sealed class HeadlessPermissionsSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        configure(StorageOptions);
+        Services.Configure(configure);
 
         return this;
     }
 
     /// <summary>
     /// Binds the shared <see cref="PermissionsStorageOptions"/> from <paramref name="configuration"/>; pass the
-    /// <c>Headless:Permissions:Storage</c> section. Applied immediately, in call order with the delegate overload.
+    /// <c>Headless:Permissions:Storage</c> section. Repeated calls compose in call order with the delegate overload.
     /// </summary>
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>This builder, to allow chaining.</returns>
@@ -66,7 +76,32 @@ public sealed class HeadlessPermissionsSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.BindOptions(StorageOptions, configuration);
+        Services.BindOptions<PermissionsStorageOptions>(configuration);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <see cref="PermissionManagementOptions"/> from the canonical
+    /// <see cref="PermissionManagementOptions.SectionPath"/> (<c>Headless:Permissions</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessPermissionsSetupBuilder ConfigureManagement()
+    {
+        Services.AddOptions<PermissionManagementOptions>().BindSection(PermissionManagementOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>Binds <see cref="PermissionManagementOptions"/> from <paramref name="configuration"/>.</summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessPermissionsSetupBuilder ConfigureManagement(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<PermissionManagementOptions>(configuration);
 
         return this;
     }
@@ -80,7 +115,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        Services.Configure<PermissionManagementOptions, PermissionManagementOptionsValidator>(configure);
+        Services.Configure(configure);
 
         return this;
     }
@@ -95,7 +130,7 @@ public sealed class HeadlessPermissionsSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        Services.Configure<PermissionManagementOptions, PermissionManagementOptionsValidator>(configure);
+        Services.Configure(configure);
 
         return this;
     }

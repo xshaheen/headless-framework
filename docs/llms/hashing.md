@@ -42,8 +42,8 @@ Choose by what the stored value must do:
 ```csharp
 builder.Services.AddHeadlessSecretHasher(setup =>
 {
-    setup.Configure(builder.Configuration.GetSection("Headless:SecretHasher"));
-    setup.UseArgon2id(builder.Configuration.GetSection("Headless:SecretHasher:Argon2id")); // needs Headless.Hashing.Argon2
+    setup.Configure(); // binds Headless:SecretHasher
+    setup.UseArgon2id(); // binds Headless:SecretHasher:Argon2id when present, else OWASP defaults (needs Headless.Hashing.Argon2)
 });
 
 // Or PBKDF2, with no native dependency, in place of the call above:
@@ -171,8 +171,8 @@ dotnet add package Headless.Hashing
 ```csharp
 builder.Services.AddHeadlessSecretHasher(setup =>
 {
-    setup.Configure(builder.Configuration.GetSection("Headless:SecretHasher"));
-    setup.UsePbkdf2Sha256(builder.Configuration.GetSection("Headless:SecretHasher:Pbkdf2Sha256"));
+    setup.Configure(); // binds Headless:SecretHasher
+    setup.UsePbkdf2Sha256(); // binds Headless:SecretHasher:Pbkdf2Sha256 when present, else defaults
 });
 ```
 
@@ -182,8 +182,8 @@ builder.Services.AddHeadlessSecretHasher(setup =>
 
 `HeadlessSecretHasherSetupBuilder` members:
 
-- `Configure(...)` binds `SecretHasherOptions`, with the `IConfiguration`, `Action<SecretHasherOptions>`, and `Action<SecretHasherOptions, IServiceProvider>` overloads.
-- `UsePbkdf2Sha256()` selects PBKDF2-SHA256 for new hashes, with the same three overloads for `Pbkdf2Sha256HashOptions`: `Iterations` (default 600,000), `SaltSize` (16), and `HashSize` (32).
+- `Configure(...)` binds `SecretHasherOptions`, with a parameterless overload (`Headless:SecretHasher`) plus the `IConfiguration`, `Action<SecretHasherOptions>`, and `Action<SecretHasherOptions, IServiceProvider>` overloads.
+- `UsePbkdf2Sha256()` selects PBKDF2-SHA256 for new hashes, binding `Headless:SecretHasher:Pbkdf2Sha256` when present (else defaults), with the same three overloads for `Pbkdf2Sha256HashOptions`: `Iterations` (default 600,000), `SaltSize` (16), and `HashSize` (32).
 
 The configuration shape, here with Argon2id:
 
@@ -225,7 +225,7 @@ builder.Services.AddHeadlessSecretHasher(setup => setup.UseArgon2id(o => o.Memor
 
 ### Configuration
 
-`UseArgon2id()` on `HeadlessSecretHasherSetupBuilder` selects Argon2id for new hashes and registers it for verification. Its `IConfiguration`, `Action<Argon2idHashOptions>`, and `Action<Argon2idHashOptions, IServiceProvider>` overloads set `Argon2idHashOptions`: `MemorySize` in KiB (default 19,456), `Iterations` (2), and `HashSize` (32).
+`UseArgon2id()` on `HeadlessSecretHasherSetupBuilder` selects Argon2id for new hashes and registers it for verification, binding `Headless:SecretHasher:Argon2id` when present (else defaults). Its `IConfiguration`, `Action<Argon2idHashOptions>`, and `Action<Argon2idHashOptions, IServiceProvider>` overloads set `Argon2idHashOptions`: `MemorySize` in KiB (default 19,456), `Iterations` (2), and `HashSize` (32).
 
 ### Runtime behavior
 

@@ -64,9 +64,9 @@ public static class SetupEncryption
 
             services.AddOptions<EncryptionOptions, EncryptionOptionsValidator>();
 
-            if (setup.OptionsConfigurator is not null)
+            foreach (var configureOptions in setup.OptionsConfigurators)
             {
-                services.Configure(setup.OptionsConfigurator);
+                configureOptions(services);
             }
 
             // A null FieldContext.Scope resolves to the current tenant, so ICurrentTenant must follow

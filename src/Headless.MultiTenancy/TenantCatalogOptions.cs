@@ -2,13 +2,18 @@
 
 using System.Text.RegularExpressions;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.MultiTenancy;
 
 /// <summary>Options controlling tenant catalog caching, identifier shape, and diagnostics.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(IdentifierPattern)])]
 public sealed class TenantCatalogOptions
 {
+    /// <summary>The canonical configuration section path for tenant catalog options (<c>Headless:MultiTenancy:Catalog</c>).</summary>
+    public const string SectionPath = "Headless:MultiTenancy:Catalog";
+
     /// <summary>
     /// How long a resolved identifier→id mapping and an id→<see cref="TenantInfo"/> entry stay cached
     /// before the catalog service re-reads the store. Bounds staleness: a disable or metadata change

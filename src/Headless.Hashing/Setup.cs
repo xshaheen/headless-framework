@@ -1,11 +1,15 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.ConfigurationSchema;
+using Headless.Hashing;
 using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+
+[assembly: ConfigurationSchema(SetupSecretHashing.OptionsSectionPath, typeof(SecretHasherOptions))]
 
 namespace Headless.Hashing;
 
@@ -17,6 +21,8 @@ namespace Headless.Hashing;
 [PublicAPI]
 public static class SetupSecretHashing
 {
+    /// <summary>The canonical configuration section path for <see cref="SecretHasherOptions" /> (<c>Headless:SecretHasher</c>).</summary>
+    public const string OptionsSectionPath = "Headless:SecretHasher";
     extension(IServiceCollection services)
     {
         /// <summary>

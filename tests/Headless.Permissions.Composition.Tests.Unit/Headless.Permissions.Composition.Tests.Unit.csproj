@@ -10,6 +10,7 @@
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="NJsonSchema" />
     <PackageReference Include="xunit.v3.mtp-v2" />
   </ItemGroup>
   <ItemGroup>
@@ -20,6 +21,8 @@
     <ProjectReference Include="..\..\src\Headless.Messaging\Headless.Messaging.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions\Headless.Permissions.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions.Storage.EntityFramework\Headless.Permissions.Storage.EntityFramework.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.PostgreSql\Headless.Permissions.Storage.PostgreSql.csproj" />
+    <ProjectReference Include="..\..\src\Headless.Permissions.Storage.SqlServer\Headless.Permissions.Storage.SqlServer.csproj" />
     <ProjectReference Include="..\..\src\Headless.Permissions.Testing\Headless.Permissions.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Messaging.Testing\Headless.Messaging.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
@@ -29,6 +32,20 @@
       OutputItemType="Analyzer"
       ReferenceOutputAssembly="false"
       PrivateAssets="all"
+    />
+  </ItemGroup>
+  <ItemGroup>
+    <None
+      Include="..\..\src\Headless.Permissions\ConfigurationSchema.json"
+      Link="Schemas\Headless.Permissions.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Permissions.Storage.PostgreSql\ConfigurationSchema.json"
+      Link="Schemas\Headless.Permissions.Storage.PostgreSql.ConfigurationSchema.json"
+    />
+    <None
+      Include="..\..\src\Headless.Permissions.Storage.SqlServer\ConfigurationSchema.json"
+      Link="Schemas\Headless.Permissions.Storage.SqlServer.ConfigurationSchema.json"
     />
   </ItemGroup>
 </Project>

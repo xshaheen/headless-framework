@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.ConfigurationSchema;
 using Headless.Hosting;
 
 namespace Headless.AuditLog;
@@ -15,8 +16,12 @@ namespace Headless.AuditLog;
 /// <c>resources provision</c>, and a host start verifies it.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class AuditLogStorageOptions
 {
+    /// <summary>The canonical configuration section path for audit log storage options (<c>Headless:AuditLog:Storage</c>).</summary>
+    public const string SectionPath = "Headless:AuditLog:Storage";
+
     /// <summary>
     /// Database schema that contains the audit log table. Default: <see cref="HeadlessStorageDefaults.Schema"/>
     /// (<c>"headless"</c>), the schema every Headless feature shares.
@@ -132,24 +137,6 @@ public sealed class AuditLogStorageOptions
     public string ResolveTableName(StorageNamingStyle style)
     {
         return HeadlessStorageNaming.Resolve(TableName, style, AuditLogStorageNames.DefaultTableName);
-    }
-
-    /// <summary>
-    /// Copies every property to <paramref name="target"/>. Centralizes the property list so
-    /// adding a new property to this type only requires extending this single method — the
-    /// setup pipeline picks it up automatically instead of silently dropping it.
-    /// </summary>
-    internal void CopyTo(AuditLogStorageOptions target)
-    {
-        target.Schema = Schema;
-        target.TableName = TableName;
-        target.JsonColumnType = JsonColumnType;
-        target.CreatedAtColumnType = CreatedAtColumnType;
-        target.AppendOnly = AppendOnly;
-        target.PurgeAuthority = PurgeAuthority;
-        target.MinimumRetention = MinimumRetention;
-        target.Partitioning = Partitioning;
-        target.PartitionMonthsAhead = PartitionMonthsAhead;
     }
 }
 

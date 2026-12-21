@@ -32,6 +32,29 @@ public static class SetupEncryptionAzureKeyVault
     {
         /// <summary>
         /// Wraps data keys with a Key Vault RSA key, binding <see cref="AzureKeyVaultKeyEncryptionKeyOptions" /> from
+        /// the canonical <see cref="AzureKeyVaultKeyEncryptionKeyOptions.SectionPath" />
+        /// (<c>Headless:Encryption:AzureKeyVault</c>) configuration section and resolving <see cref="KeyClient" /> from
+        /// DI.
+        /// </summary>
+        /// <returns>The builder, to allow chaining.</returns>
+        public HeadlessEncryptionSetupBuilder UseAzureKeyVault()
+        {
+            setup.RegisterKeyEncryptionKeyProvider(
+                _Rsa(
+                    static services =>
+                        services.Configure<
+                            AzureKeyVaultKeyEncryptionKeyOptions,
+                            AzureKeyVaultKeyEncryptionKeyOptionsValidator
+                        >(AzureKeyVaultKeyEncryptionKeyOptions.SectionPath),
+                    clientFactory: null
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Wraps data keys with a Key Vault RSA key, binding <see cref="AzureKeyVaultKeyEncryptionKeyOptions" /> from
         /// <paramref name="configuration" />.
         /// </summary>
         /// <param name="configuration">The configuration section bound to the options.</param>
@@ -114,6 +137,28 @@ public static class SetupEncryptionAzureKeyVault
                             AzureKeyVaultKeyEncryptionKeyOptionsValidator
                         >(configure),
                     clientFactory
+                )
+            );
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Wraps data keys with an AES-256 key in a Key Vault Premium vault or a Managed HSM, binding
+        /// <see cref="AzureKeyVaultAesKeyOptions" /> from the canonical
+        /// <see cref="AzureKeyVaultAesKeyOptions.SectionPath" /> (<c>Headless:Encryption:AzureKeyVaultAes</c>)
+        /// configuration section and resolving <see cref="KeyClient" /> from DI.
+        /// </summary>
+        /// <returns>The builder, to allow chaining.</returns>
+        public HeadlessEncryptionSetupBuilder UseAzureKeyVaultAesKey()
+        {
+            setup.RegisterKeyEncryptionKeyProvider(
+                _Aes(
+                    static services =>
+                        services.Configure<AzureKeyVaultAesKeyOptions, AzureKeyVaultAesKeyOptionsValidator>(
+                            AzureKeyVaultAesKeyOptions.SectionPath
+                        ),
+                    clientFactory: null
                 )
             );
 

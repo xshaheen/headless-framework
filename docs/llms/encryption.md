@@ -15,8 +15,8 @@ Register once, with exactly one key store and exactly one key-encryption key:
 builder.Services.AddPostgreSqlSql(connectionString); // the keys live beside the data by default
 builder.Services.AddHeadlessEncryption(setup =>
 {
-    setup.UsePostgreSql(); // or setup.UseSqlServer()
-    setup.UseLocalKey(builder.Configuration.GetSection("Headless:Encryption:LocalKey"));
+    setup.UsePostgreSql(); // binds Headless:Encryption:PostgreSql when present, falling back to AddPostgreSqlSql
+    setup.UseLocalKey(); // binds Headless:Encryption:LocalKey
 });
 ```
 
@@ -435,7 +435,7 @@ builder.Services.AddHeadlessEncryption(setup =>
 });
 ```
 
-`UseLocalKey` has the `IConfiguration`, `Action<LocalKeyEncryptionKeyOptions>`, and `Action<LocalKeyEncryptionKeyOptions, IServiceProvider>` overloads. The configuration shape:
+`UseLocalKey` has a parameterless overload (binding `Headless:Encryption:LocalKey`), plus `IConfiguration`, `Action<LocalKeyEncryptionKeyOptions>`, and `Action<LocalKeyEncryptionKeyOptions, IServiceProvider>` overloads. `ConfigureOptions` likewise supports parameterless binding (`Headless:Encryption`), `IConfiguration`, and delegates. The configuration shape:
 
 ```json
 {
@@ -491,11 +491,11 @@ builder.Services.AddSingleton(new KeyClient(new Uri("https://pii-kv.vault.azure.
 builder.Services.AddHeadlessEncryption(setup =>
 {
     setup.UsePostgreSql();
-    setup.UseAzureKeyVault(builder.Configuration.GetSection("Headless:Encryption:AzureKeyVault")); // { "KeyName": "pii-kek" }
+    setup.UseAzureKeyVault(); // binds Headless:Encryption:AzureKeyVault ({ "KeyName": "pii-kek" })
 });
 ```
 
-`UseAzureKeyVault` has the `IConfiguration`, `Action<AzureKeyVaultKeyEncryptionKeyOptions>`, and `Action<AzureKeyVaultKeyEncryptionKeyOptions, IServiceProvider>` overloads, each with an optional `clientFactory` (`Func<IServiceProvider, KeyClient>`). Without one, it uses the `KeyClient` registered in DI.
+`UseAzureKeyVault` has a parameterless overload (binding `Headless:Encryption:AzureKeyVault` and resolving `KeyClient` from DI), plus `IConfiguration`, `Action<AzureKeyVaultKeyEncryptionKeyOptions>`, and `Action<AzureKeyVaultKeyEncryptionKeyOptions, IServiceProvider>` overloads, each with an optional `clientFactory` (`Func<IServiceProvider, KeyClient>`). Without one, it uses the `KeyClient` registered in DI.
 
 **Verify:** after `resources provision -k EncryptionKeys`, the `KeyEncryptionKey` warm-up unwraps the host key through the vault and the `warmup` readiness check reports `Healthy`. A missing permission or a wrong key name keeps it `Unhealthy`.
 
@@ -511,11 +511,11 @@ builder.Services.AddSingleton(new KeyClient(new Uri("https://pii-hsm.managedhsm.
 builder.Services.AddHeadlessEncryption(setup =>
 {
     setup.UsePostgreSql();
-    setup.UseAzureKeyVaultAesKey(builder.Configuration.GetSection("Headless:Encryption:AzureKeyVaultAes")); // { "KeyName": "pii-aes" }
+    setup.UseAzureKeyVaultAesKey(); // binds Headless:Encryption:AzureKeyVaultAes ({ "KeyName": "pii-aes" })
 });
 ```
 
-`UseAzureKeyVaultAesKey` has the same three overloads as `UseAzureKeyVault`, over `AzureKeyVaultAesKeyOptions`, each with the optional `clientFactory`.
+`UseAzureKeyVaultAesKey` has the same overloads as `UseAzureKeyVault` (including parameterless binding from `Headless:Encryption:AzureKeyVaultAes`), over `AzureKeyVaultAesKeyOptions`.
 
 To move from an RSA key or the local key, register the AES key as the active provider and keep the old one with `KeepPreviousKeyEncryptionKey` until `RewrapAsync` returns 0. While `UseAzureKeyVault` stays registered as a previous provider, a key wrapped with its public key still unwraps, so run `RewrapAsync` right after the deploy and remove the previous provider as soon as it returns 0. Pass a `clientFactory` to the previous provider when it lives in another vault:
 
@@ -599,10 +599,8 @@ dotnet add package Headless.Encryption.PostgreSql
 ```csharp
 builder.Services.AddHeadlessEncryption(setup =>
 {
-    setup.UsePostgreSql(connectionString);
-    // Or reuse the connection from services.AddPostgreSqlSql(connectionString): setup.UsePostgreSql();
-    // Or bind options: setup.UsePostgreSql(builder.Configuration.GetSection("Encryption:Keys"));
-    setup.UseLocalKey(builder.Configuration.GetSection("Headless:Encryption:LocalKey"));
+    setup.UsePostgreSql(); // binds Headless:Encryption:PostgreSql when present, falling back to AddPostgreSqlSql
+    setup.UseLocalKey(); // binds Headless:Encryption:LocalKey
 });
 ```
 
@@ -636,8 +634,8 @@ dotnet add package Headless.Encryption.SqlServer
 ```csharp
 builder.Services.AddHeadlessEncryption(setup =>
 {
-    setup.UseSqlServer(connectionString); // or setup.UseSqlServer() with services.AddSqlServerSql(connectionString)
-    setup.UseLocalKey(builder.Configuration.GetSection("Headless:Encryption:LocalKey"));
+    setup.UseSqlServer(); // binds Headless:Encryption:SqlServer when present, falling back to AddSqlServerSql
+    setup.UseLocalKey(); // binds Headless:Encryption:LocalKey
 });
 ```
 

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.MultiTenancy;
@@ -21,6 +22,31 @@ public sealed class HeadlessTenancyCatalogSetupBuilder
 
     internal IList<ITenantCatalogStorageOptionsExtension> Extensions { get; } = [];
 
+    /// <summary>
+    /// Binds <see cref="TenantCatalogOptions"/> from the canonical <see cref="TenantCatalogOptions.SectionPath"/>
+    /// (<c>Headless:MultiTenancy:Catalog</c>) configuration section.
+    /// </summary>
+    /// <returns>The same builder instance to allow chaining.</returns>
+    public HeadlessTenancyCatalogSetupBuilder Configure()
+    {
+        Services.AddOptions<TenantCatalogOptions>().BindSection(TenantCatalogOptions.SectionPath);
+
+        return this;
+    }
+
+    /// <summary>Binds <see cref="TenantCatalogOptions"/> from <paramref name="configuration"/>.</summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>The same builder instance to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessTenancyCatalogSetupBuilder Configure(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<TenantCatalogOptions>(configuration);
+
+        return this;
+    }
+
     /// <summary>Applies a configuration delegate to the shared <see cref="TenantCatalogOptions"/>.</summary>
     /// <param name="configure">The delegate that mutates <see cref="TenantCatalogOptions"/>.</param>
     /// <returns>The same builder instance to allow chaining.</returns>
@@ -29,7 +55,23 @@ public sealed class HeadlessTenancyCatalogSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        Services.Configure<TenantCatalogOptions, TenantCatalogOptionsValidator>(configure);
+        Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Applies a configuration delegate with access to the resolved <see cref="IServiceProvider"/> to the shared
+    /// <see cref="TenantCatalogOptions"/>.
+    /// </summary>
+    /// <param name="configure">The delegate that mutates <see cref="TenantCatalogOptions"/> using resolved services.</param>
+    /// <returns>The same builder instance to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessTenancyCatalogSetupBuilder Configure(Action<TenantCatalogOptions, IServiceProvider> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
 
         return this;
     }

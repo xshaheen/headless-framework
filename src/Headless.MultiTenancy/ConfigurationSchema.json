@@ -1,0 +1,120 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "MultiTenancy": {
+          "type": "object",
+          "description": "Seed data for the configuration-backed ITenantStore, bound from the canonical ConfigurationTenantStoreOptions.SectionPath (Headless:MultiTenancy) section containing the Tenants array. Bound once via the options system at startup: a configuration change after startup does not affect already-resolved tenants — reload requires a process restart.",
+          "properties": {
+            "Catalog": {
+              "type": "object",
+              "description": "Options controlling tenant catalog caching, identifier shape, and diagnostics.",
+              "properties": {
+                "CacheExpiration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long a resolved identifier→id mapping and an id→TenantInfo entry stay cached before the catalog service re-reads the store. Bounds staleness: a disable or metadata change propagates within this window. Default: 5 minutes.",
+                  "default": "00:05:00"
+                },
+                "DetailedResolutionErrors": {
+                  "type": "boolean",
+                  "description": "When true, resolution failures surface granular g: error codes and HTTP statuses (unknown 404, disabled 403, mismatch 403) instead of the secure-by-default generic rejection (g:tenant_resolution_failed, 404) shared by unknown, disabled, and claim-mismatch outcomes. Intended for development and trusted environments only. Default: false.",
+                  "default": false
+                },
+                "IgnoredIdentifiers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Identifiers that end resolution with no store call and no tenant (for example www, api). Compared case-insensitively against the already-normalized (trimmed, lowercased) identifier — casing in this list does not matter."
+                },
+                "MaxIdentifierLength": {
+                  "type": "integer",
+                  "description": "The maximum accepted length, in characters, of a normalized identifier. Default: 63 (the DNS-label limit). Must lie in 1..TenantCatalogOptions.MaxIdentifierLengthLimit; startup rejects any other value.",
+                  "default": 63
+                },
+                "UnknownIdentifierCacheExpiration": {
+                  "type": "string",
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "How long an unknown identifier is cached as a negative entry, so repeated probes of the same unknown identifier do not reach the store. A newly created tenant becomes resolvable within this window. TimeSpan.Zero disables negative caching. Default: 30 seconds.",
+                  "default": "00:00:30"
+                }
+              },
+              "additionalProperties": false
+            },
+            "Telemetry": {
+              "type": "object",
+              "description": "Controls how the ambient tenant id is attached to logs and spans. Every channel is on by default; a host needs no registration to get the defaults.",
+              "properties": {
+                "AttributeName": {
+                  "type": "string",
+                  "description": "The span attribute that carries the tenant id, also used by framework meters that opt into a tenant dimension. Default: TenantTelemetryOptions.DefaultAttributeName.",
+                  "default": "tenant.id"
+                },
+                "EnrichLogs": {
+                  "type": "boolean",
+                  "description": "Whether every log entry written while a tenant is ambient carries the tenant id, once: an entry that already has a property of that name, such as a {TenantId} template hole, keeps its own value. Default: true.",
+                  "default": true
+                },
+                "EnrichTraces": {
+                  "type": "boolean",
+                  "description": "Whether spans carry the tenant id: the request, consume, and job spans, and every span started while a tenant is ambient. Default: true.",
+                  "default": true
+                },
+                "LogAttributeName": {
+                  "type": "string",
+                  "description": "The log record attribute that carries the tenant id. Default: TenantTelemetryOptions.DefaultLogAttributeName.",
+                  "default": "TenantId"
+                }
+              },
+              "additionalProperties": false
+            },
+            "Tenants": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "A single tenant seed as bound from configuration. A plain, publicly settable shape — rather than binding TenantInfo directly — because TenantInfo exposes no parameterless constructor for the options binder to target. ConfigurationTenantStore converts each bound seed into a TenantInfo through its normal validating constructor — the domain type itself is never constructed through uninitialized-object reflection.",
+                "properties": {
+                  "ExtraProperties": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Read-along extra properties, bound from nested configuration keys under this seed's ExtraProperties section (for example Tenants:0:ExtraProperties:Region). Configuration leaf values are always strings; each entry is copied as-is into the resulting ExtraProperties bag."
+                  },
+                  "Id": {
+                    "type": "string",
+                    "description": "The canonical tenant id. See Id.",
+                    "default": ""
+                  },
+                  "Identifier": {
+                    "type": "string",
+                    "description": "The public-facing tenant identifier. See Identifier.",
+                    "default": ""
+                  },
+                  "IsEnabled": {
+                    "type": "boolean",
+                    "description": "Whether the tenant is enabled. Default: true.",
+                    "default": true
+                  },
+                  "Name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "The tenant's display name, or null when not set."
+                  }
+                }
+              },
+              "description": "The seeded tenants. Identifiers are normalized (trimmed, lowercased) by the store at startup; two seeds whose identifiers normalize to the same value fail startup."
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

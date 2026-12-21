@@ -42,7 +42,7 @@ builder.Services.AddHeadlessFeatures(setup => setup.UseEntityFramework<AppDbCont
 - Call `AddHeadlessFeatures(setup => ...)` once with one storage provider (`UseEntityFramework`, `UsePostgreSql`, or `UseSqlServer`). A second, different storage provider throws at startup. Calling `AddHeadlessFeatures` again with the same provider is safe.
 - Register `ICache`, `IDistributedLock`, `IGuidGenerator`, and `TimeProvider`. The start fails with `MissingRequiredServiceException` when the cache is missing. Registration order does not matter.
 - Use the hybrid cache (`UseHybrid`) in production. Every feature gate reads the value cache. On `UseRedis` alone, each feature check is one network round trip, and a second check of the same name in the same request repeats it. [Permissions](permissions.md#grant-store-and-caching) gives the round-trip count of a whole tenant-scoped request.
-- Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureManagement(...)` for `FeatureManagementOptions`, `setup.ConfigureStorage(...)` for schema and table names. `ConfigureStorage(IConfiguration)` binds the `Headless:Features:Storage` section. `services.Configure<FeatureManagementOptions>(...)` also works in any order.
+- Tune options inside the `AddHeadlessFeatures` block: `setup.ConfigureManagement(...)` for `FeatureManagementOptions` (parameterless `ConfigureManagement()` binds `Headless:Features`, plus `IConfiguration` and delegate overloads) and `setup.ConfigureStorage(...)` for schema and table names (parameterless `ConfigureStorage()` binds `Headless:Features:Storage`, plus `IConfiguration` and delegate overloads). `services.Configure<FeatureManagementOptions>(...)` also works in any order.
 - For EF storage, register a singleton `IDbContextFactory<TContext>` and call `modelBuilder.ConfigureHeadlessFeatures(this)` in `OnModelCreating`. `AddDbContextFactory`, `AddPooledDbContextFactory`, `AddHeadlessDbContext`, and `AddHeadlessDbContextPool` all register a singleton factory. A scoped or transient factory fails the start with `InvalidServiceLifetimeException`.
 - For PostgreSQL or SQL Server storage, run `resources provision` (or `deploy`) at deploy time. The host start never creates tables. It verifies them and fails when a step is missing. See [Resource provisioning](utilities.md#resource-provisioning).
 - Run the `seed` verb to save definitions to the database. Do not call `IDynamicFeatureDefinitionStore.SaveAsync` yourself. See [Definition seeding](#definition-seeding).
@@ -410,7 +410,7 @@ The validator rejects an empty lock key and a zero or negative expiry.
 
 #### FeaturesStorageOptions
 
-Set schema and table names through `setup.ConfigureStorage(...)`, or bind them from `Headless:Features:Storage`:
+Set schema and table names through `setup.ConfigureStorage(...)`, or bind them from `Headless:Features:Storage` with `setup.ConfigureStorage()` (or its `IConfiguration` overload). Bind `FeatureManagementOptions` from `Headless:Features` with `setup.ConfigureManagement()` (or its `IConfiguration` overload):
 
 ```csharp
 services.AddHeadlessFeatures(setup =>
@@ -647,7 +647,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 });
 ```
 
-`UsePostgreSql()` with no argument uses the connection from `AddPostgreSqlSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `PostgreSqlFeaturesOptions`, an `Action<PostgreSqlFeaturesOptions>`, or an `Action<PostgreSqlFeaturesOptions, IServiceProvider>`.
+`UsePostgreSql()` with no argument binds `Headless:Features:Storage:PostgreSql` when present and falls back to the connection from `AddPostgreSqlSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `PostgreSqlFeaturesOptions`, an `Action<PostgreSqlFeaturesOptions>`, or an `Action<PostgreSqlFeaturesOptions, IServiceProvider>`.
 
 **Verify:** `dotnet app.dll resources provision` creates the tables, and `dotnet app.dll resources verify` then succeeds. A host started before provisioning fails at startup because the schema step is missing.
 
@@ -704,7 +704,7 @@ builder.Services.AddHeadlessFeatures(setup =>
 });
 ```
 
-`UseSqlServer()` with no argument uses the connection from `AddSqlServerSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `SqlServerFeaturesOptions`, an `Action<SqlServerFeaturesOptions>`, or an `Action<SqlServerFeaturesOptions, IServiceProvider>`.
+`UseSqlServer()` with no argument binds `Headless:Features:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql`; see [Shared connection and schema for storage features](sql.md#shared-connection-and-schema-for-storage-features). The other overloads take a connection string, an `IConfiguration` section bound to `SqlServerFeaturesOptions`, an `Action<SqlServerFeaturesOptions>`, or an `Action<SqlServerFeaturesOptions, IServiceProvider>`.
 
 **Verify:** `dotnet app.dll resources provision` creates the tables, and `dotnet app.dll resources verify` then succeeds. A host started before provisioning fails at startup because the schema step is missing.
 

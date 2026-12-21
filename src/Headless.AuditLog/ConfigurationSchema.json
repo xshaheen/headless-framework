@@ -1,0 +1,145 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "AuditLog": {
+          "type": "object",
+          "description": "Configuration options for the audit log subsystem.",
+          "properties": {
+            "AuditByDefault": {
+              "type": "boolean",
+              "description": "Determines whether entities without an explicit Entity Framework audit policy are captured. Explicit entity inclusion or exclusion configured on the EF model takes precedence. Default: false.",
+              "default": false
+            },
+            "CaptureErrorStrategy": {
+              "type": "string",
+              "enum": [
+                "Continue",
+                "Throw"
+              ],
+              "description": "Strategy applied when audit capture (IAuditChangeCapture.CaptureChanges) throws, for both per-entity capture failures and whole-capture failures. Default: CaptureErrorStrategy.Continue — log an error and continue the entity save; a per-entity failure skips only that entity's audit entry, a whole-capture failure skips the batch. Set to CaptureErrorStrategy.Throw to abort the save when audit capture fails.",
+              "default": "Continue"
+            },
+            "DefaultExcludedProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Framework-managed property names excluded by default during change capture. Consumers can add, remove, or clear entries to match their model."
+            },
+            "IsEnabled": {
+              "type": "boolean",
+              "description": "Master enable/disable switch. When false, no audit entries are captured. Default: true.",
+              "default": true
+            },
+            "MissingTransactionStrategy": {
+              "type": "string",
+              "enum": [
+                "Continue",
+                "Throw"
+              ],
+              "description": "Strategy applied when a PostgreSQL or SQL Server audit store cannot enroll in the caller's transaction: no IAmbientDbTransactionAccessor is registered, the saving context has no active transaction, or its connection uses another database driver. Applies to the automatic SaveChanges entries and to IAuditLog<TContext>.LogAsync; IAuditLogWriter<TContext> always commits on its own connection, and Entity Framework storage always writes in the saving context's transaction. Default: MissingTransactionStrategy.Continue — write the rows on a separate connection and log a warning once per context type or driver. Set to MissingTransactionStrategy.Throw to fail before any audit row is written.",
+              "default": "Continue"
+            },
+            "SensitiveDataKeys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "JSON property names to protect in Data at any depth, including inside arrays. Matches whole names ignoring case. Empty by default, leaving explicit payloads unchanged."
+            },
+            "SensitiveDataStrategy": {
+              "type": "string",
+              "enum": [
+                "Redact",
+                "Exclude",
+                "Transform"
+              ],
+              "description": "Strategy for SensitiveDataKeys and the default for sensitive Entity Framework properties. Default: SensitiveDataStrategy.Redact.",
+              "default": "Redact"
+            },
+            "Storage": {
+              "type": "object",
+              "description": "Shared storage options for the audit log table, applied by all providers (EntityFramework, PostgreSql, and SqlServer).",
+              "properties": {
+                "AppendOnly": {
+                  "type": "boolean",
+                  "description": "Makes the audit table append-only on the PostgreSQL and SQL Server providers: resources provision adds a trigger that refuses every UPDATE and DELETE (and, on PostgreSQL, TRUNCATE) except the retention purge of IAuditLogRetention. Default: false.",
+                  "default": false
+                },
+                "CreatedAtColumnType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Override the SQL column type for the CreatedAt column (e.g., \"timestamp with time zone\" for PostgreSql, \"datetime2\" for SqlServer). When null or empty, the provider uses its own default mapping."
+                },
+                "JsonColumnType": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "Jsonb",
+                    "Json",
+                    "NvarcharMax",
+                    null
+                  ],
+                  "description": "Override the column type used for JSON columns (OldValues, NewValues, ChangedFields). When null, each provider falls back to its own default: AuditLogJsonColumnType.Jsonb for PostgreSql and AuditLogJsonColumnType.NvarcharMax for SqlServer."
+                },
+                "MinimumRetention": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "description": "The retention the database enforces whatever period a caller asks for: the owner's purge function and the partition drop function refuse a cutoff newer than now minus this period. Default: null, no floor."
+                },
+                "PartitionMonthsAhead": {
+                  "type": "integer",
+                  "description": "How many months after the current one EnsureAsync and resources provision keep a partition for. Default: 3. Range: 0 to 120.",
+                  "default": 3
+                },
+                "Partitioning": {
+                  "type": "string",
+                  "enum": [
+                    "None",
+                    "Monthly"
+                  ],
+                  "description": "Partitions the audit table by month on CreatedAt. Default: AuditLogPartitioning.None, one plain table.",
+                  "default": "None"
+                },
+                "PurgeAuthority": {
+                  "type": "string",
+                  "enum": [
+                    "SessionSetting",
+                    "Owner"
+                  ],
+                  "description": "Who may delete rows from an append-only table. Default: AuditLogPurgeAuthority.SessionSetting, any login that turns the purge's session setting on.",
+                  "default": "SessionSetting"
+                },
+                "Schema": {
+                  "type": "string",
+                  "description": "Database schema that contains the audit log table. Default: HeadlessStorageDefaults.Schema (\"headless\"), the schema every Headless feature shares.",
+                  "default": "headless"
+                },
+                "TableName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Name of the audit log table within Schema. Default: null, which uses the database's conventional name: audit_log_entries on PostgreSQL, AuditLogEntries elsewhere. A configured name is used verbatim, and the table's key and index names derive from it."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

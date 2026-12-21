@@ -22,16 +22,37 @@ public sealed class HeadlessAuditLogSetupBuilder
 
     internal IServiceCollection Services { get; }
 
-    internal AuditLogStorageOptions StorageOptions { get; } = new();
-
-    // Compose configurators in registration order. Last-write-wins would silently drop earlier
-    // calls, surprising consumers who split setup across extension methods or call ConfigureOptions
-    // twice intentionally to layer overrides.
-    internal Action<AuditLogOptions>? OptionsConfigurator { get; private set; }
-
     internal IList<IAuditLogStorageOptionsExtension> Extensions { get; } = [];
 
     internal IList<Action<IServiceCollection, IAuditLogStorageOptionsExtension>> PostStorageActions { get; } = [];
+
+    /// <summary>
+    /// Binds the cross-cutting <see cref="AuditLogOptions"/> from the canonical
+    /// <see cref="SetupAuditLog.OptionsSectionPath"/> (<c>Headless:AuditLog</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessAuditLogSetupBuilder ConfigureOptions()
+    {
+        Services.AddOptions<AuditLogOptions>().BindSection(SetupAuditLog.OptionsSectionPath);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds the cross-cutting <see cref="AuditLogOptions"/> from <paramref name="configuration"/>.
+    /// Repeated calls compose in registration order with the delegate overloads.
+    /// </summary>
+    /// <param name="configuration">The configuration section to bind from.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+    public HeadlessAuditLogSetupBuilder ConfigureOptions(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+
+        Services.BindOptions<AuditLogOptions>(configuration);
+
+        return this;
+    }
 
     /// <summary>
     /// Configure the cross-cutting <see cref="AuditLogOptions"/> (capture strategy, etc.).
@@ -42,36 +63,57 @@ public sealed class HeadlessAuditLogSetupBuilder
     {
         Argument.IsNotNull(configure);
 
-        var previous = OptionsConfigurator;
-        OptionsConfigurator = previous is null
-            ? configure
-            : options =>
-            {
-                previous(options);
-                configure(options);
-            };
+        Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Configure the cross-cutting <see cref="AuditLogOptions"/> with access to the resolved
+    /// <see cref="IServiceProvider"/>.
+    /// </summary>
+    /// <param name="configure">Delegate that mutates the options using resolved services.</param>
+    /// <returns>This builder, to allow chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
+    public HeadlessAuditLogSetupBuilder ConfigureOptions(Action<AuditLogOptions, IServiceProvider> configure)
+    {
+        Argument.IsNotNull(configure);
+
+        Services.Configure(configure);
+
+        return this;
+    }
+
+    /// <summary>
+    /// Binds the shared <see cref="AuditLogStorageOptions"/> from the canonical
+    /// <see cref="AuditLogStorageOptions.SectionPath"/> (<c>Headless:AuditLog:Storage</c>) configuration section.
+    /// </summary>
+    /// <returns>This builder, to allow chaining.</returns>
+    public HeadlessAuditLogSetupBuilder ConfigureStorage()
+    {
+        Services.AddOptions<AuditLogStorageOptions>().BindSection(AuditLogStorageOptions.SectionPath);
 
         return this;
     }
 
     /// <summary>
     /// Configures shared storage options (schema, table name, JSON column type, <c>CreatedAt</c>
-    /// column type, and startup initialization behavior). The delegate is applied immediately and
-    /// merged into the shared <see cref="AuditLogStorageOptions"/> instance.
+    /// column type, and startup initialization behavior). Repeated calls compose in registration order.
     /// </summary>
     /// <param name="configure">Delegate that mutates the shared storage options.</param>
     /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
     public HeadlessAuditLogSetupBuilder ConfigureStorage(Action<AuditLogStorageOptions> configure)
     {
         Argument.IsNotNull(configure);
-        configure(StorageOptions);
+
+        Services.Configure(configure);
 
         return this;
     }
 
     /// <summary>
     /// Binds the shared <see cref="AuditLogStorageOptions"/> from <paramref name="configuration"/>; pass the
-    /// <c>Headless:AuditLog:Storage</c> section. Applied immediately, in call order with the delegate overload.
+    /// <c>Headless:AuditLog:Storage</c> section. Repeated calls compose in call order with the delegate overload.
     /// </summary>
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>This builder, to allow chaining.</returns>
@@ -80,7 +122,7 @@ public sealed class HeadlessAuditLogSetupBuilder
     {
         Argument.IsNotNull(configuration);
 
-        Services.BindOptions(StorageOptions, configuration);
+        Services.BindOptions<AuditLogStorageOptions>(configuration);
 
         return this;
     }
