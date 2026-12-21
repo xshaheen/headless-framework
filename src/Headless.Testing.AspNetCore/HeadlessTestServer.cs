@@ -926,6 +926,8 @@ public sealed class HeadlessTestServer<TProgram>(
         bool verifyResources
     ) : WebApplicationFactory<TProgram>
     {
+        private readonly HostStartupFaultRecorder _startupFault = new();
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.ConfigureTestServices(services =>
@@ -975,7 +977,11 @@ public sealed class HeadlessTestServer<TProgram>(
                 builder.ConfigureServices(services => _ApplyVariantOverrides(services));
             }
 
-            return base.CreateHost(builder);
+            // Last, after every test and host callback, so a test that clears or replaces the logging providers keeps
+            // the recorder.
+            builder.ConfigureServices(_startupFault.AddTo);
+
+            return _startupFault.CreateHost(() => base.CreateHost(builder));
         }
 
         private void _ApplyVariantOverrides(IServiceCollection services)
