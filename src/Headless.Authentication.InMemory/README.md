@@ -1,10 +1,10 @@
 # Headless.Authentication.InMemory
 
-In-memory challenge and session storage provider for Headless authentication.
+In-memory challenge, session, and TOTP authenticator storage provider for Headless authentication.
 
 ## Why use this package
 
-Runs the full challenge, rotation, grace-window, reuse-detection, and impersonation contracts in process memory for tests and local development without external databases.
+Runs the full challenge, encrypted TOTP and recovery-code, rotation, grace-window, reuse-detection, and impersonation contracts in process memory for tests and local development without external databases.
 
 ## Install
 

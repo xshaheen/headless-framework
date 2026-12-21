@@ -46,6 +46,76 @@ public static class SetupAuthenticationAspNetCore
             setup.RegisterFeatureExtension(new AspNetCoreExtension(configuration: configuration));
             return setup;
         }
+
+        /// <summary>
+        /// Registers <see cref="IRefreshTokenCookie"/> configured by <paramref name="configure"/> for writing, reading,
+        /// and deleting <c>HttpOnly</c> + <c>Secure</c> refresh-token cookies.
+        /// </summary>
+        public HeadlessAuthenticationSetupBuilder AddRefreshTokenCookie(
+            Action<RefreshTokenCookieOptions>? configure = null
+        )
+        {
+            setup.RegisterFeatureExtension(new RefreshTokenCookieExtension(configure: configure));
+            return setup;
+        }
+
+        /// <summary>
+        /// Registers <see cref="IRefreshTokenCookie"/> bound from <paramref name="configuration"/>.
+        /// </summary>
+        public HeadlessAuthenticationSetupBuilder AddRefreshTokenCookie(IConfiguration configuration)
+        {
+            Argument.IsNotNull(configuration);
+
+            setup.RegisterFeatureExtension(new RefreshTokenCookieExtension(configuration: configuration));
+            return setup;
+        }
+
+        /// <summary>
+        /// Registers <see cref="IRefreshTokenCookie"/> configured by <paramref name="configure"/> with service access.
+        /// </summary>
+        public HeadlessAuthenticationSetupBuilder AddRefreshTokenCookie(
+            Action<RefreshTokenCookieOptions, IServiceProvider> configure
+        )
+        {
+            Argument.IsNotNull(configure);
+
+            setup.RegisterFeatureExtension(new RefreshTokenCookieExtension(configureWithServices: configure));
+            return setup;
+        }
+
+        /// <summary>
+        /// Configures <see cref="SameOriginOptions"/> for <see cref="RequireSameOriginAttribute"/> and
+        /// <c>RequireSameOrigin()</c> endpoints.
+        /// </summary>
+        public HeadlessAuthenticationSetupBuilder AddSameOriginGuard(Action<SameOriginOptions>? configure = null)
+        {
+            setup.RegisterFeatureExtension(new SameOriginExtension(configure: configure));
+            return setup;
+        }
+
+        /// <summary>
+        /// Configures <see cref="SameOriginOptions"/> bound from <paramref name="configuration"/>.
+        /// </summary>
+        public HeadlessAuthenticationSetupBuilder AddSameOriginGuard(IConfiguration configuration)
+        {
+            Argument.IsNotNull(configuration);
+
+            setup.RegisterFeatureExtension(new SameOriginExtension(configuration: configuration));
+            return setup;
+        }
+
+        /// <summary>
+        /// Configures <see cref="SameOriginOptions"/> by <paramref name="configure"/> with service access.
+        /// </summary>
+        public HeadlessAuthenticationSetupBuilder AddSameOriginGuard(
+            Action<SameOriginOptions, IServiceProvider> configure
+        )
+        {
+            Argument.IsNotNull(configure);
+
+            setup.RegisterFeatureExtension(new SameOriginExtension(configureWithServices: configure));
+            return setup;
+        }
     }
 
     private sealed class AspNetCoreExtension(
@@ -59,6 +129,7 @@ public static class SetupAuthenticationAspNetCore
                 HeadlessAuthenticationAspNetCoreOptions,
                 HeadlessAuthenticationAspNetCoreOptionsValidator
             >();
+            services.AddOptions<SameOriginOptions, SameOriginOptionsValidator>();
 
             if (configuration is not null)
             {
@@ -76,6 +147,61 @@ public static class SetupAuthenticationAspNetCore
             services.TryAddEnumerable(
                 ServiceDescriptor.Singleton<IAuthorizationHandler, DisallowImpersonationAuthorizationHandler>()
             );
+        }
+    }
+
+    private sealed class RefreshTokenCookieExtension(
+        IConfiguration? configuration = null,
+        Action<RefreshTokenCookieOptions>? configure = null,
+        Action<RefreshTokenCookieOptions, IServiceProvider>? configureWithServices = null
+    ) : IAuthenticationProviderOptionsExtension
+    {
+        public void AddServices(IServiceCollection services)
+        {
+            services.AddOptions<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>();
+
+            if (configuration is not null)
+            {
+                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(configuration);
+            }
+            else if (configure is not null)
+            {
+                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(configure);
+            }
+            else if (configureWithServices is not null)
+            {
+                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(
+                    configureWithServices
+                );
+            }
+
+            services.AddHttpContextAccessor();
+            services.TryAddSingleton<IRefreshTokenCookie, RefreshTokenCookie>();
+        }
+    }
+
+    private sealed class SameOriginExtension(
+        IConfiguration? configuration = null,
+        Action<SameOriginOptions>? configure = null,
+        Action<SameOriginOptions, IServiceProvider>? configureWithServices = null
+    ) : IAuthenticationProviderOptionsExtension
+    {
+        public void AddServices(IServiceCollection services)
+        {
+            services.AddOptions<SameOriginOptions, SameOriginOptionsValidator>();
+
+            if (configuration is not null)
+            {
+                services.Configure<SameOriginOptions, SameOriginOptionsValidator>(configuration);
+            }
+            else if (configure is not null)
+            {
+                services.Configure<SameOriginOptions, SameOriginOptionsValidator>(configure);
+            }
+            else if (configureWithServices is not null)
+            {
+                services.Configure<SameOriginOptions, SameOriginOptionsValidator>(configureWithServices);
+            }
         }
     }
 }

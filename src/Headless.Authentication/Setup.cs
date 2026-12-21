@@ -32,7 +32,7 @@ public static class SetupAuthentication
             var setup = new HeadlessAuthenticationSetupBuilder(services);
             configure(setup);
 
-            var needsStorage = setup.ChallengesEnabled || setup.SessionsEnabled;
+            var needsStorage = setup.ChallengesEnabled || setup.SessionsEnabled || setup.TotpEnabled;
 
             if (needsStorage || setup.StorageExtensions.Count > 0)
             {
@@ -142,6 +142,25 @@ public static class SetupAuthentication
                 }
 
                 services.TryAddScoped<IAuthenticationFlowEvaluator, AuthenticationFlowEvaluator>();
+            }
+
+            if (setup.TotpEnabled)
+            {
+                services.AddOptions<TotpOptions, TotpOptionsValidator>();
+
+                if (setup.TotpConfiguration is not null)
+                {
+                    services.Configure<TotpOptions, TotpOptionsValidator>(setup.TotpConfiguration);
+                }
+
+                if (setup.TotpConfigurator is not null)
+                {
+                    services.Configure(setup.TotpConfigurator);
+                }
+
+                services.TryAddScoped<ITotpService, TotpService>();
+                services.TryAddScoped<ICredentialVerifier<TotpCredential>, TotpCredentialVerifier>();
+                services.TryAddScoped<ICredentialVerifier<RecoveryCodeCredential>, RecoveryCodeCredentialVerifier>();
             }
 
             if (setup.StorageExtensions.Count == 1)

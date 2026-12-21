@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Authentication;
+using Headless.Encryption;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
@@ -31,14 +32,31 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var challengesTable = $"auth_ch_{suffix}";
         var sessionsTable = $"auth_se_{suffix}";
+        var authenticatorsTable = $"auth_au_{suffix}";
+        var recoveryCodesTable = $"auth_rc_{suffix}";
         var timeProvider = clock ?? new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(timeProvider);
+        services.AddSingleton<IFieldEncryptor, TestFieldEncryptor>();
         services.AddHeadlessAuthentication(auth =>
         {
-            Fixture.ConfigureStorage(auth, challengesTable, sessionsTable, timeProvider);
+            Fixture.ConfigureStorage(
+                auth,
+                challengesTable,
+                sessionsTable,
+                authenticatorsTable,
+                recoveryCodesTable,
+                timeProvider
+            );
+            auth.AddTotp(t =>
+            {
+                t.Issuer = "ConformanceAuth";
+                t.SetupLifetime = TimeSpan.FromMinutes(15);
+                t.AllowedDriftSteps = 1;
+                t.RecoveryCodeCount = 10;
+            });
             auth.AddChallenges(c =>
             {
                 c.ActiveKeyId = "v1";
@@ -74,7 +92,15 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
         var provider = services.BuildServiceProvider();
         await Fixture.ProvisionSchemaAsync(provider, AbortToken);
 
-        return new TestHostScope(provider, Fixture, challengesTable, sessionsTable, timeProvider);
+        return new TestHostScope(
+            provider,
+            Fixture,
+            challengesTable,
+            sessionsTable,
+            authenticatorsTable,
+            recoveryCodesTable,
+            timeProvider
+        );
     }
 
     [Fact]
@@ -1554,11 +1580,285 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             ],
         };
 
+    [Fact]
+    public async Task should_enroll_confirm_verify_and_enforce_monotonic_totp_steps_and_concurrency()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var totpService = scope.ServiceProvider.GetRequiredService<ITotpService>();
+        var totpStore = scope.ServiceProvider.GetRequiredService<ITotpStore>();
+        var totpVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+        var encryptor = scope.ServiceProvider.GetRequiredService<IFieldEncryptor>();
+
+        var session1 = Guid.NewGuid();
+        var session2 = Guid.NewGuid();
+        var subjectId = "totp-user-1";
+
+        // 1. Initial status is unenrolled.
+        var initialStatus = await totpService.GetStatusAsync(subjectId, AbortToken);
+        initialStatus.IsEnrolled.Should().BeFalse();
+        initialStatus.HasPendingSetup.Should().BeFalse();
+        initialStatus.RemainingRecoveryCodes.Should().Be(0);
+
+        // 2. Begin setup from session1 -> repeated call from session1 resumes same key.
+        var setup1 = await totpService.BeginSetupAsync(
+            new TotpSetupRequest
+            {
+                SubjectId = subjectId,
+                AccountLabel = "alice@example.com",
+                TenantId = "tenant-a",
+                SessionId = session1,
+            },
+            AbortToken
+        );
+        setup1.ReusedPendingSetup.Should().BeFalse();
+        setup1.ProvisioningUri.Should().StartWith("otpauth://totp/ConformanceAuth:alice%40example.com?secret=");
+
+        var resumed = await totpService.BeginSetupAsync(
+            new TotpSetupRequest
+            {
+                SubjectId = subjectId,
+                AccountLabel = "alice@example.com",
+                TenantId = "tenant-a",
+                SessionId = session1,
+            },
+            AbortToken
+        );
+        resumed.ReusedPendingSetup.Should().BeTrue();
+        resumed.SharedKey.Should().Be(setup1.SharedKey);
+
+        // 3. Another session gets a fresh key so it cannot inspect session1's pending key.
+        var rotated = await totpService.BeginSetupAsync(
+            new TotpSetupRequest
+            {
+                SubjectId = subjectId,
+                AccountLabel = "alice@example.com",
+                TenantId = "tenant-a",
+                SessionId = session2,
+            },
+            AbortToken
+        );
+        rotated.ReusedPendingSetup.Should().BeFalse();
+        rotated.SharedKey.Should().NotBe(setup1.SharedKey);
+
+        // 4. Stored secret is encrypted (never plaintext) and authenticated-bound to subjectId.
+        var storedRow = await totpStore.GetAsync(subjectId, AbortToken);
+        storedRow.Should().NotBeNull();
+        System.Text.Encoding.UTF8.GetString(storedRow!.EncryptedSecret.Span).Should().NotContain(rotated.SharedKey);
+        var wrongSubjectAct = async () =>
+            await encryptor.DecryptStringAsync(
+                EncryptedValue.FromBytes(storedRow.EncryptedSecret.Span),
+                new FieldContext(TotpOptions.DefaultEncryptionPurpose)
+                {
+                    Scope = FieldContext.HostScope,
+                    Binding = System.Text.Encoding.UTF8.GetBytes("other-subject"),
+                },
+                AbortToken
+            );
+        await wrongSubjectAct.Should().ThrowAsync<FieldDecryptionException>();
+
+        // 5. Wrong code fails confirmation; valid code confirms and returns 10 unique recovery codes.
+        var badConfirm = await totpService.ConfirmSetupAsync(subjectId, "000000", AbortToken);
+        badConfirm.Succeeded.Should().BeFalse();
+        badConfirm.FailureReason.Should().Be(TotpConfirmFailureReason.InvalidCode);
+
+        var confirmCode = TotpAlgorithm.ComputeCode(rotated.SharedKey, host.TimeProvider.GetUtcNow());
+        var confirmed = await totpService.ConfirmSetupAsync(subjectId, confirmCode, AbortToken);
+        confirmed.Succeeded.Should().BeTrue();
+        confirmed.ConfirmedAt.Should().NotBeNull();
+        confirmed.RecoveryCodes.Should().HaveCount(10);
+        confirmed.RecoveryCodes.Distinct(StringComparer.Ordinal).Should().HaveCount(10);
+
+        // 6. Calling BeginSetupAsync on an already-confirmed authenticator is refused.
+        var reEnroll = async () =>
+            await totpService.BeginSetupAsync(
+                new TotpSetupRequest { SubjectId = subjectId, AccountLabel = "alice@example.com" },
+                AbortToken
+            );
+        await reEnroll.Should().ThrowAsync<InvalidOperationException>();
+
+        // 7. Replaying the confirmation code immediately fails with ReplayDetected.
+        var replayConfirm = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = subjectId, Code = confirmCode },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        replayConfirm.Succeeded.Should().BeFalse();
+        replayConfirm.FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+
+        // 8. Advance 2 steps (+60s): current step passes, then previous step (-30s inside drift window!) is refused
+        //    because monotonic LastUsedStep blocks older steps too (RFC 6238 §5.2).
+        await host.AdvanceAsync(TimeSpan.FromSeconds(60), AbortToken);
+        var now = host.TimeProvider.GetUtcNow();
+        var currentCode = TotpAlgorithm.ComputeCode(rotated.SharedKey, now);
+        var previousDriftCode = TotpAlgorithm.ComputeCode(rotated.SharedKey, now - TimeSpan.FromSeconds(30));
+
+        var ok = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = subjectId, Code = currentCode },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        ok.Succeeded.Should().BeTrue();
+        ok.Subject!.SubjectId.Should().Be(subjectId);
+        ok.Subject.TenantId.Should().Be("tenant-a");
+        ok.Subject.AssuranceLevel.Should().Be(AssuranceLevel.Aal1);
+        ok.Subject.Proofs.Should().ContainSingle(p => p.Method == AuthenticationMethodNames.Totp);
+
+        var olderStep = await totpVerifier.VerifyAsync(
+            new TotpCredential { SubjectId = subjectId, Code = previousDriftCode },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        olderStep.Succeeded.Should().BeFalse();
+        olderStep.FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected);
+
+        // 9. Concurrent verifications of the same next-step code: exactly one wins, all others get ReplayDetected.
+        await host.AdvanceAsync(TimeSpan.FromSeconds(30), AbortToken);
+        var raceCode = TotpAlgorithm.ComputeCode(rotated.SharedKey, host.TimeProvider.GetUtcNow());
+        var raceResults = await Task.WhenAll(
+            Enumerable
+                .Range(0, 12)
+                .Select(async _ =>
+                {
+                    await using var s = host.Services.CreateAsyncScope();
+                    var v = s.ServiceProvider.GetRequiredService<ICredentialVerifier<TotpCredential>>();
+                    return await v.VerifyAsync(
+                        new TotpCredential { SubjectId = subjectId, Code = raceCode },
+                        new CredentialVerificationContext(),
+                        AbortToken
+                    );
+                })
+        );
+        raceResults.Count(static r => r.Succeeded).Should().Be(1);
+        raceResults
+            .Where(static r => !r.Succeeded)
+            .Should()
+            .AllSatisfy(r => r.FailureReason.Should().Be(CredentialVerificationFailureReason.ReplayDetected));
+    }
+
+    [Fact]
+    public async Task should_expire_pending_totp_setup_on_store_clock()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var totpService = scope.ServiceProvider.GetRequiredService<ITotpService>();
+
+        var subjectId = "totp-expire-user";
+        var setup = await totpService.BeginSetupAsync(
+            new TotpSetupRequest { SubjectId = subjectId, AccountLabel = "bob@example.com" },
+            AbortToken
+        );
+
+        await host.AdvanceAsync(TimeSpan.FromMinutes(16), AbortToken);
+
+        var status = await totpService.GetStatusAsync(subjectId, AbortToken);
+        status.IsEnrolled.Should().BeFalse();
+        status.HasPendingSetup.Should().BeFalse();
+
+        var validCode = TotpAlgorithm.ComputeCode(setup.SharedKey, host.TimeProvider.GetUtcNow());
+        var confirm = await totpService.ConfirmSetupAsync(subjectId, validCode, AbortToken);
+        confirm.Succeeded.Should().BeFalse();
+        confirm.FailureReason.Should().Be(TotpConfirmFailureReason.SetupExpired);
+    }
+
+    [Fact]
+    public async Task should_consume_recovery_codes_atomically_regenerate_and_cascade_on_disable()
+    {
+        await using var host = await CreateHostAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var totpService = scope.ServiceProvider.GetRequiredService<ITotpService>();
+        var recoveryVerifier = scope.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+
+        var subjectId = "totp-recovery-user";
+        var setup = await totpService.BeginSetupAsync(
+            new TotpSetupRequest
+            {
+                SubjectId = subjectId,
+                AccountLabel = "carol@example.com",
+                TenantId = "tenant-r",
+            },
+            AbortToken
+        );
+        var confirmCode = TotpAlgorithm.ComputeCode(setup.SharedKey, host.TimeProvider.GetUtcNow());
+        var confirmed = await totpService.ConfirmSetupAsync(subjectId, confirmCode, AbortToken);
+        confirmed.Succeeded.Should().BeTrue();
+        var firstCode = confirmed.RecoveryCodes[0];
+        var secondCode = confirmed.RecoveryCodes[1];
+
+        // 1. Case-, whitespace-, and hyphen-insensitive recovery code succeeds once and decrements count.
+        var formatted = " " + firstCode.Replace('-', ' ').ToLowerInvariant() + " ";
+        var used = await recoveryVerifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = subjectId, Code = formatted },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        used.Succeeded.Should().BeTrue();
+        used.Subject!.TenantId.Should().Be("tenant-r");
+        used.Subject.Proofs.Should().ContainSingle(p => p.Method == AuthenticationMethodNames.RecoveryCode);
+        (await totpService.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(9);
+
+        // 2. Replaying the consumed recovery code fails.
+        var replay = await recoveryVerifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = subjectId, Code = firstCode },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        replay.Succeeded.Should().BeFalse();
+        replay.FailureReason.Should().Be(CredentialVerificationFailureReason.InvalidCredentials);
+
+        // 3. Concurrent consumption of the same recovery code: exactly one wins.
+        var race = await Task.WhenAll(
+            Enumerable
+                .Range(0, 12)
+                .Select(async _ =>
+                {
+                    await using var s = host.Services.CreateAsyncScope();
+                    var v = s.ServiceProvider.GetRequiredService<ICredentialVerifier<RecoveryCodeCredential>>();
+                    return await v.VerifyAsync(
+                        new RecoveryCodeCredential { SubjectId = subjectId, Code = secondCode },
+                        new CredentialVerificationContext(),
+                        AbortToken
+                    );
+                })
+        );
+        race.Count(static r => r.Succeeded).Should().Be(1);
+        (await totpService.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(8);
+
+        // 4. Regenerating recovery codes replaces all remaining old codes.
+        var oldUnused = confirmed.RecoveryCodes[2];
+        var regenerated = await totpService.RegenerateRecoveryCodesAsync(subjectId, AbortToken);
+        regenerated.Should().NotBeNull();
+        regenerated!.Should().HaveCount(10);
+        (await totpService.GetStatusAsync(subjectId, AbortToken)).RemainingRecoveryCodes.Should().Be(10);
+
+        var oldCheck = await recoveryVerifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = subjectId, Code = oldUnused },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        oldCheck.Succeeded.Should().BeFalse();
+
+        // 5. Disabling removes authenticator and cascades recovery code deletion.
+        (await totpService.DisableAsync(subjectId, AbortToken)).Should().BeTrue();
+        var afterDisable = await totpService.GetStatusAsync(subjectId, AbortToken);
+        afterDisable.IsEnrolled.Should().BeFalse();
+        afterDisable.RemainingRecoveryCodes.Should().Be(0);
+
+        var newCodeAfterDisable = await recoveryVerifier.VerifyAsync(
+            new RecoveryCodeCredential { SubjectId = subjectId, Code = regenerated[0] },
+            new CredentialVerificationContext(),
+            AbortToken
+        );
+        newCodeAfterDisable.Succeeded.Should().BeFalse();
+    }
+
     protected sealed class TestHostScope(
         ServiceProvider services,
         TFixture fixture,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider
     ) : IAsyncDisposable
     {
@@ -1566,7 +1866,15 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
         public FakeTimeProvider TimeProvider { get; } = timeProvider;
 
         public Task AdvanceAsync(TimeSpan by, CancellationToken cancellationToken) =>
-            fixture.AdvanceStoreClockAsync(by, challengesTable, sessionsTable, TimeProvider, cancellationToken);
+            fixture.AdvanceStoreClockAsync(
+                by,
+                challengesTable,
+                sessionsTable,
+                authenticatorsTable,
+                recoveryCodesTable,
+                TimeProvider,
+                cancellationToken
+            );
 
         public ValueTask DisposeAsync() => Services.DisposeAsync();
     }

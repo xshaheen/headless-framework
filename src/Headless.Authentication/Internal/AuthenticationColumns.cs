@@ -53,3 +53,21 @@ internal sealed class SessionColumns(ISqlDialect dialect)
     public string DeviceMetadataJson { get; } = dialect.Quote(dialect.Name("DeviceMetadataJson"));
     public string MetadataJson { get; } = dialect.Quote(dialect.Name("MetadataJson"));
 }
+
+internal sealed class AuthenticatorColumns(ISqlDialect dialect)
+{
+    public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
+    public string TenantId { get; } = dialect.Quote(dialect.Name("TenantId"));
+    public string EncryptedSecret { get; } = dialect.Quote(dialect.Name("EncryptedSecret"));
+    public string SetupAt { get; } = dialect.Quote(dialect.Name("SetupAt"));
+    public string ConfirmedAt { get; } = dialect.Quote(dialect.Name("ConfirmedAt"));
+    public string SetupSessionId { get; } = dialect.Quote(dialect.Name("SetupSessionId"));
+    public string LastUsedStep { get; } = dialect.Quote(dialect.Name("LastUsedStep"));
+}
+
+internal sealed class RecoveryCodeColumns(ISqlDialect dialect)
+{
+    public string SubjectId { get; } = dialect.Quote(dialect.Name("SubjectId"));
+    public string CodeHash { get; } = dialect.Quote(dialect.Name("CodeHash"));
+    public string CreatedAt { get; } = dialect.Quote(dialect.Name("CreatedAt"));
+}

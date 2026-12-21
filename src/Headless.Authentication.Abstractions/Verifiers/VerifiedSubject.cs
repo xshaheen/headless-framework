@@ -113,6 +113,7 @@ public sealed record VerifiedSubject
             AuthenticationMethodNames.Password => AuthenticationFactorCategory.Knowledge,
             AuthenticationMethodNames.OneTimePasscode
             or AuthenticationMethodNames.Totp
+            or AuthenticationMethodNames.RecoveryCode
             or AuthenticationMethodNames.MagicLink
             or AuthenticationMethodNames.Sms
             or AuthenticationMethodNames.Email

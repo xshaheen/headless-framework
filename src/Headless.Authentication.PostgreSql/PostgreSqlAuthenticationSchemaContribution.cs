@@ -7,8 +7,8 @@ using Headless.Sql.PostgreSql;
 namespace Headless.Authentication.PostgreSql;
 
 /// <summary>
-/// The Authentication feature's schema contribution for PostgreSQL: the challenges and sessions tables and their
-/// indexes, as one idempotent step.
+/// The Authentication feature's schema contribution for PostgreSQL: the challenges, sessions, TOTP authenticators, and
+/// recovery codes tables and their indexes, as one idempotent step.
 /// </summary>
 internal static class PostgreSqlAuthenticationSchemaContribution
 {
@@ -19,8 +19,12 @@ internal static class PostgreSqlAuthenticationSchemaContribution
         var dialect = PostgreSqlDialect.Instance;
         var challengesTable = dialect.Qualify(options.Schema, options.ChallengesTableName);
         var sessionsTable = dialect.Qualify(options.Schema, options.SessionsTableName);
+        var authenticatorsTable = dialect.Qualify(options.Schema, options.AuthenticatorsTableName);
+        var recoveryCodesTable = dialect.Qualify(options.Schema, options.RecoveryCodesTableName);
         var c = new ChallengeColumns(dialect);
         var s = new SessionColumns(dialect);
+        var a = new AuthenticatorColumns(dialect);
+        var r = new RecoveryCodeColumns(dialect);
 
         var challengesPk = dialect.Quote("pk_" + options.ChallengesTableName);
         var challengesTargetIdx = dialect.Quote("ix_" + options.ChallengesTableName + "_purpose_target");
@@ -34,6 +38,10 @@ internal static class PostgreSqlAuthenticationSchemaContribution
         var sessionsAbsoluteIdx = dialect.Quote("ix_" + options.SessionsTableName + "_absolute_expires_at");
         var sessionsIdleIdx = dialect.Quote("ix_" + options.SessionsTableName + "_idle_expires_at");
         var sessionsRevokedIdx = dialect.Quote("ix_" + options.SessionsTableName + "_revoked_at");
+
+        var authenticatorsPk = dialect.Quote("pk_" + options.AuthenticatorsTableName);
+        var recoveryCodesPk = dialect.Quote("pk_" + options.RecoveryCodesTableName);
+        var recoveryCodesFk = dialect.Quote("fk_" + options.RecoveryCodesTableName + "_authenticator");
 
         var sql = $"""
             CREATE TABLE IF NOT EXISTS {challengesTable} (
@@ -114,20 +122,61 @@ internal static class PostgreSqlAuthenticationSchemaContribution
             CREATE INDEX IF NOT EXISTS {sessionsRevokedIdx}
                 ON {sessionsTable} ({s.RevokedAt})
                 WHERE {s.RevokedAt} IS NOT NULL;
+
+            CREATE TABLE IF NOT EXISTS {authenticatorsTable} (
+                {a.SubjectId} varchar({TotpFieldLimits.SubjectIdMaxLength}) COLLATE "C" NOT NULL,
+                {a.TenantId} varchar({TotpFieldLimits.TenantIdMaxLength}) COLLATE "C" NULL,
+                {a.EncryptedSecret} bytea NOT NULL,
+                {a.SetupAt} timestamptz NOT NULL,
+                {a.ConfirmedAt} timestamptz NULL,
+                {a.SetupSessionId} uuid NULL,
+                {a.LastUsedStep} bigint NULL,
+                CONSTRAINT {authenticatorsPk} PRIMARY KEY ({a.SubjectId})
+            );
+
+            CREATE TABLE IF NOT EXISTS {recoveryCodesTable} (
+                {r.SubjectId} varchar({TotpFieldLimits.SubjectIdMaxLength}) COLLATE "C" NOT NULL,
+                {r.CodeHash} bytea NOT NULL,
+                {r.CreatedAt} timestamptz NOT NULL,
+                CONSTRAINT {recoveryCodesPk} PRIMARY KEY ({r.SubjectId}, {r.CodeHash}),
+                CONSTRAINT {recoveryCodesFk} FOREIGN KEY ({r.SubjectId})
+                    REFERENCES {authenticatorsTable} ({a.SubjectId}) ON DELETE CASCADE
+            );
             """;
 
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Authentication",
                 (options.ChallengesTableName, PostgreSqlAuthenticationOptions.DefaultChallengesTableName),
-                (options.SessionsTableName, PostgreSqlAuthenticationOptions.DefaultSessionsTableName)
+                (options.SessionsTableName, PostgreSqlAuthenticationOptions.DefaultSessionsTableName),
+                (options.AuthenticatorsTableName, PostgreSqlAuthenticationOptions.DefaultAuthenticatorsTableName),
+                (options.RecoveryCodesTableName, PostgreSqlAuthenticationOptions.DefaultRecoveryCodesTableName)
             ),
             dialect: PostgreSqlSchemaDialect.Instance,
             createConnection: () => dialect.CreateConnection(options.ConnectionString),
             schema: options.Schema,
-            steps: [new SchemaStep(StepVersion, "Create authentication challenges and sessions tables.", sql)],
-            hostStateTables: [options.ChallengesTableName, options.SessionsTableName],
-            objects: [SchemaObject.Table(options.ChallengesTableName), SchemaObject.Table(options.SessionsTableName)]
+            steps:
+            [
+                new SchemaStep(
+                    StepVersion,
+                    "Create authentication challenges, sessions, authenticators, and recovery codes tables.",
+                    sql
+                ),
+            ],
+            hostStateTables:
+            [
+                options.ChallengesTableName,
+                options.SessionsTableName,
+                options.AuthenticatorsTableName,
+                options.RecoveryCodesTableName,
+            ],
+            objects:
+            [
+                SchemaObject.Table(options.ChallengesTableName),
+                SchemaObject.Table(options.SessionsTableName),
+                SchemaObject.Table(options.AuthenticatorsTableName),
+                SchemaObject.Table(options.RecoveryCodesTableName),
+            ]
         );
     }
 }

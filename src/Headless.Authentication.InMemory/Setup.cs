@@ -86,6 +86,7 @@ public static class SetupAuthenticationInMemory
 
             services.TryAddSingleton<IChallengeStore, InMemoryChallengeStore>();
             services.TryAddSingleton<ISessionStore, InMemorySessionStore>();
+            services.TryAddSingleton<ITotpStore, InMemoryTotpStore>();
         }
     }
 }

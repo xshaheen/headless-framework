@@ -64,6 +64,12 @@ public sealed class HeadlessAuthenticationAspNetCoreOptions
     /// <summary>Claim type mapped to <c>ClaimsIdentity.Name</c>. Defaults to <see cref="UserClaimTypes.Name"/>.</summary>
     public string NameClaimType { get; set; } = UserClaimTypes.Name;
 
+    /// <summary>
+    /// Configures where incoming JWT access tokens are extracted (header and/or path-prefix-scoped query string for
+    /// WebSocket/SignalR/SSE endpoints). Defaults to <see cref="JwtTokenSources.Header"/>.
+    /// </summary>
+    public JwtTransportOptions Transport { get; set; } = new();
+
     internal HeadlessAuthenticationAspNetCoreOptions Clone() =>
         new()
         {
@@ -74,6 +80,7 @@ public sealed class HeadlessAuthenticationAspNetCoreOptions
             WriteTokenExpiredHeader = WriteTokenExpiredHeader,
             StepUpValidationMode = StepUpValidationMode,
             NameClaimType = NameClaimType,
+            Transport = Transport.Clone(),
         };
 }
 
@@ -84,5 +91,6 @@ internal sealed class HeadlessAuthenticationAspNetCoreOptionsValidator
     {
         RuleFor(x => x.AuthenticationScheme).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
         RuleFor(x => x.NameClaimType).NotEmpty().Must(static s => !string.IsNullOrWhiteSpace(s));
+        RuleFor(x => x.Transport).NotNull().SetValidator(new JwtTransportOptionsValidator());
     }
 }

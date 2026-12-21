@@ -15,6 +15,9 @@ public sealed class InMemoryAuthenticationOptions
 
     /// <summary>Maximum number of session entries kept in memory before expired/oldest entries are pruned. Defaults to 50,000.</summary>
     public int MaxSessions { get; set; } = 50_000;
+
+    /// <summary>Maximum number of TOTP authenticator entries kept in memory. Defaults to 50,000.</summary>
+    public int MaxAuthenticators { get; set; } = 50_000;
 }
 
 internal sealed class InMemoryAuthenticationOptionsValidator : AbstractValidator<InMemoryAuthenticationOptions>
@@ -23,5 +26,6 @@ internal sealed class InMemoryAuthenticationOptionsValidator : AbstractValidator
     {
         RuleFor(x => x.MaxChallenges).GreaterThan(0);
         RuleFor(x => x.MaxSessions).GreaterThan(0);
+        RuleFor(x => x.MaxAuthenticators).GreaterThan(0);
     }
 }

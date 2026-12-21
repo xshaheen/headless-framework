@@ -5,7 +5,7 @@ packages: Authentication.Abstractions, Authentication, Authentication.InMemory, 
 
 # Authentication
 
-> First-party sign-in and session infrastructure for self-issuing APIs and OAuth/OIDC hosts: hashed purpose-bound challenges, credential verifiers, single-row rotating sessions with HMAC counter refresh tokens, RFC 8693 `act` impersonation, RFC 9068 `at+jwt` JWT/JWKS issuance, flow policy, and MVC and Minimal API step-up gates.
+> First-party sign-in and session infrastructure for self-issuing APIs and OAuth/OIDC hosts: hashed purpose-bound challenges, encrypted TOTP authenticators with monotonic step tracking and single-use recovery codes, credential verifiers, single-row rotating sessions with HMAC counter refresh tokens, RFC 8693 `act` impersonation, RFC 9068 `at+jwt` JWT/JWKS issuance, flow policy, refresh-token cookies, path-scoped query-string JWT transport, and MVC and Minimal API step-up and same-origin CSRF gates.
 
 ## Orientation
 
@@ -17,7 +17,7 @@ Instead, Headless owns the security invariants of sign-in, challenges, sessions,
 
 | Scenario | Headless owns | Other owner |
 | --- | --- | --- |
-| **First-party API, SPA, mobile, or BFF** | Challenges, verifiers, sessions, rotation, reuse detection, `at+jwt` JWT/JWKS, impersonation, step-up gates | Application endpoints, client token/cookie storage, CSRF, sign-in UX & policy |
+| **First-party API, SPA, mobile, or BFF** | Challenges, encrypted TOTP & recovery codes, verifiers, sessions, rotation, reuse detection, `at+jwt` JWT/JWKS, impersonation, step-up & same-origin CSRF gates, refresh-token cookies | Application endpoints, sign-in UX & policy |
 | **OAuth/OIDC server (OpenIddict or Duende)** | Challenges (`AddChallenges`) and credential verifiers (`AddIdentityVerifiers<TUser>`, OTP, magic link) | Authorization server owns OAuth grants, clients, consent, access tokens, and refresh rotation |
 | **External OAuth/OIDC IdP login (Google, Apple, Entra ID)** | Local `ICredentialVerifier<T>` mapping `(issuer, sub)` to `VerifiedSubject` and optional local `ISessionManager` session | OIDC client middleware / native SDK validates upstream protocol & signature |
 | **OIDC resource-server microservice** | Optional authorization gates (`AddAspNetCore()` alone: `[RequiresStepUp]`, `[DisallowImpersonation]`) | Resource server's standard `AddJwtBearer` validates trusted issuer, audience, keys, and permissions |
@@ -60,9 +60,19 @@ Each sign-in creates one row in `authentication_sessions` / `AuthenticationSessi
 
 Each `AuthenticationMethodProof` records `Method`, `AssuranceLevel`, `ProvedAt`, and `AuthenticationFactorCategory` (`Knowledge`, `Possession`, `Inherence`, `MultiFactor`, `Metadata`, or `None` inferred from built-in method names).
 
-- **No single-factor MFA bypass:** delivery channels (`sms`, `email`), key-storage descriptors (`hwk`, `swk`), and `mfa` carry `AuthenticationFactorCategory.Metadata` when paired with a primary factor and never count as an independent factor. A single SMS OTP (`otp` + `sms`), a non-user-verified passkey (`fido` + `hwk`/`swk`), and a standalone TOTP proof (`totp`) each remain `AssuranceLevel.Aal1`. Combining two distinct factor categories (e.g., `pwd` + `totp`, or `pwd` + SMS `otp`) elevates `AssuranceLevel` to `Aal2` and causes `JwtAccessTokenIssuer` to emit `acr: "aal2"` and `amr: [..., "mfa"]`. A user-verified passkey (`IsUserVerified = true`) satisfies `Aal2` (`MultiFactor`); `Aal3` is reserved for explicit hardware-attestation policy.
+- **No single-factor MFA bypass:** delivery channels (`sms`, `email`), key-storage descriptors (`hwk`, `swk`), and `mfa` carry `AuthenticationFactorCategory.Metadata` when paired with a primary factor and never count as an independent factor. A single SMS OTP (`otp` + `sms`), a non-user-verified passkey (`fido` + `hwk`/`swk`), a standalone TOTP proof (`totp`), and a standalone recovery code (`recovery_code`) each remain `AssuranceLevel.Aal1`. Combining two distinct factor categories (e.g., `pwd` + `totp`, `pwd` + `recovery_code`, or `pwd` + SMS `otp`) elevates `AssuranceLevel` to `Aal2` and causes `JwtAccessTokenIssuer` to emit `acr: "aal2"` and `amr: [..., "mfa"]`. A user-verified passkey (`IsUserVerified = true`) satisfies `Aal2` (`MultiFactor`); `Aal3` is reserved for explicit hardware-attestation policy.
 - **Per-factor freshness:** `IAuthenticationFlowEvaluator`, `[RequiresStepUp]`, and `.RequireStepUp(...)` measure `MaxAge` strictly from when the qualifying factor was last proved, never from session creation or last refresh. In store-backed mode (`StepUpValidationMode.StoreWhenAvailable`), `StepUpAuthorizationHandler` reads authoritative per-factor timestamps via `ISessionStore.GetActiveAsync` and binds the session to the token's `sub` and `iss`. In stateless claim mode (`StatelessClaimsOnly` or no `ISessionStore`), scalar OIDC `auth_time` cannot distinguish which method in a multi-factor `amr` array was proved recently, so factor-specific `MaxAge` checks over multiple non-metadata `amr` values fail closed (as do missing or future `auth_time` values).
 - **Step-up & downgrade:** `ISessionManager.StepUpAsync` merges newly proved factors onto the active session and optionally issues a fresh access JWT (`MintAccessToken = true` by default) without re-exposing the refresh token; `ReplaceFactorProofsAsync` replaces the proof set when factors are downgraded (e.g., MFA disabled).
+
+### Encrypted TOTP authenticators and single-use recovery codes
+
+Enable `auth.AddTotp(...)` (requires `Headless.Encryption`'s `IFieldEncryptor` and a storage provider) for first-class RFC 6238 TOTP and single-use recovery codes independent of ASP.NET Core Identity:
+
+- **Encrypted secrets at rest:** `ITotpService.BeginSetupAsync` generates a 160-bit Base32 shared key and encrypts it with `IFieldEncryptor` under `TotpOptions.EncryptionPurpose` (`"Headless.Authentication.TotpSecret"`) and `TotpOptions.EncryptionScope` (`FieldContext.HostScope`) with `Binding = UTF8(subjectId)`, so a ciphertext row copied to another subject cannot decrypt.
+- **Session-bound pending setup:** repeating `BeginSetupAsync` from the same `SessionId` while the pending setup is unexpired returns the same key (`ReusedPendingSetup = true`) so page reloads do not break QR scanning; another session always gets a fresh secret. Calling `BeginSetupAsync` on an already-confirmed authenticator throws `InvalidOperationException`.
+- **Monotonic step replay guard (RFC 6238 §5.2):** `ConfirmSetupAsync` confirms on the store clock, records `LastUsedStep`, and returns 10 formatted 80-bit recovery codes once (only subject-bound SHA-256 digests are persisted). `ICredentialVerifier<TotpCredential>` verifies within `±AllowedDriftSteps` (default `±1`) in constant time and atomically advances `LastUsedStep` (`WHERE last_used_step IS NULL OR last_used_step < @Step`), blocking exact replays and older drift steps under concurrency.
+- **Atomic recovery codes:** `ICredentialVerifier<RecoveryCodeCredential>` normalizes case, spaces, and hyphens and atomically deletes one matching hash. `RegenerateRecoveryCodesAsync` replaces all codes inside one transaction; `DisableAsync` removes the authenticator and cascades deletion of all recovery codes.
+- **Precedence with `AddIdentityVerifiers<TUser>`:** when both `AddTotp()` and `AddIdentityVerifiers<TUser>()` are enabled, `AddTotp()` takes precedence for `ICredentialVerifier<TotpCredential>` so encrypted authenticators supersede ASP.NET Core Identity's plaintext `AspNetUserTokens` key.
 
 ### Impersonation and liveness
 
@@ -126,7 +136,7 @@ var issued = await sessionManager.IssueAsync(
 );
 ```
 
-- **Token custody:** browser SPAs should keep refresh tokens in a server-side BFF or `HttpOnly; Secure; SameSite=Lax` cookie paired with antiforgery/CSRF protection (`Headless.Api` `AddHeadlessAntiforgery()`); mobile apps should store refresh tokens in Keychain / Keystore.
+- **Token custody:** browser SPAs should keep refresh tokens in a server-side BFF or `HttpOnly; Secure; SameSite=Strict` (or `Lax`) cookie via `IRefreshTokenCookie` (`auth.AddRefreshTokenCookie(...)`) paired with `[RequireSameOrigin]` / `.RequireSameOrigin()` (`auth.AddSameOriginGuard(...)`); mobile apps should store refresh tokens in Keychain / Keystore.
 - **Claims on refresh:** on `RefreshAsync`, `ClaimsEnrichmentContext.Subject` is `null` (only `Session` is loaded). Load current roles, permissions, and account status from your user store inside `ISessionRefreshValidator` (to block locked/deleted/stamp-changed users before generation increments) and `IClaimsEnricher` (to rebuild fresh claims on every rotated access JWT).
 - **Grace policy trade-off:** use `SessionGracePolicy.Reissue` when multi-tab browser clients can race refresh calls; use `SessionGracePolicy.Conflict` (HTTP 409) when clients serialize refresh locally and retry with the winning token.
 
@@ -285,6 +295,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 - **`ChallengeOptions`**: `DefaultTimeToLive` (10m), `DefaultMaxAttempts` (5), `DefaultNumericCodeLength` (6), `DefaultOpaqueTokenByteLength` (32), `ConsumedRetention` (0s), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
 - **`SessionOptions`**: `StandardIdleLifetime` (7d), `StandardAbsoluteLifetime` (30d), `PersistentIdleLifetime` (30d), `PersistentAbsoluteLifetime` (90d), `ShortLivedIdleLifetime` (1h), `ShortLivedAbsoluteLifetime` (8h), `DefaultImpersonationLifetime` (1h), `MaxImpersonationLifetime` (4h), `AccountTypeLifetimes`, `GraceWindow` (15s), `GracePolicy` (`Reissue`), `RevokedRetention` (7d), `ActiveKeyId` (`"v1"`), `Pepper` (required, >= 32 chars), `PreviousPeppers`.
 - **`JwtTokenOptions`**: `Issuer` (required), `Audiences` (at least one), `TokenType` (`"at+jwt"`), `AccessTokenLifetime` (15m), `ImpersonationAccessTokenLifetime` (10m), `AccountTypeAccessTokenLifetimes`, `ClockSkew` (1m), `EmitNotBefore` (`null` emits `nbf` when `ClockSkew > 0`), `SigningKeys` (exactly one active key, validated for algorithm compatibility and cryptographic strength).
+- **`TotpOptions`**: `Issuer` (`"Headless"`), `SetupLifetime` (15m), `AllowedDriftSteps` (`1`, ±30s), `RecoveryCodeCount` (`10`), `RecoveryCodeLength` (`16`, 80 bits), `RecoveryCodeGroupLength` (`4`), `EncryptionPurpose` (`"Headless.Authentication.TotpSecret"`), `EncryptionScope` (`FieldContext.HostScope`).
 - **`SignInFlowPolicyOptions`**: `RolesRequiringMfa`, `AccountTypesRequiringMfa`, `RoleMfaAssuranceLevel` (`Aal2`), `DefaultStepUpMaxAge`.
 
 ### Design and runtime behavior
@@ -324,7 +335,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 ## Headless.Authentication.PostgreSql
 
-PostgreSQL storage for `authentication_challenges` and `authentication_sessions` in the `headless` schema.
+PostgreSQL storage for `authentication_challenges`, `authentication_sessions`, `authentication_authenticators`, and `authentication_recovery_codes` in the `headless` schema.
 
 ### Setup
 
@@ -356,7 +367,7 @@ Overloads: `UsePostgreSql()`, `UsePostgreSql(string connectionString)`, `UsePost
 
 ## Headless.Authentication.SqlServer
 
-SQL Server storage for `AuthenticationChallenges` and `AuthenticationSessions` in the `headless` schema.
+SQL Server storage for `AuthenticationChallenges`, `AuthenticationSessions`, `AuthenticationAuthenticators`, and `AuthenticationRecoveryCodes` in the `headless` schema.
 
 ### Setup
 
@@ -415,6 +426,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 - `IdentityPasswordCredentialVerifier<TUser>` supports both `Identifier` (trimmed) and direct `SubjectId` lookup (for step-up re-authentication), runs a cached decoy hash verification when a user is missing or has no password, and verifies the password before reporting `LockedOut` or `NotAllowed` so wrong passwords never act as a user-existence or lockout oracle.
 - Replace `IIdentityUserLookup<TUser>` or `IIdentitySubjectMapper<TUser>` in DI to customize identifier resolution (e.g., phone/national-id lookup) or custom subject fields (`AccountType`, `AccountId`, `TenantId`). For multi-user-type hosts, call `AddIdentityVerifiers<TUser>(realm)` to register keyed verifiers under `realm`.
 - When an `IChallengeStore` is registered, Headless automatically wires an atomic primary-key-based `ChallengeStoreTotpReplayGuard` suitable for multi-replica hosts (canonicalizing numeric TOTP codes and resolved user IDs); otherwise it falls back to a bounded in-memory guard. Register a custom `ITotpReplayGuard` before `AddHeadlessAuthentication` to override it (e.g., with Redis).
+- When you want encrypted-at-rest TOTP secrets, monotonic step enforcement, and single-use recovery codes instead of ASP.NET Core Identity's plaintext `AspNetUserTokens` authenticator key, enable `auth.AddTotp()` alongside `auth.AddIdentityVerifiers<TUser>()`; `AddTotp()` automatically takes precedence for `ICredentialVerifier<TotpCredential>`.
 - `IdentityTotpCredentialVerifier<TUser>` emits a single `Possession` proof (`totp`, `Aal1`); combining it with a knowledge or inherence factor on the session elevates the session to `Aal2` and emits `amr: "mfa"`.
 - `IdentityPasskeyCredentialVerifier<TUser>` persists the updated `SignCount` through `UserManager.AddOrUpdatePasskeyAsync`, maps user-verified passkeys (`IsUserVerified = true`) to `AssuranceLevel.Aal2` (`MultiFactor`), maps non-user-verified passkeys to `AssuranceLevel.Aal1` (`Possession`), and tags `hwk`/`swk` as `Metadata`.
 
@@ -422,7 +434,7 @@ builder.Services.AddHeadlessAuthentication(auth =>
 
 ## Headless.Authentication.AspNetCore
 
-JWT bearer setup with live key-rotation support, RFC 9068 `at+jwt` + per-key algorithm enforcement, automatic impersonation liveness checks and opt-in session liveness checks, `application/jwk-set+json` JWKS endpoint mapping, `ClaimsPrincipal` helpers, and MVC and Minimal API step-up and non-impersonation gates.
+JWT bearer setup with live key-rotation support, RFC 9068 `at+jwt` + per-key algorithm enforcement, automatic impersonation liveness checks and opt-in session liveness checks, path-prefix-scoped query-string JWT transport (for SignalR/WebSockets/SSE), `application/jwk-set+json` JWKS endpoint mapping, `IRefreshTokenCookie` (`__Host-` `HttpOnly` + `Secure`), `ClaimsPrincipal` helpers, and MVC and Minimal API step-up, non-impersonation, and same-origin CSRF gates.
 
 ### Setup
 
@@ -447,6 +459,13 @@ builder.Services.AddHeadlessAuthentication(auth =>
         options.ValidateSessionLivenessOnAllRequests = false;
         options.WriteTokenExpiredHeader = true;
         options.StepUpValidationMode = StepUpValidationMode.StoreWhenAvailable;
+        options.Transport.TokenSources = JwtTokenSources.Header | JwtTokenSources.QueryString;
+        options.Transport.QueryPathPrefixes = ["/hubs"];
+    });
+    auth.AddRefreshTokenCookie();
+    auth.AddSameOriginGuard(options =>
+    {
+        options.AllowedOrigins = ["https://app.example.com"];
     });
 });
 
@@ -460,6 +479,8 @@ Map JWKS and gate endpoints:
 ```csharp
 app.MapHeadlessJwks();
 
+app.MapPost("/auth/refresh", refreshHandler).RequireSameOrigin();
+
 app.MapPost("/admin/payouts", handler)
     .RequireStepUp(
         AssuranceLevel.Aal2,
@@ -472,6 +493,10 @@ app.MapPost("/admin/payouts", handler)
 On MVC controllers or actions:
 
 ```csharp
+[HttpPost("refresh")]
+[RequireSameOrigin]
+public IActionResult Refresh() => Ok();
+
 [HttpPost("payouts")]
 [RequiresStepUp(
     MinimumAssurance = AssuranceLevel.Aal2,
@@ -482,7 +507,10 @@ On MVC controllers or actions:
 public IActionResult CreatePayout() => Ok();
 ```
 
-- `AddAspNetCore()` registers only authorization handlers (`StepUpAuthorizationHandler` and `DisallowImpersonationAuthorizationHandler`) and can be used standalone on OIDC resource servers without `AddJwtTokens()`. `AddHeadlessJwtBearer(...)` wires Headless `JwtBearerOptions` exclusively for schemes registered through it.
+- **Browser refresh-token cookie (`IRefreshTokenCookie`):** writes, reads, and deletes a hardened cookie (`HttpOnly = true`, `Secure = true`, `IsEssential = true`, `SameSite = Strict` or `Lax`; `SameSiteMode.None` is rejected). Defaults to `__Host-headless_session` with `Path = "/"` and `Domain = null`, and validates `__Host-` invariants at startup.
+- **Same-origin CSRF guard (`[RequireSameOrigin]` / `.RequireSameOrigin()`):** evaluates `Origin` and `Sec-Fetch-Site` and fails closed with HTTP 403 ProblemDetails (`auth:cross_site_request`, using `IProblemDetailsCreator` when registered). Accepts exact self-origin (`same-origin`) or listed `AllowedOrigins` / `IsOriginAllowed` (`same-site` or absent `Sec-Fetch-Site`), rejects `cross-site`, `none`, repeated headers, and missing `RequiredHeaderName`.
+- **Path-scoped query-string JWT transport (`JwtTransportOptions`):** defaults to `JwtTokenSources.Header`. When `JwtTokenSources.QueryString` is enabled, `QueryPathPrefixes` (such as `["/hubs"]`) is required so tokens in URLs are never accepted on ordinary API routes.
+- `AddAspNetCore()` registers authorization handlers (`StepUpAuthorizationHandler` and `DisallowImpersonationAuthorizationHandler`) and default `SameOriginOptions`, and can be used standalone on OIDC resource servers without `AddJwtTokens()`. `AddHeadlessJwtBearer(...)` wires Headless `JwtBearerOptions` exclusively for schemes registered through it.
 - Step-up and impersonation-guard failures attach a typed `StepUpAuthorizationFailureReason` carrying `ErrorCode` (`auth:step_up_required`, `auth:impersonation_not_allowed`, `auth:session_inactive`, `auth:impersonation_inactive`) and optional `EvaluationResult` so custom `IAuthorizationMiddlewareResultHandler` implementations can emit structured problem details.
 
 **Verify:** send an AAL1 access token to a `[RequiresStepUp]` MVC action and a `.RequireStepUp(...)` Minimal API endpoint and confirm both return 403; after `ISessionManager.StepUpAsync` with TOTP, confirm both return 200; start an impersonation session, confirm `[DisallowImpersonation]` returns 403, stop it via `IImpersonationManager.StopAsync`, and confirm the impersonation token immediately returns 401.

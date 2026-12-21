@@ -21,6 +21,8 @@ public sealed class PostgreSqlAuthenticationFixture
         HeadlessAuthenticationSetupBuilder setup,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider
     )
     {
@@ -31,6 +33,8 @@ public sealed class PostgreSqlAuthenticationFixture
             options.ConnectionString = connectionString;
             options.ChallengesTableName = challengesTable;
             options.SessionsTableName = sessionsTable;
+            options.AuthenticatorsTableName = authenticatorsTable;
+            options.RecoveryCodesTableName = recoveryCodesTable;
         });
     }
 
@@ -44,6 +48,8 @@ public sealed class PostgreSqlAuthenticationFixture
         TimeSpan by,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -53,6 +59,8 @@ public sealed class PostgreSqlAuthenticationFixture
         var dialect = PostgreSqlDialect.Instance;
         var challenges = dialect.Qualify("headless", challengesTable);
         var sessions = dialect.Qualify("headless", sessionsTable);
+        var authenticators = dialect.Qualify("headless", authenticatorsTable);
+        var recoveryCodes = dialect.Qualify("headless", recoveryCodesTable);
 
         await using var conn = new NpgsqlConnection(ConnectionString);
         await conn.OpenAsync(cancellationToken);
@@ -74,6 +82,22 @@ public sealed class PostgreSqlAuthenticationFixture
             + "absolute_expires_at = absolute_expires_at - @Shift, "
             + "revoked_at = CASE WHEN revoked_at IS NOT NULL THEN revoked_at - @Shift ELSE NULL END;";
         await using (var cmd = new NpgsqlCommand(shiftSessions, conn))
+        {
+            cmd.Parameters.AddWithValue("Shift", by);
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var shiftAuthenticators =
+            $"UPDATE {authenticators} SET setup_at = setup_at - @Shift, "
+            + "confirmed_at = CASE WHEN confirmed_at IS NOT NULL THEN confirmed_at - @Shift ELSE NULL END;";
+        await using (var cmd = new NpgsqlCommand(shiftAuthenticators, conn))
+        {
+            cmd.Parameters.AddWithValue("Shift", by);
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var shiftRecoveryCodes = $"UPDATE {recoveryCodes} SET created_at = created_at - @Shift;";
+        await using (var cmd = new NpgsqlCommand(shiftRecoveryCodes, conn))
         {
             cmd.Parameters.AddWithValue("Shift", by);
             await cmd.ExecuteNonQueryAsync(cancellationToken);

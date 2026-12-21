@@ -21,6 +21,8 @@ public sealed class SqlServerAuthenticationFixture
         HeadlessAuthenticationSetupBuilder setup,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider
     )
     {
@@ -31,6 +33,8 @@ public sealed class SqlServerAuthenticationFixture
             options.ConnectionString = connectionString;
             options.ChallengesTableName = challengesTable;
             options.SessionsTableName = sessionsTable;
+            options.AuthenticatorsTableName = authenticatorsTable;
+            options.RecoveryCodesTableName = recoveryCodesTable;
         });
     }
 
@@ -44,6 +48,8 @@ public sealed class SqlServerAuthenticationFixture
         TimeSpan by,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider,
         CancellationToken cancellationToken
     )
@@ -53,6 +59,8 @@ public sealed class SqlServerAuthenticationFixture
         var dialect = SqlServerDialect.Instance;
         var challenges = dialect.Qualify("headless", challengesTable);
         var sessions = dialect.Qualify("headless", sessionsTable);
+        var authenticators = dialect.Qualify("headless", authenticatorsTable);
+        var recoveryCodes = dialect.Qualify("headless", recoveryCodesTable);
         var shiftExpr = static (string col) => SqlServerDialect.Instance.ShiftByDuration(col, "Shift", subtract: true);
 
         await using var conn = new SqlConnection(ConnectionString);
@@ -75,6 +83,22 @@ public sealed class SqlServerAuthenticationFixture
             + $"AbsoluteExpiresAt = {shiftExpr("AbsoluteExpiresAt")}, "
             + $"RevokedAt = CASE WHEN RevokedAt IS NOT NULL THEN {shiftExpr("RevokedAt")} ELSE NULL END;";
         await using (var cmd = new SqlCommand(shiftSessions, conn))
+        {
+            dialect.AddDuration(cmd, "Shift", by);
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var shiftAuthenticators =
+            $"UPDATE {authenticators} SET SetupAt = {shiftExpr("SetupAt")}, "
+            + $"ConfirmedAt = CASE WHEN ConfirmedAt IS NOT NULL THEN {shiftExpr("ConfirmedAt")} ELSE NULL END;";
+        await using (var cmd = new SqlCommand(shiftAuthenticators, conn))
+        {
+            dialect.AddDuration(cmd, "Shift", by);
+            await cmd.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var shiftRecoveryCodes = $"UPDATE {recoveryCodes} SET CreatedAt = {shiftExpr("CreatedAt")};";
+        await using (var cmd = new SqlCommand(shiftRecoveryCodes, conn))
         {
             dialect.AddDuration(cmd, "Shift", by);
             await cmd.ExecuteNonQueryAsync(cancellationToken);

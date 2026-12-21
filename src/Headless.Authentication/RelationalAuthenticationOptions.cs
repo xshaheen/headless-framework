@@ -7,11 +7,13 @@ namespace Headless.Authentication;
 
 #pragma warning disable MA0048 // Validator lives alongside its options class by repository convention.
 
-/// <summary>Configures common relational database settings for authentication challenge and session stores.</summary>
+/// <summary>Configures common relational database settings for authentication challenge, session, and TOTP stores.</summary>
 [PublicAPI]
 public abstract class RelationalAuthenticationOptions(
     string defaultChallengesTableName,
-    string defaultSessionsTableName
+    string defaultSessionsTableName,
+    string defaultAuthenticatorsTableName,
+    string defaultRecoveryCodesTableName
 )
 {
     /// <summary>Connection string of the database that holds the authentication tables. Required.</summary>
@@ -29,6 +31,12 @@ public abstract class RelationalAuthenticationOptions(
     /// <summary>Sessions table name (<c>authentication_sessions</c> on PostgreSQL, <c>AuthenticationSessions</c> on SQL Server).</summary>
     public string SessionsTableName { get; set; } = defaultSessionsTableName;
 
+    /// <summary>TOTP authenticators table name (<c>authentication_authenticators</c> on PostgreSQL, <c>AuthenticationAuthenticators</c> on SQL Server).</summary>
+    public string AuthenticatorsTableName { get; set; } = defaultAuthenticatorsTableName;
+
+    /// <summary>MFA recovery codes table name (<c>authentication_recovery_codes</c> on PostgreSQL, <c>AuthenticationRecoveryCodes</c> on SQL Server).</summary>
+    public string RecoveryCodesTableName { get; set; } = defaultRecoveryCodesTableName;
+
     internal int CommandTimeoutSeconds => (int)Math.Ceiling(CommandTimeout.TotalSeconds);
 }
 
@@ -45,10 +53,22 @@ internal abstract class RelationalAuthenticationOptionsValidator<TOptions> : Abs
         RuleFor(x => x.Schema).IsValidIdentifierFor(provider);
         RuleFor(x => x.ChallengesTableName).IsValidIdentifierFor(provider);
         RuleFor(x => x.SessionsTableName).IsValidIdentifierFor(provider);
-        RuleFor(x => x.SessionsTableName)
-            .Must(
-                (options, name) => !string.Equals(name, options.ChallengesTableName, StringComparison.OrdinalIgnoreCase)
-            )
-            .WithMessage("The sessions table must differ from the challenges table.");
+        RuleFor(x => x.AuthenticatorsTableName).IsValidIdentifierFor(provider);
+        RuleFor(x => x.RecoveryCodesTableName).IsValidIdentifierFor(provider);
+        RuleFor(x => x)
+            .Must(static options =>
+            {
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    options.ChallengesTableName,
+                    options.SessionsTableName,
+                    options.AuthenticatorsTableName,
+                    options.RecoveryCodesTableName,
+                };
+                return names.Count == 4;
+            })
+            .WithMessage(
+                "ChallengesTableName, SessionsTableName, AuthenticatorsTableName, and RecoveryCodesTableName must all be distinct."
+            );
     }
 }

@@ -118,6 +118,10 @@ public static class SetupAuthenticationSqlServer
                 sp.GetRequiredService<IOptions<SqlServerAuthenticationOptions>>().Value,
                 sp.GetRequiredService<TimeProvider>()
             ));
+            services.TryAddSingleton<ITotpStore>(sp => new RelationalTotpStore(
+                SqlServerDialect.Instance,
+                sp.GetRequiredService<IOptions<SqlServerAuthenticationOptions>>().Value
+            ));
         }
     }
 }

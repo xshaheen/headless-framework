@@ -1,10 +1,10 @@
 # Headless.Authentication.SqlServer
 
-SQL Server storage provider for Headless authentication challenges and sessions.
+SQL Server storage provider for Headless authentication challenges, sessions, encrypted TOTP authenticators, and hashed recovery codes.
 
 ## Why use this package
 
-Persists purpose-bound challenges and single-row rotating session chains in SQL Server with atomic SQL attempt counting, CAS generation rotation, database-clock expiry, and `resources provision` schema management.
+Persists purpose-bound challenges, single-row rotating session chains, encrypted TOTP authenticators, and single-use recovery codes in SQL Server with atomic SQL attempt counting, CAS generation rotation, monotonic TOTP step enforcement, database-clock expiry, and `resources provision` schema management.
 
 ## Install
 

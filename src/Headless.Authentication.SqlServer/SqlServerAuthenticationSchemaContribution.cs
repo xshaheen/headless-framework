@@ -7,8 +7,8 @@ using Headless.Sql.SqlServer;
 namespace Headless.Authentication.SqlServer;
 
 /// <summary>
-/// The Authentication feature's schema contribution for SQL Server: the challenges and sessions tables and their
-/// indexes, as one idempotent step.
+/// The Authentication feature's schema contribution for SQL Server: the challenges, sessions, TOTP authenticators, and
+/// recovery codes tables and their indexes, as one idempotent step.
 /// </summary>
 internal static class SqlServerAuthenticationSchemaContribution
 {
@@ -23,8 +23,14 @@ internal static class SqlServerAuthenticationSchemaContribution
         var challengesObject = $"{options.Schema}.{options.ChallengesTableName}";
         var sessionsTable = dialect.Qualify(options.Schema, options.SessionsTableName);
         var sessionsObject = $"{options.Schema}.{options.SessionsTableName}";
+        var authenticatorsTable = dialect.Qualify(options.Schema, options.AuthenticatorsTableName);
+        var authenticatorsObject = $"{options.Schema}.{options.AuthenticatorsTableName}";
+        var recoveryCodesTable = dialect.Qualify(options.Schema, options.RecoveryCodesTableName);
+        var recoveryCodesObject = $"{options.Schema}.{options.RecoveryCodesTableName}";
         var c = new ChallengeColumns(dialect);
         var s = new SessionColumns(dialect);
+        var a = new AuthenticatorColumns(dialect);
+        var r = new RecoveryCodeColumns(dialect);
 
         var challengesPk = dialect.Quote("PK_" + options.ChallengesTableName);
         var challengesTargetIdxName = "IX_" + options.ChallengesTableName + "_PurposeTarget";
@@ -47,6 +53,10 @@ internal static class SqlServerAuthenticationSchemaContribution
         var sessionsIdleIdx = dialect.Quote(sessionsIdleIdxName);
         var sessionsRevokedIdxName = "IX_" + options.SessionsTableName + "_RevokedAt";
         var sessionsRevokedIdx = dialect.Quote(sessionsRevokedIdxName);
+
+        var authenticatorsPk = dialect.Quote("PK_" + options.AuthenticatorsTableName);
+        var recoveryCodesPk = dialect.Quote("PK_" + options.RecoveryCodesTableName);
+        var recoveryCodesFk = dialect.Quote("FK_" + options.RecoveryCodesTableName + "_Authenticator");
 
         var sql = $"""
             IF OBJECT_ID(N'{challengesObject}', N'U') IS NULL
@@ -138,20 +148,63 @@ internal static class SqlServerAuthenticationSchemaContribution
                 CREATE INDEX {sessionsRevokedIdx}
                     ON {sessionsTable} ({s.RevokedAt} ASC)
                     WHERE {s.RevokedAt} IS NOT NULL;
+
+            IF OBJECT_ID(N'{authenticatorsObject}', N'U') IS NULL
+                CREATE TABLE {authenticatorsTable} (
+                    {a.SubjectId} nvarchar({TotpFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NOT NULL,
+                    {a.TenantId} nvarchar({TotpFieldLimits.TenantIdMaxLength}) COLLATE {_KeyCollation} NULL,
+                    {a.EncryptedSecret} varbinary(max) NOT NULL,
+                    {a.SetupAt} datetimeoffset(7) NOT NULL,
+                    {a.ConfirmedAt} datetimeoffset(7) NULL,
+                    {a.SetupSessionId} uniqueidentifier NULL,
+                    {a.LastUsedStep} bigint NULL,
+                    CONSTRAINT {authenticatorsPk} PRIMARY KEY CLUSTERED ({a.SubjectId})
+                );
+
+            IF OBJECT_ID(N'{recoveryCodesObject}', N'U') IS NULL
+                CREATE TABLE {recoveryCodesTable} (
+                    {r.SubjectId} nvarchar({TotpFieldLimits.SubjectIdMaxLength}) COLLATE {_KeyCollation} NOT NULL,
+                    {r.CodeHash} binary({TotpFieldLimits.RecoveryCodeHashBytes}) NOT NULL,
+                    {r.CreatedAt} datetimeoffset(7) NOT NULL,
+                    CONSTRAINT {recoveryCodesPk} PRIMARY KEY CLUSTERED ({r.SubjectId}, {r.CodeHash}),
+                    CONSTRAINT {recoveryCodesFk} FOREIGN KEY ({r.SubjectId})
+                        REFERENCES {authenticatorsTable} ({a.SubjectId}) ON DELETE CASCADE
+                );
             """;
 
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Authentication",
                 (options.ChallengesTableName, SqlServerAuthenticationOptions.DefaultChallengesTableName),
-                (options.SessionsTableName, SqlServerAuthenticationOptions.DefaultSessionsTableName)
+                (options.SessionsTableName, SqlServerAuthenticationOptions.DefaultSessionsTableName),
+                (options.AuthenticatorsTableName, SqlServerAuthenticationOptions.DefaultAuthenticatorsTableName),
+                (options.RecoveryCodesTableName, SqlServerAuthenticationOptions.DefaultRecoveryCodesTableName)
             ),
             dialect: SqlServerSchemaDialect.Instance,
             createConnection: () => dialect.CreateConnection(options.ConnectionString),
             schema: options.Schema,
-            steps: [new SchemaStep(StepVersion, "Create authentication challenges and sessions tables.", sql)],
-            hostStateTables: [options.ChallengesTableName, options.SessionsTableName],
-            objects: [SchemaObject.Table(options.ChallengesTableName), SchemaObject.Table(options.SessionsTableName)]
+            steps:
+            [
+                new SchemaStep(
+                    StepVersion,
+                    "Create authentication challenges, sessions, authenticators, and recovery codes tables.",
+                    sql
+                ),
+            ],
+            hostStateTables:
+            [
+                options.ChallengesTableName,
+                options.SessionsTableName,
+                options.AuthenticatorsTableName,
+                options.RecoveryCodesTableName,
+            ],
+            objects:
+            [
+                SchemaObject.Table(options.ChallengesTableName),
+                SchemaObject.Table(options.SessionsTableName),
+                SchemaObject.Table(options.AuthenticatorsTableName),
+                SchemaObject.Table(options.RecoveryCodesTableName),
+            ]
         );
     }
 }

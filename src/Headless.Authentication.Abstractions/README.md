@@ -1,10 +1,10 @@
 # Headless.Authentication.Abstractions
 
-Contracts for Headless sign-in infrastructure: challenges, credential verifiers, single-row rotating sessions, RFC 8693 impersonation, JWT/JWKS issuance, claims enrichment, and step-up flow policy.
+Contracts for Headless sign-in infrastructure: challenges, encrypted TOTP authenticators and recovery codes, credential verifiers, single-row rotating sessions, RFC 8693 impersonation, JWT/JWKS issuance, claims enrichment, and step-up flow policy.
 
 ## Why use this package
 
-Lets application and domain libraries depend on `IChallengeService`, `ICredentialVerifier<T>`, `ISessionManager`, `IImpersonationManager`, and `IAuthenticationFlowEvaluator` without pulling in database drivers, ASP.NET Core, or Identity.
+Lets application and domain libraries depend on `IChallengeService`, `ITotpService`, `ICredentialVerifier<T>`, `ISessionManager`, `IImpersonationManager`, and `IAuthenticationFlowEvaluator` without pulling in database drivers, ASP.NET Core, or Identity.
 
 ## Install
 

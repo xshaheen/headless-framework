@@ -2,6 +2,7 @@
 
 using System.Security.Claims;
 using System.Text.Json;
+using Headless.Authentication.AspNetCore;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Security;
@@ -86,6 +87,20 @@ public static class HeadlessAuthenticationEndpointConventionExtensions
             Argument.IsNotNull(builder);
 
             return builder.RequireAuthorization(static policy => policy.RequireNonImpersonatedSession());
+        }
+
+        /// <summary>
+        /// Refuses requests unless they come from the API's own origin or a trusted same-site origin configured in
+        /// <see cref="SameOriginOptions"/>, answering HTTP 403 ProblemDetails. Apply to cookie-authenticating endpoints
+        /// such as refresh and logout.
+        /// </summary>
+        public TBuilder RequireSameOrigin()
+        {
+            Argument.IsNotNull(builder);
+
+            return builder
+                .WithMetadata(new RequireSameOriginAttribute())
+                .AddEndpointFilter(new SameOriginEndpointFilter());
         }
     }
 }

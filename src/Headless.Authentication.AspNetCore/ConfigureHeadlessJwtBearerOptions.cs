@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using FluentValidation;
 using Headless.Checks;
 using Headless.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -142,6 +143,7 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
         }
 
         var existingEvents = options.Events ?? new JwtBearerEvents();
+        JwtTokenSourceResolver.Attach(existingEvents, aspNetCoreOptions.Transport);
         var previousOnTokenValidated = existingEvents.OnTokenValidated;
 
         existingEvents.OnTokenValidated = async context =>
@@ -251,7 +253,12 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
                 resolvedOptions.Realm = registration.Realm;
             }
 
-            registration.ConfigureAspNetCore?.Invoke(resolvedOptions);
+            if (registration.ConfigureAspNetCore is not null)
+            {
+                registration.ConfigureAspNetCore(resolvedOptions);
+                new HeadlessAuthenticationAspNetCoreOptionsValidator().ValidateAndThrow(resolvedOptions);
+            }
+
             realm = resolvedOptions.Realm;
             return true;
         }

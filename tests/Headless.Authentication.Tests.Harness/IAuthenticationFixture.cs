@@ -16,6 +16,8 @@ public interface IAuthenticationFixture
         HeadlessAuthenticationSetupBuilder setup,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider
     );
 
@@ -28,6 +30,8 @@ public interface IAuthenticationFixture
         TimeSpan by,
         string challengesTable,
         string sessionsTable,
+        string authenticatorsTable,
+        string recoveryCodesTable,
         FakeTimeProvider timeProvider,
         CancellationToken cancellationToken
     );

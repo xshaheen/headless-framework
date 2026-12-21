@@ -27,6 +27,7 @@ public sealed class HeadlessAuthenticationSetupBuilder
     internal bool SessionsEnabled { get; private set; }
     internal bool JwtTokensEnabled { get; private set; }
     internal bool FlowPolicyEnabled { get; private set; }
+    internal bool TotpEnabled { get; private set; }
 
     internal IConfiguration? ChallengeConfiguration { get; private set; }
     internal Action<ChallengeOptions>? ChallengeConfigurator { get; private set; }
@@ -39,6 +40,9 @@ public sealed class HeadlessAuthenticationSetupBuilder
 
     internal IConfiguration? FlowPolicyConfiguration { get; private set; }
     internal Action<SignInFlowPolicyOptions>? FlowPolicyConfigurator { get; private set; }
+
+    internal IConfiguration? TotpConfiguration { get; private set; }
+    internal Action<TotpOptions>? TotpConfigurator { get; private set; }
 
     internal List<(
         string Realm,
@@ -192,6 +196,43 @@ public sealed class HeadlessAuthenticationSetupBuilder
         Argument.IsNotNull(configuration);
         FlowPolicyEnabled = true;
         FlowPolicyConfiguration = configuration;
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encrypted RFC 6238 TOTP authenticators (<see cref="ITotpService"/>), monotonic-step
+    /// <see cref="ICredentialVerifier{T}"/> for <see cref="TotpCredential"/>, and hashed single-use recovery codes for
+    /// <see cref="RecoveryCodeCredential"/>. Requires <c>IFieldEncryptor</c> (<c>Headless.Encryption</c>) and a storage
+    /// provider.
+    /// </summary>
+    public HeadlessAuthenticationSetupBuilder AddTotp(Action<TotpOptions>? configure = null)
+    {
+        TotpEnabled = true;
+
+        if (configure is not null)
+        {
+            var previous = TotpConfigurator;
+            TotpConfigurator = previous is null
+                ? configure
+                : options =>
+                {
+                    previous(options);
+                    configure(options);
+                };
+        }
+
+        return this;
+    }
+
+    /// <summary>
+    /// Enables encrypted RFC 6238 TOTP authenticators and single-use recovery codes bound from
+    /// <paramref name="configuration"/>.
+    /// </summary>
+    public HeadlessAuthenticationSetupBuilder AddTotp(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+        TotpEnabled = true;
+        TotpConfiguration = configuration;
         return this;
     }
 

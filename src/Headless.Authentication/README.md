@@ -1,6 +1,6 @@
 # Headless.Authentication
 
-Core sign-in engine for Headless: hashed purpose-bound challenges, OTP and magic-link verifiers, single-row rotating session chains with HMAC-derived counter refresh tokens, impersonation, JWT/JWKS issuance, flow policy, and shared relational SQL stores.
+Core sign-in engine for Headless: hashed purpose-bound challenges, encrypted TOTP authenticators with monotonic step tracking and single-use recovery codes, OTP and magic-link verifiers, single-row rotating session chains with HMAC-derived counter refresh tokens, impersonation, JWT/JWKS issuance, flow policy, and shared relational SQL stores.
 
 ## Why use this package
 

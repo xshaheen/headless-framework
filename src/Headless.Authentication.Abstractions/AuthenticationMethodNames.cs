@@ -17,6 +17,9 @@ public static class AuthenticationMethodNames
     /// <summary>Time-based one-time password authenticator app (<c>totp</c>).</summary>
     public const string Totp = "totp";
 
+    /// <summary>Single-use MFA recovery code (<c>recovery_code</c>).</summary>
+    public const string RecoveryCode = "recovery_code";
+
     /// <summary>Magic-link single-use token delivered out-of-band (<c>link</c>).</summary>
     public const string MagicLink = "link";
 
