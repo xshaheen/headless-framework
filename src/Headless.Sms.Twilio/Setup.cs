@@ -233,6 +233,8 @@ public static class SetupTwilio
                 }
 
                 break;
+            // HttpClientHandler hides its pool lifetime, so a host that picks it keeps unbounded pooled connections;
+            // the docs steer hosts to SocketsHttpHandler instead of rejecting a transport they chose deliberately.
             case HttpClientHandler clientHandler:
                 clientHandler.AllowAutoRedirect = false;
                 break;
