@@ -28,8 +28,8 @@ public sealed class TusRefusalLocalizationTests : TestBase
                 app.UseRequestLocalization(static localization =>
                     localization
                         .SetDefaultCulture("en")
-                        .AddSupportedCultures("en", "ar")
-                        .AddSupportedUICultures("en", "ar")
+                        .AddSupportedCultures("en", "ar", "ar-EG")
+                        .AddSupportedUICultures("en", "ar", "ar-EG")
                 ),
         };
     }
@@ -54,6 +54,7 @@ public sealed class TusRefusalLocalizationTests : TestBase
     [Theory]
     [InlineData("en", "The content type \"application/pdf\" is not allowed.")]
     [InlineData("ar", "نوع المحتوى \"application/pdf\" غير مسموح به.")]
+    [InlineData("ar-EG", "نوع المحتوى \"application/pdf\" مش مسموح بيه.")]
     public async Task should_word_the_disallowed_content_type_refusal_in_the_request_culture(
         string culture,
         string message
@@ -79,6 +80,7 @@ public sealed class TusRefusalLocalizationTests : TestBase
     [Theory]
     [InlineData("en", "The upload declares 101 bytes, which is more than the 100 bytes the endpoint allows.")]
     [InlineData("ar", "يعلن الرفع أن حجمه 101 بايت، وهذا أكبر من الحد الذي تسمح به نقطة النهاية وهو 100 بايت.")]
+    [InlineData("ar-EG", "الرفع بيقول إن حجمه 101 بايت، وده أكبر من الحد اللي نقطة النهاية بتسمح بيه وهو 100 بايت.")]
     public async Task should_word_the_oversize_refusal_in_the_request_culture(string culture, string message)
     {
         // given
@@ -97,6 +99,7 @@ public sealed class TusRefusalLocalizationTests : TestBase
     [Theory]
     [InlineData("en", "The upload must carry a value in the metadata field \"album\".")]
     [InlineData("ar", "يجب أن يحمل الرفع قيمة في حقل البيانات الوصفية \"album\".")]
+    [InlineData("ar-EG", "لازم الرفع يكون فيه قيمة في حقل البيانات الوصفية \"album\".")]
     public async Task should_word_the_missing_metadata_refusal_in_the_request_culture(string culture, string message)
     {
         // given

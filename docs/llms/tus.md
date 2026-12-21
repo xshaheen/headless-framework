@@ -662,7 +662,7 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
 Every refusal is a tus response with a plain-text body and `Tus-Resumable`. A refused HEAD also carries `Cache-Control: no-store`. The layer writes no `ProblemDetails`.
 
-The body of a [validation](#validation) refusal (each endpoint rule in the table, a declared length over `MaxSize`, and each first-bytes check refusal) is worded in the request's UI culture: Arabic for `ar` and its regional cultures, English otherwise. Register `UseRequestLocalization` before `MapHeadlessTus` so `Accept-Language` sets that culture. The status does not change with the culture, so branch on the status, never on the body. Other refusals are in English, and the messages your validators and authorizers return are passed through unchanged.
+The body of a [validation](#validation) refusal (each endpoint rule in the table, a declared length over `MaxSize`, and each first-bytes check refusal) is worded in the request's UI culture: Egyptian Arabic for `ar-EG`, formal Arabic for `ar` and its other regional cultures, English otherwise. Register `UseRequestLocalization` before `MapHeadlessTus` so `Accept-Language` sets that culture. The status does not change with the culture, so branch on the status, never on the body. Other refusals are in English, and the messages your validators and authorizers return are passed through unchanged.
 
 | Status | When |
 | --- | --- |
