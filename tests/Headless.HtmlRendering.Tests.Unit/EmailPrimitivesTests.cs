@@ -117,6 +117,8 @@ public sealed class EmailPrimitivesTests : TestBase
     [InlineData(2, "<h2 ")]
     [InlineData(3, "<h3 ")]
     [InlineData(4, "<h4 ")]
+    [InlineData(5, "<h5 ")]
+    [InlineData(6, "<h6 ")]
     public async Task should_render_expected_heading_tag_for_valid_levels(int level, string expectedTag)
     {
         await using var renderer = new HtmlTestRenderer();
@@ -136,7 +138,7 @@ public sealed class EmailPrimitivesTests : TestBase
 
     [Theory]
     [InlineData(0)]
-    [InlineData(5)]
+    [InlineData(7)]
     public async Task should_reject_out_of_range_heading_level(int invalidLevel)
     {
         await using var renderer = new HtmlTestRenderer();
@@ -291,5 +293,212 @@ public sealed class EmailPrimitivesTests : TestBase
             .Should()
             .ThrowAsync<ArgumentOutOfRangeException>()
             .Where(ex => ex.ParamName == nameof(EmailCodeBlock.LetterSpacingPx));
+    }
+
+    [Fact]
+    public async Task should_render_email_font_code_inline_cascaded_direction_and_mso_button_and_pass_compatibility()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var email = await renderer.RenderEmailAsync<PolishedEmailTemplate, TransactionalReceiptEmailModel>(
+            _CreateModel(),
+            HtmlRenderOptions.ForCulture("en-US", uiCulture: "ar-EG"),
+            cancellationToken: AbortToken
+        );
+
+        // EmailFont emits @font-face + mso-font-alt, and only one global selector when second weight sets ApplyGlobally=false
+        email.Html.Should().Contain("font-family: 'Inter';");
+        email.Html.Should().Contain("mso-font-alt: 'Segoe UI';");
+        email.Html.Should().Contain("src: url(https://fonts.example.com/inter-400.woff2) format('woff2');");
+        email.Html.Should().Contain("src: url(https://fonts.example.com/inter-700.woff2) format('woff2');");
+        email.Html.Split("* { font-family: 'Inter'").Should().HaveCount(2);
+
+        // Clickable EmailImage wraps <img> in <a>
+        email
+            .Html.Should()
+            .Contain(
+                "<a href=\"https://example.com/orders/42\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"text-decoration:none;display:inline-block;\"><img src=\"https://example.com/assets/logo.png\""
+            );
+
+        // EmailCodeInline isolates LTR by default and honors IsolateLtr=false + explicit FontSizePx
+        email
+            .Html.Should()
+            .Contain("<code dir=\"ltr\" style=\"direction:ltr;unicode-bidi:isolate;font-family:")
+            .And.Contain(">ORD-2026-0042</code>");
+        email.Html.Should().Contain("<code style=\"font-family:").And.Contain("font-size:13px;");
+
+        // EmailSection Dir="ltr" inside an Arabic document cascades LTR to nested heading, text, column, and key-value row
+        email.Html.Should().Contain("padding:12px 20px;direction:ltr;text-align:left;");
+        email.Html.Should().Contain("<h5 dir=\"ltr\"");
+        email.Html.Should().Contain("background-color:#ffffff;");
+        email
+            .Html.Should()
+            .Contain("align=\"left\" valign=\"top\" style=\"padding:10px 14px;")
+            .And.Contain(">Order ID</td>");
+        email
+            .Html.Should()
+            .Contain("align=\"right\" valign=\"top\" style=\"padding:10px 14px;")
+            .And.Contain(">ORD-2026-0042</td>");
+
+        // EmailButton emits Outlook MSO padding guards, full width, border, and asymmetric margin
+        email.Html.Should().Contain("margin:12px 0 20px 0;");
+        email.Html.Should().Contain("width:100%;box-sizing:border-box;text-align:center;");
+        email.Html.Should().Contain("border:1px solid #0f766e;");
+        email.Html.Should().Contain("mso-padding-alt:0px;");
+        email.Html.Should().Contain("mso-font-width:");
+        email.Html.Should().Contain("mso-text-raise:21pt");
+        email.Html.Should().Contain("mso-text-raise:10.5pt;");
+
+        // EmailDivider honors thickness and border style; EmailLink honors Target=_self (no rel) and FontWeight
+        email.Html.Should().Contain("border-top:2px dashed #e5e7eb;");
+        email
+            .Html.Should()
+            .Contain("target=\"_self\" style=\"color:#2563eb;text-decoration:underline;font-weight:600;\"");
+
+        // Plain-text derivation strips EmailFont <style> and MSO button comments cleanly
+        email.PlainText.Should().NotContain("@font-face").And.NotContain("&#8202;");
+        email.PlainText.Should().Contain("ORD-2026-0042");
+        email.PlainText.Should().Contain("عرض الإيصال (https://example.com/orders/42)");
+
+        EmailCompatibilityValidator.AssertCompatible(email.Html, failOnWarnings: true);
+    }
+
+    [Fact]
+    public async Task should_reject_invalid_parameters_in_email_font_and_enhanced_primitives()
+    {
+        await using var renderer = new HtmlTestRenderer();
+
+        var badFontName = () =>
+            renderer
+                .RenderAsync<EmailFont>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailFont.FontFamily)] = "Inter';}</style><script>",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badFontName
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailFont.FontFamily));
+
+        var badFontUrl = () =>
+            renderer
+                .RenderAsync<EmailFont>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailFont.FontFamily)] = "Inter",
+                        [nameof(EmailFont.WebFontUrl)] = "javascript:alert(1)",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badFontUrl
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailFont.WebFontUrl));
+
+        var badFontFormat = () =>
+            renderer
+                .RenderAsync<EmailFont>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailFont.FontFamily)] = "Inter",
+                        [nameof(EmailFont.WebFontUrl)] = "https://fonts.example.com/inter.woff2",
+                        [nameof(EmailFont.WebFontFormat)] = "exe",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badFontFormat
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailFont.WebFontFormat));
+
+        var badCodeInline = () =>
+            renderer
+                .RenderAsync<EmailCodeInline>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailCodeInline.Text)] = "abc",
+                        [nameof(EmailCodeInline.FontSizePx)] = 0,
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badCodeInline
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>()
+            .Where(ex => ex.ParamName == nameof(EmailCodeInline.FontSizePx));
+
+        var badDivider = () =>
+            renderer
+                .RenderAsync<EmailDivider>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal) { [nameof(EmailDivider.Style)] = "double" },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badDivider
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailDivider.Style));
+
+        var badLinkTarget = () =>
+            renderer
+                .RenderAsync<EmailLink>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailLink.Href)] = "https://example.com",
+                        [nameof(EmailLink.Target)] = "_evil",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badLinkTarget
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailLink.Target));
+
+        var badLineHeight = () =>
+            renderer
+                .RenderAsync<EmailText>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailText.Text)] = "Hi",
+                        [nameof(EmailText.LineHeight)] = 0d,
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badLineHeight
+            .Should()
+            .ThrowAsync<ArgumentOutOfRangeException>()
+            .Where(ex => ex.ParamName == nameof(EmailText.LineHeight));
+
+        var badImageHref = () =>
+            renderer
+                .RenderAsync<EmailImage>(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        [nameof(EmailImage.Src)] = "https://example.com/logo.png",
+                        [nameof(EmailImage.Alt)] = "Logo",
+                        [nameof(EmailImage.Href)] = "javascript:alert(1)",
+                    },
+                    HtmlRenderOptions.ForCulture("en-US"),
+                    AbortToken
+                )
+                .AsTask();
+        await badImageHref
+            .Should()
+            .ThrowAsync<ArgumentException>()
+            .Where(ex => ex.ParamName == nameof(EmailImage.Href));
     }
 }

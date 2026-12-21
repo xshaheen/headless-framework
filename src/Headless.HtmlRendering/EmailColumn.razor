@@ -1,2 +1,11 @@
 @inherits HtmlComponentBase
-<td dir="@ResolvedDirection" align="@ResolvedAlign" valign="@ResolvedVerticalAlign" width="@ResolvedWidth" style="@CellStyle">@ChildContent</td>
+<td dir="@ResolvedDirection" align="@ResolvedAlign" valign="@ResolvedVerticalAlign" width="@ResolvedWidth" style="@CellStyle">
+@if (ChildDirectionScope is not null)
+{
+<CascadingValue Value="ChildDirectionScope" IsFixed="true">@ChildContent</CascadingValue>
+}
+else
+{
+@ChildContent
+}
+</td>

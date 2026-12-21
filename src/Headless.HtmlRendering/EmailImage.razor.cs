@@ -8,8 +8,9 @@ using Microsoft.AspNetCore.Components;
 namespace Headless.HtmlRendering;
 
 /// <summary>
-/// Email-safe image with Outlook-compatible inline resets, validated <see cref="Src"/> URI, and required
-/// <see cref="Alt"/> attribute (pass <see cref="string.Empty"/> for purely decorative images).
+/// Email-safe image with Outlook-compatible inline resets, validated <see cref="Src"/> URI, optional clickable
+/// <see cref="Href"/>, and required <see cref="Alt"/> attribute (pass <see cref="string.Empty"/> for purely
+/// decorative images).
 /// </summary>
 [PublicAPI]
 public sealed partial class EmailImage : ComponentBase
@@ -30,6 +31,13 @@ public sealed partial class EmailImage : ComponentBase
     [EditorRequired]
     public string Alt { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Gets or sets an optional link URL wrapping the image (for example a brand logo or banner CTA). Must be a valid
+    /// <c>http</c>, <c>https</c>, <c>mailto</c>, or <c>tel</c> URI, or a <c>#</c> fragment.
+    /// </summary>
+    [Parameter]
+    public string? Href { get; set; }
+
     /// <summary>Gets or sets an optional positive image width in pixels.</summary>
     [Parameter]
     public int? WidthPx { get; set; }
@@ -42,6 +50,10 @@ public sealed partial class EmailImage : ComponentBase
     [Parameter]
     public int BorderRadiusPx { get; set; }
 
+    /// <summary>Gets or sets the vertical margin above and below the image in pixels. Defaults to <c>0</c>.</summary>
+    [Parameter]
+    public int VerticalMarginPx { get; set; }
+
     /// <summary>
     /// Gets or sets an optional horizontal alignment (<c>"left"</c>, <c>"center"</c>, or <c>"right"</c>). When set,
     /// wraps the image in a presentation table cell so Outlook honors the alignment.
@@ -50,6 +62,9 @@ public sealed partial class EmailImage : ComponentBase
     public string? Align { get; set; }
 
     private string ResolvedSrc => HtmlRenderingGuards.ValidateImageSrc(Src, nameof(Src));
+
+    private string? ResolvedHref =>
+        string.IsNullOrWhiteSpace(Href) ? null : HtmlRenderingGuards.ValidateHref(Href, nameof(Href));
 
     private string ResolvedAlt
     {
@@ -65,6 +80,9 @@ public sealed partial class EmailImage : ComponentBase
 
     private string? ResolvedHeightPx =>
         HeightPx.HasValue ? HtmlRenderingGuards.FormatPositivePx(HeightPx.Value, nameof(HeightPx)) : null;
+
+    private string ResolvedVerticalMarginPx =>
+        HtmlRenderingGuards.FormatNonNegativePx(VerticalMarginPx, nameof(VerticalMarginPx));
 
     private string? ResolvedAlign =>
         string.IsNullOrWhiteSpace(Align)

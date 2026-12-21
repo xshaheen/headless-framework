@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.HtmlRendering.Internal;
 using Microsoft.AspNetCore.Components;
 
@@ -14,6 +15,9 @@ public sealed partial class EmailText : HtmlComponentBase
 {
     [CascadingParameter]
     private EmailLayoutTheme? Theme { get; set; }
+
+    [CascadingParameter]
+    private EmailDirectionScope? DirectionScope { get; set; }
 
     /// <summary>Gets or sets the paragraph text when <see cref="ChildContent"/> is not provided.</summary>
     [Parameter]
@@ -38,6 +42,14 @@ public sealed partial class EmailText : HtmlComponentBase
     [Parameter]
     public int FontSizePx { get; set; } = 15;
 
+    /// <summary>Gets or sets an optional font weight (<c>100</c> to <c>900</c>).</summary>
+    [Parameter]
+    public int? FontWeight { get; set; }
+
+    /// <summary>Gets or sets an optional unitless line height (defaults to <c>1.6</c>).</summary>
+    [Parameter]
+    public double? LineHeight { get; set; }
+
     /// <summary>Gets or sets the top margin in pixels. Defaults to <c>0</c>.</summary>
     [Parameter]
     public int MarginTopPx { get; set; }
@@ -54,13 +66,14 @@ public sealed partial class EmailText : HtmlComponentBase
     public string? Align { get; set; }
 
     /// <summary>
-    /// Gets or sets an explicit text direction (<c>"rtl"</c>, <c>"ltr"</c>, or <c>"auto"</c>) overriding
-    /// <see cref="HtmlComponentBase.Direction"/>.
+    /// Gets or sets an explicit text direction (<c>"rtl"</c>, <c>"ltr"</c>, or <c>"auto"</c>) overriding the
+    /// cascaded direction.
     /// </summary>
     [Parameter]
     public string? Dir { get; set; }
 
-    private string ResolvedDirection => HtmlRenderingGuards.ValidateDirection(Dir, Direction, nameof(Dir));
+    private string ResolvedDirection =>
+        HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
     private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
 
@@ -78,10 +91,29 @@ public sealed partial class EmailText : HtmlComponentBase
                 nameof(EmailLayoutTheme.FontFamily)
             );
             var fontSize = HtmlRenderingGuards.FormatPositivePx(FontSizePx, nameof(FontSizePx));
+            var lineHeight = LineHeight.HasValue
+                ? HtmlRenderingGuards.ValidateLineHeight(LineHeight.Value, nameof(LineHeight))
+                : "1.6";
             var marginTop = HtmlRenderingGuards.FormatNonNegativePx(MarginTopPx, nameof(MarginTopPx));
             var marginBottom = HtmlRenderingGuards.FormatNonNegativePx(MarginBottomPx, nameof(MarginBottomPx));
 
-            return $"margin:{marginTop}px 0 {marginBottom}px 0;font-family:{fontFamily};color:{color};font-size:{fontSize}px;line-height:1.6;direction:{ResolvedDirection};text-align:{ResolvedAlign};";
+            var sb = new StringBuilder();
+            sb.Append("margin:").Append(marginTop).Append("px 0 ").Append(marginBottom).Append("px 0;");
+            sb.Append("font-family:").Append(fontFamily).Append(';');
+            sb.Append("color:").Append(color).Append(';');
+            sb.Append("font-size:").Append(fontSize).Append("px;");
+
+            if (FontWeight.HasValue)
+            {
+                var weight = HtmlRenderingGuards.ValidateFontWeight(FontWeight.Value, nameof(FontWeight));
+                sb.Append("font-weight:").Append(weight.ToString(CultureInfo.InvariantCulture)).Append(';');
+            }
+
+            sb.Append("line-height:").Append(lineHeight).Append(';');
+            sb.Append("direction:").Append(ResolvedDirection).Append(';');
+            sb.Append("text-align:").Append(ResolvedAlign).Append(';');
+
+            return sb.ToString();
         }
     }
 }

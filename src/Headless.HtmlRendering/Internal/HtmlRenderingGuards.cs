@@ -139,9 +139,316 @@ internal static class HtmlRenderingGuards
         throw new ArgumentException($"Parameter '{paramName}' must be 'top', 'middle', or 'bottom'.", paramName);
     }
 
+    private static readonly SearchValues<char> _ForbiddenFontNameChars = SearchValues.Create([
+        ';',
+        '{',
+        '}',
+        '(',
+        ')',
+        '<',
+        '>',
+        '\'',
+        '"',
+        '\\',
+        '\r',
+        '\n',
+    ]);
+
     public static int ValidateHeadingLevel(int level, string paramName)
     {
-        return Argument.IsInclusiveBetween(level, 1, 4, argumentParamName: paramName);
+        return Argument.IsInclusiveBetween(level, 1, 6, argumentParamName: paramName);
+    }
+
+    public static int ValidateFontWeight(int weight, string paramName)
+    {
+        return Argument.IsInclusiveBetween(weight, 100, 900, argumentParamName: paramName);
+    }
+
+    public static string ValidateLineHeight(double lineHeight, string paramName)
+    {
+        if (double.IsNaN(lineHeight) || double.IsInfinity(lineHeight) || lineHeight <= 0 || lineHeight > 5)
+        {
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                lineHeight,
+                $"Parameter '{paramName}' must be a finite number greater than 0 and at most 5."
+            );
+        }
+
+        return lineHeight.ToString("0.###", CultureInfo.InvariantCulture);
+    }
+
+    public static string ValidateDividerStyle(string? style, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(style))
+        {
+            return "solid";
+        }
+
+        var trimmed = style.Trim();
+
+        if (string.Equals(trimmed, "solid", StringComparison.OrdinalIgnoreCase))
+        {
+            return "solid";
+        }
+
+        if (string.Equals(trimmed, "dashed", StringComparison.OrdinalIgnoreCase))
+        {
+            return "dashed";
+        }
+
+        if (string.Equals(trimmed, "dotted", StringComparison.OrdinalIgnoreCase))
+        {
+            return "dotted";
+        }
+
+        throw new ArgumentException($"Parameter '{paramName}' must be 'solid', 'dashed', or 'dotted'.", paramName);
+    }
+
+    public static string ValidateLinkTarget(string? target, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            return "_blank";
+        }
+
+        var trimmed = target.Trim();
+
+        if (string.Equals(trimmed, "_blank", StringComparison.OrdinalIgnoreCase))
+        {
+            return "_blank";
+        }
+
+        if (string.Equals(trimmed, "_self", StringComparison.OrdinalIgnoreCase))
+        {
+            return "_self";
+        }
+
+        if (string.Equals(trimmed, "_parent", StringComparison.OrdinalIgnoreCase))
+        {
+            return "_parent";
+        }
+
+        if (string.Equals(trimmed, "_top", StringComparison.OrdinalIgnoreCase))
+        {
+            return "_top";
+        }
+
+        throw new ArgumentException(
+            $"Parameter '{paramName}' must be '_blank', '_self', '_parent', or '_top'.",
+            paramName
+        );
+    }
+
+    public static string ValidateFontFamilyName(string fontFamily, string paramName)
+    {
+        Argument.IsNotNullOrWhiteSpace(fontFamily, paramName);
+
+        var trimmed = fontFamily.Trim();
+
+        foreach (var ch in trimmed)
+        {
+            if (ch is < (char)0x20 or (char)0x7F)
+            {
+                throw new ArgumentException(
+                    $"Parameter '{paramName}' must not contain ASCII control characters.",
+                    paramName
+                );
+            }
+        }
+
+        if (
+            trimmed.AsSpan().ContainsAny(_ForbiddenFontNameChars)
+            || trimmed.Contains("url(", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("expression(", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("</style", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            throw new ArgumentException(
+                $"Parameter '{paramName}' contains characters that are not permitted in a font family name.",
+                paramName
+            );
+        }
+
+        return trimmed;
+    }
+
+    public static string ExtractFirstFontFamily(string fallbackStack, string paramName)
+    {
+        var comma = fallbackStack.IndexOf(',', StringComparison.Ordinal);
+        var first = (comma >= 0 ? fallbackStack[..comma] : fallbackStack).Trim().Trim('\'', '"');
+
+        return ValidateFontFamilyName(first, paramName);
+    }
+
+    public static string ValidateFontStyle(string? style, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(style))
+        {
+            return "normal";
+        }
+
+        var trimmed = style.Trim();
+
+        if (string.Equals(trimmed, "normal", StringComparison.OrdinalIgnoreCase))
+        {
+            return "normal";
+        }
+
+        if (string.Equals(trimmed, "italic", StringComparison.OrdinalIgnoreCase))
+        {
+            return "italic";
+        }
+
+        if (string.Equals(trimmed, "oblique", StringComparison.OrdinalIgnoreCase))
+        {
+            return "oblique";
+        }
+
+        throw new ArgumentException($"Parameter '{paramName}' must be 'normal', 'italic', or 'oblique'.", paramName);
+    }
+
+    public static string ValidateCssFontWeight(string? weight, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(weight))
+        {
+            return "400";
+        }
+
+        var trimmed = ValidateCssValue(weight.Trim(), paramName);
+
+        if (trimmed.AsSpan().ContainsAny(_ForbiddenFontNameChars))
+        {
+            throw new ArgumentException(
+                $"Parameter '{paramName}' contains characters that are not permitted in a CSS font-weight value.",
+                paramName
+            );
+        }
+
+        return trimmed;
+    }
+
+    public static string ValidateFontFormat(string format, string paramName)
+    {
+        Argument.IsNotNullOrWhiteSpace(format, paramName);
+
+        var trimmed = format.Trim();
+
+        if (string.Equals(trimmed, "woff2", StringComparison.OrdinalIgnoreCase))
+        {
+            return "woff2";
+        }
+
+        if (string.Equals(trimmed, "woff", StringComparison.OrdinalIgnoreCase))
+        {
+            return "woff";
+        }
+
+        if (string.Equals(trimmed, "truetype", StringComparison.OrdinalIgnoreCase))
+        {
+            return "truetype";
+        }
+
+        if (string.Equals(trimmed, "opentype", StringComparison.OrdinalIgnoreCase))
+        {
+            return "opentype";
+        }
+
+        if (string.Equals(trimmed, "embedded-opentype", StringComparison.OrdinalIgnoreCase))
+        {
+            return "embedded-opentype";
+        }
+
+        if (string.Equals(trimmed, "svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return "svg";
+        }
+
+        throw new ArgumentException(
+            $"Parameter '{paramName}' must be 'woff2', 'woff', 'truetype', 'opentype', 'embedded-opentype', or 'svg'.",
+            paramName
+        );
+    }
+
+    public static string ValidateWebFontUrl(string url, string paramName)
+    {
+        Argument.IsNotNullOrWhiteSpace(url, paramName);
+
+        foreach (var ch in url)
+        {
+            if (ch is <= (char)0x20 or (char)0x7F or '\'' or '"' or '(' or ')' or '\\' or '<' or '>')
+            {
+                throw new ArgumentException(
+                    $"Parameter '{paramName}' contains characters that are not permitted in a CSS url(...).",
+                    paramName
+                );
+            }
+        }
+
+        if (url.Contains("</style", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException(
+                $"Parameter '{paramName}' must not contain a closing '</style' sequence.",
+                paramName
+            );
+        }
+
+        if (
+            Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && (
+                string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            )
+        )
+        {
+            return url;
+        }
+
+        throw new ArgumentException($"Parameter '{paramName}' must be a valid 'https' or 'http' URL.", paramName);
+    }
+
+    public static string FormatPaddingCss(
+        int defaultPx,
+        int? verticalPx,
+        int? horizontalPx,
+        string defaultParam,
+        string verticalParam,
+        string horizontalParam
+    )
+    {
+        var basePx = FormatNonNegativePx(defaultPx, defaultParam);
+
+        if (!verticalPx.HasValue && !horizontalPx.HasValue)
+        {
+            return $"{basePx}px";
+        }
+
+        var v = verticalPx.HasValue ? FormatNonNegativePx(verticalPx.Value, verticalParam) : basePx;
+        var h = horizontalPx.HasValue ? FormatNonNegativePx(horizontalPx.Value, horizontalParam) : basePx;
+
+        return string.Equals(v, h, StringComparison.Ordinal) ? $"{v}px" : $"{v}px {h}px";
+    }
+
+    public static string FormatVerticalMarginCss(
+        int defaultPx,
+        int? topPx,
+        int? bottomPx,
+        string defaultParam,
+        string topParam,
+        string bottomParam
+    )
+    {
+        var basePx = FormatNonNegativePx(defaultPx, defaultParam);
+
+        if (!topPx.HasValue && !bottomPx.HasValue)
+        {
+            return $"{basePx}px 0";
+        }
+
+        var t = topPx.HasValue ? FormatNonNegativePx(topPx.Value, topParam) : basePx;
+        var b = bottomPx.HasValue ? FormatNonNegativePx(bottomPx.Value, bottomParam) : basePx;
+
+        return string.Equals(t, b, StringComparison.Ordinal) ? $"{t}px 0" : $"{t}px 0 {b}px 0";
     }
 
     public static string ValidateImageSrc(string src, string paramName)

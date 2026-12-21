@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Components;
 namespace Headless.HtmlRendering;
 
 /// <summary>
-/// Email-safe semantic heading (<c>&lt;h1&gt;</c> through <c>&lt;h4&gt;</c>) with inline typography, RTL/LTR
+/// Email-safe semantic heading (<c>&lt;h1&gt;</c> through <c>&lt;h6&gt;</c>) with inline typography, RTL/LTR
 /// direction, and cascaded <see cref="EmailLayoutTheme"/> colors and font stack.
 /// </summary>
 [PublicAPI]
@@ -15,7 +15,10 @@ public sealed partial class EmailHeading : HtmlComponentBase
     [CascadingParameter]
     private EmailLayoutTheme? Theme { get; set; }
 
-    /// <summary>Gets or sets the heading level (<c>1</c> to <c>4</c>). Defaults to <c>2</c>.</summary>
+    [CascadingParameter]
+    private EmailDirectionScope? DirectionScope { get; set; }
+
+    /// <summary>Gets or sets the heading level (<c>1</c> to <c>6</c>). Defaults to <c>2</c>.</summary>
     [Parameter]
     public int Level { get; set; } = 2;
 
@@ -35,10 +38,14 @@ public sealed partial class EmailHeading : HtmlComponentBase
 
     /// <summary>
     /// Gets or sets the font size in pixels. When <see langword="null"/>, defaults by <see cref="Level"/>
-    /// (24 px for H1, 20 px for H2, 17 px for H3, 15 px for H4).
+    /// (24 px for H1, 20 px for H2, 17 px for H3, 15 px for H4, 14 px for H5, 13 px for H6).
     /// </summary>
     [Parameter]
     public int? FontSizePx { get; set; }
+
+    /// <summary>Gets or sets the font weight (<c>100</c> to <c>900</c>). Defaults to <c>700</c>.</summary>
+    [Parameter]
+    public int FontWeight { get; set; } = 700;
 
     /// <summary>Gets or sets the top margin in pixels. Defaults to <c>0</c>.</summary>
     [Parameter]
@@ -56,15 +63,16 @@ public sealed partial class EmailHeading : HtmlComponentBase
     public string? Align { get; set; }
 
     /// <summary>
-    /// Gets or sets an explicit text direction (<c>"rtl"</c>, <c>"ltr"</c>, or <c>"auto"</c>) overriding
-    /// <see cref="HtmlComponentBase.Direction"/>.
+    /// Gets or sets an explicit text direction (<c>"rtl"</c>, <c>"ltr"</c>, or <c>"auto"</c>) overriding the
+    /// cascaded direction.
     /// </summary>
     [Parameter]
     public string? Dir { get; set; }
 
     private int ResolvedLevel => HtmlRenderingGuards.ValidateHeadingLevel(Level, nameof(Level));
 
-    private string ResolvedDirection => HtmlRenderingGuards.ValidateDirection(Dir, Direction, nameof(Dir));
+    private string ResolvedDirection =>
+        HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
     private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
 
@@ -85,13 +93,18 @@ public sealed partial class EmailHeading : HtmlComponentBase
                 1 => 24,
                 2 => 20,
                 3 => 17,
-                _ => 15,
+                4 => 15,
+                5 => 14,
+                _ => 13,
             };
             var fontSize = HtmlRenderingGuards.FormatPositivePx(FontSizePx ?? defaultSize, nameof(FontSizePx));
+            var fontWeight = HtmlRenderingGuards
+                .ValidateFontWeight(FontWeight, nameof(FontWeight))
+                .ToString(CultureInfo.InvariantCulture);
             var marginTop = HtmlRenderingGuards.FormatNonNegativePx(MarginTopPx, nameof(MarginTopPx));
             var marginBottom = HtmlRenderingGuards.FormatNonNegativePx(MarginBottomPx, nameof(MarginBottomPx));
 
-            return $"margin:{marginTop}px 0 {marginBottom}px 0;font-family:{fontFamily};color:{color};font-size:{fontSize}px;font-weight:700;line-height:1.3;direction:{ResolvedDirection};text-align:{ResolvedAlign};";
+            return $"margin:{marginTop}px 0 {marginBottom}px 0;font-family:{fontFamily};color:{color};font-size:{fontSize}px;font-weight:{fontWeight};line-height:1.3;direction:{ResolvedDirection};text-align:{ResolvedAlign};";
         }
     }
 }

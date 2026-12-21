@@ -16,6 +16,9 @@ public sealed partial class EmailKeyValueRow : HtmlComponentBase
     [CascadingParameter]
     private EmailLayoutTheme? Theme { get; set; }
 
+    [CascadingParameter]
+    private EmailDirectionScope? DirectionScope { get; set; }
+
     /// <summary>Gets or sets the row label text.</summary>
     [Parameter]
     [EditorRequired]
@@ -60,7 +63,8 @@ public sealed partial class EmailKeyValueRow : HtmlComponentBase
     [Parameter]
     public string? Dir { get; set; }
 
-    private string ResolvedDirection => HtmlRenderingGuards.ValidateDirection(Dir, Direction, nameof(Dir));
+    private string ResolvedDirection =>
+        HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
     private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
 

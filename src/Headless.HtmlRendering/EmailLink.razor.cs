@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text;
 using Headless.HtmlRendering.Internal;
 using Microsoft.AspNetCore.Components;
 
@@ -41,13 +42,44 @@ public sealed partial class EmailLink : ComponentBase
     [Parameter]
     public bool Underline { get; set; } = true;
 
+    /// <summary>Gets or sets an optional font weight (<c>100</c> to <c>900</c>).</summary>
+    [Parameter]
+    public int? FontWeight { get; set; }
+
+    /// <summary>
+    /// Gets or sets the anchor target (<c>"_blank"</c>, <c>"_self"</c>, <c>"_parent"</c>, or <c>"_top"</c>).
+    /// Defaults to <c>"_blank"</c>.
+    /// </summary>
+    [Parameter]
+    public string Target { get; set; } = "_blank";
+
     private string ResolvedHref => HtmlRenderingGuards.ValidateHref(Href, nameof(Href));
 
-    private string ResolvedColor =>
-        HtmlRenderingGuards.ValidateCssValue(
-            Color ?? Theme?.AccentColor ?? EmailLayoutTheme.Default.AccentColor,
-            nameof(Color)
-        );
+    private string ResolvedTarget => HtmlRenderingGuards.ValidateLinkTarget(Target, nameof(Target));
 
-    private string TextDecoration => Underline ? "underline" : "none";
+    private string? ResolvedRel =>
+        string.Equals(ResolvedTarget, "_blank", StringComparison.Ordinal) ? "noopener noreferrer" : null;
+
+    private string LinkStyle
+    {
+        get
+        {
+            var color = HtmlRenderingGuards.ValidateCssValue(
+                Color ?? Theme?.AccentColor ?? EmailLayoutTheme.Default.AccentColor,
+                nameof(Color)
+            );
+            var decoration = Underline ? "underline" : "none";
+
+            var sb = new StringBuilder();
+            sb.Append("color:").Append(color).Append(";text-decoration:").Append(decoration).Append(';');
+
+            if (FontWeight.HasValue)
+            {
+                var weight = HtmlRenderingGuards.ValidateFontWeight(FontWeight.Value, nameof(FontWeight));
+                sb.Append("font-weight:").Append(weight.ToString(CultureInfo.InvariantCulture)).Append(';');
+            }
+
+            return sb.ToString();
+        }
+    }
 }

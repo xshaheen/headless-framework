@@ -13,11 +13,11 @@ namespace Headless.HtmlRendering;
 [PublicAPI]
 public sealed partial class EmailCodeBlock : HtmlComponentBase
 {
-    private const string _MonospaceFontFamily =
-        "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace";
-
     [CascadingParameter]
     private EmailLayoutTheme? Theme { get; set; }
+
+    [CascadingParameter]
+    private EmailDirectionScope? DirectionScope { get; set; }
 
     /// <summary>Gets or sets the code text when <see cref="ChildContent"/> is not provided.</summary>
     [Parameter]
@@ -76,7 +76,8 @@ public sealed partial class EmailCodeBlock : HtmlComponentBase
     [Parameter]
     public string? Dir { get; set; }
 
-    private string ResolvedDirection => HtmlRenderingGuards.ValidateDirection(Dir, Direction, nameof(Dir));
+    private string ResolvedDirection =>
+        HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
 
     private bool ResolvedIsRtl => string.Equals(ResolvedDirection, "rtl", StringComparison.OrdinalIgnoreCase);
 
@@ -123,10 +124,14 @@ public sealed partial class EmailCodeBlock : HtmlComponentBase
         {
             var theme = Theme ?? EmailLayoutTheme.Default;
             var color = HtmlRenderingGuards.ValidateCssValue(TextColor ?? theme.TextColor, nameof(TextColor));
+            var monospace = HtmlRenderingGuards.ValidateCssValue(
+                theme.MonospaceFontFamily,
+                nameof(EmailLayoutTheme.MonospaceFontFamily)
+            );
             var fontSize = HtmlRenderingGuards.FormatPositivePx(FontSizePx, nameof(FontSizePx));
             var letterSpacing = HtmlRenderingGuards.FormatNonNegativePx(LetterSpacingPx, nameof(LetterSpacingPx));
 
-            return $"display:inline-block;direction:ltr;unicode-bidi:isolate;font-family:{_MonospaceFontFamily};font-size:{fontSize}px;font-weight:700;line-height:1.3;letter-spacing:{letterSpacing}px;color:{color};";
+            return $"display:inline-block;direction:ltr;unicode-bidi:isolate;font-family:{monospace};font-size:{fontSize}px;font-weight:700;line-height:1.3;letter-spacing:{letterSpacing}px;color:{color};";
         }
     }
 }
