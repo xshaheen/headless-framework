@@ -52,9 +52,9 @@ internal static class IfMatchRequestValidator
         var options = context.RequestServices.GetRequiredService<IOptions<EntityTagConcurrencyOptions>>().Value;
         if (options.IfMatchValidator is not null && !options.IfMatchValidator(entityTag))
         {
-            return context
-                .RequestServices.GetRequiredService<IProblemDetailsCreator>()
-                .BadRequest(ApiMessagesText.Problem.IfMatchUnsupported(), GeneralErrors.IfMatchInvalid());
+            return PreconditionProblems.Unsupported(
+                context.RequestServices.GetRequiredService<IProblemDetailsCreator>()
+            );
         }
 
         context.RequestServices.GetRequiredService<IfMatchContext>().EntityTag = entityTag;
