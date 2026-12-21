@@ -3,11 +3,14 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.SqlServer;
+using Headless.Sql;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace Tests;
 
@@ -844,15 +847,36 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await writer.CompleteAsync(AbortToken);
     }
 
-    [Fact]
-    public async Task should_interoperate_between_use_sql_server_host_and_standalone_transaction_locks_host()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rolling:")]
+    public async Task should_interoperate_between_use_sql_server_host_and_standalone_transaction_locks_host(
+        string? keyPrefix
+    )
     {
-        // given — rolling deployment: host A uses UseSqlServer; host B uses InMemory + standalone
-        await using var fullProvider = _BuildProvider();
+        // Only the full provider needs a connection string. Both hosts must derive the same key.
+        using var configuration = new ConfigurationManager();
+        if (keyPrefix is not null)
+        {
+            configuration[$"{SqlServerDistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
+        }
+
+        var fullServices = new ServiceCollection();
+        fullServices.AddLogging();
+        fullServices.AddSingleton<IConfiguration>(configuration);
+        fullServices.AddSqlServerSql(fixture.ConnectionString);
+        fullServices.AddHeadlessDistributedLocks(setup => setup.UseSqlServer());
+        fullServices.AddUnitOfWork();
+        await using var fullProvider = fullServices.BuildServiceProvider();
         var fullFactory = fullProvider.GetRequiredService<IUnitOfWorkFactory>();
+        fullProvider
+            .GetRequiredService<IOptions<SqlServerDistributedLockOptions>>()
+            .Value.KeyPrefix.Should()
+            .Be(keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix);
 
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
         services.AddHeadlessSqlServerTransactionLocks();
         services.AddUnitOfWork();
