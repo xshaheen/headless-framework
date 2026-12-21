@@ -132,6 +132,16 @@
       DestinationFiles="$(ConfigurationSchemaPath)"
     />
 
+    <Delete
+      Condition="Exists('$(ConfigurationSchemaPath)') and !Exists('$(GeneratedConfigurationSchemaOutputPath)') and '$(UpdateConfigurationSchema)' == 'true'"
+      Files="$(ConfigurationSchemaPath)"
+    />
+
+    <Error
+      Condition="Exists('$(ConfigurationSchemaPath)') and !Exists('$(GeneratedConfigurationSchemaOutputPath)') and '$(UpdateConfigurationSchema)' != 'true'"
+      Text="ConfigurationSchema.json exists for $(MSBuildProjectFile), but no [assembly: ConfigurationSchema] declarations were found. Remove ConfigurationSchema.json or run 'dotnet build $(MSBuildProjectFile) /p:UpdateConfigurationSchema=true'."
+    />
+
     <PropertyGroup Condition="Exists('$(ConfigurationSchemaPath)') and Exists('$(GeneratedConfigurationSchemaOutputPath)')">
       <_CurrentConfigurationSchemaContent>$([System.IO.File]::ReadAllText('$(ConfigurationSchemaPath)').Replace('&#xD;&#xA;', '&#xA;'))</_CurrentConfigurationSchemaContent>
       <_GeneratedConfigurationSchemaContent>$([System.IO.File]::ReadAllText('$(GeneratedConfigurationSchemaOutputPath)').Replace('&#xD;&#xA;', '&#xA;'))</_GeneratedConfigurationSchemaContent>

@@ -357,6 +357,232 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         File.Exists(mergedSchemaPath).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_fail_when_last_schema_declaration_is_removed_and_delete_stale_schema_on_update()
+    {
+        var projectDir = Path.Combine(_tempDir, "RemovedDeclPkg");
+        Directory.CreateDirectory(projectDir);
+
+        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
+        var generatorProjectPath = Path.Combine(
+            _repoRoot,
+            "src",
+            "Headless.ConfigurationSchema.Generator",
+            "Headless.ConfigurationSchema.Generator.csproj"
+        );
+
+        var csprojPath = Path.Combine(projectDir, "RemovedDeclPkg.csproj");
+        await File.WriteAllTextAsync(
+            csprojPath,
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <GenerateDocumentationFile>true</GenerateDocumentationFile>
+                <ConfigurationSchemaGeneratorProjectPath>{generatorProjectPath}</ConfigurationSchemaGeneratorProjectPath>
+              </PropertyGroup>
+              <Import Project="{targetsPath}" />
+            </Project>
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        var optionsPath = Path.Combine(projectDir, "RemovedOptions.cs");
+        await File.WriteAllTextAsync(
+            optionsPath,
+            """
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Removed", typeof(RemovedDeclPkg.RemovedOptions))]
+
+            namespace RemovedDeclPkg;
+
+            /// <summary>Options to be removed.</summary>
+            public sealed class RemovedOptions
+            {
+                /// <summary>Gets or sets the key.</summary>
+                public string Key { get; set; } = "initial";
+            }
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        var firstBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        firstBuild.ExitCode.Should().Be(0, firstBuild.CombinedOutput);
+
+        var committedSchemaPath = Path.Combine(projectDir, "ConfigurationSchema.json");
+        File.Exists(committedSchemaPath).Should().BeTrue();
+
+        // Remove the last [assembly: ConfigurationSchema] declaration while leaving ConfigurationSchema.json behind.
+        await File.WriteAllTextAsync(
+            optionsPath,
+            """
+            namespace RemovedDeclPkg;
+
+            /// <summary>Options no longer declaring a schema.</summary>
+            public sealed class RemovedOptions
+            {
+                /// <summary>Gets or sets the key.</summary>
+                public string Key { get; set; } = "initial";
+            }
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        var staleBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo", "--no-restore"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        staleBuild.ExitCode.Should().NotBe(0, staleBuild.CombinedOutput);
+        staleBuild.CombinedOutput.Should().Contain("ConfigurationSchema.json");
+        staleBuild.CombinedOutput.Should().Contain("UpdateConfigurationSchema=true");
+
+        var updateBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo", "--no-restore", "/p:UpdateConfigurationSchema=true"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        updateBuild.ExitCode.Should().Be(0, updateBuild.CombinedOutput);
+        File.Exists(committedSchemaPath).Should().BeFalse();
+
+        var cleanBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo", "--no-restore"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        cleanBuild.ExitCode.Should().Be(0, cleanBuild.CombinedOutput);
+    }
+
+    [Fact]
+    public async Task should_merge_target_conditional_schema_segments_across_multi_target_builds()
+    {
+        var packageTargetsTemplate = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.Package.targets");
+
+        var pkg1Root = Path.Combine(_tempDir, "mt-pkg1");
+        var pkg2Root = Path.Combine(_tempDir, "mt-pkg2");
+        Directory.CreateDirectory(Path.Combine(pkg1Root, "buildTransitive"));
+        Directory.CreateDirectory(Path.Combine(pkg2Root, "buildTransitive"));
+
+        var pkg1Targets = Path.Combine(pkg1Root, "buildTransitive", "Headless.Net9Pkg.targets");
+        var pkg2Targets = Path.Combine(pkg2Root, "buildTransitive", "Headless.Net10Pkg.targets");
+        File.Copy(packageTargetsTemplate, pkg1Targets);
+        File.Copy(packageTargetsTemplate, pkg2Targets);
+
+        await File.WriteAllTextAsync(
+            Path.Combine(pkg1Root, "ConfigurationSchema.json"),
+            """
+            {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "properties": {
+                "Headless": {
+                  "type": "object",
+                  "properties": {
+                    "Net9Only": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "Endpoint": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        await File.WriteAllTextAsync(
+            Path.Combine(pkg2Root, "ConfigurationSchema.json"),
+            """
+            {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "properties": {
+                "Headless": {
+                  "type": "object",
+                  "properties": {
+                    "Net10Only": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "Port": { "type": "integer", "default": 587 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        var consumerDir = Path.Combine(_tempDir, "MultiTargetConsumer");
+        Directory.CreateDirectory(consumerDir);
+        var consumerCsproj = Path.Combine(consumerDir, "MultiTargetConsumer.csproj");
+
+        await File.WriteAllTextAsync(
+            consumerCsproj,
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+              <Import Project="{pkg1Targets}" Condition="'$(TargetFramework)' == 'net9.0'" />
+              <Import Project="{pkg2Targets}" Condition="'$(TargetFramework)' == 'net10.0'" />
+            </Project>
+            """,
+            TestContext.Current.CancellationToken
+        );
+        await File.WriteAllTextAsync(
+            Path.Combine(consumerDir, "App.cs"),
+            "namespace MultiTargetConsumer; public sealed class App;",
+            TestContext.Current.CancellationToken
+        );
+
+        var buildResult = await _RunDotNetAsync(
+            ["build", consumerCsproj, "-c", "Release", "-nologo", "-m"],
+            consumerDir,
+            TestContext.Current.CancellationToken
+        );
+        buildResult.ExitCode.Should().Be(0, buildResult.CombinedOutput);
+
+        var mergedSchemaPath = Path.Combine(consumerDir, "obj", "headless.appsettings.schema.json");
+        File.Exists(mergedSchemaPath).Should().BeTrue();
+
+        var mergedJson = await File.ReadAllTextAsync(mergedSchemaPath, TestContext.Current.CancellationToken);
+        using (var doc = JsonDocument.Parse(mergedJson))
+        {
+            var headless = doc.RootElement.GetProperty("properties").GetProperty("Headless").GetProperty("properties");
+            headless.TryGetProperty("Net9Only", out _).Should().BeTrue("net9.0 conditional segment must survive");
+            headless.TryGetProperty("Net10Only", out _).Should().BeTrue("net10.0 conditional segment must survive");
+        }
+
+        var schema = await JsonSchema.FromJsonAsync(mergedJson, TestContext.Current.CancellationToken);
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "Net9Only": { "Endpoint": "https://a.test" },
+                    "Net10Only": { "Port": 2525 }
+                  }
+                }
+                """
+            )
+            .Should()
+            .BeEmpty();
+    }
+
     private static async Task<ProcessResult> _RunDotNetAsync(
         IReadOnlyList<string> args,
         string workingDirectory,

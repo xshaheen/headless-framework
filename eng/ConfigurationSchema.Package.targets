@@ -25,16 +25,21 @@
     <ParameterGroup>
       <Segments ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
       <OutputPath ParameterType="System.String" Required="true" />
+      <TargetFramework ParameterType="System.String" Required="false" />
+      <ActiveTargetFrameworks ParameterType="System.String" Required="false" />
+      <ManifestDirectory ParameterType="System.String" Required="false" />
     </ParameterGroup>
     <Task>
       <Code Type="Class" Language="cs">
         <![CDATA[
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using Microsoft.Build.Framework;
 
 public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Utilities.Task
@@ -45,93 +50,191 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
     [Required]
     public string OutputPath { get; set; } = string.Empty;
 
+    public string TargetFramework { get; set; } = string.Empty;
+
+    public string ActiveTargetFrameworks { get; set; } = string.Empty;
+
+    public string ManifestDirectory { get; set; } = string.Empty;
+
     public override bool Execute()
     {
-        var paths = Segments
+        var currentPaths = Segments
             .Select(item => item.GetMetadata("FullPath"))
             .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        if (paths.Length == 0)
-        {
-            return true;
-        }
-
-        var mergedDefinitions = new Dictionary<string, object>(StringComparer.Ordinal);
-        var mergedProperties = new Dictionary<string, object>(StringComparer.Ordinal);
-
-        foreach (var path in paths)
-        {
-            var text = File.ReadAllText(path, Encoding.UTF8);
-            var parsed = JsonParser.Parse(text) as Dictionary<string, object>;
-            if (parsed == null)
-            {
-                continue;
-            }
-
-            object definitionsObj;
-            if (parsed.TryGetValue("definitions", out definitionsObj) && definitionsObj is Dictionary<string, object> definitions)
-            {
-                MergeObject(mergedDefinitions, definitions);
-            }
-
-            object propertiesObj;
-            if (parsed.TryGetValue("properties", out propertiesObj) && propertiesObj is Dictionary<string, object> properties)
-            {
-                MergeObject(mergedProperties, properties);
-            }
-        }
-
-        var root = new Dictionary<string, object>(StringComparer.Ordinal);
-        root["$schema"] = "http://json-schema.org/draft-07/schema#";
-
-        if (mergedDefinitions.Count > 0)
-        {
-            root["definitions"] = mergedDefinitions;
-        }
-
-        root["type"] = "object";
-        root["properties"] = mergedProperties;
-
-        var serialized = JsonWriter.Serialize(root);
         var fullOutputPath = Path.GetFullPath(OutputPath);
-
-        if (File.Exists(fullOutputPath))
+        var outputDirectory = Path.GetDirectoryName(fullOutputPath);
+        if (!string.IsNullOrEmpty(outputDirectory))
         {
-            var existing = File.ReadAllText(fullOutputPath, Encoding.UTF8);
-            if (string.Equals(existing, serialized, StringComparison.Ordinal))
+            Directory.CreateDirectory(outputDirectory);
+        }
+
+        using (AcquireLock(fullOutputPath + ".lock"))
+        {
+            var allPaths = CollectUnionPaths(currentPaths);
+            if (allPaths.Length == 0)
             {
                 return true;
             }
-        }
 
-        var directory = Path.GetDirectoryName(fullOutputPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
+            var mergedDefinitions = new Dictionary<string, object>(StringComparer.Ordinal);
+            var mergedProperties = new Dictionary<string, object>(StringComparer.Ordinal);
 
-        var tempPath = fullOutputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(tempPath, serialized, new UTF8Encoding(false));
+            foreach (var path in allPaths)
+            {
+                var text = File.ReadAllText(path, Encoding.UTF8);
+                var parsed = JsonParser.Parse(text) as Dictionary<string, object>;
+                if (parsed == null)
+                {
+                    continue;
+                }
+
+                object definitionsObj;
+                if (parsed.TryGetValue("definitions", out definitionsObj) && definitionsObj is Dictionary<string, object> definitions)
+                {
+                    MergeObject(mergedDefinitions, definitions);
+                }
+
+                object propertiesObj;
+                if (parsed.TryGetValue("properties", out propertiesObj) && propertiesObj is Dictionary<string, object> properties)
+                {
+                    MergeObject(mergedProperties, properties);
+                }
+            }
+
+            var root = new Dictionary<string, object>(StringComparer.Ordinal);
+            root["$schema"] = "http://json-schema.org/draft-07/schema#";
+
+            if (mergedDefinitions.Count > 0)
+            {
+                root["definitions"] = mergedDefinitions;
+            }
+
+            root["type"] = "object";
+            root["properties"] = mergedProperties;
+
+            var serialized = JsonWriter.Serialize(root);
+
             if (File.Exists(fullOutputPath))
             {
-                File.Delete(fullOutputPath);
+                var existing = File.ReadAllText(fullOutputPath, Encoding.UTF8);
+                if (string.Equals(existing, serialized, StringComparison.Ordinal))
+                {
+                    return true;
+                }
             }
-            File.Move(tempPath, fullOutputPath);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
+
+            var tempPath = fullOutputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
             {
-                File.Delete(tempPath);
+                File.WriteAllText(tempPath, serialized, new UTF8Encoding(false));
+                if (File.Exists(fullOutputPath))
+                {
+                    File.Replace(tempPath, fullOutputPath, destinationBackupFileName: null);
+                }
+                else
+                {
+                    File.Move(tempPath, fullOutputPath);
+                }
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
             }
         }
 
         return true;
+    }
+
+    private string[] CollectUnionPaths(string[] currentPaths)
+    {
+        if (string.IsNullOrWhiteSpace(ManifestDirectory))
+        {
+            return currentPaths;
+        }
+
+        var fullManifestDir = Path.GetFullPath(ManifestDirectory);
+        Directory.CreateDirectory(fullManifestDir);
+
+        var currentKey = SanitizeKey(string.IsNullOrWhiteSpace(TargetFramework) ? "default" : TargetFramework);
+        var activeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentKey };
+
+        if (!string.IsNullOrWhiteSpace(ActiveTargetFrameworks))
+        {
+            foreach (var raw in ActiveTargetFrameworks.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = raw.Trim();
+                if (trimmed.Length > 0)
+                {
+                    activeKeys.Add(SanitizeKey(trimmed));
+                }
+            }
+        }
+
+        var currentManifestPath = Path.Combine(fullManifestDir, currentKey + ".txt");
+        var currentManifestContent = string.Join("\n", currentPaths) + (currentPaths.Length > 0 ? "\n" : string.Empty);
+        if (
+            !File.Exists(currentManifestPath)
+            || !string.Equals(File.ReadAllText(currentManifestPath, Encoding.UTF8), currentManifestContent, StringComparison.Ordinal)
+        )
+        {
+            File.WriteAllText(currentManifestPath, currentManifestContent, new UTF8Encoding(false));
+        }
+
+        var union = new HashSet<string>(currentPaths, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var manifestFile in Directory.EnumerateFiles(fullManifestDir, "*.txt"))
+        {
+            var stem = Path.GetFileNameWithoutExtension(manifestFile);
+            if (!activeKeys.Contains(stem))
+            {
+                File.Delete(manifestFile);
+                continue;
+            }
+
+            foreach (var line in File.ReadAllLines(manifestFile, Encoding.UTF8))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length > 0 && File.Exists(trimmed))
+                {
+                    union.Add(trimmed);
+                }
+            }
+        }
+
+        return union.OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private static string SanitizeKey(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var ch in value)
+        {
+            sb.Append(char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' || ch == '_' ? ch : '_');
+        }
+        return sb.Length == 0 ? "default" : sb.ToString();
+    }
+
+    private static FileStream AcquireLock(string lockPath)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (deadline.ElapsedMilliseconds < 10000)
+            {
+                Thread.Sleep(25);
+            }
+        }
     }
 
     private static void MergeObject(Dictionary<string, object> target, Dictionary<string, object> source)
@@ -350,6 +453,10 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
                         case 'r': sb.Append('\r'); break;
                         case 't': sb.Append('\t'); break;
                         case 'u':
+                            if (_pos + 4 > _text.Length)
+                            {
+                                throw new FormatException("Truncated unicode escape in JSON string.");
+                            }
                             var hex = _text.Substring(_pos, 4);
                             sb.Append((char)int.Parse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture));
                             _pos += 4;
@@ -545,6 +652,9 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
     <_HeadlessMergeConfigurationSchemasTask
       Segments="@(JsonSchemaSegment)"
       OutputPath="$(HeadlessMergedConfigurationSchemaPath)"
+      TargetFramework="$(TargetFramework)"
+      ActiveTargetFrameworks="$(TargetFrameworks);$(TargetFramework)"
+      ManifestDirectory="$(BaseIntermediateOutputPath)headless.appsettings.segments"
     />
   </Target>
 </Project>

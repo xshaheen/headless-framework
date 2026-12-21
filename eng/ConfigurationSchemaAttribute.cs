@@ -2,16 +2,14 @@
 
 #nullable enable
 
-using System;
-
 namespace Headless.ConfigurationSchema;
 
 /// <summary>
 /// Declares a configuration options type bound under a canonical section path so build tooling can
 /// generate and verify <c>ConfigurationSchema.json</c> for IDE and agent completion.
 /// </summary>
-[AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
-internal sealed class ConfigurationSchemaAttribute(string path, Type type) : Attribute
+[global::System.AttributeUsage(global::System.AttributeTargets.Assembly, AllowMultiple = true)]
+internal sealed class ConfigurationSchemaAttribute(string path, global::System.Type type) : global::System.Attribute
 {
     /// <summary>
     /// Gets the colon-delimited configuration section path (for example <c>Headless:Emails:Mailkit</c>).
@@ -21,7 +19,7 @@ internal sealed class ConfigurationSchemaAttribute(string path, Type type) : Att
     /// <summary>
     /// Gets the options CLR type bound to <see cref="Path"/>.
     /// </summary>
-    public Type Type { get; } = type;
+    public global::System.Type Type { get; } = type;
 
     /// <summary>
     /// Gets or sets optional relative colon-delimited property paths to omit from the generated schema
