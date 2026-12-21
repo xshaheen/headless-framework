@@ -1,0 +1,39 @@
+@inherits HtmlTemplateBase<TransactionalReceiptEmailModel>
+<EmailDocumentLayout Title="@Model.Title" Preheader="@Model.Preheader" Theme="@Model.Theme">
+    <Header>
+        <EmailImage Src="@Model.LogoUrl" Alt="@Model.LogoAlt" WidthPx="120" HeightPx="32" Align="center" />
+    </Header>
+    <ChildContent>
+        <EmailHeading Level="1" Text="@Model.Title" />
+        <EmailText>@(IsRightToLeft ? "مرحباً" : "Hello") @Model.RecipientName</EmailText>
+
+        <EmailSection BackgroundColor="#f9fafb" BorderColor="#e5e7eb" BorderRadiusPx="6" PaddingPx="16" VerticalMarginPx="12">
+            <EmailHeading Level="3" Text="@(IsRightToLeft ? "تفاصيل الطلب" : "Order details")" MarginBottomPx="8" />
+            <EmailRow>
+                <EmailColumn Width="50%" PaddingPx="4">
+                    <EmailText Muted="true" MarginBottomPx="0">@(IsRightToLeft ? "رقم الطلب" : "Order ID")</EmailText>
+                </EmailColumn>
+                <EmailColumn Width="50%" PaddingPx="4" VerticalAlign="middle">
+                    <EmailText MarginBottomPx="0"><Ltr EmailSafe="true" Text="@Model.OrderNumber" /></EmailText>
+                </EmailColumn>
+            </EmailRow>
+        </EmailSection>
+
+        <EmailKeyValueList>
+            <EmailKeyValueRow Label="@(IsRightToLeft ? "المجموع الفرعي" : "Subtotal")" Value="@Model.Subtotal.ToString("N2", Culture)" ValueLtr="true" LabelWidth="45%" />
+            <EmailKeyValueRow Label="@(IsRightToLeft ? "الإجمالي" : "Total")" Value="@Model.Total.ToString("N2", Culture)" ValueLtr="true" Emphasize="true" ShowDivider="false" LabelWidth="45%" />
+        </EmailKeyValueList>
+
+        <EmailCodeBlock Label="@(IsRightToLeft ? "رمز التأكيد" : "Verification code")" Code="@Model.VerificationCode" />
+
+        <EmailButton Href="@Model.ReceiptUrl" Text="@(IsRightToLeft ? "عرض الإيصال" : "View receipt")" />
+        <EmailDivider />
+        <EmailText Muted="true" FontSizePx="13" MarginBottomPx="0">
+            @(IsRightToLeft ? "هل تحتاج مساعدة؟ تواصل معنا:" : "Need help? Contact")
+            <EmailLink Href="@($"mailto:{Model.SupportEmail}")" Text="@Model.SupportEmail" />
+        </EmailText>
+    </ChildContent>
+    <Footer>
+        <EmailText Muted="true" FontSizePx="12" MarginBottomPx="0">@Language / @Direction</EmailText>
+    </Footer>
+</EmailDocumentLayout>

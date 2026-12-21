@@ -53,6 +53,33 @@ public sealed record WelcomeEmailModel
     public EmailLayoutTheme? Theme { get; init; }
 }
 
+public sealed record TransactionalReceiptEmailModel
+{
+    public required string Title { get; init; }
+
+    public required string Preheader { get; init; }
+
+    public required string LogoUrl { get; init; }
+
+    public required string LogoAlt { get; init; }
+
+    public required string RecipientName { get; init; }
+
+    public required string OrderNumber { get; init; }
+
+    public required string VerificationCode { get; init; }
+
+    public required decimal Subtotal { get; init; }
+
+    public required decimal Total { get; init; }
+
+    public required string ReceiptUrl { get; init; }
+
+    public required string SupportEmail { get; init; }
+
+    public EmailLayoutTheme? Theme { get; init; }
+}
+
 public interface IScopedGreetingService
 {
     string Prefix { get; }

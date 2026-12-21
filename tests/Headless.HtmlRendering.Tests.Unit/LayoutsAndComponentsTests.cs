@@ -146,6 +146,7 @@ public sealed class LayoutsAndComponentsTests : TestBase
     [InlineData("data:text/html,<script>alert(1)</script>")]
     [InlineData("vbscript:msgbox(1)")]
     [InlineData("https://example.com/\r\ninjected")]
+    [InlineData("https://example.com/trailing\n")]
     public async Task should_reject_unsafe_href_in_email_button(string unsafeHref)
     {
         await using var renderer = new HtmlTestRenderer();

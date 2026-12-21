@@ -1,0 +1,16 @@
+@inherits HtmlComponentBase
+@switch (ResolvedLevel)
+{
+    case 1:
+<h1 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h1>
+        break;
+    case 2:
+<h2 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h2>
+        break;
+    case 3:
+<h3 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h3>
+        break;
+    default:
+<h4 dir="@ResolvedDirection" style="@HeadingStyle">@if (ChildContent is not null){@ChildContent}else{@Text}</h4>
+        break;
+}
