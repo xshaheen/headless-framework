@@ -2,6 +2,8 @@
 
 using System.Linq.Expressions;
 using Headless.Checks;
+using Headless.Hosting;
+using Headless.Primitives;
 using Headless.Search.PostgreSql;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -99,6 +101,162 @@ public static class HeadlessPostgreSqlSearchModelBuilderExtensions
             functionSchema,
             sourceColumn
         );
+    }
+
+    /// <summary>
+    /// Declares <paramref name="key" /> as a stored generated cross-language search key computed by
+    /// <c>localized_text_v1</c> over a <see cref="LocalizedText" /> <c>jsonb</c> property, with a GIN
+    /// <c>gin_trgm_ops</c> trigram index.
+    /// </summary>
+    public static EntityTypeBuilder<TEntity> HasLocalizedTextSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        Expression<Func<TEntity, string?>> key,
+        string functionSchema = HeadlessStorageDefaults.Schema,
+        string? sourceColumn = null
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(key);
+
+        return _HasLocalizedTextSearchKey(builder, source, builder.Property(key), functionSchema, sourceColumn);
+    }
+
+    /// <summary>
+    /// Declares a shadow <see cref="string" /> property named <paramref name="keyProperty" /> as a stored generated
+    /// cross-language search key computed by <c>localized_text_v1</c> over a <see cref="LocalizedText" /> <c>jsonb</c>
+    /// property, with a GIN <c>gin_trgm_ops</c> trigram index.
+    /// </summary>
+    public static EntityTypeBuilder<TEntity> HasLocalizedTextSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        string keyProperty,
+        string functionSchema = HeadlessStorageDefaults.Schema,
+        string? sourceColumn = null
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNullOrWhiteSpace(keyProperty);
+
+        return _HasLocalizedTextSearchKey(
+            builder,
+            source,
+            builder.Property<string?>(keyProperty),
+            functionSchema,
+            sourceColumn
+        );
+    }
+
+    /// <summary>
+    /// Declares <paramref name="key" /> as a stored generated search key computed by <paramref name="functionName" />
+    /// over <c>localized_text_v1</c> of a <see cref="LocalizedText" /> <c>jsonb</c> property, with a GIN
+    /// <c>gin_trgm_ops</c> index.
+    /// </summary>
+    public static EntityTypeBuilder<TEntity> HasNormalizedSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        Expression<Func<TEntity, string?>> key,
+        string functionName,
+        string? functionSchema = null,
+        string? sourceColumn = null,
+        string localizedFunctionSchema = HeadlessStorageDefaults.Schema
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNull(key);
+
+        return _HasLocalizedNormalizedSearchKey(
+            builder,
+            source,
+            builder.Property(key),
+            functionName,
+            functionSchema,
+            sourceColumn,
+            localizedFunctionSchema
+        );
+    }
+
+    /// <summary>
+    /// Declares a shadow <see cref="string" /> property named <paramref name="keyProperty" /> as a stored generated
+    /// search key computed by <paramref name="functionName" /> over <c>localized_text_v1</c> of a
+    /// <see cref="LocalizedText" /> <c>jsonb</c> property, with a GIN <c>gin_trgm_ops</c> index.
+    /// </summary>
+    public static EntityTypeBuilder<TEntity> HasNormalizedSearchKey<TEntity>(
+        this EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        string keyProperty,
+        string functionName,
+        string? functionSchema = null,
+        string? sourceColumn = null,
+        string localizedFunctionSchema = HeadlessStorageDefaults.Schema
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNull(builder);
+        Argument.IsNotNull(source);
+        Argument.IsNotNullOrWhiteSpace(keyProperty);
+
+        return _HasLocalizedNormalizedSearchKey(
+            builder,
+            source,
+            builder.Property<string?>(keyProperty),
+            functionName,
+            functionSchema,
+            sourceColumn,
+            localizedFunctionSchema
+        );
+    }
+
+    private static EntityTypeBuilder<TEntity> _HasLocalizedTextSearchKey<TEntity>(
+        EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        PropertyBuilder<string?> key,
+        string functionSchema,
+        string? sourceColumn
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNullOrWhiteSpace(functionSchema);
+
+        var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
+        key.HasComputedColumnSql(PostgreSqlLocalizedTextSearchFunction.Call(functionSchema, column), stored: true);
+        builder.HasTrigramIndex(key.Metadata.Name);
+
+        return builder;
+    }
+
+    private static EntityTypeBuilder<TEntity> _HasLocalizedNormalizedSearchKey<TEntity>(
+        EntityTypeBuilder<TEntity> builder,
+        Expression<Func<TEntity, LocalizedText?>> source,
+        PropertyBuilder<string?> key,
+        string functionName,
+        string? functionSchema,
+        string? sourceColumn,
+        string localizedFunctionSchema
+    )
+        where TEntity : class
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsNotNullOrWhiteSpace(localizedFunctionSchema);
+
+        if (functionSchema is not null)
+        {
+            Argument.IsNotNullOrWhiteSpace(functionSchema);
+        }
+
+        var column = sourceColumn ?? builder.Property(source).Metadata.GetColumnName();
+        var flattenCall = PostgreSqlLocalizedTextSearchFunction.Call(localizedFunctionSchema, column);
+        var expression = $"{PostgreSqlSearchFunction.QualifiedName(functionSchema, functionName)}({flattenCall})";
+        key.HasComputedColumnSql(expression, stored: true);
+        builder.HasTrigramIndex(key.Metadata.Name);
+
+        return builder;
     }
 
     private static EntityTypeBuilder<TEntity> _HasNormalizedSearchKey<TEntity>(

@@ -105,6 +105,18 @@ public interface ISqlDialect
     string LikeIgnoringCase(string expression, string patternParameter);
 
     /// <summary>
+    /// Returns an expression that extracts the text value stored under the top-level JSON key bound at
+    /// <c>@</c><paramref name="keyParameter" /> from <paramref name="jsonExpression" />, or <c>NULL</c> when the key
+    /// or JSON document is absent.
+    /// </summary>
+    /// <remarks>
+    /// On SQL Server, <c>JSON_VALUE</c> returns <c>nvarchar(4000)</c> and evaluates to <c>NULL</c> for values longer
+    /// than 4,000 characters. PostgreSQL (<c>jsonb_extract_path_text</c>) and SQLite (<c>json_extract</c>) have no
+    /// 4,000-character ceiling.
+    /// </remarks>
+    string JsonText(string jsonExpression, string keyParameter);
+
+    /// <summary>
     /// Returns a reference to <paramref name="table" /> for a plain read, such as a dashboard query, that never waits on
     /// a row another transaction has locked.
     /// </summary>

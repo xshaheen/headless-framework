@@ -38,6 +38,13 @@
     "file_unexpected_signature": "نوع الملف ده مش مسموح بيه.",
     "file_greater_than_or_equal_to": "حجم الملف '{{PropertyName}}' لازم يكون {{MinSize}} MB على الأقل. حجم الملف اللي اترفع {{TotalLength}} MB.",
     "file_less_than_or_equal_to": "حجم الملف '{{PropertyName}}' لازم ميزيدش عن {{MaxSize}} MB. حجم الملف اللي اترفع {{TotalLength}} MB.",
-    "file_unexpected_content_type": "نوع محتوى الملف '{{PropertyName}}' لازم يكون واحد من دول: {{ContentTypes}}."
+    "file_unexpected_content_type": "نوع محتوى الملف '{{PropertyName}}' لازم يكون واحد من دول: {{ContentTypes}}.",
+    "missing_translation": "{{PropertyName}} لازم يكون فيه ترجمة واحدة على الأقل.",
+    "missing_required_culture": "{{PropertyName}} لازم يكون فيه ترجمة للغة '{{Culture}}'.",
+    "missing_required_cultures": "{{PropertyName}} ناقصه الترجمات المطلوبة للغات دي: {{MissingCultures}}.",
+    "translation_max_length": "ترجمة '{{Culture}}' في {{PropertyName}} لازم متزيدش عن {{MaxLength}} حرف (الطول الحالي {{TotalLength}}).",
+    "translation_min_length": "ترجمة '{{Culture}}' في {{PropertyName}} لازم تكون {{MinLength}} حرف على الأقل (الطول الحالي {{TotalLength}}).",
+    "disallowed_culture": "{{PropertyName}} فيه لغة مش مدعومة '{{Culture}}'. اللغات المسموح بيها: {{AllowedCultures}}.",
+    "invalid_localized_culture": "{{PropertyName}} فيه رمز لغة مش معروف '{{Culture}}'."
   }
 }

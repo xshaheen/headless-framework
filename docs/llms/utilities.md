@@ -88,6 +88,7 @@ public sealed class UserValidator : AbstractValidator<User>
 | URL | `Url`, `HttpUrl`, `HttpsOnlyUrl`, `HttpsOrLoopbackHttpUrl`, `FileUrl`, `FtpUrl`, `MailtoUrl`, `CorsOrigin` |
 | Network | `Ipv4`, `Ipv6`, `IpAddress` |
 | String | `OnlyIntegers`, `OnlyDecimals`, `Slug`, `Username`, `ZipCode`, `HexColor`, `Base64`, `Trimmed`, `Culture` |
+| Localized text | `HasAnyTranslation`, `HasTranslation(culture)`, `HasRequiredCultures(cultures)`, `MinTranslationLength(min)`, `MaxTranslationLength(max)`, `AllowedCultures(cultures)`, `ValidCultures` (for `LocalizedText`; `null` passes each rule so pair with `NotNull()` when required) |
 | Date and time | `InThePast`, `InTheFuture`, `NotInThePast`, `NotInTheFuture`, `MinimumAge`, for `DateTime`, `DateTimeOffset`, `DateOnly`, and their nullable forms. "Now" comes from an injectable `TimeProvider`. |
 | Enum | `EnumName(typeof(TEnum))` |
 | Safe text | `NoScripts` (rejects markup) |

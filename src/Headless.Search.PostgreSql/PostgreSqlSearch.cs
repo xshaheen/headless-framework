@@ -231,7 +231,9 @@ public static partial class PostgreSqlSearch
                 var paramName = string.Create(CultureInfo.InvariantCulture, $"p{i}");
 
                 resolved.Add(new ResolvedFunctionProbe(qualifiedName, schema, probe));
-                projections.Add($"{qualifiedName}(@{paramName})");
+                projections.Add(
+                    probe.IsJsonbInput ? $"{qualifiedName}(@{paramName}::jsonb)" : $"{qualifiedName}(@{paramName})"
+                );
 
                 var parameter = command.CreateParameter();
                 parameter.ParameterName = paramName;
@@ -394,7 +396,8 @@ public static partial class PostgreSqlSearch
 
             var fnParam = lookup.CreateParameter();
             fnParam.ParameterName = fnParamName;
-            fnParam.Value = $"{resolved[i].QualifiedName}(text)";
+            var argType = resolved[i].Probe.IsJsonbInput ? "jsonb" : "text";
+            fnParam.Value = $"{resolved[i].QualifiedName}({argType})";
             lookup.Parameters.Add(fnParam);
 
             var nsParam = lookup.CreateParameter();
