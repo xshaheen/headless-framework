@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Context;
+using Headless.Hosting;
 using Headless.PushNotifications.Dev;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -224,6 +225,10 @@ internal sealed record DevPushNotificationRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
+        services.AddProductionGuardRule(
+            ProductionGuardRules.PushNotificationsDev,
+            "UseDevelopment() keeps push notifications in a local capture store and never delivers them. Register a real push provider in Production."
+        );
         configureOptions(services, name);
         services.AddSingleton(new DevPushNotificationRegistration(name));
 

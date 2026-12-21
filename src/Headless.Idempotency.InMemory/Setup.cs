@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Hosting;
 using Headless.Idempotency.InMemory;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,6 +46,10 @@ internal sealed class InMemoryIdempotencyOptionsExtension(InMemoryIdempotencySto
     {
         // Autonomous calls run in owned units the store begins, and enlisted calls reach the store through
         // unit.Idempotency, so the unit-of-work factory must exist whether or not the host registered it.
+        services.AddProductionGuardRule(
+            ProductionGuardRules.IdempotencyInMemory,
+            "In-memory idempotency records deduplicate only the requests this process handles and disappear when it stops. Use a shared idempotency store in Production."
+        );
         services.TryAddSingleton(TimeProvider.System);
         services.AddUnitOfWork();
 

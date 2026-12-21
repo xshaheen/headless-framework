@@ -2,6 +2,7 @@
 
 using Headless.Checks;
 using Headless.Context;
+using Headless.Hosting;
 using Headless.Sms.Dev;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -264,6 +265,10 @@ internal sealed record DevSmsRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
+        services.AddProductionGuardRule(
+            ProductionGuardRules.SmsDev,
+            "UseDevelopment() keeps SMS messages in a local capture store and never sends them. Register a real SMS provider in Production."
+        );
         configureOptions(services, name);
         services.AddSingleton(new DevSmsRegistration(name));
 

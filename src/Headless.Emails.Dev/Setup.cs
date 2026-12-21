@@ -3,6 +3,7 @@
 using Headless.Checks;
 using Headless.Context;
 using Headless.Emails.Dev;
+using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -254,6 +255,10 @@ internal sealed record DevEmailRegistration(string? Name)
         Action<IServiceCollection, string?> configureOptions
     )
     {
+        services.AddProductionGuardRule(
+            ProductionGuardRules.EmailsDev,
+            "UseDevelopment() keeps emails in a local capture store and never delivers them. Register a real email provider in Production."
+        );
         configureOptions(services, name);
         services.AddSingleton(new DevEmailRegistration(name));
 
