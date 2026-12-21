@@ -1172,6 +1172,28 @@ Builders that bind configuration outside `Configure<TOptions, TValidator>(IConfi
 
 In a trimmed or native AOT application, use the `Action<TOptions>` overloads. The overloads that bind an `IConfiguration` (`Configure*`, `GetOptions`, `GetRequired`) or validate with data annotations carry `[RequiresUnreferencedCode]`, and the binding ones also `[RequiresDynamicCode]`, so the compiler warns at the call site.
 
+### Configuration schemas and IDE completion
+
+Packages that ship a generated `ConfigurationSchema.json` (starting with `Headless.Emails.Mailkit`) pack a `buildTransitive/<PackageId>.targets` file that registers a `<JsonSchemaSegment>` for `appsettings\..*json`.
+
+- **Rider and Visual Studio.** Completion, hover descriptions, defaults, enum values, and unknown-key warnings activate automatically in `appsettings.json` and `appsettings.*.json` after restore.
+- **VS Code.** Each build merges every referenced `<JsonSchemaSegment>` into `obj/headless.appsettings.schema.json` (under `$(BaseIntermediateOutputPath)` so the path stays stable across `Debug`/`Release` and target frameworks). Point `.vscode/settings.json` at that file:
+
+```json
+{
+  "json.schemas": [
+    {
+      "fileMatch": ["appsettings.json", "appsettings.*.json"],
+      "url": "./obj/headless.appsettings.schema.json"
+    }
+  ]
+}
+```
+
+Set `<HeadlessMergedConfigurationSchemaPath>` in your `.csproj` to change the output path, or `<HeadlessMergeConfigurationSchema>false</HeadlessMergeConfigurationSchema>` to disable the merged file. Schemas carry types, defaults, enum values, `TimeSpan` patterns, and descriptions; FluentValidation rules still run at startup.
+
+**Verify:** build the consuming project and confirm `obj/headless.appsettings.schema.json` exists and contains the installed package's `Headless` section (for example `Headless:Emails:Mailkit`).
+
 ### Service registration helpers
 
 ```csharp
