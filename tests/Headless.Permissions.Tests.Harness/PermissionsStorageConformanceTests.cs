@@ -71,7 +71,15 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         var definitionRepository = host.Services.GetRequiredService<IPermissionDefinitionRecordRepository>();
         var record = new PermissionGrantRecord(Guid.NewGuid(), "Users.Create", "Role", "admin", isGranted: true);
         var group = new PermissionGroupDefinitionRecord(Guid.NewGuid(), "Users", "Users");
-        var permission = new PermissionDefinitionRecord(Guid.NewGuid(), "Users", "Users.Create", null, "Create users");
+        var permission = new PermissionDefinitionRecord(
+            Guid.NewGuid(),
+            "Users",
+            "Users.Create",
+            null,
+            "Create users",
+            isSecurityCritical: true,
+            dependsOn: """["Users.View","Roles.View"]"""
+        );
 
         await grantRepository.InsertAsync(record, AbortToken);
         await definitionRepository.SaveAsync([group], [], [], [permission], [], [], AbortToken);
@@ -103,7 +111,10 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
         stored.Should().NotBeNull();
         stored!.IsGranted.Should().BeTrue();
         storedGroups.Should().ContainSingle(x => x.Name == "Users");
-        storedPermissions.Should().ContainSingle(x => x.Name == "Users.Create");
+        var storedPermission = storedPermissions.Should().ContainSingle(x => x.Name == "Users.Create").Subject;
+        storedPermission.IsSecurityCritical.Should().BeTrue();
+        storedPermission.DependsOn.Should().Be("""["Users.View","Roles.View"]""");
+        storedPermission.HasSameData(permission).Should().BeTrue();
     }
 
     [Theory]

@@ -82,7 +82,9 @@ public sealed class PermissionDefinitionSerializer(
                 permission.Parent?.Name,
                 permission.DisplayName,
                 permission.IsEnabled,
-                _SerializeProviders(permission.Providers)
+                _SerializeProviders(permission.Providers),
+                permission.IsSecurityCritical,
+                SerializeDependsOn(permission.DependsOn)
             );
 
             // The record is compared with the stored one to decide whether the store is current, so its bag holds what
@@ -101,6 +103,23 @@ public sealed class PermissionDefinitionSerializer(
     private static string? _SerializeProviders(List<string> providers)
     {
         return providers.Count != 0 ? providers.JoinAsString(",") : null;
+    }
+
+    internal static string? SerializeDependsOn(IReadOnlyList<string> dependsOn)
+    {
+        return dependsOn.Count != 0
+            ? JsonSerializer.Serialize(dependsOn, JsonConstants.DefaultStorageJsonOptions)
+            : null;
+    }
+
+    internal static string[] DeserializeDependsOn(string? dependsOn)
+    {
+        if (dependsOn.IsNullOrWhiteSpace())
+        {
+            return [];
+        }
+
+        return JsonSerializer.Deserialize<string[]>(dependsOn, JsonConstants.DefaultStorageJsonOptions) ?? [];
     }
 }
 
@@ -125,7 +144,8 @@ public interface IPermissionDefinitionSerializer
     /// <summary>
     /// Serializes a single permission definition into a database record. The owning
     /// <paramref name="group"/> is required to populate <see cref="PermissionDefinitionRecord.GroupName"/>.
-    /// The permission's <see cref="PermissionDefinition.Providers"/> list is stored as a comma-joined string.
+    /// The permission's <see cref="PermissionDefinition.Providers"/> list is stored as a comma-joined string, and
+    /// <see cref="PermissionDefinition.DependsOn"/> is stored as a JSON array string.
     /// </summary>
     /// <param name="permission">The permission definition to serialize.</param>
     /// <param name="group">The group that owns this permission; used to set <c>GroupName</c> on the record.</param>

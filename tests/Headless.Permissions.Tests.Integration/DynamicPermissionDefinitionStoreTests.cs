@@ -44,12 +44,60 @@ public sealed class DynamicPermissionDefinitionStoreTests(PermissionsTestFixture
         groupsAfter[0].Should().BeEquivalentTo(_GroupDefinition);
     }
 
+    [Fact]
+    public async Task should_round_trip_advisory_metadata_and_parent_hierarchy()
+    {
+        // given
+        await Fixture.ResetAsync();
+        var builder = CreateHostBuilder();
+        builder.Services.AddPermissionDefinitionProvider<AdvisoryMetadataPermissionProvider>();
+        builder.Services.Configure<PermissionManagementOptions>(options =>
+        {
+            options.IsDynamicPermissionStoreEnabled = true;
+            options.DynamicDefinitionsMemoryCacheExpiration = TimeSpan.Zero;
+        });
+
+        using var host = builder.Build();
+        await using var scope = host.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IDynamicPermissionDefinitionStore>();
+
+        // when
+        await store.SaveAsync(AbortToken);
+        var refund = await store.GetOrDefaultAsync("Orders.Refund", AbortToken);
+        var manage = await store.GetOrDefaultAsync("Orders.Manage", AbortToken);
+
+        // then
+        manage.Should().NotBeNull();
+        manage!.IsSecurityCritical.Should().BeFalse();
+        manage.DependsOn.Should().BeEmpty();
+
+        refund.Should().NotBeNull();
+        refund!.Parent.Should().BeSameAs(manage);
+        refund.IsSecurityCritical.Should().BeTrue();
+        refund.DependsOn.Should().Equal("Orders.Manage", "Payments.View");
+    }
+
     [UsedImplicitly]
     private sealed class PermissionsDefinitionProvider : IPermissionDefinitionProvider
     {
         public void Define(IPermissionDefinitionContext context)
         {
             context.AddGroup(_GroupDefinition);
+        }
+    }
+
+    [UsedImplicitly]
+    private sealed class AdvisoryMetadataPermissionProvider : IPermissionDefinitionProvider
+    {
+        public void Define(IPermissionDefinitionContext context)
+        {
+            var orders = context.AddGroup("Orders", "Orders");
+            var manage = orders.AddChild("Orders.Manage", "Manage Orders");
+            orders.AddChild("Payments.View", "View Payments");
+            manage
+                .AddChild("Orders.Refund", "Refund Orders")
+                .AddDependencies("Orders.Manage", "Payments.View")
+                .WithSecurityCritical();
         }
     }
 }

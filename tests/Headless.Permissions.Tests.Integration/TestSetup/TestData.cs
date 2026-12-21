@@ -44,6 +44,22 @@ public static class TestData
     private static void _ReplayPermission(ICanAddChildPermission parent, PermissionDefinition source)
     {
         var permission = parent.AddChild(source.Name, source.DisplayName, source.IsEnabled);
+        permission.IsSecurityCritical = source.IsSecurityCritical;
+
+        if (source.Providers.Count != 0)
+        {
+            permission.Providers.AddRange(source.Providers);
+        }
+
+        foreach (var dependency in source.DependsOn)
+        {
+            permission.AddDependency(dependency);
+        }
+
+        foreach (var (key, value) in source.ExtraProperties)
+        {
+            permission[key] = value;
+        }
 
         foreach (var child in source.Children)
         {

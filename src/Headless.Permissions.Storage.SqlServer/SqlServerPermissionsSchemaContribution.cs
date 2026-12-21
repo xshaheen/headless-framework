@@ -13,6 +13,7 @@ internal static class SqlServerPermissionsSchemaContribution
     public const string StepVersion = "1";
     private const string _OrdinalScopeStepVersion = "2";
     private const string _TenantProviderIndexStepVersion = "3";
+    public const string AdvisoryMetadataStepVersion = "4";
 
     private static readonly RelationalPermissionsTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -135,6 +136,13 @@ internal static class SqlServerPermissionsSchemaContribution
                 {tenantProviderIndex}
             """;
 
+        var advisoryMetadataSql = $"""
+            IF COL_LENGTH(N'{definitionsObject}', N'IsSecurityCritical') IS NULL
+                ALTER TABLE {definitionsTable} ADD [IsSecurityCritical] bit NOT NULL DEFAULT CAST(0 AS bit);
+            IF COL_LENGTH(N'{definitionsObject}', N'DependsOn') IS NULL
+                ALTER TABLE {definitionsTable} ADD [DependsOn] nvarchar(max) NULL;
+            """;
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Permissions",
@@ -166,6 +174,11 @@ internal static class SqlServerPermissionsSchemaContribution
                     _TenantProviderIndexStepVersion,
                     "Replace the grant provider index with one that leads with the tenant.",
                     tenantProviderIndexSql
+                ),
+                new SchemaStep(
+                    AdvisoryMetadataStepVersion,
+                    "Add advisory dependency and security-critical metadata columns to permission definitions.",
+                    advisoryMetadataSql
                 ),
             ],
             hostStateTables: [definitionsName, groupsName],

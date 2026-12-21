@@ -14,6 +14,7 @@ internal static class PostgreSqlPermissionsSchemaContribution
     public const string TablesStepVersion = "1";
     public const string IndexesStepVersion = "2";
     public const string TenantProviderIndexStepVersion = "3";
+    public const string AdvisoryMetadataStepVersion = "4";
 
     private static readonly RelationalPermissionsTables _Defaults = new(
         PostgreSqlDialect.Instance,
@@ -89,6 +90,11 @@ internal static class PostgreSqlPermissionsSchemaContribution
             {tenantProviderIndex}
             """;
 
+        var advisoryMetadataSql = $"""
+            ALTER TABLE {definitionsTable} ADD COLUMN IF NOT EXISTS "is_security_critical" boolean NOT NULL DEFAULT FALSE;
+            ALTER TABLE {definitionsTable} ADD COLUMN IF NOT EXISTS "depends_on" text NULL;
+            """;
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Permissions",
@@ -115,6 +121,11 @@ internal static class PostgreSqlPermissionsSchemaContribution
                     TenantProviderIndexStepVersion,
                     "Replace the grant provider index with one that leads with the tenant.",
                     tenantProviderIndexSql
+                ),
+                new SchemaStep(
+                    AdvisoryMetadataStepVersion,
+                    "Add advisory dependency and security-critical metadata columns to permission definitions.",
+                    advisoryMetadataSql
                 ),
             ],
             hostStateTables: [definitionsName, groupsName],

@@ -36,6 +36,18 @@ public sealed class PermissionDefinitionRecord : AggregateRoot<Guid>, IHasExtraP
     /// </summary>
     public required string? Providers { get; set; }
 
+    /// <summary>
+    /// Advisory flag indicating whether this permission is marked security-critical.
+    /// </summary>
+    public bool IsSecurityCritical { get; set; }
+
+    /// <summary>
+    /// JSON array of advisory prerequisite permission names (<see cref="PermissionDefinition.DependsOn"/>), or
+    /// <see langword="null"/> when the permission declares no dependencies.
+    /// Serialized/deserialized by <see cref="IPermissionDefinitionSerializer"/>.
+    /// </summary>
+    public string? DependsOn { get; set; }
+
     public ExtraProperties ExtraProperties { get; private init; } = [];
 
     [UsedImplicitly]
@@ -55,7 +67,9 @@ public sealed class PermissionDefinitionRecord : AggregateRoot<Guid>, IHasExtraP
         string? parentName,
         string displayName,
         bool isEnabled = true,
-        string? providers = null
+        string? providers = null,
+        bool isSecurityCritical = false,
+        string? dependsOn = null
     )
     {
         Argument.IsNotNullOrWhiteSpace(name);
@@ -68,12 +82,14 @@ public sealed class PermissionDefinitionRecord : AggregateRoot<Guid>, IHasExtraP
         ParentName = parentName;
         IsEnabled = isEnabled;
         Providers = providers;
+        IsSecurityCritical = isSecurityCritical;
+        DependsOn = dependsOn;
     }
 
     /// <summary>
     /// Returns <see langword="true"/> when all observable fields (name, group, display name, parent, enabled flag,
-    /// providers, and extra properties) are equal to those of <paramref name="otherRecord"/>. Used during the save
-    /// diff to skip unchanged records.
+    /// providers, security-critical flag, dependencies, and extra properties) are equal to those of
+    /// <paramref name="otherRecord"/>. Used during the save diff to skip unchanged records.
     /// </summary>
     public bool HasSameData(PermissionDefinitionRecord otherRecord)
     {
@@ -107,6 +123,16 @@ public sealed class PermissionDefinitionRecord : AggregateRoot<Guid>, IHasExtraP
             return false;
         }
 
+        if (IsSecurityCritical != otherRecord.IsSecurityCritical)
+        {
+            return false;
+        }
+
+        if (!string.Equals(DependsOn, otherRecord.DependsOn, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
         if (!this.HasSameExtraProperties(otherRecord))
         {
             return false;
@@ -128,6 +154,8 @@ public sealed class PermissionDefinitionRecord : AggregateRoot<Guid>, IHasExtraP
         ParentName = otherRecord.ParentName;
         IsEnabled = otherRecord.IsEnabled;
         Providers = otherRecord.Providers;
+        IsSecurityCritical = otherRecord.IsSecurityCritical;
+        DependsOn = otherRecord.DependsOn;
 
         if (!this.HasSameExtraProperties(otherRecord))
         {
