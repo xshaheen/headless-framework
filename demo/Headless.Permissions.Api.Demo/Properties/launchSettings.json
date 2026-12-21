@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Permissions.Api.Demo": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

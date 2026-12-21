@@ -399,6 +399,7 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     )
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.Configure<HostOptions>(options =>

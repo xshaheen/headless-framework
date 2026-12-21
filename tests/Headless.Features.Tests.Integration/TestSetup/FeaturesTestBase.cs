@@ -33,7 +33,9 @@ public abstract class FeaturesTestBase(FeaturesTestFixture fixture) : TestBase
 
     protected HostApplicationBuilder CreateHostBuilder()
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         ConfigureFeaturesServices(builder);
         return builder;
     }

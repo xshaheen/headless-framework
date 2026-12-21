@@ -76,7 +76,9 @@ public sealed class SqlServerPermissionsFailureModesTests(SqlServerPermissionsFi
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         // unify: management-core deps
         builder.Services.AddSingleton(TimeProvider.System);
         // Grant caching is required, and the host refuses to start without a registered cache.

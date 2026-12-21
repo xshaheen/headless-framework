@@ -433,7 +433,9 @@ public abstract class SharedSchemaTestsBase : TestBase
 
     private IHost _BuildHost(string connectionString, string nodeId, bool includeJobs)
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
         // Hosted services start concurrently so the families' initializers race each other inside one host as well

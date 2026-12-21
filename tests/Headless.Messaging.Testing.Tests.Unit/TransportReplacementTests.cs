@@ -421,7 +421,9 @@ public sealed class TransportReplacementTests : TestBase
 
     private static HostApplicationBuilder _CreateHostBuilder()
     {
-        var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
+        var builder = Host.CreateEmptyApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddLogging();
 
         return builder;

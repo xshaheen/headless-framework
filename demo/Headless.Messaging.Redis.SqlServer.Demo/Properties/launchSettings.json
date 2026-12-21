@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Messaging.Redis.SqlServer.Demo": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

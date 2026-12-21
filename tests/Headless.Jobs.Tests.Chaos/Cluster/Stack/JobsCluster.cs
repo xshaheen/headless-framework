@@ -388,7 +388,11 @@ public sealed class JobsCluster : IAsyncDisposable
     {
         var runner = $"{node}#{number.ToString(CultureInfo.InvariantCulture)}";
         var builder = Host.CreateEmptyApplicationBuilder(
-            new HostApplicationBuilderSettings { ApplicationName = $"{Name}-{runner}" }
+            new HostApplicationBuilderSettings
+            {
+                ApplicationName = $"{Name}-{runner}",
+                EnvironmentName = Headless.EnvironmentNames.Test,
+            }
         );
         var services = builder.Services;
 
@@ -443,7 +447,11 @@ public sealed class JobsCluster : IAsyncDisposable
     private IHost _BuildControlHost()
     {
         var builder = Host.CreateEmptyApplicationBuilder(
-            new HostApplicationBuilderSettings { ApplicationName = $"{Name}-control" }
+            new HostApplicationBuilderSettings
+            {
+                ApplicationName = $"{Name}-control",
+                EnvironmentName = Headless.EnvironmentNames.Test,
+            }
         );
         var services = builder.Services;
         services.AddLogging();

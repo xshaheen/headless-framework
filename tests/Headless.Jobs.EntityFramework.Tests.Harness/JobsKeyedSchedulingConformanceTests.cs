@@ -368,7 +368,9 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>(TFix
         where TContext : DbContext
     {
         await fixture.ResetDatabaseAsync(AbortToken);
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessCoordination(fixture.ConfigureCoordination);
         builder.Services.AddDbContext<TContext>(fixture.ConfigureStore);
         builder.Services.AddHeadlessJobs(options =>

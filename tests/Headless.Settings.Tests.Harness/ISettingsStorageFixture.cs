@@ -87,7 +87,9 @@ public static class SettingsStorageFixtureExtensions
         Action<IServiceCollection>? configureServices = null
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddSingleton(TimeProvider.System);
         // The value store caches every read, and the host refuses to start without a registered cache.
         builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());

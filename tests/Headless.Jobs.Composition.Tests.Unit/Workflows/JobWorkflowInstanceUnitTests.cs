@@ -62,6 +62,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     public async Task workflow_enqueue_rejects_mixed_tenants_before_writing()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddHeadlessJobs(jobs =>
@@ -185,6 +186,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     public async Task decorated_time_job_manager_still_persists_workflow_instances_and_enforces_scope()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddHeadlessJobs(jobs =>
@@ -244,6 +246,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     public async Task schedule_middleware_cannot_inject_reserved_workflow_completion_function_or_workflow_id()
     {
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddTransient<InjectCompletionFunctionMiddleware>();
@@ -283,6 +286,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     {
         var observer = new RecordingStateObserver();
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(observer);
@@ -381,6 +385,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     {
         var observer = new RecordingStateObserver();
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(observer);
@@ -508,6 +513,7 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
         var observer = new RecordingStateObserver();
         var exhaustedCallbackInvoked = false;
         using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton<IJobStateObserver>(observer);

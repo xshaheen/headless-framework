@@ -303,6 +303,7 @@ public sealed class JobsDurableRetryTests : TestBase
     )
     {
         return new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
                 services.AddSingleton(probe);

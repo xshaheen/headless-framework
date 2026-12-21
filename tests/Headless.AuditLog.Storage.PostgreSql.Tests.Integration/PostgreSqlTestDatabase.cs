@@ -137,7 +137,9 @@ internal static class PostgreSqlTestDatabase
         bool setupResources = true
     )
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessAuditLog(setup =>
         {
             if (configureOptions is not null)

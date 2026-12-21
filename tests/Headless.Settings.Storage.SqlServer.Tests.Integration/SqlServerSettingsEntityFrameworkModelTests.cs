@@ -50,7 +50,9 @@ public sealed class SqlServerSettingsEntityFrameworkModelTests : TestBase
     private static IHost _CreateHost<TContext>()
         where TContext : DbContext
     {
-        var builder = Host.CreateApplicationBuilder();
+        var builder = Host.CreateApplicationBuilder(
+            new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+        );
         builder.Services.AddHeadlessCaching(setup => setup.UseInMemory());
         builder.Services.AddHeadlessSettings(setup => setup.UseEntityFramework<TContext>());
         builder.Services.AddDbContextFactory<TContext>(options =>

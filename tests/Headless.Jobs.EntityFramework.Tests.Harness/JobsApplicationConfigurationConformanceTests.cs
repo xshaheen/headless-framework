@@ -231,7 +231,9 @@ public abstract class JobsApplicationConfigurationConformanceTests<TFixture>(TFi
             ? Host.CreateApplicationBuilder(
                 new HostApplicationBuilderSettings { EnvironmentName = Environments.Development }
             )
-            : Host.CreateApplicationBuilder();
+            : Host.CreateApplicationBuilder(
+                new HostApplicationBuilderSettings { EnvironmentName = Headless.EnvironmentNames.Test }
+            );
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         registerContext(builder.Services);
         if (configureUnitOfWork)

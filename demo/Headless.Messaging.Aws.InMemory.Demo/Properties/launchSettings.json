@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Messaging.Aws.InMemory.Demo": {
+      "commandName": "Project",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
+    }
+  }
+}

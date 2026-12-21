@@ -305,7 +305,7 @@ dotnet add package Headless.Idempotency.InMemory
 builder.Services.AddHeadlessIdempotency(setup => setup.UseInMemory());
 ```
 
-`UseInMemory()` takes no options. It registers `TimeProvider.System` and the unit-of-work factory when the host has not. Register a `FakeTimeProvider` first to drive leases and retention in tests. `ConfigureStorage` has no effect on it.
+`UseInMemory()` takes no options. A `Production` host that registers it fails to start until you acknowledge the `Idempotency.InMemory` [production guard](utilities.md#production-guard) rule. It registers `TimeProvider.System` and the unit-of-work factory when the host has not. Register a `FakeTimeProvider` first to drive leases and retention in tests. `ConfigureStorage` has no effect on it.
 
 **Verify:** no startup signal. In a test, admit a key, advance the `FakeTimeProvider` past the lease, and assert the next admission is `Admitted` with `IsTakeover` `true`.
 
