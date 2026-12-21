@@ -1,13 +1,18 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Api;
 
 /// <summary>Options for <see cref="Headless.Api.IUserAgentParser"/>'s private in-process memoization.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class UserAgentParserOptions
 {
+    /// <summary>The canonical configuration section path for user-agent parser options (<c>Headless:Api:UserAgent</c>).</summary>
+    public const string SectionPath = "Headless:Api:UserAgent";
+
     /// <summary>
     /// Maximum number of distinct User-Agent strings held in the parser's memo. Default <c>1000</c>.
     /// </summary>

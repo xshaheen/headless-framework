@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Imaging;
 
@@ -10,8 +11,12 @@ namespace Headless.Imaging;
 /// <c>OutputMimeType</c>, whether it comes from a resize or a compression.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class NetVipsOptions
 {
+    /// <summary>The canonical configuration section path for NetVips imaging options (<c>Headless:Imaging:NetVips</c>).</summary>
+    public const string SectionPath = "Headless:Imaging:NetVips";
+
     /// <summary>
     /// The default for <see cref="MaxPixels" />: 16383 × 16383, the largest image a browser-facing pipeline normally
     /// meets, and the same ceiling the widely used sharp library applies.

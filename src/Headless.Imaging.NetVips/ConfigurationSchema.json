@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Imaging": {
+          "type": "object",
+          "properties": {
+            "NetVips": {
+              "type": "object",
+              "description": "Options that control how the libvips contributors decode, resize, and encode images.",
+              "properties": {
+                "AvifQuality": {
+                  "type": "integer",
+                  "description": "Gets or sets the AVIF (AV1) quality factor, 1–100. Defaults to 50, libvips' own default.",
+                  "default": 50
+                },
+                "ChromaSubsampling": {
+                  "type": "string",
+                  "enum": [
+                    "Auto",
+                    "On",
+                    "Off"
+                  ],
+                  "description": "Gets or sets whether JPEG and AVIF output store colour at half resolution. Defaults to NetVipsChromaSubsampling.Auto.",
+                  "default": "Auto"
+                },
+                "CropFocus": {
+                  "type": "string",
+                  "enum": [
+                    "Center",
+                    "Attention",
+                    "Entropy"
+                  ],
+                  "description": "Gets or sets which part of the image ImageResizeMode.Crop keeps. Defaults to NetVipsCropFocus.Center.",
+                  "default": "Center"
+                },
+                "JpegProgressive": {
+                  "type": "boolean",
+                  "description": "Gets or sets a value indicating whether JPEG output is progressive, so a browser draws a coarse full image first and refines it. Defaults to false, baseline JPEG.",
+                  "default": false
+                },
+                "JpegQuality": {
+                  "type": "integer",
+                  "description": "Gets or sets the JPEG quality factor, 1–100. Defaults to 75.",
+                  "default": 75
+                },
+                "MaxPixels": {
+                  "type": "integer",
+                  "description": "Gets or sets the largest pixel count, width × height × frames, of an input image or a resize output. Defaults to NetVipsOptions.DefaultMaxPixels.",
+                  "default": 268402689
+                },
+                "PngCompressionLevel": {
+                  "type": "integer",
+                  "description": "Gets or sets the zlib compression level for PNG output, 0 (fastest, largest) to 9 (slowest, smallest). PNG is lossless at every level. Defaults to 9.",
+                  "default": 9
+                },
+                "StripMetadata": {
+                  "type": "boolean",
+                  "description": "Gets or sets a value indicating whether output images drop EXIF, XMP, IPTC, and other metadata. Defaults to true, so camera details and GPS coordinates never leak into a published image.",
+                  "default": true
+                },
+                "WebpQuality": {
+                  "type": "integer",
+                  "description": "Gets or sets the lossy WebP quality factor, 1–100. Defaults to 75.",
+                  "default": 75
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

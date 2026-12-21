@@ -22,13 +22,19 @@ public static class SetupCaptchaAspNetCore
 {
     extension(IServiceCollection services)
     {
-        /// <summary>Registers the CAPTCHA filter options with their defaults.</summary>
+        /// <summary>
+        /// Registers the CAPTCHA filter options bound from the <see cref="CaptchaAspNetCoreOptions.SectionPath"/>
+        /// (<c>Headless:Captcha:AspNetCore</c>) configuration section when <see cref="IConfiguration"/> is registered,
+        /// or using defaults.
+        /// </summary>
         /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
         public IServiceCollection AddHeadlessCaptchaAspNetCore()
         {
             Argument.IsNotNull(services);
 
-            services.AddOptions<CaptchaAspNetCoreOptions, CaptchaAspNetCoreOptionsValidator>();
+            services.ConfigureOptionalSection<CaptchaAspNetCoreOptions, CaptchaAspNetCoreOptionsValidator>(
+                CaptchaAspNetCoreOptions.SectionPath
+            );
 
             return services;
         }

@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Imaging": {
+          "type": "object",
+          "description": "Options that govern the core imaging pipeline.",
+          "properties": {
+            "DefaultResizeMode": {
+              "type": "string",
+              "enum": [
+                "Default",
+                "None",
+                "Stretch",
+                "BoxPad",
+                "Min",
+                "Max",
+                "Crop",
+                "Pad"
+              ],
+              "description": "Gets or sets the resize mode applied when a caller passes ImageResizeMode.Default in Mode. Defaults to ImageResizeMode.None, which leaves the image at its original size.",
+              "default": "None"
+            },
+            "MaxInputBytes": {
+              "type": "integer",
+              "description": "Gets or sets the largest encoded input, in bytes, that a resize, compress, or inspect call accepts. A longer input returns ImageProcessState.Failed before any contributor reads it. Defaults to 64 MiB.",
+              "default": 67108864
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}

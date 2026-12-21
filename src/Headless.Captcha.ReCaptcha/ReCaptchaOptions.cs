@@ -1,13 +1,21 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Captcha;
 
 /// <summary>Configures settings for a Google reCAPTCHA provider instance.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class ReCaptchaOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for Google reCAPTCHA options (<c>Headless:Captcha:ReCaptcha</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Captcha:ReCaptcha:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Captcha:ReCaptcha";
+
     /// <summary>
     /// Gets or sets the base URL of the reCAPTCHA API. External endpoints require HTTPS; HTTP is accepted only for
     /// loopback development and test servers. Defaults to the public Google endpoint.

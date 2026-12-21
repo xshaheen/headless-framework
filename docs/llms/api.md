@@ -519,7 +519,7 @@ Each built-in source has a validated options type. Startup fails on an invalid v
 | `RouteTenantIdentifierSourceOptions` | `PromoteAmbientRouteValue` | `true` | Keeps the current request's tenant segment in generated links. Read per call. |
 | `HeaderTenantIdentifierSourceOptions` | `HeaderNames` | `["X-Tenant"]` (`DefaultHeaderName`) | Names must be HTTP tokens. A requested name replaces the untouched default, and later names append (`AddHeaderSource("X-Legacy")` reads only `X-Legacy`). A second value across all configured names is `Invalid`. A single line `a,b` is one value. Blank lines count as absent. |
 
-Each source also accepts an `IConfiguration` section: `AddHostSource(section)` with a `Templates` array, `AddRouteSource(section)` with `RouteValueName`, and `AddHeaderSource(section)` with a `HeaderNames` array. A listed array replaces the untouched default. A section without it keeps the default.
+Each source also accepts an `IConfiguration` section or binds its canonical section by convention: `AddHostSource()` binds `Headless:Api:MultiTenancy:Host` (`HostTenantIdentifierSourceOptions.SectionPath`), `AddRouteSource()` optionally binds `Headless:Api:MultiTenancy:Route` (`RouteTenantIdentifierSourceOptions.SectionPath`), and `AddHeaderSource()` optionally binds `Headless:Api:MultiTenancy:Header` (`HeaderTenantIdentifierSourceOptions.SectionPath`). Passing an explicit section (`AddHostSource(section)` with a `Templates` array, `AddRouteSource(section)` with `RouteValueName`, `AddHeaderSource(section)` with a `HeaderNames` array) binds that section instead. A listed `HeaderNames` array replaces the untouched default; a section without it keeps the default. `Headless.Api` ships a generated `ConfigurationSchema.json` covering these sections and `Headless:Api:Cors`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 Source behavior:
 
@@ -537,7 +537,7 @@ Ignored identifiers (for example `www`) live on `TenantCatalogOptions.IgnoredIde
 
 #### CORS
 
-Write a policy in code with ASP.NET Core's `AddCors`. Headless adds a policy bound from configuration and validated at startup, and origins approved at request time. Each `AddHeadlessCors([policyName,] IConfiguration | Action<HeadlessCorsOptions>)` call registers one named `HeadlessCorsOptions` policy, validated with `ValidateOnStart`. Without a name it registers `HeadlessCorsConstants.RestrictedCors`. Registering the same name twice throws `InvalidOperationException`. `AddHeadlessAllowAnyCors(Action<HeadlessCorsOptions>?)` registers `HeadlessCorsConstants.AllowAnyCors`, which admits any origin and never credentials.
+Write a policy in code with ASP.NET Core's `AddCors`. Headless adds a policy bound from configuration and validated at startup, and origins approved at request time. `AddHeadlessCors()` binds the default `HeadlessCorsConstants.RestrictedCors` policy from `Headless:Api:Cors` (`HeadlessCorsOptions.SectionPath`), and `AddHeadlessCors(policyName)` binds a named policy in isolation from `Headless:Api:Cors:{policyName}`. Each `AddHeadlessCors([policyName,] IConfiguration | Action<HeadlessCorsOptions>)` overload registers the same named `HeadlessCorsOptions` policy from an explicit section or delegate, validated with `ValidateOnStart`. Registering the same name twice throws `InvalidOperationException`. `AddHeadlessAllowAnyCors(Action<HeadlessCorsOptions>?)` registers `HeadlessCorsConstants.AllowAnyCors`, which admits any origin and never credentials.
 
 | Property | Default | Notes |
 |---|---|---|
@@ -1488,7 +1488,7 @@ builder.Services.AddHeadlessUserAgentParser(builder.Configuration.GetSection("Us
 
 **Verify:** for a request from a desktop Chrome browser, `IWebClientInfoProvider.DeviceInfo` returns a summary such as `"Windows Chrome"` instead of `null`. Invalid options fail startup.
 
-`AddHeadlessUserAgentParser()` has parameterless, `IConfiguration`, `Action<UserAgentParserOptions>`, and `Action<UserAgentParserOptions, IServiceProvider>` overloads.
+`AddHeadlessUserAgentParser()` has parameterless (binds `Headless:Api:UserAgent` / `UserAgentParserOptions.SectionPath` when `IConfiguration` is registered, or uses defaults), `IConfiguration`, `Action<UserAgentParserOptions>`, and `Action<UserAgentParserOptions, IServiceProvider>` overloads. `Headless.Api.UserAgent` ships a generated `ConfigurationSchema.json`; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ### Configuration
 

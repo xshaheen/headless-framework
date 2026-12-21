@@ -16,12 +16,49 @@ public static class SetupK8sDiscovery
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Enables Kubernetes-based node discovery for the Headless dashboard using default options.
+        /// Enables Kubernetes-based node discovery for the Headless dashboard, binding <see cref="K8sDiscoveryOptions"/>
+        /// from the <see cref="K8sDiscoveryOptions.SectionPath"/> (<c>Headless:Dashboard:K8s</c>) configuration section
+        /// when <see cref="IConfiguration"/> is registered, or using defaults.
         /// </summary>
         /// <returns>The same builder for chaining.</returns>
         public HeadlessDashboardSetupBuilder UseK8sDiscovery()
         {
-            return dashboard.UseK8sDiscovery(static _ => { });
+            dashboard
+                .Services.AddOptions<K8sDiscoveryOptions>()
+                .Configure<IServiceProvider>(
+                    static (options, serviceProvider) =>
+                    {
+                        var configuration = serviceProvider.GetService<IConfiguration>();
+                        if (configuration is null)
+                        {
+                            return;
+                        }
+
+                        // Bind the JSON-bindable properties explicitly rather than through ConfigurationBinder,
+                        // which reads K8sClientConfig's getter and triggers ambient kubeconfig loading.
+                        var section = configuration.GetSection(K8sDiscoveryOptions.SectionPath);
+
+                        if (section[nameof(K8sDiscoveryOptions.Scheme)] is { } scheme)
+                        {
+                            options.Scheme = scheme;
+                        }
+
+                        if (section[nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)] is { } showOnly)
+                        {
+                            if (!bool.TryParse(showOnly, out var parsed))
+                            {
+                                throw new InvalidOperationException(
+                                    $"Configuration value '{showOnly}' at '{K8sDiscoveryOptions.SectionPath}:{nameof(K8sDiscoveryOptions.ShowOnlyExplicitVisibleNodes)}' is not a valid boolean."
+                                );
+                            }
+
+                            options.ShowOnlyExplicitVisibleNodes = parsed;
+                        }
+                    }
+                )
+                .TrackConfigurationSection(K8sDiscoveryOptions.SectionPath);
+
+            return _AddK8sDiscovery(dashboard);
         }
 
         /// <summary>

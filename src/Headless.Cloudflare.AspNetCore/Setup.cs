@@ -25,8 +25,10 @@ public static class SetupCloudflareProxy
     extension(HeadlessCloudflareSetupBuilder setup)
     {
         /// <summary>
-        /// Registers the Cloudflare proxy with the default <see cref="CloudflareProxyOptions"/>: requests from a
-        /// Cloudflare edge get the visitor's address, scheme, Ray ID, and location, and other requests pass with
+        /// Registers the Cloudflare proxy, binding <see cref="CloudflareProxyOptions"/> from the
+        /// <see cref="CloudflareProxyOptions.SectionPath"/> (<c>Headless:Cloudflare:Proxy</c>) configuration section
+        /// when <see cref="IConfiguration"/> is registered, or using defaults: requests from a Cloudflare edge get the
+        /// visitor's address, scheme, Ray ID, and location, and other requests pass with
         /// <see cref="ICloudflareRequestFeature.IsFromCloudflare"/> off. Add the middleware with
         /// <c>app.UseCloudflareProxy()</c>.
         /// </summary>
@@ -38,8 +40,8 @@ public static class SetupCloudflareProxy
         /// <exception cref="InvalidOperationException">The proxy is already registered.</exception>
         public HeadlessCloudflareSetupBuilder UseCloudflareProxy() =>
             _UseCloudflareProxy(setup, static services =>
-                services.Configure<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(
-                    (Action<CloudflareProxyOptions>?)null
+                services.ConfigureOptionalSection<CloudflareProxyOptions, CloudflareProxyOptionsValidator>(
+                    CloudflareProxyOptions.SectionPath
                 )
             );
 
@@ -171,8 +173,10 @@ public static class SetupCloudflareGeolocation
     extension(HeadlessCloudflareSetupBuilder setup)
     {
         /// <summary>
-        /// Registers <see cref="ICloudflareIpLocation"/> with the default <see cref="CloudflareGeolocationOptions"/>: the
-        /// location of a request <c>UseCloudflareProxy()</c> verified, with empty values filled from a registered
+        /// Registers <see cref="ICloudflareIpLocation"/>, binding <see cref="CloudflareGeolocationOptions"/> from the
+        /// <see cref="CloudflareGeolocationOptions.SectionPath"/> (<c>Headless:Cloudflare:Geolocation</c>)
+        /// configuration section when <see cref="IConfiguration"/> is registered, or using defaults: the location of a
+        /// request <c>UseCloudflareProxy()</c> verified, with empty values filled from a registered
         /// <see cref="IIpGeolocator"/> (<see cref="CloudflareGeolocationFallbackMode.EnrichWithGeolocator"/>).
         /// </summary>
         /// <remarks>
@@ -188,8 +192,8 @@ public static class SetupCloudflareGeolocation
         /// </exception>
         public HeadlessCloudflareSetupBuilder UseCloudflareGeolocation() =>
             _UseCloudflareGeolocation(setup, static services =>
-                services.Configure<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
-                    (Action<CloudflareGeolocationOptions>?)null
+                services.ConfigureOptionalSection<CloudflareGeolocationOptions, CloudflareGeolocationOptionsValidator>(
+                    CloudflareGeolocationOptions.SectionPath
                 )
             );
 

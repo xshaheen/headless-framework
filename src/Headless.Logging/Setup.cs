@@ -4,6 +4,7 @@ using Headless.Checks;
 using Headless.Logging.Internal;
 using Headless.Reflection;
 using Microsoft.Extensions.AmbientMetadata;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -42,14 +43,23 @@ public static class SetupLogging
         /// with <c>ClassifyProperty</c>, whenever it was registered.
         /// </para>
         /// </remarks>
-        /// <param name="options">The console format and header length; the defaults when omitted.</param>
+        /// <param name="options">
+        /// The console format and header length. When omitted, bound from the
+        /// <see cref="HeadlessLoggingOptions.SectionPath"/> (<c>Headless:Logging</c>) configuration section if present,
+        /// otherwise defaults apply.
+        /// </param>
         /// <returns>The same builder.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
         public IHostApplicationBuilder AddHeadlessLogging(HeadlessLoggingOptions? options = null)
         {
             Argument.IsNotNull(builder);
 
-            options ??= new HeadlessLoggingOptions();
+            if (options is null)
+            {
+                options = new HeadlessLoggingOptions();
+                builder.Configuration.GetSection(HeadlessLoggingOptions.SectionPath).Bind(options);
+            }
+
             builder.Services.TryAddSingleton(options);
 
             builder.Logging.AddHeadlessConsole(options.ResolveConsoleFormat(builder.Environment.EnvironmentName));

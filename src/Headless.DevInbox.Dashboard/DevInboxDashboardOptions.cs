@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Headless.Dashboard;
 
 namespace Headless.DevInbox.Dashboard;
@@ -9,8 +10,12 @@ namespace Headless.DevInbox.Dashboard;
 /// Settings of the Dev inbox dashboard module: the view and operate policies every dashboard module carries.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class DevInboxDashboardOptions : DashboardModuleOptions
 {
+    /// <summary>The canonical configuration section path for Dev inbox dashboard module options (<c>Headless:DevInbox:Dashboard</c>).</summary>
+    public const string SectionPath = "Headless:DevInbox:Dashboard";
+
     /// <summary>The id the Dev inbox module serves under: its URL segment, API group, and stream topic prefix.</summary>
     public const string ModuleId = "dev-inbox";
 }

@@ -23,6 +23,19 @@ public sealed class HeadlessImagingSetupBuilder
 
     internal IList<IImagingProviderOptionsExtension> Extensions { get; } = [];
 
+    /// <summary>
+    /// Binds <see cref="ImagingOptions" /> from the <see cref="ImagingOptions.SectionPath" /> (<c>Headless:Imaging</c>)
+    /// configuration section.
+    /// </summary>
+    /// <returns>The same builder so calls can be chained.</returns>
+    public HeadlessImagingSetupBuilder Configure()
+    {
+        // Validation is attached once by AddHeadlessImaging, however many Configure calls there are.
+        Services.AddOptions<ImagingOptions>().BindSection(ImagingOptions.SectionPath);
+
+        return this;
+    }
+
     /// <summary>Binds <see cref="ImagingOptions" /> from the supplied configuration section.</summary>
     /// <param name="configuration">The configuration section to bind from.</param>
     /// <returns>The same builder so calls can be chained.</returns>

@@ -22,6 +22,25 @@ public static class SetupTurnstile
     extension(HeadlessCaptchaSetupBuilder setup)
     {
         /// <summary>
+        /// Uses Cloudflare Turnstile as the default verifier, binding <see cref="TurnstileOptions"/> from the
+        /// <see cref="TurnstileOptions.SectionPath"/> (<c>Headless:Captcha:Turnstile</c>) configuration section.
+        /// </summary>
+        /// <returns>The setup builder for chaining.</returns>
+        public HeadlessCaptchaSetupBuilder UseTurnstile()
+        {
+            setup.RegisterDefault(CaptchaConstants.TurnstileProvider, services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(
+                    TurnstileOptions.SectionPath,
+                    CaptchaConstants.TurnstileProvider
+                );
+                AddTurnstileCore(services, CaptchaConstants.TurnstileProvider, isDefault: true);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses Cloudflare Turnstile as the default verifier, binding <see cref="TurnstileOptions"/> from configuration.
         /// </summary>
         /// <param name="configuration">The configuration section to bind (for example <c>Headless:Captcha:Turnstile</c>).</param>
@@ -135,6 +154,26 @@ public static class SetupTurnstileNamed
 {
     extension(HeadlessCaptchaInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses Cloudflare Turnstile for this named instance, binding <see cref="TurnstileOptions"/> from the
+        /// <c>Headless:Captcha:Turnstile:{name}</c> configuration section. Named instances read only their own
+        /// sub-section and never inherit values from the default section.
+        /// </summary>
+        /// <returns>The instance builder for chaining.</returns>
+        public HeadlessCaptchaInstanceBuilder UseTurnstile()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(TurnstileOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<TurnstileOptions, TurnstileOptionsValidator>(sectionPath, name);
+                SetupTurnstile.AddTurnstileCore(services, name, isDefault: false);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses Cloudflare Turnstile for this named instance, binding <see cref="TurnstileOptions"/> from configuration.</summary>
         /// <param name="configuration">The configuration section to bind.</param>
         /// <returns>The instance builder for chaining.</returns>

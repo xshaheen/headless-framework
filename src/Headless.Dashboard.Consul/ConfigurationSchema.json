@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Dashboard": {
+          "type": "object",
+          "properties": {
+            "Consul": {
+              "type": "object",
+              "description": "Configuration for Consul-based node discovery used by the Messaging Dashboard. Controls how the current node registers itself with Consul and how the dashboard discovers peer nodes to display in the multi-node federation view.",
+              "properties": {
+                "CurrentNodeHostName": {
+                  "type": "string",
+                  "description": "Host name under which this node registers itself in Consul. Default: localhost.",
+                  "default": "localhost"
+                },
+                "CurrentNodePort": {
+                  "type": "integer",
+                  "description": "Port under which this node registers itself in Consul. Default: 5000.",
+                  "default": 5000
+                },
+                "CustomTags": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Additional tags merged with the built-in Headless tags when registering with Consul."
+                },
+                "DiscoveryServerHostName": {
+                  "type": "string",
+                  "description": "Host name or IP of the Consul agent API endpoint. Default: localhost.",
+                  "default": "localhost"
+                },
+                "DiscoveryServerPort": {
+                  "type": "integer",
+                  "description": "Port of the Consul agent API. Default: 8500.",
+                  "default": 8500
+                },
+                "NodeId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Optional service ID. When null Consul uses NodeName as the ID."
+                },
+                "NodeName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Service name this node registers under in Consul, and the name the dashboard uses to recognize the current node. Set it: Consul rejects a registration without a service name (the failure is logged), and with no name the dashboard cannot tell a request for this node from a request for a peer."
+                },
+                "Scheme": {
+                  "type": "string",
+                  "description": "URL scheme (http or https) of the address the dashboard calls every discovered node at. Default: http.",
+                  "default": "http"
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Dashboard;
 
@@ -13,8 +14,16 @@ namespace Headless.Dashboard;
 /// <c>AddDashboardAuthentication</c> overload.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = ["Host:Revalidate"])]
 public sealed class AuthConfig
 {
+    /// <summary>
+    /// The canonical configuration section path for dashboard authentication options
+    /// (<c>Headless:Dashboard:Authentication</c>). Named registrations bind
+    /// <c>Headless:Dashboard:Authentication:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Dashboard:Authentication";
+
     /// <summary>
     /// Gets or sets the authentication mode.
     /// </summary>

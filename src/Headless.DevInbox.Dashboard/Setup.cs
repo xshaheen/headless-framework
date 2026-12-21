@@ -17,7 +17,9 @@ public static class SetupDevInboxDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Dev inbox module to the unified dashboard under <see cref="DevInboxDashboardOptions.ModuleId"/>:
+        /// Adds the Dev inbox module to the unified dashboard under <see cref="DevInboxDashboardOptions.ModuleId"/>,
+        /// binding <see cref="DevInboxDashboardOptions"/> from <see cref="DevInboxDashboardOptions.SectionPath"/>
+        /// (<c>Headless:DevInbox:Dashboard</c>) when <see cref="IConfiguration"/> is registered:
         /// the emails, SMS, and push notifications the host captured with <c>UseDevelopment()</c>, with search, live
         /// updates, previews, downloads, and Delete and Clear commands.
         /// </summary>
@@ -30,7 +32,11 @@ public static class SetupDevInboxDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>dev-inbox</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddDevInbox()
         {
-            return dashboard.AddDevInbox(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<DevInboxDashboardOptions, DevInboxDashboardOptionsValidator>(
+                DevInboxDashboardOptions.SectionPath
+            );
+
+            return _AddDevInboxModule(dashboard);
         }
 
         /// <summary>Adds the Dev inbox module configured by <paramref name="setupAction"/>.</summary>

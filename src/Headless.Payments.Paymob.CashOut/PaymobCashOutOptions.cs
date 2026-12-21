@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Payments.Paymob.CashOut;
 
@@ -16,8 +17,12 @@ namespace Headless.Payments.Paymob.CashOut;
 /// automatically based on <c>TokenRefreshBuffer</c>.
 /// </remarks>
 [PublicAPI]
+[ConfigurationSchema(SectionPath)]
 public sealed class PaymobCashOutOptions
 {
+    /// <summary>The canonical configuration section path for Paymob CashOut options (<c>Headless:Payments:Paymob:CashOut</c>).</summary>
+    public const string SectionPath = "Headless:Payments:Paymob:CashOut";
+
     /// <summary>
     /// The base URL of the Paymob CashOut API (e.g., <c>https://accept.paymob.com/v1/</c>). External endpoints
     /// require HTTPS; HTTP is accepted only for loopback development and test servers.

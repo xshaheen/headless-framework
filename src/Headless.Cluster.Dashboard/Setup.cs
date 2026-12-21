@@ -15,7 +15,9 @@ public static class SetupClusterDashboard
     extension(HeadlessDashboardSetupBuilder dashboard)
     {
         /// <summary>
-        /// Adds the Cluster module to the unified dashboard under <see cref="ClusterDashboardOptions.ModuleId"/>: the
+        /// Adds the Cluster module to the unified dashboard under <see cref="ClusterDashboardOptions.ModuleId"/>,
+        /// binding <see cref="ClusterDashboardOptions"/> from <see cref="ClusterDashboardOptions.SectionPath"/>
+        /// (<c>Headless:Cluster:Dashboard</c>) when <see cref="IConfiguration"/> is registered: the
         /// incarnations Coordination's membership store reports with their liveness and metadata agreement, this
         /// node's membership event log, and the serving host's health checks with their recent probe results.
         /// </summary>
@@ -35,7 +37,11 @@ public static class SetupClusterDashboard
         /// <exception cref="InvalidOperationException">A module with the id <c>cluster</c> is already added.</exception>
         public HeadlessDashboardSetupBuilder AddCluster()
         {
-            return dashboard.AddCluster(static _ => { });
+            dashboard.Services.ConfigureOptionalSection<ClusterDashboardOptions, ClusterDashboardOptionsValidator>(
+                ClusterDashboardOptions.SectionPath
+            );
+
+            return _AddClusterModule(dashboard);
         }
 
         /// <summary>Adds the Cluster module configured by <paramref name="setupAction"/>.</summary>

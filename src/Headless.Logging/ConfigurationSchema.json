@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "Headless": {
+      "type": "object",
+      "properties": {
+        "Logging": {
+          "type": "object",
+          "description": "Options for the Headless logging profile and the startup logger.",
+          "properties": {
+            "ConsoleFormat": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "Text",
+                "Json",
+                null
+              ],
+              "description": "The console format; null (the default) writes HeadlessConsoleFormat.Text in the Development environment and HeadlessConsoleFormat.Json everywhere else."
+            },
+            "MaxHeaderLength": {
+              "type": "integer",
+              "description": "The length request headers are truncated to when an API host adds them to log entries. Default 512.",
+              "default": 512
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    }
+  }
+}
