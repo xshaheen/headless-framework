@@ -1,0 +1,64 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+
+namespace Headless.Jobs.Testing.Internal;
+
+/// <summary>
+/// Innermost execute middleware installed by <see cref="JobWorkflowTestHarness"/> so stubs replace only the handler
+/// invocation inside a real attempt while receiving the real <see cref="JobContext"/> and recording every attempt.
+/// </summary>
+internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, TimeProvider timeProvider)
+    : IJobExecuteMiddleware
+{
+    public async Task InvokeAsync(
+        JobExecuteContext context,
+        JobExecuteNext next,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(context);
+        Argument.IsNotNull(next);
+
+        var jobContext = context.FunctionContext;
+        var startedAt = timeProvider.GetUtcNow();
+        var wasStubbed = registry.TryResolve(jobContext, out var stub);
+        Exception? thrown = null;
+
+        try
+        {
+            if (wasStubbed)
+            {
+                await stub(jobContext, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await next(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception)
+        {
+            thrown = exception;
+            throw;
+        }
+        finally
+        {
+            registry.Record(
+                new JobWorkflowInvocation
+                {
+                    JobId = jobContext.Id,
+                    WorkflowId = jobContext.WorkflowId,
+                    FunctionName = jobContext.FunctionName,
+                    StepName = jobContext.StepName,
+                    ResultName = jobContext.ResultName,
+                    ResultVersion = jobContext.ResultVersion,
+                    Attempt = context.Attempt,
+                    StartedAt = startedAt,
+                    CompletedAt = timeProvider.GetUtcNow(),
+                    WasStubbed = wasStubbed,
+                    Exception = thrown,
+                }
+            );
+        }
+    }
+}

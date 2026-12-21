@@ -32,7 +32,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     IServiceScopeFactory? serviceScopeFactory = null,
     ICurrentTenant? currentTenant = null,
     IOptions<JobsTenancyOptions>? tenancyOptions = null,
-    SchedulerOptionsBuilder? schedulerOptions = null
+    SchedulerOptionsBuilder? schedulerOptions = null,
+    JobsRequestSerializationOptions? serializationOptions = null
 )
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
@@ -50,6 +51,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     private readonly ICurrentTenant? _currentTenant = currentTenant;
     private readonly bool _rejectCrossTenant = tenancyOptions?.Value.RejectCrossTenantEnqueue ?? false;
     private readonly int? _workflowRetentionSeconds = schedulerOptions?.WorkflowRetentionSeconds;
+    private readonly int _maxRequestBytes = serializationOptions?.MaxDecompressedRequestBytes
+        ?? JobsRequestSerializationOptions.DefaultMaxDecompressedRequestBytes;
 
     // Add is the transaction-enlisting op: it returns the persisted entity and THROWS on any failure — validation
     // (JobValidatorException), a dead/completed enlisted unit of work or a mis-wired provider (InvalidOperationException),
@@ -127,6 +130,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     {
         _RejectInvalidDelayedEntry(entity, delay);
         JobIntentFingerprint.RejectOrdinaryMutation(entity);
+        _RejectReservedWorkflowFieldsOnTree(entity);
         return _AddIdempotentTimeJobAsync(entity, idempotencyKey, idempotencyTtl, delay, unitOfWork, cancellationToken);
     }
 
@@ -1229,6 +1233,9 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             WorkflowId = job.WorkflowId,
             JoinId = job.JoinId,
             JoinPolicy = job.JoinPolicy,
+            StepName = job.StepName,
+            ResultName = job.ResultName,
+            ResultVersion = job.ResultVersion,
             ExecutionTime = job.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             RunCondition = job.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,

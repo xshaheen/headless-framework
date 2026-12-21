@@ -25,7 +25,10 @@ public sealed class JobWorkflowNode
         JobWorkflowNode? onSuccess,
         JobWorkflowNode? onFailure,
         IReadOnlyList<JobWorkflowNode>? branches = null,
-        JoinPolicy? joinPolicy = null
+        JoinPolicy? joinPolicy = null,
+        string? stepName = null,
+        string? resultName = null,
+        string? resultVersion = null
     )
     {
         JobType = jobType;
@@ -37,7 +40,27 @@ public sealed class JobWorkflowNode
         OnFailure = onFailure;
         Branches = branches ?? [];
         JoinPolicy = joinPolicy;
+        StepName = stepName;
+        ResultName = resultName;
+        ResultVersion = resultVersion;
     }
+
+    /// <summary>
+    /// Optional display label for this step (from <c>Named(string)</c>, or defaulted to <see cref="ResultName"/> when
+    /// <c>Named(JobStepKey&lt;T&gt;)</c> was called without an explicit label).
+    /// </summary>
+    public string? StepName { get; }
+
+    /// <summary>
+    /// Bound step output name when this node (or its typed fan-out) produces a durable step result, or
+    /// <see langword="null"/> otherwise.
+    /// </summary>
+    public string? ResultName { get; }
+
+    /// <summary>
+    /// Bound step output schema version when <see cref="ResultName"/> is set, or <see langword="null"/> otherwise.
+    /// </summary>
+    public string? ResultVersion { get; }
 
     /// <summary>
     /// The <c>[Job]</c> class of a step without arguments, or <see langword="null"/> when this node is a payload step.

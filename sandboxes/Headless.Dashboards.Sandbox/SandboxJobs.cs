@@ -192,6 +192,53 @@ public sealed class TraceFollowUpJob : IJob<TraceFollowUpArgs>
         ValueTask.CompletedTask;
 }
 
+/// <summary>Shared workflow step-result and checkpoint keys demonstrated by the sandbox workflow jobs.</summary>
+public static class SandboxWorkflowKeys
+{
+    public static readonly JobStepKey<string> Quote = new("sandbox.quote", "v1");
+    public static readonly JobCheckpointKey<int> ProgressCursor = new("sandbox.cursor", "v1");
+}
+
+/// <summary>Input for <see cref="WorkflowQuoteStepJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being quoted.</param>
+public sealed record WorkflowQuoteStepArgs(int OrderId);
+
+/// <summary>Workflow step that records a typed durable output via <see cref="JobContext.SetResult{T}"/>.</summary>
+[Job(SandboxJobIds.WorkflowQuoteStep)]
+public sealed class WorkflowQuoteStepJob : IJob<WorkflowQuoteStepArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowQuoteStepArgs> context, CancellationToken cancellationToken)
+    {
+        context.SetResult(
+            SandboxWorkflowKeys.Quote,
+            string.Create(CultureInfo.InvariantCulture, $"quote-{context.Request.OrderId}")
+        );
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowChargeStepJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being charged.</param>
+public sealed record WorkflowChargeStepArgs(int OrderId);
+
+/// <summary>Workflow step that reads a predecessor step result and saves a resumable checkpoint.</summary>
+[Job(SandboxJobIds.WorkflowChargeStep)]
+public sealed class WorkflowChargeStepJob : IJob<WorkflowChargeStepArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<WorkflowChargeStepArgs> context, CancellationToken cancellationToken)
+    {
+        var quote = await context.GetStepResultAsync(SandboxWorkflowKeys.Quote, cancellationToken);
+        if (!quote.TryGetValue(out _))
+        {
+            context.Fail("Cannot charge order without a prior quote result.");
+        }
+
+        var cursor = await context.GetCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, cancellationToken);
+        var next = cursor.TryGetValue(out var current) ? current + 1 : 1;
+        await context.SaveCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, next, cancellationToken);
+    }
+}
+
 /// <summary>The stable job identities the scenarios and the feature map name.</summary>
 public static class SandboxJobIds
 {
@@ -206,4 +253,6 @@ public static class SandboxJobIds
     public const string Stubborn = "sandbox.stubborn";
     public const string TraceCheckout = "sandbox.trace-checkout";
     public const string TraceFollowUp = "sandbox.trace-follow-up";
+    public const string WorkflowQuoteStep = "sandbox.workflow-quote";
+    public const string WorkflowChargeStep = "sandbox.workflow-charge";
 }

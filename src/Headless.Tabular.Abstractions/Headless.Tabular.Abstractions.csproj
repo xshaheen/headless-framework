@@ -1,0 +1,13 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Contracts for Headless tabular import and export (CSV and .xlsx): streaming reader/writer abstractions, format and zip-budget guards, preview-then-confirm import pipeline contracts, enlisted unit-of-work checkpointing, inspection, and localized error codes.</Description>
+    <PackageTags>headless;tabular;csv;xlsx;excel;import;export;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

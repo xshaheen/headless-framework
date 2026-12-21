@@ -176,7 +176,11 @@ internal static class DevInboxTestHost
         CancellationToken cancellationToken,
         string? html = null,
         string? text = "Hello there.",
-        IReadOnlyList<EmailRequestAttachment>? attachments = null
+        IReadOnlyList<EmailRequestAttachment>? attachments = null,
+        IReadOnlyList<EmailRequestAddress>? replyTo = null,
+        IReadOnlyDictionary<string, string>? headers = null,
+        IReadOnlyDictionary<string, string>? tags = null,
+        string? idempotencyKey = null
     )
     {
         try
@@ -191,6 +195,10 @@ internal static class DevInboxTestHost
                             ToAddresses = ["ada@example.com"],
                             CcAddresses = ["grace@example.com"],
                         },
+                        ReplyTo = replyTo ?? [],
+                        Headers = headers ?? new Dictionary<string, string>(StringComparer.Ordinal),
+                        Tags = tags ?? new Dictionary<string, string>(StringComparer.Ordinal),
+                        IdempotencyKey = idempotencyKey,
                         Subject = subject,
                         MessageHtml = html,
                         MessageText = text,

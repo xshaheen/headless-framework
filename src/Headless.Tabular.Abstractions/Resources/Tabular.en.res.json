@@ -1,0 +1,28 @@
+{
+  "name": "Tabular",
+  "namespace": "Headless.Tabular",
+  "prefix": "g",
+  "errors": {
+    "tabular_unsupported_format": "The tabular file format '{@format}' is not supported. Upload a CSV or .xlsx file.",
+    "tabular_invalid_encoding": "The file is not valid UTF-8 text. Save the file as UTF-8 or select its encoding explicitly.",
+    "tabular_unsupported_encoding": "The text encoding '{@encoding}' is not supported or registered on this host.",
+    "tabular_byte_limit_exceeded": "The file exceeds the maximum allowed size of {@maxBytes} bytes.",
+    "tabular_row_limit_exceeded": "The file exceeds the maximum allowed count of {@maxRows} rows.",
+    "tabular_column_limit_exceeded": "The file exceeds the maximum allowed count of {@maxColumns} columns.",
+    "tabular_record_length_exceeded": "Row {@rowNumber} exceeds the maximum allowed length of {@maxRecordLength} characters.",
+    "tabular_zip_entry_limit_exceeded": "The .xlsx archive contains more than the maximum allowed {@maxEntries} entries.",
+    "tabular_zip_uncompressed_limit_exceeded": "The .xlsx archive exceeds the maximum allowed uncompressed size of {@maxUncompressedBytes} bytes.",
+    "tabular_zip_ratio_exceeded": "The .xlsx archive exceeds the maximum allowed compression ratio of {@maxCompressionRatio}.",
+    "tabular_invalid_archive": "The file is not a valid .xlsx workbook archive.",
+    "tabular_sheet_not_found": "The worksheet '{@sheet}' was not found in the workbook.",
+    "tabular_malformed_record": "Row {@rowNumber} is malformed and could not be parsed.",
+    "tabular_import_not_found": "The tabular import run '{@importId}' was not found.",
+    "tabular_import_expired": "The tabular import preview '{@importId}' has expired. Upload and preview the file again.",
+    "tabular_import_hash_mismatch": "The staged file hash does not match the expected SHA-256 digest.",
+    "tabular_import_invalid_state": "The tabular import run '{@importId}' cannot perform this action while in status '{@status}'.",
+    "tabular_import_handler_not_found": "No tabular import handler is registered for import type '{@importType}'.",
+    "tabular_import_blob_missing": "The staged file for import run '{@importId}' is no longer available in blob storage.",
+    "tabular_import_has_invalid_rows": "The import preview contains {@invalidCount} invalid rows and cannot be confirmed.",
+    "tabular_import_lease_conflict": "The tabular import run '{@importId}' is currently being processed by another worker."
+  }
+}

@@ -37,6 +37,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             .Contain([
                 "ix_time_jobs_parent_id",
                 "ix_time_jobs_workflow_id",
+                "ix_time_jobs_workflow_id_result_name",
                 "ix_time_jobs_active_lease",
                 "ix_time_jobs_status_execution_time",
                 "ix_time_jobs_tenant_id_status_execution_time",
@@ -133,6 +134,19 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                 "ix_workflow_instances_purge_after",
                 "ix_workflow_instances_changed_at_id",
             ]);
+    }
+
+    [Fact]
+    public void job_values_table_uses_snake_case_names()
+    {
+        var entity = _Model.FindEntityType(typeof(JobValueEntity))!;
+
+        entity.GetTableName().Should().Be("job_values");
+        entity.ColumnName(nameof(JobValueEntity.OwnerKind)).Should().Be("owner_kind");
+        entity.ColumnName(nameof(JobValueEntity.OwnerId)).Should().Be("owner_id");
+        entity.ColumnName(nameof(JobValueEntity.ValueKind)).Should().Be("value_kind");
+        entity.ColumnName(nameof(JobValueEntity.SavedAt)).Should().Be("saved_at");
+        entity.FindPrimaryKey()!.GetName().Should().Be("pk_job_values");
     }
 
     [Fact]

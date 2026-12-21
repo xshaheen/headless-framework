@@ -16,6 +16,9 @@ public sealed partial class EmailKeyValueList : HtmlComponentBase
     [CascadingParameter]
     private EmailLayoutTheme? Theme { get; set; }
 
+    [CascadingParameter]
+    private EmailDirectionScope? DirectionScope { get; set; }
+
     /// <summary>Gets or sets the <see cref="EmailKeyValueRow"/> rows inside this list.</summary>
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
@@ -39,13 +42,17 @@ public sealed partial class EmailKeyValueList : HtmlComponentBase
     public int VerticalMarginPx { get; set; } = 16;
 
     /// <summary>
-    /// Gets or sets an explicit text direction (<c>"rtl"</c>, <c>"ltr"</c>, or <c>"auto"</c>) overriding
-    /// <see cref="HtmlComponentBase.Direction"/>.
+    /// Gets or sets an explicit text direction (<c>"rtl"</c>, <c>"ltr"</c>, or <c>"auto"</c>) overriding and
+    /// cascading to nested <see cref="EmailKeyValueRow"/> children.
     /// </summary>
     [Parameter]
     public string? Dir { get; set; }
 
-    private string ResolvedDirection => HtmlRenderingGuards.ValidateDirection(Dir, Direction, nameof(Dir));
+    private string ResolvedDirection =>
+        HtmlRenderingGuards.ValidateDirection(Dir, DirectionScope?.Direction ?? Direction, nameof(Dir));
+
+    private EmailDirectionScope? ChildDirectionScope =>
+        string.IsNullOrWhiteSpace(Dir) ? null : new EmailDirectionScope(ResolvedDirection);
 
     private string TableStyle
     {

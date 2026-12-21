@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Encryption;
+using Headless.Hosting;
 using Headless.Testing.Testcontainers;
 using Npgsql;
 
@@ -34,4 +35,23 @@ public sealed class PostgreSqlEncryptionFixture
             "Host=127.0.0.1;Port=1;Database=missing;Username=postgres;Password=placeholder-never-used;Timeout=2"
         );
     }
+
+#pragma warning disable CA2100 // Test fixture table name is generated in-process.
+    public async Task BackdateKeyCreatedAtAsync(
+        string tableName,
+        Guid keyId,
+        DateTimeOffset createdAt,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            $"""UPDATE "{HeadlessStorageDefaults.Schema}"."{tableName}" SET created_at = @CreatedAt WHERE key_id = @KeyId;""";
+        command.Parameters.AddWithValue("CreatedAt", createdAt.ToUniversalTime());
+        command.Parameters.AddWithValue("KeyId", keyId);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+#pragma warning restore CA2100
 }

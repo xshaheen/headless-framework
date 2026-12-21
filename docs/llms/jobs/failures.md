@@ -136,6 +136,32 @@ public sealed class ProcessOrderJob(ILogger<ProcessOrderJob> logger) : IJob<Orde
 }
 ```
 
+## Fail a run without retrying (JobContext.Fail)
+
+Call `context.Fail(reason)` when the handler hits a permanent business refusal that must end `Failed` immediately without spending remaining retries:
+
+```csharp
+using Headless.Jobs;
+
+[Job("orders.validate")]
+public sealed class ValidateOrderJob : IJob<OrderRequest>
+{
+    public ValueTask ExecuteAsync(JobContext<OrderRequest> context, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(context.Request.OrderId))
+        {
+            context.Fail("OrderId is required.");
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}
+```
+
+- **`[DoesNotReturn]` with an attempt-local fatal verdict.** `Fail` records a fatal verdict on the attempt before throwing `JobFailedException`. Retry predicates and failure-policy rules are bypassed even if execute middleware catches `JobFailedException`, returns normally, or throws `TerminateExecutionException`.
+- **Fingerprint and callbacks.** The failure is recorded with `JobFailureFingerprints.IntentionalFailure`, fires `IJobExceptionHandler` and `OnExhausted`, and triggers workflow `Catch` handlers normally.
+- **Precedence.** Accepted durable cancellation and a lost lease fence still take precedence over `Fail`.
+
 ## Stop a run with TerminateExecutionException
 
 Throw `TerminateExecutionException` to stop a run at once without spending retry budget:

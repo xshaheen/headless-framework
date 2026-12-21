@@ -1,0 +1,37 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using Headless.Checks;
+using Headless.Tabular.Csv;
+using Headless.Tabular.Xlsx;
+using Microsoft.Extensions.Options;
+
+namespace Headless.Tabular;
+
+/// <summary>Dispatches guarded streaming tabular reads to the CSV or <c>.xlsx</c> reader.</summary>
+internal sealed class TabularReader(IOptions<TabularOptions> options) : ITabularReader
+{
+    public async ValueTask<ITabularRowReader> OpenAsync(
+        Stream stream,
+        TabularFormat format,
+        TabularReadOptions? readOptions = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(stream);
+        Argument.CanRead(stream);
+
+        var effectiveOptions = readOptions ?? new TabularReadOptions();
+        var limits = effectiveOptions.Limits ?? options.Value.Limits;
+
+        return format switch
+        {
+            TabularFormat.Csv => await CsvTabularReader
+                .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+                .ConfigureAwait(false),
+            TabularFormat.Xlsx => await XlsxTabularReader
+                .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+                .ConfigureAwait(false),
+            _ => throw new TabularException(TabularErrors.TabularUnsupportedFormat(format.ToString())),
+        };
+    }
+}

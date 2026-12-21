@@ -34,6 +34,8 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
     private readonly string _replaceSql;
     private readonly string _deleteScopeSql;
     private readonly string _deleteSupersededSql;
+    private readonly string _getSupersedingCreatedAtSql;
+    private readonly string _getUtcNowSql;
     private readonly string _scopeEnsureSql;
     private readonly string _scopeLockSql;
     private readonly string _scopeReopenSql;
@@ -76,10 +78,27 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
         _replaceSql =
             $"UPDATE {table} SET {c.KekProvider} = @KekProvider, {c.KekId} = @KekId, {c.WrappedKey} = @WrappedKey WHERE {c.KeyId} = @KeyId;";
         _deleteScopeSql = $"DELETE FROM {table} WHERE {c.Scope} = @Scope;";
-        _deleteSupersededSql =
-            $"DELETE FROM {table} WHERE {c.Scope} = @Scope AND {c.Kind} = @Kind AND {c.Version} = @Version "
-            + $"AND EXISTS (SELECT 1 FROM {table} newer WHERE newer.{c.Scope} = @Scope AND newer.{c.Kind} = @Kind "
-            + $"AND newer.{c.Version} > @Version);";
+        _deleteSupersededSql = dialect.Render(
+            new SqlClockedStatement(
+                $"DELETE FROM {table} WHERE {c.Scope} = @Scope AND {c.Kind} = @Kind AND {c.Version} = @Version "
+                    + $"AND EXISTS (SELECT 1 FROM {table} newer WHERE newer.{c.Scope} = @Scope AND newer.{c.Kind} = @Kind "
+                    + $"AND newer.{c.Version} = (SELECT MIN(s.{c.Version}) FROM {table} s WHERE s.{c.Scope} = @Scope "
+                    + $"AND s.{c.Kind} = @Kind AND s.{c.Version} > @Version) "
+                    + $"AND {dialect.ShiftByDuration("newer." + c.CreatedAt, "MinimumSupersededAge")} <= {SqlDialectTokens.Now});"
+            )
+            {
+                ReadsOneRow = true,
+            }
+        );
+        _getSupersedingCreatedAtSql =
+            $"SELECT newer.{c.CreatedAt} FROM {table} target "
+            + $"INNER JOIN {table} newer ON newer.{c.Scope} = target.{c.Scope} AND newer.{c.Kind} = target.{c.Kind} "
+            + $"AND newer.{c.Version} > target.{c.Version} "
+            + $"WHERE target.{c.Scope} = @Scope AND target.{c.Kind} = @Kind AND target.{c.Version} = @Version "
+            + $"ORDER BY newer.{c.Version} ASC {dialect.Limit("Limit")};";
+        _getUtcNowSql = dialect.Render(
+            new SqlClockedStatement($"SELECT {SqlDialectTokens.Now};") { ReadsOneRow = true }
+        );
         _scopeEnsureSql = dialect.Render(
             new SqlInsertIfAbsent(scopes, [new(c.Scope, "Scope")], [c.CreatedAt], [SqlDialectTokens.Now], [c.Scope])
         );
@@ -331,23 +350,71 @@ internal sealed class RelationalDataKeyStore : IDataKeyStore
         );
     }
 
-    public Task<bool> DeleteSupersededVersionAsync(
+    public Task<DateTimeOffset> GetUtcNowAsync(CancellationToken cancellationToken)
+    {
+        return _RunReadAsync(
+            "encryption.now",
+            async (connection, ct) =>
+            {
+                await using var command = _Command(connection, transaction: null, _getUtcNowSql);
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                await reader.ReadAsync(ct).ConfigureAwait(false);
+
+                return (await reader.GetFieldValueAsync<DateTimeOffset>(0, ct).ConfigureAwait(false)).ToUniversalTime();
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<DataKeyDeleteSupersededResult> DeleteSupersededVersionAsync(
         string scope,
         DataKeyKind kind,
         int version,
+        TimeSpan minimumSupersededAge,
         CancellationToken cancellationToken
     )
     {
+        Argument.IsPositiveOrZero(minimumSupersededAge);
+
         return _RunAsync(
             "encryption.retire",
             async (connection, transaction, ct) =>
             {
-                await using var command = _Command(connection, transaction, _deleteSupersededSql);
-                _AddScope(command, scope);
-                _dialect.AddParameter(command, "Kind", SqlColumnType.Int16, (short)kind);
-                _dialect.AddParameter(command, "Version", SqlColumnType.Int32, version);
+                await using (var command = _Command(connection, transaction, _deleteSupersededSql))
+                {
+                    _AddScope(command, scope);
+                    _dialect.AddParameter(command, "Kind", SqlColumnType.Int16, (short)kind);
+                    _dialect.AddParameter(command, "Version", SqlColumnType.Int32, version);
+                    _dialect.AddDuration(command, "MinimumSupersededAge", minimumSupersededAge);
 
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0;
+                    if (await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) > 0)
+                    {
+                        return DataKeyDeleteSupersededResult.Deleted();
+                    }
+                }
+
+                // Distinguish a version whose superseding key is still inside the wait window from an absent or active
+                // version, using the same transaction so the caller gets the store-clock retry instant.
+                await using var check = _Command(connection, transaction, _getSupersedingCreatedAtSql);
+                _AddScope(check, scope);
+                _dialect.AddParameter(check, "Kind", SqlColumnType.Int16, (short)kind);
+                _dialect.AddParameter(check, "Version", SqlColumnType.Int32, version);
+                _dialect.AddParameter(check, "Limit", SqlColumnType.Int32, 1);
+
+                await using var reader = await check.ExecuteReaderAsync(ct).ConfigureAwait(false);
+
+                if (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    var supersedingCreatedAt = await reader
+                        .GetFieldValueAsync<DateTimeOffset>(0, ct)
+                        .ConfigureAwait(false);
+
+                    return DataKeyDeleteSupersededResult.TooEarly(
+                        supersedingCreatedAt.ToUniversalTime() + minimumSupersededAge
+                    );
+                }
+
+                return DataKeyDeleteSupersededResult.NotSuperseded();
             },
             cancellationToken
         );

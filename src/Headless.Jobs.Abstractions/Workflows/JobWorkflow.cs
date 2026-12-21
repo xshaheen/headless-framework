@@ -40,7 +40,7 @@ public sealed class JobWorkflow
     public JobWorkflowNode Root { get; }
 
     /// <summary>
-    /// Optional explicit workflow name set via <see cref="JobWorkflowBuilder.Named"/>. When <see langword="null"/>,
+    /// Optional explicit workflow name set via <see cref="Named(string)"/>. When <see langword="null"/>,
     /// the persisted workflow instance uses the root step's function name.
     /// </summary>
     public string? Name { get; }
@@ -50,6 +50,15 @@ public sealed class JobWorkflow
     /// when <see cref="JobWorkflowBuilder.Build"/> freezes the tree; the scheduler reads it instead of re-walking the tree.
     /// </summary>
     public int Depth { get; }
+
+    /// <summary>
+    /// Begins a named workflow. Chain any <see cref="JobWorkflowStarter.Start{TRequest}(TRequest, JobOptions?)"/>
+    /// overload to attach the root step; validated against <see cref="JobContract"/> name rules immediately.
+    /// </summary>
+    /// <param name="name">The workflow's explicit display name, persisted on the workflow instance.</param>
+    /// <returns>A starter carrying <paramref name="name"/> into <c>Start(...)</c>.</returns>
+    /// <exception cref="ArgumentException"><paramref name="name"/> violates job contract identity rules.</exception>
+    public static JobWorkflowStarter Named(string name) => new(JobContract.ValidateName(name));
 
     /// <summary>Starts a chain whose root is a payload step; its descriptor is resolved at enqueue from the payload type.</summary>
     /// <typeparam name="TRequest">The request payload type used to resolve the generated descriptor.</typeparam>

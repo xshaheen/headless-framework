@@ -134,6 +134,7 @@ Headless.Jobs.EntityFramework
 Headless.Jobs.EntityFramework.PostgreSql
 Headless.Jobs.EntityFramework.SqlServer
 Headless.Jobs.SourceGenerator
+Headless.Jobs.Testing
 Headless.Leases.Dashboard
 Headless.Logging
 Headless.Logging.Redaction
@@ -224,6 +225,11 @@ Headless.Sql.Abstractions
 Headless.Sql.PostgreSql
 Headless.Sql.SqlServer
 Headless.Sql.Sqlite
+Headless.Tabular
+Headless.Tabular.Abstractions
+Headless.Tabular.InMemory
+Headless.Tabular.PostgreSql
+Headless.Tabular.SqlServer
 Headless.Testing
 Headless.Testing.AspNetCore
 Headless.Testing.Database

@@ -196,6 +196,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Arabic search | `AddHeadlessSearch` | `UsePostgreSql` |
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory`، `UseCache` |
+| Tabular import & export | `AddHeadlessTabular` | `UsePostgreSql`، `UseSqlServer`، `UseInMemory` (أو `AddHeadlessTabularFormats` للـ format streaming بس) |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
 | Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`، `UseSqlServer`. Key-encryption key: `UseLocalKey`، `UseAzureKeyVault`، `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`، `UsePostgreSql`، `UseSqlServer` |
@@ -549,6 +550,7 @@ Message bus موزّع بـ transactional outbox، وretries، وdelayed deliver
 | [Headless.Jobs.EntityFramework](src/Headless.Jobs.EntityFramework/README.md) | تخزين حالة الـ jobs على EF Core؛ بيستخدم `Headless.Caching.ICache` اختيارياً لـ caching الـ cron expressions |
 | [Headless.Jobs.EntityFramework.PostgreSql](src/Headless.Jobs.EntityFramework.PostgreSql/README.md) | Atomic claims في PostgreSQL بـ `FOR UPDATE SKIP LOCKED` |
 | [Headless.Jobs.EntityFramework.SqlServer](src/Headless.Jobs.EntityFramework.SqlServer/README.md) | Atomic claims في SQL Server بـ `UPDLOCK` و `READPAST` و `ROWLOCK` |
+| [Headless.Jobs.Testing](src/Headless.Jobs.Testing/README.md) | Test harness للـ workflows في الـ memory مع clock قابل للتحكم وstubs للخطوات وعدّاد للـ invocations |
 
 ### Reliability
 
@@ -698,6 +700,18 @@ Idempotent admission دائم ومتقسّم حسب الـ tenant: اقبل ال
 | [Headless.Idempotency.ResponseReplay](src/Headless.Idempotency.ResponseReplay/README.md) | HTTP idempotency middleware بأسلوب Stripe: بيـ cache الـ response ويرجّعه عند الـ retry |
 | [Headless.Idempotency.SqlServer](src/Headless.Idempotency.SqlServer/README.md) | Records الـ idempotency في SQL Server |
 | [Headless.Idempotency.Sqlite](src/Headless.Idempotency.Sqlite/README.md) | Records الـ idempotency في SQLite، والـ admission بيعمل commit لوحده |
+
+### Tabular Import and Export
+
+قراءة وكتابة streaming لملفات CSV و`.xlsx` بحدود حماية، وexport متقسّم لأجزاء على Blobs، وpipeline للاستيراد بنظام preview-then-confirm مع chunked resume بـ fenced row leases على Blobs و`IUnitOfWork` وJobs وMessaging outbox.
+
+| Package | الوصف |
+|---------|-------|
+| [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | `ITabularReader` و`ITabularWriter` و`ITabularExportService` و`ITabularImportPipeline` و`ITabularImportInspector` و`unit.Tabular` و`TabularErrors` |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | قراءة CsvHelper وSylvan `.xlsx` بحدود حماية، وstreaming `.xlsx` writer من غير dependencies، وexport متقسّم، وimport pipeline مع Jobs وOutbox |
+| [Headless.Tabular.InMemory](src/Headless.Tabular.InMemory/README.md) | Ledger جوه الـ process للـ tests وللـ hosts اللي شغالة بـ instance واحدة |
+| [Headless.Tabular.PostgreSql](src/Headless.Tabular.PostgreSql/README.md) | Ledger في PostgreSQL مع fenced row leases وcheckpoints ذرّية عبر `unit.Tabular` |
+| [Headless.Tabular.SqlServer](src/Headless.Tabular.SqlServer/README.md) | Ledger في SQL Server مع fenced row leases وcheckpoints ذرّية عبر `unit.Tabular` |
 
 ### Unit of Work
 

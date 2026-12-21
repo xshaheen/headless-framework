@@ -40,6 +40,11 @@ public sealed class SqlServerReadCommittedSnapshotWorkflowInstanceConformanceTes
 ) : JobsWorkflowInstanceConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
 
 [Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotStepValuesConformanceTests(
+    SqlServerReadCommittedSnapshotFixture fixture
+) : JobsStepValuesConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotFixtureTests(SqlServerReadCommittedSnapshotFixture fixture) : TestBase
 {
     [Fact]

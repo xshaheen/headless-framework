@@ -11,16 +11,18 @@ namespace Headless.Jobs;
 [PublicAPI]
 public sealed class JobWorkflowBuilder
 {
-    private string? _name;
+    private readonly string? _name;
 
     internal JobWorkflowBuilder(
         Type? jobType,
         object? payload,
         Type? payloadType,
         JobOptions? options,
-        DateTimeOffset? executionTime
+        DateTimeOffset? executionTime,
+        string? name = null
     )
     {
+        _name = name;
         Root = new JobWorkflowNodeBuilder(this, jobType, payload, payloadType, options, executionTime);
     }
 
@@ -28,22 +30,6 @@ public sealed class JobWorkflowBuilder
     public JobWorkflowNodeBuilder Root { get; }
 
     internal bool IsBuilt { get; private set; }
-
-    /// <summary>
-    /// Sets the workflow's explicit display name, persisted on the workflow instance. Validated against the same
-    /// identity rules as job contract names (non-blank, 1 to 200 characters, no surrounding whitespace, control
-    /// characters, or unpaired surrogates).
-    /// </summary>
-    /// <param name="name">The workflow name.</param>
-    /// <returns>This builder for fluent chaining.</returns>
-    /// <exception cref="InvalidOperationException">The builder has already been built.</exception>
-    /// <exception cref="ArgumentException"><paramref name="name"/> violates job contract identity rules.</exception>
-    public JobWorkflowBuilder Named(string name)
-    {
-        EnsureNotBuilt();
-        _name = JobContract.ValidateName(name);
-        return this;
-    }
 
     /// <summary>
     /// Validates the authored tree and freezes it into an immutable <see cref="JobWorkflow"/>. Each builder produces a
@@ -64,6 +50,7 @@ public sealed class JobWorkflowBuilder
         }
 
         _EnsureFanOutsJoined(Root);
+        _EnsureUniqueOutputNames(Root, new HashSet<string>(StringComparer.Ordinal));
         var depth = _MaxDepth(Root);
 
         if (depth > JobWorkflow.MaxStructuralDepth)
@@ -121,6 +108,36 @@ public sealed class JobWorkflowBuilder
         }
     }
 
+    private static void _EnsureUniqueOutputNames(JobWorkflowNodeBuilder node, HashSet<string> usedOutputNames)
+    {
+        if (node.ResultName is { } outputName && !usedOutputNames.Add(outputName))
+        {
+            throw new InvalidOperationException(
+                $"Duplicate workflow output name '{outputName}'; each output name must identify either one producer step or one fan-out group."
+            );
+        }
+
+        if (node.Branches.Count > 0 && node.Branches[0].ResultName is { } groupOutputName)
+        {
+            if (!usedOutputNames.Add(groupOutputName))
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate workflow output name '{groupOutputName}'; each output name must identify either one producer step or one fan-out group."
+                );
+            }
+        }
+
+        if (node.OnSuccessNode is not null)
+        {
+            _EnsureUniqueOutputNames(node.OnSuccessNode, usedOutputNames);
+        }
+
+        if (node.OnFailureNode is not null)
+        {
+            _EnsureUniqueOutputNames(node.OnFailureNode, usedOutputNames);
+        }
+    }
+
     private static JobWorkflowNode _Freeze(JobWorkflowNodeBuilder node)
     {
         var onSuccess = node.OnSuccessNode is null ? null : _Freeze(node.OnSuccessNode);
@@ -136,7 +153,10 @@ public sealed class JobWorkflowBuilder
             onSuccess,
             onFailure,
             branches,
-            node.JoinPolicy
+            node.JoinPolicy,
+            node.StepName,
+            node.ResultName,
+            node.ResultVersion
         );
     }
 }

@@ -9,6 +9,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Jobs.Managers;
 
@@ -370,6 +371,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             WorkflowId = timeJob.WorkflowId,
             JoinId = timeJob.JoinId,
             JoinPolicy = timeJob.JoinPolicy,
+            StepName = timeJob.StepName,
+            ResultName = timeJob.ResultName,
+            ResultVersion = timeJob.ResultVersion,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -407,6 +411,9 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             RetryIntervals = child.RetryIntervals,
             ParentId = child.ParentId,
             WorkflowId = child.WorkflowId,
+            StepName = child.StepName,
+            ResultName = child.ResultName,
+            ResultVersion = child.ResultVersion,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -2445,6 +2452,189 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             .ConfigureAwait(false);
 
         _WakeSchedulerFor(earliest);
+    }
+
+    private bool _RejectCrossTenant() =>
+        serviceProvider.GetService<IOptions<JobsTenancyOptions>>()?.Value.RejectCrossTenantEnqueue ?? false;
+
+    public async Task<JobStepResult<T>> ReadStepResultAsync<T>(
+        Guid workflowId,
+        Guid readerJobId,
+        string? readerTenantId,
+        JobStepKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(key);
+
+        var stored = await persistenceProvider
+            .ReadWorkflowStepResultAsync(
+                workflowId,
+                readerJobId,
+                readerTenantId,
+                _RejectCrossTenant(),
+                key.Name,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!stored.Authorized)
+        {
+            return JobStepResult<T>.Missing(status: null);
+        }
+
+        if (stored.Payload is null)
+        {
+            return JobStepResult<T>.Missing(stored.ProducerStatus);
+        }
+
+        if (!string.Equals(stored.Version, key.Version, StringComparison.Ordinal))
+        {
+            return JobStepResult<T>.Incompatible(stored.ProducerStatus);
+        }
+
+        var value = JobsValueSerialization.Deserialize<T>(
+            stored.Payload,
+            serializationOptions,
+            schedulerOptions.MaxJobValueBytes
+        );
+
+        return JobStepResult<T>.Available(value, stored.ProducerStatus, stored.SavedAt);
+    }
+
+    public async Task<IReadOnlyList<JobJoinBranchResult<T>>> ReadJoinBranchResultsAsync<T>(
+        Guid workflowId,
+        Guid readerJobId,
+        string? readerTenantId,
+        JobStepKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(key);
+
+        var maxTotalBytes = JobValueLimits.ResolveMaxGroupReadBytes(
+            schedulerOptions.MaxFanOutWidth,
+            schedulerOptions.MaxJobValueBytes
+        );
+
+        var storedRows = await persistenceProvider
+            .ReadWorkflowJoinBranchResultsAsync(
+                workflowId,
+                readerJobId,
+                readerTenantId,
+                _RejectCrossTenant(),
+                key.Name,
+                maxTotalBytes,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (storedRows.Count == 0)
+        {
+            return [];
+        }
+
+        var results = new JobJoinBranchResult<T>[storedRows.Count];
+        for (var i = 0; i < storedRows.Count; i++)
+        {
+            var row = storedRows[i];
+            if (row.Payload is null)
+            {
+                results[i] = new JobJoinBranchResult<T>
+                {
+                    Id = row.Id,
+                    Function = row.Function,
+                    Label = row.Label,
+                    Status = row.Status,
+                    Availability = JobValueAvailability.Missing,
+                };
+            }
+            else if (!string.Equals(row.Version, key.Version, StringComparison.Ordinal))
+            {
+                results[i] = new JobJoinBranchResult<T>
+                {
+                    Id = row.Id,
+                    Function = row.Function,
+                    Label = row.Label,
+                    Status = row.Status,
+                    Availability = JobValueAvailability.Incompatible,
+                };
+            }
+            else
+            {
+                var value = JobsValueSerialization.Deserialize<T>(
+                    row.Payload,
+                    serializationOptions,
+                    schedulerOptions.MaxJobValueBytes
+                );
+
+                results[i] = new JobJoinBranchResult<T>
+                {
+                    Id = row.Id,
+                    Function = row.Function,
+                    Label = row.Label,
+                    Status = row.Status,
+                    Availability = JobValueAvailability.Available,
+                    Value = value,
+                };
+            }
+        }
+
+        return results;
+    }
+
+    public async Task<JobValue<T>> GetCheckpointAsync<T>(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        JobCheckpointKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(key);
+
+        var stored = await persistenceProvider
+            .GetJobCheckpointAsync(ownerKind, ownerId, key.Name, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (stored is null)
+        {
+            return JobValue<T>.Missing();
+        }
+
+        if (!string.Equals(stored.Version, key.Version, StringComparison.Ordinal))
+        {
+            return JobValue<T>.Incompatible();
+        }
+
+        var value = JobsValueSerialization.Deserialize<T>(
+            stored.Payload,
+            serializationOptions,
+            schedulerOptions.MaxJobValueBytes
+        );
+
+        return JobValue<T>.Available(value, stored.SavedAt);
+    }
+
+    public Task<bool> SaveCheckpointAsync(
+        JobValueOwnerKind ownerKind,
+        Guid ownerId,
+        long claimGeneration,
+        string name,
+        string version,
+        byte[] payload,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return persistenceProvider.SaveJobCheckpointAsync(
+            ownerKind,
+            ownerId,
+            claimGeneration,
+            name,
+            version,
+            payload,
+            JobValueLimits.MaxCheckpointsPerRow,
+            cancellationToken
+        );
     }
 
     private async Task _ReconcileAllTerminalTimedChildrenAsync(CancellationToken cancellationToken)

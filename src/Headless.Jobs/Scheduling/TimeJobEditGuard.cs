@@ -120,6 +120,15 @@ internal static class TimeJobEditGuard
     internal static InvalidOperationException WorkflowIdCallerSuppliedRefused() =>
         new("Callers cannot supply WorkflowId on ordinary job writes; enqueue a JobWorkflow through IJobScheduler.");
 
+    internal static InvalidOperationException WorkflowMetadataCallerSuppliedRefused() =>
+        new(
+            "Callers cannot supply StepName, ResultName, or ResultVersion on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
+        );
+
+    internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
+        where TTimeJob : TimeJobEntity<TTimeJob> =>
+        job.StepName is not null || job.ResultName is not null || job.ResultVersion is not null;
+
     internal static InvalidOperationException Refused() =>
         new(
             "The job cannot be edited: only a job that is idle and unclaimed, or queued and not yet started, can be "

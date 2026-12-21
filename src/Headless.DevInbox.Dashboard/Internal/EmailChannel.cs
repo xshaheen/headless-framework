@@ -65,6 +65,10 @@ internal sealed class EmailChannel(IEmailCaptureStore store)
             To = [.. capture.To.Select(DevInboxViews.Address)],
             Cc = [.. capture.Cc.Select(DevInboxViews.Address)],
             Bcc = [.. capture.Bcc.Select(DevInboxViews.Address)],
+            ReplyTo = [.. capture.ReplyTo.Select(DevInboxViews.Address)],
+            Headers = capture.Headers.Count > 0 ? capture.Headers : null,
+            Tags = capture.Tags.Count > 0 ? capture.Tags : null,
+            IdempotencyKey = capture.IdempotencyKey,
             Subject = capture.Subject,
             HasHtml = !string.IsNullOrEmpty(capture.HtmlBody),
             TextBody = capture.TextBody,
@@ -77,7 +81,8 @@ internal sealed class EmailChannel(IEmailCaptureStore store)
                             attachment.FileName,
                             EmailAttachmentTypes.Resolve(attachment),
                             attachment.SizeBytes,
-                            IsOmitted: attachment.Content is null
+                            IsOmitted: attachment.Content is null,
+                            ContentId: attachment.ContentId
                         )
                 ),
             ],
