@@ -202,6 +202,10 @@ public static class SetupJobs
             "SchedulerOptionsBuilder.MaxWorkflowNodes must be at least 1."
         );
         Ensure.True(
+            schedulerOptionsBuilder.MaxDecisionPaths >= 1,
+            "SchedulerOptionsBuilder.MaxDecisionPaths must be at least 1."
+        );
+        Ensure.True(
             schedulerOptionsBuilder.MaxJobValueBytes >= 1,
             "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
         );

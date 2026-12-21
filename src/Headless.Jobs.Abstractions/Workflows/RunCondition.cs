@@ -41,4 +41,11 @@ public enum RunCondition
     /// dispatched at the same time as the parent rather than waiting for a terminal state.
     /// </summary>
     InProgress = 5,
+
+    /// <summary>
+    /// Run only if the parent completed successfully (<c>Succeeded</c> or <c>DueDone</c>) and recorded a non-null
+    /// <c>SelectedDecisionPath</c> equal (ordinally) to this child's non-null <c>DecisionPath</c>. Every other case
+    /// for a terminal parent is a mismatch that skips this child and prunes its subtree.
+    /// </summary>
+    OnDecision = 6,
 }

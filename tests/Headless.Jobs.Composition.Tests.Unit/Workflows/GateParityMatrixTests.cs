@@ -22,7 +22,7 @@ public sealed class GateParityMatrixTests : TestBase
 {
     private sealed class FakeTimeJob : TimeJobEntity<FakeTimeJob>;
 
-    // Every run condition: the five parent-terminal-gated ones, plus the two that are intentionally NOT gated
+    // Every run condition: the six parent-terminal-gated ones, plus the two that are intentionally NOT gated
     // (InProgress runs concurrently, null is unconditional).
     public static readonly RunCondition?[] AllConditions =
     [
@@ -33,6 +33,7 @@ public sealed class GateParityMatrixTests : TestBase
         RunCondition.OnCancelled,
         RunCondition.OnFailureOrCancelled,
         RunCondition.OnAnyCompletedStatus,
+        RunCondition.OnDecision,
     ];
 
     // Every terminal status the gate distinguishes, plus a non-terminal control (Queued) that must never satisfy it.
@@ -121,9 +122,70 @@ public sealed class GateParityMatrixTests : TestBase
             .BeTrue("a settled gated child is exactly one of claimable or mismatched, never both or neither");
     }
 
+    public static TheoryData<JobStatus, string?, string?> DecisionCases()
+    {
+        var data = new TheoryData<JobStatus, string?, string?>();
+        (string? Selected, string? Declared)[] pairs =
+        [
+            ("approve", "approve"),
+            ("approve", "reject"),
+            ("approve", "Approve"),
+            (null, "approve"),
+            ("approve", null),
+            (null, null),
+        ];
+
+        foreach (var status in AllParentStatuses)
+        {
+            foreach (var (selected, declared) in pairs)
+            {
+                data.Add(status, selected, declared);
+            }
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(DecisionCases))]
+    public void on_decision_claim_and_mismatch_match_shared_rules_and_partition_terminal_parents(
+        JobStatus parentStatus,
+        string? parentSelectedDecisionPath,
+        string? childDecisionPath
+    )
+    {
+        var (childQuery, allQuery, childId) = _Build(
+            RunCondition.OnDecision,
+            parentStatus,
+            parentSelectedDecisionPath,
+            childDecisionPath
+        );
+
+        var expectedClaimable = ChainRunConditionRules.ParentTerminalMatches(
+            RunCondition.OnDecision,
+            parentStatus,
+            parentSelectedDecisionPath,
+            childDecisionPath
+        );
+        var expectedMismatched = ChainRunConditionRules.IsTerminal(parentStatus) && !expectedClaimable;
+
+        var claimable = childQuery.WhereClaimableUnderParentTerminalGate(allQuery).Any(x => x.Id == childId);
+        var mismatched = childQuery.WhereParentTerminalRunConditionMismatched(allQuery).Any(x => x.Id == childId);
+
+        claimable.Should().Be(expectedClaimable);
+        mismatched.Should().Be(expectedMismatched);
+
+        if (ChainRunConditionRules.IsTerminal(parentStatus))
+        {
+            (claimable ^ mismatched).Should().BeTrue();
+        }
+    }
+
     private static (IQueryable<FakeTimeJob> Child, IQueryable<FakeTimeJob> All, Guid ChildId) _Build(
         RunCondition? condition,
-        JobStatus parentStatus
+        JobStatus parentStatus,
+        string? parentSelectedDecisionPath = null,
+        string? childDecisionPath = null
     )
     {
         var parentId = Guid.NewGuid();
@@ -134,6 +196,7 @@ public sealed class GateParityMatrixTests : TestBase
             Id = parentId,
             Function = "parent",
             Status = parentStatus,
+            SelectedDecisionPath = parentSelectedDecisionPath,
         };
         var child = new FakeTimeJob
         {
@@ -143,6 +206,7 @@ public sealed class GateParityMatrixTests : TestBase
             ParentId = parentId,
             ExecutionTime = new DateTime(2026, 07, 24, 12, 00, 00, DateTimeKind.Utc),
             RunCondition = condition,
+            DecisionPath = childDecisionPath,
         };
 
         var all = new List<FakeTimeJob> { parent, child }.AsQueryable();

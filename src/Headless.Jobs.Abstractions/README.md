@@ -4,7 +4,7 @@ Contracts, entity types, manager interfaces, and execution primitives for the Jo
 
 ## Why use this package
 
-Provides the shared contracts — `IJobScheduler`, `ITimeJobManager<TTimeJob>`, `ICronJobManager<TCronJob>`, `JobWorkflow`, `JobStepKey<T>`, `JobCheckpointKey<T>`, `JobStepResult<T>`, `JobValue<T>`, `JobJoinBranchResult<T>`, descriptors, entity types, options, enums, exception types, and execution context — that decouple job enqueueing code from any specific Jobs persistence provider or scheduler implementation. All consumer code can target these abstractions without referencing `Headless.Jobs.EntityFramework`.
+Provides the shared contracts — `IJobScheduler`, `ITimeJobManager<TTimeJob>`, `ICronJobManager<TCronJob>`, `JobWorkflow`, `JobDecisionPath`, `JobStepKey<T>`, `JobCheckpointKey<T>`, `JobStepResult<T>`, `JobValue<T>`, `JobJoinBranchResult<T>`, descriptors, entity types, options, enums, exception types, and execution context — that decouple job enqueueing code from any specific Jobs persistence provider or scheduler implementation. All consumer code can target these abstractions without referencing `Headless.Jobs.EntityFramework`.
 
 ## Install
 

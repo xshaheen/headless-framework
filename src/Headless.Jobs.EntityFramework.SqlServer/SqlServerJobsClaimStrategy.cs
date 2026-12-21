@@ -780,6 +780,8 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
             + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))"
             + " "
+            + TimedChildGateSql.Build(mapping)
+            + " "
             + JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))
             + " "
             + WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping));

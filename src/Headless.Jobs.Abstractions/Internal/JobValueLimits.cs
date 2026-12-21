@@ -16,6 +16,9 @@ internal static class JobValueLimits
     /// <summary>Default maximum total nodes allowed in a single enqueued <see cref="JobWorkflow"/>.</summary>
     internal const int DefaultMaxWorkflowNodes = 512;
 
+    /// <summary>Default maximum declared decision paths allowed per decider node.</summary>
+    internal const int DefaultMaxDecisionPaths = 64;
+
     /// <summary>Default maximum total payload bytes read by a single <c>GetJoinBranchResultsAsync</c> call: 8 MiB.</summary>
     internal const int DefaultMaxGroupReadBytes = 8 * 1024 * 1024;
 

@@ -311,8 +311,42 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     JobContract.ValidateName(node.ResultName);
                     JobContract.ValidateVersion(node.ResultVersion!);
                 }
+
+                if (node.SelectedDecisionPath is not null)
+                {
+                    throw new JobValidatorException(
+                        $"Workflow step '{node.Function}' cannot supply SelectedDecisionPath at enqueue."
+                    );
+                }
+
+                if (node.DecisionPath is not null)
+                {
+                    JobContract.ValidateName(node.DecisionPath);
+                }
+
+                if (node.DeclaredDecisionPaths is { } declaredPaths)
+                {
+                    if (declaredPaths.Length == 0)
+                    {
+                        throw new JobValidatorException(
+                            $"Workflow decider '{node.Function}' must declare at least one decision path."
+                        );
+                    }
+
+                    var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var path in declaredPaths)
+                    {
+                        var validated = JobContract.ValidateName(path);
+                        if (!seenPaths.Add(validated))
+                        {
+                            throw new JobValidatorException(
+                                $"Workflow decider '{node.Function}' declares duplicate decision path '{validated}'."
+                            );
+                        }
+                    }
+                }
             }
-            else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node))
+            else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }

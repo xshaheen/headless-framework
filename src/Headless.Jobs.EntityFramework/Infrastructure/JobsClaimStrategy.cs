@@ -304,6 +304,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             )
                             .WhereRunnable(_runFilter)
                             .WhereCanAcquireUsingDatabaseClock(owner)
+                            .WhereClaimableUnderParentTerminalGate(jobs)
                             .WhereJoinGroupComplete(jobs)
                             .WhereWorkflowCompletionReady(jobs),
                     set =>

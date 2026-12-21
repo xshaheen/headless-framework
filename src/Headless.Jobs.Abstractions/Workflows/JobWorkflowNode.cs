@@ -28,7 +28,9 @@ public sealed class JobWorkflowNode
         JoinPolicy? joinPolicy = null,
         string? stepName = null,
         string? resultName = null,
-        string? resultVersion = null
+        string? resultVersion = null,
+        IReadOnlyList<JobWorkflowDecisionPath>? decisionPaths = null,
+        string? decisionPath = null
     )
     {
         JobType = jobType;
@@ -43,6 +45,8 @@ public sealed class JobWorkflowNode
         StepName = stepName;
         ResultName = resultName;
         ResultVersion = resultVersion;
+        DecisionPaths = decisionPaths ?? [];
+        DecisionPath = decisionPath;
     }
 
     /// <summary>
@@ -101,4 +105,16 @@ public sealed class JobWorkflowNode
     /// The join policy when this node is the join of a fan-out, or <see langword="null"/> for any other node.
     /// </summary>
     public JoinPolicy? JoinPolicy { get; }
+
+    /// <summary>
+    /// The declared decision paths when this node is a decider, or an empty list otherwise. Empty paths have a
+    /// <see langword="null"/> <see cref="JobWorkflowDecisionPath.Root"/>.
+    /// </summary>
+    public IReadOnlyList<JobWorkflowDecisionPath> DecisionPaths { get; }
+
+    /// <summary>
+    /// The declared decision path name when this node is the root of a decision path, or <see langword="null"/>
+    /// otherwise.
+    /// </summary>
+    public string? DecisionPath { get; }
 }

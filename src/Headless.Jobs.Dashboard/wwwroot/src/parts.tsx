@@ -431,6 +431,16 @@ export function RunFields({ run }: { run: Run }) {
             <RunProgress run={run} />
           </GridField>
         ) : null}
+        <Optional
+          label="Decision path"
+          span={2}
+          value={run.decisionPath ? <Mono>{run.decisionPath}</Mono> : undefined}
+        />
+        <Optional
+          label="Selected path"
+          span={2}
+          value={run.selectedDecisionPath ? <Mono>{run.selectedDecisionPath}</Mono> : undefined}
+        />
         <Optional label="Skipped because" span={2} value={run.skippedReason} />
         <Optional label="Failure" span={2} value={run.exceptionMessage ? firstLine(run.exceptionMessage) : undefined} />
       </FieldGrid>
@@ -758,7 +768,7 @@ function RunChain({
   steps,
   branches,
 }: {
-  run: Pick<Run, 'parentId' | 'joinId' | 'joinPolicy'>
+  run: Pick<Run, 'parentId' | 'joinId' | 'joinPolicy' | 'decisionPath' | 'selectedDecisionPath'>
   steps: readonly string[]
   branches: readonly JoinBranch[] | undefined
 }) {
@@ -774,6 +784,12 @@ function RunChain({
         {run.parentId ? step(run.parentId) : 'Nothing: this run starts its chain'}
       </GridField>
       <GridField label="Steps after this run">{steps.length > 0 ? steps.map(step) : 'None'}</GridField>
+      <Optional label="Decision path" span={2} value={run.decisionPath ? <Mono>{run.decisionPath}</Mono> : undefined} />
+      <Optional
+        label="Selected path"
+        span={2}
+        value={run.selectedDecisionPath ? <Mono>{run.selectedDecisionPath}</Mono> : undefined}
+      />
       <Optional label="Joins into" span={2} value={run.joinId ? step(run.joinId) : undefined} />
       <Optional label="Join policy" span={2} value={run.joinPolicy ? joinPolicyLabel(run.joinPolicy) : undefined} />
       <Optional

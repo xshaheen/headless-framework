@@ -188,6 +188,7 @@ private static void StopIfUnrecoverable(bool configurationValid, bool permanentF
 
 - `TerminateExecutionException("message")` ends the run `Skipped`.
 - `TerminateExecutionException(JobStatus status, "message")` ends it with `Succeeded`, `DueDone`, `Failed`, `Cancelled`, or `Skipped`. Any other status throws `ArgumentOutOfRangeException`.
+- On a workflow decider step, ending `Succeeded` or `DueDone` (whether by returning normally or by throwing `TerminateExecutionException` with `Succeeded`/`DueDone`) without calling `context.Decide(...)` records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidDecision`) instead of succeeding. Calling `context.Decide(...)` with an undeclared path or calling it with a second conflicting path also records `JobFailureFingerprints.InvalidDecision`.
 - Both have an overload that takes an `innerException`.
 - It does not call `OnExhausted`.
 

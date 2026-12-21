@@ -67,6 +67,7 @@ public class JobContext
         StepName = other.StepName;
         ResultName = other.ResultName;
         ResultVersion = other.ResultVersion;
+        DecisionPath = other.DecisionPath;
         AttemptState = other.AttemptState;
     }
 
@@ -93,6 +94,12 @@ public class JobContext
 
     /// <summary>Bound output key schema version for this workflow step, or <see langword="null"/> when unbound.</summary>
     public string? ResultVersion { get; internal set; }
+
+    /// <summary>
+    /// Declared decision path name when this workflow step is the root of a decision path, or <see langword="null"/>
+    /// otherwise.
+    /// </summary>
+    public string? DecisionPath { get; internal set; }
 
     /// <summary>Payload schema version selected before deserialization.</summary>
     public string ContractVersion { get; internal set; } = JobContract.InitialVersion;
@@ -266,6 +273,32 @@ public class JobContext
         }
 
         AttemptState.SetResult(key, value);
+    }
+
+    /// <summary>
+    /// Records the chosen <see cref="JobDecisionPath"/> for this decider step in the current attempt buffer. The
+    /// choice is persisted atomically only if this attempt reaches a fresh fenced <see cref="JobStatus.Succeeded"/> or
+    /// <see cref="JobStatus.DueDone"/> transition; any other exit discards it.
+    /// </summary>
+    /// <param name="path">One of the decision paths declared on this decider node.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="path"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Called outside a forward workflow step, on a non-decider node, with an undeclared path, with a path conflicting
+    /// with an earlier choice in this attempt, or on a stale attempt context. Invalid decision calls record a fatal
+    /// non-retryable verdict on the attempt.
+    /// </exception>
+    public void Decide(JobDecisionPath path)
+    {
+        Argument.IsNotNull(path);
+
+        if (AttemptState is null)
+        {
+            throw new InvalidOperationException(
+                "Decisions can only be recorded inside a forward workflow decider step."
+            );
+        }
+
+        AttemptState.Decide(path);
     }
 
     /// <summary>

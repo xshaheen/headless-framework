@@ -22,6 +22,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private readonly int _maxChainDepth;
     private readonly int _maxFanOutWidth;
     private readonly int _maxWorkflowNodes;
+    private readonly int _maxDecisionPaths;
     private readonly JobSchedulingPolicies _policies;
 
     public JobScheduler(
@@ -48,7 +49,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             policies,
             schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
             workflowTimeJobManager,
-            schedulerOptions?.MaxWorkflowNodes ?? SchedulerOptionsBuilder.DefaultMaxWorkflowNodes
+            schedulerOptions?.MaxWorkflowNodes ?? SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
+            schedulerOptions?.MaxDecisionPaths ?? SchedulerOptionsBuilder.DefaultMaxDecisionPaths
         ) { }
 
     internal JobScheduler(
@@ -64,7 +66,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         JobSchedulingPolicies? policies = null,
         int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
         IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null,
-        int maxWorkflowNodes = SchedulerOptionsBuilder.DefaultMaxWorkflowNodes
+        int maxWorkflowNodes = SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
+        int maxDecisionPaths = SchedulerOptionsBuilder.DefaultMaxDecisionPaths
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
@@ -79,6 +82,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _maxChainDepth = Argument.IsPositive(maxChainDepth);
         _maxFanOutWidth = Argument.IsPositive(maxFanOutWidth);
         _maxWorkflowNodes = Argument.IsPositive(maxWorkflowNodes);
+        _maxDecisionPaths = Argument.IsPositive(maxDecisionPaths);
         _policies = policies ?? JobSchedulingPolicies.Empty;
     }
 
@@ -499,11 +503,24 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             StepName = node.StepName,
             ResultName = node.ResultName,
             ResultVersion = node.ResultVersion,
+            DecisionPath = node.DecisionPath,
+            DeclaredDecisionPaths =
+                node.DecisionPaths.Count == 0 ? null : [.. node.DecisionPaths.Select(static p => p.Path.Name)],
         };
 
         foreach (var branch in node.Branches)
         {
             entity.Children.Add(_BuildChainEntity(branch, RunCondition.OnSuccess));
+        }
+
+        foreach (var decisionPath in node.DecisionPaths)
+        {
+            if (decisionPath.Root is { } pathRoot)
+            {
+                var pathEntity = _BuildChainEntity(pathRoot, RunCondition.OnDecision);
+                pathEntity.DecisionPath = decisionPath.Path.Name;
+                entity.Children.Add(pathEntity);
+            }
         }
 
         if (node.OnSuccess is not null)
@@ -550,9 +567,27 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                 );
             }
 
+            if (node.DecisionPaths.Count > _maxDecisionPaths)
+            {
+                throw new InvalidOperationException(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"A decider has {node.DecisionPaths.Count} declared paths, which exceeds the configured maximum of {_maxDecisionPaths} decision paths."
+                    )
+                );
+            }
+
             foreach (var branch in node.Branches)
             {
                 pending.Push(branch);
+            }
+
+            foreach (var decisionPath in node.DecisionPaths)
+            {
+                if (decisionPath.Root is { } pathRoot)
+                {
+                    pending.Push(pathRoot);
+                }
             }
 
             if (node.OnSuccess is not null)

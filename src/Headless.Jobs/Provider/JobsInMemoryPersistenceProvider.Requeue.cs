@@ -60,6 +60,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.ExceptionMessage = null;
             updated.FailureFingerprint = null;
             updated.SkippedReason = null;
+            updated.SelectedDecisionPath = null;
             updated.Lease = _Revoked(updated.Lease);
             updated.ExecutedAt = null;
             updated.ElapsedTime = 0;

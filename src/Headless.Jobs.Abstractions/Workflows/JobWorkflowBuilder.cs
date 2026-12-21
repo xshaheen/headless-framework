@@ -50,6 +50,7 @@ public sealed class JobWorkflowBuilder
         }
 
         _EnsureFanOutsJoined(Root);
+        _EnsureValidDecisionPaths(Root);
         _EnsureUniqueOutputNames(Root, new HashSet<string>(StringComparer.Ordinal));
         var depth = _MaxDepth(Root);
 
@@ -84,8 +85,17 @@ public sealed class JobWorkflowBuilder
         var failure = node.OnFailureNode is null ? 0 : _MaxDepth(node.OnFailureNode);
         // A branch is a leaf one level below the fan-out node, like the join beside it.
         var branches = node.Branches.Count == 0 ? 0 : 1;
+        var decisionDepth = 0;
 
-        return 1 + Math.Max(Math.Max(success, failure), branches);
+        for (var i = 0; i < node.DecisionPaths.Count; i++)
+        {
+            if (node.DecisionPaths[i].Root is { } pathRoot)
+            {
+                decisionDepth = Math.Max(decisionDepth, _MaxDepth(pathRoot));
+            }
+        }
+
+        return 1 + Math.Max(Math.Max(success, failure), Math.Max(branches, decisionDepth));
     }
 
     private static void _EnsureFanOutsJoined(JobWorkflowNodeBuilder node)
@@ -105,6 +115,48 @@ public sealed class JobWorkflowBuilder
         if (node.OnFailureNode is not null)
         {
             _EnsureFanOutsJoined(node.OnFailureNode);
+        }
+
+        for (var i = 0; i < node.DecisionPaths.Count; i++)
+        {
+            if (node.DecisionPaths[i].Root is { } pathRoot)
+            {
+                _EnsureFanOutsJoined(pathRoot);
+            }
+        }
+    }
+
+    private static void _EnsureValidDecisionPaths(JobWorkflowNodeBuilder node)
+    {
+        if (node.DecisionPaths.Count != 0)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < node.DecisionPaths.Count; i++)
+            {
+                var entry = node.DecisionPaths[i];
+                var validated = JobContract.ValidateName(entry.Path.Name);
+                if (!seen.Add(validated))
+                {
+                    throw new InvalidOperationException(
+                        $"Duplicate decision path '{validated}'; each path name may be declared once per decider."
+                    );
+                }
+
+                if (entry.Root is { } pathRoot)
+                {
+                    _EnsureValidDecisionPaths(pathRoot);
+                }
+            }
+        }
+
+        if (node.OnSuccessNode is not null)
+        {
+            _EnsureValidDecisionPaths(node.OnSuccessNode);
+        }
+
+        if (node.OnFailureNode is not null)
+        {
+            _EnsureValidDecisionPaths(node.OnFailureNode);
         }
     }
 
@@ -136,6 +188,14 @@ public sealed class JobWorkflowBuilder
         {
             _EnsureUniqueOutputNames(node.OnFailureNode, usedOutputNames);
         }
+
+        for (var i = 0; i < node.DecisionPaths.Count; i++)
+        {
+            if (node.DecisionPaths[i].Root is { } pathRoot)
+            {
+                _EnsureUniqueOutputNames(pathRoot, usedOutputNames);
+            }
+        }
     }
 
     private static JobWorkflowNode _Freeze(JobWorkflowNodeBuilder node)
@@ -143,6 +203,15 @@ public sealed class JobWorkflowBuilder
         var onSuccess = node.OnSuccessNode is null ? null : _Freeze(node.OnSuccessNode);
         var onFailure = node.OnFailureNode is null ? null : _Freeze(node.OnFailureNode);
         var branches = node.Branches.Count == 0 ? null : node.Branches.Select(_Freeze).ToArray();
+        var decisionPaths =
+            node.DecisionPaths.Count == 0
+                ? null
+                : node
+                    .DecisionPaths.Select(static entry => new JobWorkflowDecisionPath(
+                        entry.Path,
+                        entry.Root is null ? null : _Freeze(entry.Root)
+                    ))
+                    .ToArray();
 
         return new JobWorkflowNode(
             node.JobType,
@@ -156,7 +225,9 @@ public sealed class JobWorkflowBuilder
             node.JoinPolicy,
             node.StepName,
             node.ResultName,
-            node.ResultVersion
+            node.ResultVersion,
+            decisionPaths,
+            node.DecisionPath
         );
     }
 }

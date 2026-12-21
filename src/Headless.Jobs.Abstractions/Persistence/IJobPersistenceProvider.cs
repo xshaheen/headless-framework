@@ -583,6 +583,35 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<int> SkipStrandedTimedChildrenAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
 
     /// <summary>
+    /// Durably skips every <c>Idle</c> descendant (timed or untimed, fan-out branches and joins included) beneath
+    /// already-<see cref="JobStatus.Skipped"/> parent rows <paramref name="skippedParentIds"/>, persisting
+    /// <paramref name="reason"/> and invoking the pruning hook inside the same write.
+    /// </summary>
+    /// <param name="skippedParentIds">Identifiers of rows already marked <see cref="JobStatus.Skipped"/>.</param>
+    /// <param name="reason">The skip reason persisted on each pruned descendant.</param>
+    /// <param name="cancellationToken">Token that aborts the prune.</param>
+    /// <returns>The number of descendant rows stamped <see cref="JobStatus.Skipped"/>.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<int> CascadeSkipDescendantsAsync(
+        Guid[] skippedParentIds,
+        string reason,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded sweep that finishes skip cascades interrupted by a crash: skips up to <paramref name="maxBatchSize"/>
+    /// <c>Idle</c> rows (timed or untimed, fan-out branches and joins included) whose parent is already
+    /// <see cref="JobStatus.Skipped"/>, persisting a skip reason on each row and invoking the pruning hook. Also
+    /// brings forward ready workflow completion rows for affected workflows.
+    /// </summary>
+    /// <param name="maxBatchSize">Maximum number of rows to skip in this pass; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the sweep.</param>
+    /// <returns>The number of rows stamped <see cref="JobStatus.Skipped"/> in this pass.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxBatchSize"/> is not positive.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was signalled.</exception>
+    Task<int> FinishInterruptedSkipCascadesAsync(int maxBatchSize, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Applies <paramref name="functionContext"/> to the claimed time jobs whose live lease is still the given
     /// generation and returns the IDs that were actually stamped. Callers must execute only the returned IDs.
     /// </summary>

@@ -30,6 +30,7 @@ internal static class TimedChildGateSql
         const string onCancelled = nameof(RunCondition.OnCancelled);
         const string onFailureOrCancelled = nameof(RunCondition.OnFailureOrCancelled);
         const string onAny = nameof(RunCondition.OnAnyCompletedStatus);
+        const string onDecision = nameof(RunCondition.OnDecision);
         const string succeeded = nameof(JobStatus.Succeeded);
         const string dueDone = nameof(JobStatus.DueDone);
         const string failed = nameof(JobStatus.Failed);
@@ -41,6 +42,8 @@ internal static class TimedChildGateSql
         var onCancelledParent = parentExists($"'{cancelled}'");
         var onFailureOrCancelledParent = parentExists($"'{failed}', '{cancelled}'");
         var onAnyParent = parentExists($"'{succeeded}', '{dueDone}', '{failed}', '{cancelled}'");
+        var onDecisionParent =
+            $"{mapping.DecisionPath} IS NOT NULL AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS gate_id, {mapping.Status} AS gate_status, {mapping.SelectedDecisionPath} AS gate_selected_decision_path FROM {mapping.Table}) AS gate_parent WHERE gate_parent.gate_id = {mapping.ParentId} AND gate_parent.gate_status IN ('{succeeded}', '{dueDone}') AND gate_parent.gate_selected_decision_path IS NOT NULL AND gate_parent.gate_selected_decision_path = {mapping.DecisionPath})";
 
         // A NULL RunCondition is ungated (matches the in-memory and EF C#-null-semantics behavior). It needs its own
         // arm because SQL three-valued logic makes `NULL NOT IN (...)` evaluate to UNKNOWN — without this the row
@@ -48,12 +51,13 @@ internal static class TimedChildGateSql
         return $"""
             AND ({mapping.ParentId} IS NULL
                  OR {runCondition} IS NULL
-                 OR {runCondition} NOT IN ('{onSuccess}', '{onFailure}', '{onCancelled}', '{onFailureOrCancelled}', '{onAny}')
+                 OR {runCondition} NOT IN ('{onSuccess}', '{onFailure}', '{onCancelled}', '{onFailureOrCancelled}', '{onAny}', '{onDecision}')
                  OR ({runCondition} = '{onSuccess}' AND {onSuccessParent})
                  OR ({runCondition} = '{onFailure}' AND {onFailureParent})
                  OR ({runCondition} = '{onCancelled}' AND {onCancelledParent})
                  OR ({runCondition} = '{onFailureOrCancelled}' AND {onFailureOrCancelledParent})
-                 OR ({runCondition} = '{onAny}' AND {onAnyParent}))
+                 OR ({runCondition} = '{onAny}' AND {onAnyParent})
+                 OR ({runCondition} = '{onDecision}' AND {onDecisionParent}))
             """;
 
         // gate_id and gate_status exist only inside the derived table, and the derived table has no parent-id column,

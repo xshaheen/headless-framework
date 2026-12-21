@@ -86,11 +86,16 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.StepName).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
         builder.Property(x => x.ResultName).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
         builder.Property(x => x.ResultVersion).IsRequired(false).HasMaxLength(JobContract.VersionMaxLength);
+        builder.Property(x => x.DecisionPath).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
+        builder.Property(x => x.SelectedDecisionPath).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
+        builder.Property(x => x.DeclaredDecisionPaths).IsRequired(false);
         if (contractCollation is not null)
         {
             builder.Property(x => x.StepName).UseCollation(contractCollation);
             builder.Property(x => x.ResultName).UseCollation(contractCollation);
             builder.Property(x => x.ResultVersion).UseCollation(contractCollation);
+            builder.Property(x => x.DecisionPath).UseCollation(contractCollation);
+            builder.Property(x => x.SelectedDecisionPath).UseCollation(contractCollation);
         }
 
         builder

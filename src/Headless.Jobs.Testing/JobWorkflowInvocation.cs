@@ -27,6 +27,12 @@ public sealed record JobWorkflowInvocation
     /// <summary>Bound output key version of this workflow step, or <see langword="null"/>.</summary>
     public string? ResultVersion { get; init; }
 
+    /// <summary>Declared decision path name when this step is a decision path root, or <see langword="null"/>.</summary>
+    public string? DecisionPath { get; init; }
+
+    /// <summary>Decision path selected by this attempt, or <see langword="null"/> when none was selected.</summary>
+    public string? SelectedDecisionPath { get; init; }
+
     /// <summary>Zero-based attempt number (<see cref="JobContext.RetryCount"/>).</summary>
     public required int Attempt { get; init; }
 

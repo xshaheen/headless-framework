@@ -102,7 +102,29 @@ internal static class JobsKeyedModelConfiguration
             .GetService<IRelationalTypeMappingSource>()
             .FindMapping(typeof(bool))!
             .GenerateSqlLiteral(value: true);
-        Configure(builder.Entity<TTimeJob>(), JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
+        var entity = builder.Entity<TTimeJob>();
+
+        // Consumer-managed models (IgnoreModelCustomizer) may configure TimeJobEntity without passing
+        // contractCollation; apply ordinal collation on workflow decision columns when unset so OnDecision SQL
+        // comparisons on SQL Server stay case-sensitive and never route to a rejected path.
+        if (JobsContractCollation.TryResolve(context.Database.ProviderName) is { } contractCollation)
+        {
+            foreach (
+                var propertyName in new[]
+                {
+                    nameof(TimeJobEntity.DecisionPath),
+                    nameof(TimeJobEntity.SelectedDecisionPath),
+                }
+            )
+            {
+                if (entity.Metadata.FindProperty(propertyName) is { } property && property.GetCollation() is null)
+                {
+                    property.SetCollation(contractCollation);
+                }
+            }
+        }
+
+        Configure(entity, JobsStorageNaming.StyleOf(context), sql.DelimitIdentifier, trueLiteral);
     }
 
     internal static void Configure<TTimeJob>(
@@ -153,6 +175,12 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex(nameof(TimeJobEntity.WorkflowId), nameof(TimeJobEntity.ResultName))
             .HasFilter($"{workflow} IS NOT NULL AND {resultName} IS NOT NULL")
             .HasDatabaseName(WorkflowResultNameIndexName(style, tableName));
+        // Interrupted skip-cascade probes look for Idle child rows whose parent is Skipped. Filtering to Idle child
+        // rows keeps the periodic probe bounded to the active backlog instead of scanning finished history.
+        builder
+            .HasIndex(nameof(TimeJobEntity.ParentId))
+            .HasFilter($"{column(nameof(TimeJobEntity.Status))} = '{nameof(JobStatus.Idle)}' AND {parent} IS NOT NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ParentId", "Idle"));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

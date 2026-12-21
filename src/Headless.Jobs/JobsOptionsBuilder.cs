@@ -925,6 +925,16 @@ public sealed class SchedulerOptionsBuilder
     /// </summary>
     public int MaxWorkflowNodes { get; set; } = DefaultMaxWorkflowNodes;
 
+    /// <summary>The default value for <see cref="MaxDecisionPaths"/> (64).</summary>
+    public const int DefaultMaxDecisionPaths = JobValueLimits.DefaultMaxDecisionPaths;
+
+    /// <summary>
+    /// The maximum number of declared paths (empty paths included) allowed on a single decider node of an enqueued
+    /// <see cref="JobWorkflow"/>. Enforced before entity allocation. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxDecisionPaths"/>.
+    /// </summary>
+    public int MaxDecisionPaths { get; set; } = DefaultMaxDecisionPaths;
+
     /// <summary>
     /// Maximum uncompressed UTF-8 JSON size in bytes for any single step result or checkpoint. Defaults to 64 KiB
     /// (<c>65536</c> bytes). Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetMaxJobValueBytes"/>.

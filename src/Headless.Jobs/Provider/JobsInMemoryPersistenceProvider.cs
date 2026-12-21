@@ -36,6 +36,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // prunes stale ids, so the index only needs to stay a SUPERSET of the true candidates.
     private readonly ConcurrentDictionary<Guid, byte> _reconcileCandidates = new();
 
+    // Incremental candidate index of Skipped parents that have at least one child in _childrenIndex, so
+    // FinishInterruptedSkipCascadesAsync returns immediately when empty without locking or scanning _timeJobs.Values.
+    private readonly ConcurrentDictionary<Guid, byte> _skippedCascadeParents = new();
+
     private readonly ConcurrentDictionary<Guid, TCronJob> _cronJobs = new();
     private readonly Lock _cronJobIdIndexLock = new();
     private readonly SortedSet<Guid> _cronJobIds = [];
@@ -191,7 +195,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return _timeJobs.TryGetValue(parentId, out var parent)
-            && ChainRunConditionRules.ParentTerminalMatches(job.RunCondition, parent.Status)
+            && ChainRunConditionRules.ParentTerminalMatches(
+                job.RunCondition,
+                parent.Status,
+                parent.SelectedDecisionPath,
+                job.DecisionPath
+            )
             && _JoinGroupComplete(job);
     }
 
@@ -259,16 +268,45 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         if (_timeJobs.TryGetValue(jobId, out var live) && _IsReconcileCandidate(live))
         {
             _reconcileCandidates.TryAdd(jobId, 0);
+        }
+        else
+        {
+            _reconcileCandidates.TryRemove(jobId, out _);
+
+            // A concurrent writer may have re-made the row a candidate between our re-read and our remove; re-check the
+            // live row and re-add so the remove can never drop a candidate that is live again.
+            if (_timeJobs.TryGetValue(jobId, out var afterRemove) && _IsReconcileCandidate(afterRemove))
+            {
+                _reconcileCandidates.TryAdd(jobId, 0);
+            }
+        }
+
+        _SyncSkippedCascadeParent(jobId);
+    }
+
+    private void _SyncSkippedCascadeParent(Guid jobId)
+    {
+        if (
+            _timeJobs.TryGetValue(jobId, out var live)
+            && live.Status == JobStatus.Skipped
+            && _childrenIndex.TryGetValue(jobId, out var children)
+            && !children.IsEmpty
+        )
+        {
+            _skippedCascadeParents.TryAdd(jobId, 0);
             return;
         }
 
-        _reconcileCandidates.TryRemove(jobId, out _);
+        _skippedCascadeParents.TryRemove(jobId, out _);
 
-        // A concurrent writer may have re-made the row a candidate between our re-read and our remove; re-check the
-        // live row and re-add so the remove can never drop a candidate that is live again.
-        if (_timeJobs.TryGetValue(jobId, out var afterRemove) && _IsReconcileCandidate(afterRemove))
+        if (
+            _timeJobs.TryGetValue(jobId, out var afterRemove)
+            && afterRemove.Status == JobStatus.Skipped
+            && _childrenIndex.TryGetValue(jobId, out var childrenAfter)
+            && !childrenAfter.IsEmpty
+        )
         {
-            _reconcileCandidates.TryAdd(jobId, 0);
+            _skippedCascadeParents.TryAdd(jobId, 0);
         }
     }
 
@@ -1245,15 +1283,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
 
                 _SyncReconcileCandidate(skipped);
+                var skippedIds = new List<Guid> { childId };
                 foreach (var descendantId in _GetChildrenIds(childId))
                 {
-                    _SkipRejectedBranch(descendantId, now, _AncestorSkippedReason, _AncestorSkippedReason);
+                    _SkipRejectedBranchCore(
+                        descendantId,
+                        now,
+                        _AncestorSkippedReason,
+                        _AncestorSkippedReason,
+                        requireUnscheduled: false,
+                        skippedIds
+                    );
                 }
+
+                OnPrunedRowsSkipped?.Invoke(skippedIds);
 
                 break;
             }
         }
     }
+
+    /// <summary>
+    /// Extension hook invoked right after pruned rows transition to <see cref="JobStatus.Skipped"/>.
+    /// Waits and signal-key closure will attach here to close reserved signal keys atomically with the prune.
+    /// </summary>
+    internal Action<IReadOnlyCollection<Guid>>? OnPrunedRowsSkipped { get; set; }
 
     // Skips an idle branch and cascades the skip to its whole subtree, returning the number of rows skipped. The node
     // uses <paramref name="reason"/>; every descendant uses <paramref name="cascadeReason"/>. When
@@ -1267,13 +1321,30 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         bool requireUnscheduled = false
     )
     {
-        var skippedCount = 0;
+        var skippedIds = new List<Guid>();
+        _SkipRejectedBranchCore(jobId, now, reason, cascadeReason, requireUnscheduled, skippedIds);
+        if (skippedIds.Count > 0)
+        {
+            OnPrunedRowsSkipped?.Invoke(skippedIds);
+        }
 
+        return skippedIds.Count;
+    }
+
+    private void _SkipRejectedBranchCore(
+        Guid jobId,
+        DateTimeOffset now,
+        string reason,
+        string cascadeReason,
+        bool requireUnscheduled,
+        List<Guid> skippedIds
+    )
+    {
         while (_timeJobs.TryGetValue(jobId, out var job))
         {
             if (job.Status != JobStatus.Idle || (requireUnscheduled && job.ExecutionTime is not null))
             {
-                return skippedCount;
+                return;
             }
 
             var skipped = _CloneTicker(job);
@@ -1286,17 +1357,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_TryUpdateTimeJob(jobId, skipped, job))
             {
                 _SyncReconcileCandidate(skipped);
-                skippedCount++;
+                skippedIds.Add(jobId);
                 break;
             }
         }
 
         foreach (var childId in _GetChildrenIds(jobId))
         {
-            skippedCount += _SkipRejectedBranch(childId, now, cascadeReason, cascadeReason);
+            _SkipRejectedBranchCore(childId, now, cascadeReason, cascadeReason, requireUnscheduled: false, skippedIds);
         }
-
-        return skippedCount;
     }
 
     private static bool _RunsAfterCancelled(RunCondition? runCondition) =>
@@ -1353,6 +1422,173 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         return Task.FromResult(skipped);
     }
 
+    public Task<int> CascadeSkipDescendantsAsync(
+        Guid[] skippedParentIds,
+        string reason,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(skippedParentIds);
+        Argument.IsNotNullOrWhiteSpace(reason);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (skippedParentIds.Length == 0)
+        {
+            return Task.FromResult(0);
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var skippedIds = new List<Guid>();
+
+        foreach (var parentId in skippedParentIds)
+        {
+            foreach (var childId in _GetChildrenIds(parentId))
+            {
+                _SkipRejectedBranchCore(childId, now, reason, reason, requireUnscheduled: false, skippedIds);
+            }
+        }
+
+        if (skippedIds.Count > 0)
+        {
+            OnPrunedRowsSkipped?.Invoke(skippedIds);
+        }
+
+        return Task.FromResult(skippedIds.Count);
+    }
+
+    private static bool _IsInterruptedCascadeEligible(TTimeJob job, DateTimeOffset now) =>
+        job.Status == JobStatus.Idle
+        && (job.ExecutionTime is null || (job.RunCondition is not null and not RunCondition.InProgress))
+        && !_IsLeaseLive(job.Lease, now);
+
+    public Task<int> FinishInterruptedSkipCascadesAsync(int maxBatchSize, CancellationToken cancellationToken = default)
+    {
+        Argument.IsPositive(maxBatchSize);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (_skippedCascadeParents.IsEmpty)
+        {
+            return Task.FromResult(0);
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var skippedIds = new List<Guid>();
+        var affectedWorkflows = new HashSet<Guid>();
+
+        while (skippedIds.Count < maxBatchSize)
+        {
+            var remaining = maxBatchSize - skippedIds.Count;
+            var candidates = new List<Guid>();
+
+            foreach (var parentId in _skippedCascadeParents.Keys)
+            {
+                if (
+                    !_timeJobs.TryGetValue(parentId, out var parent)
+                    || parent.Status != JobStatus.Skipped
+                    || !_childrenIndex.TryGetValue(parentId, out var childMap)
+                    || childMap.IsEmpty
+                )
+                {
+                    _skippedCascadeParents.TryRemove(parentId, out _);
+                    _SyncSkippedCascadeParent(parentId);
+                    continue;
+                }
+
+                var hasAnyPendingEligibleChild = false;
+                var hasAnyIdleLeaseHeldChild = false;
+                foreach (var childId in childMap.Keys)
+                {
+                    if (!_timeJobs.TryGetValue(childId, out var child) || child.Status != JobStatus.Idle)
+                    {
+                        continue;
+                    }
+
+                    if (child.ExecutionTime is not null && child.RunCondition is null or RunCondition.InProgress)
+                    {
+                        continue;
+                    }
+
+                    if (_IsLeaseLive(child.Lease, now))
+                    {
+                        hasAnyIdleLeaseHeldChild = true;
+                        continue;
+                    }
+
+                    hasAnyPendingEligibleChild = true;
+                    candidates.Add(childId);
+                }
+
+                if (!hasAnyPendingEligibleChild && !hasAnyIdleLeaseHeldChild)
+                {
+                    _skippedCascadeParents.TryRemove(parentId, out _);
+                }
+            }
+
+            if (candidates.Count == 0)
+            {
+                break;
+            }
+
+            candidates.Sort();
+            var batch = candidates.Count > remaining ? candidates.GetRange(0, remaining) : candidates;
+            var movedInRound = 0;
+
+            foreach (var candidateId in batch)
+            {
+                while (_timeJobs.TryGetValue(candidateId, out var job))
+                {
+                    if (!_IsInterruptedCascadeEligible(job, now))
+                    {
+                        break;
+                    }
+
+                    var skipped = _CloneTicker(job);
+                    skipped.Status = JobStatus.Skipped;
+                    skipped.ExecutedAt = now;
+                    skipped.Lease = _Revoked(job.Lease);
+                    skipped.SkippedReason = ChainRunConditionRules.InterruptedCascadeSkippedReason;
+                    skipped.UpdatedAt = now;
+                    skipped.ChangedAt = _NextChangeMarker();
+                    if (_TryUpdateTimeJob(candidateId, skipped, job))
+                    {
+                        _SyncReconcileCandidate(skipped);
+                        skippedIds.Add(candidateId);
+                        movedInRound++;
+                        if (skipped.WorkflowId is { } workflowId)
+                        {
+                            affectedWorkflows.Add(workflowId);
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            if (movedInRound == 0)
+            {
+                break;
+            }
+        }
+
+        if (affectedWorkflows.Count > 0)
+        {
+            lock (_keyedOperations)
+            {
+                foreach (var workflowId in affectedWorkflows)
+                {
+                    _ReleaseReadyWorkflowCompletion(workflowId, now);
+                }
+            }
+        }
+
+        if (skippedIds.Count > 0)
+        {
+            OnPrunedRowsSkipped?.Invoke(skippedIds);
+        }
+
+        return Task.FromResult(skippedIds.Count);
+    }
+
     // The set-based release/skip reconcile, single-process form. For every IDLE timed child whose parent has
     // reached a terminal state: a MATCHING run condition releases (re-stamping a past-due child to now so the
     // staleness-filtered main peek claims it promptly); a NON-matching one is skipped with its subtree. parentId
@@ -1398,7 +1634,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 continue;
             }
 
-            if (ChainRunConditionRules.ParentTerminalMatches(child.RunCondition, parent.Status))
+            if (
+                ChainRunConditionRules.ParentTerminalMatches(
+                    child.RunCondition,
+                    parent.Status,
+                    parent.SelectedDecisionPath,
+                    child.DecisionPath
+                )
+            )
             {
                 if (skipOnly)
                 {
@@ -1423,11 +1666,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
             else
             {
+                var isDecisionMismatch = child.RunCondition == RunCondition.OnDecision;
                 skipped += _SkipRejectedBranch(
                     child.Id,
                     now,
-                    ChainRunConditionRules.RunConditionMismatchReason,
-                    _AncestorSkippedReason
+                    isDecisionMismatch
+                        ? ChainRunConditionRules.DecisionPathNotSelectedReason
+                        : ChainRunConditionRules.RunConditionMismatchReason,
+                    isDecisionMismatch ? ChainRunConditionRules.DecisionDescendantSkippedReason : _AncestorSkippedReason
                 );
             }
         }
@@ -1524,6 +1770,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     updatedIds.Add(row.Key);
                 }
             }
+        }
+
+        if (functionContext.Status == JobStatus.Skipped && updatedIds.Count > 0)
+        {
+            OnPrunedRowsSkipped?.Invoke(updatedIds);
         }
 
         return Task.FromResult(updatedIds.ToArray());
@@ -2060,7 +2311,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
                 }
 
-                if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node))
+                if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
                 {
                     throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
                 }
@@ -2138,7 +2389,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
             }
 
-            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node))
+            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }
@@ -2335,7 +2586,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 throw TimeJobEditGuard.WorkflowMemberEditRefused();
             }
 
-            if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node))
+            if (
+                _timeJobs.ContainsKey(node.Id)
+                    ? TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(node)
+                    : TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node)
+            )
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
             }
@@ -2530,6 +2785,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.StepName = stored.StepName;
         job.ResultName = stored.ResultName;
         job.ResultVersion = stored.ResultVersion;
+        job.DecisionPath = stored.DecisionPath;
+        job.DeclaredDecisionPaths = stored.DeclaredDecisionPaths?.ToArray();
+        job.SelectedDecisionPath = stored.SelectedDecisionPath;
         job.Status = JobStatus.Idle;
         job.Lease = _Revoked(stored.Lease);
         job.UpdatedAt = now;
@@ -5363,6 +5621,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             StepName = job.StepName,
             ResultName = job.ResultName,
             ResultVersion = job.ResultVersion,
+            DecisionPath = job.DecisionPath,
+            DeclaredDecisionPaths = job.DeclaredDecisionPaths?.ToArray(),
+            SelectedDecisionPath = job.SelectedDecisionPath,
             ExecutionTime = job.ExecutionTime,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
@@ -5419,6 +5680,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 StepName = ch.StepName,
                 ResultName = ch.ResultName,
                 ResultVersion = ch.ResultVersion,
+                DecisionPath = ch.DecisionPath,
+                DeclaredDecisionPaths = ch.DeclaredDecisionPaths?.ToArray(),
+                SelectedDecisionPath = ch.SelectedDecisionPath,
                 RunCondition = ch.RunCondition,
                 // The descendant's own generation fences its writes, so the projection carries its lease.
                 Lease = ch.Lease,
@@ -5438,6 +5702,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         var children = _childrenIndex.GetOrAdd(parentId, static _ => new ConcurrentDictionary<Guid, byte>());
         children.TryAdd(childId, 0);
+        _SyncSkippedCascadeParent(parentId);
     }
 
     // The fallback sweep takes an Idle row, or a Queued one whose claim went stale (its lease is no longer live).
@@ -5700,6 +5965,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             StepName = job.StepName,
             ResultName = job.ResultName,
             ResultVersion = job.ResultVersion,
+            DecisionPath = job.DecisionPath,
+            DeclaredDecisionPaths = job.DeclaredDecisionPaths?.ToArray(),
+            SelectedDecisionPath = job.SelectedDecisionPath,
             ExecutedAt = job.ExecutedAt,
             CancelRequested = job.CancelRequested,
             CreatedAt = job.CreatedAt,
@@ -5767,6 +6035,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             job.Status = context.Status;
             job.SkippedReason = context.ExceptionDetails;
+        }
+
+        // SELECTED DECISION PATH — persisted only alongside a successful terminal status.
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.SelectedDecisionPath))
+            && context.Status is JobStatus.Succeeded or JobStatus.DueDone
+        )
+        {
+            job.SelectedDecisionPath = context.SelectedDecisionPath;
         }
 
         // EXECUTED_AT

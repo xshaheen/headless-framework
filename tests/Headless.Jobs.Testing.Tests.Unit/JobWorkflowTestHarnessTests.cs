@@ -656,4 +656,251 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .Should()
             .BeNull();
     }
+
+    [Fact]
+    public async Task should_drive_decisions_and_assert_selected_path_and_pruned_fan_out_join_subtree()
+    {
+        var approve = new JobDecisionPath("approve");
+        var review = new JobDecisionPath("review");
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.score", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<LineArgs>("orders.review-branch", (_, _) => ValueTask.CompletedTask)
+            .AddJob<SummaryArgs>("orders.review-join", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.StubDecision("score", approve);
+
+        var builder = JobWorkflow.Named("risk-routing").Start(new ReserveArgs("ord-10"));
+        builder
+            .Root.Named("score")
+            .Decide(paths =>
+            {
+                paths
+                    .Path(approve, p => p.Then(new CaptureArgs("ord-10")).Named("ship"))
+                    .Path(review, p =>
+                        p.Then(new CaptureArgs("ord-10-hold"))
+                            .Named("hold")
+                            .FanOut(b =>
+                                b.Add(new LineArgs("check-a", 1m), n => n.Named("branch-a"))
+                                    .Add(new LineArgs("check-b", 2m), n => n.Named("branch-b"))
+                            )
+                            .Join(new SummaryArgs("ord-10"), JoinPolicy.AllSucceeded)
+                            .Named("review-join")
+                            .Then(new CaptureArgs("ord-10-after"))
+                            .Named("after-review-join")
+                    );
+            });
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var run = await harness.GetWorkflowAsync(workflowId, AbortToken);
+        run!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+
+        var selectedByLabel = await harness.GetSelectedDecisionAsync(workflowId, "score", AbortToken);
+        selectedByLabel.Should().Be(approve);
+        var selectedById = await harness.GetSelectedDecisionAsync(workflowId, AbortToken);
+        selectedById.Should().Be(approve);
+
+        harness.InvocationCount("score").Should().Be(1);
+        harness.InvocationCount("ship").Should().Be(1);
+        harness.InvocationCount("hold").Should().Be(0);
+        harness.InvocationCount("branch-a").Should().Be(0);
+        harness.InvocationCount("branch-b").Should().Be(0);
+        harness.InvocationCount("review-join").Should().Be(0);
+        harness.InvocationCount("after-review-join").Should().Be(0);
+
+        var scoreInvocation = harness.Invocations.Single(i =>
+            string.Equals(i.StepName, "score", StringComparison.Ordinal)
+        );
+        scoreInvocation.SelectedDecisionPath.Should().Be("approve");
+        var shipInvocation = harness.Invocations.Single(i =>
+            string.Equals(i.StepName, "ship", StringComparison.Ordinal)
+        );
+        shipInvocation.DecisionPath.Should().Be("approve");
+
+        var skipped = await harness.GetSkippedWorkflowStepsAsync(workflowId, AbortToken);
+        skipped
+            .Select(s => s.StepName)
+            .Should()
+            .BeEquivalentTo(["hold", "branch-a", "branch-b", "review-join", "after-review-join"]);
+        skipped.Should().OnlyContain(s => !string.IsNullOrWhiteSpace(s.SkippedReason));
+    }
+
+    [Fact]
+    public async Task should_support_empty_decision_path_dynamic_selector_and_decider_catch_pruning()
+    {
+        var proceed = new JobDecisionPath("proceed");
+        var skipAll = new JobDecisionPath("skip-all");
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.decide", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.proceed", (_, _) => ValueTask.CompletedTask)
+            .AddJob<SummaryArgs>("orders.catch", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        // 1. Dynamic selector picks empty path -> all other paths pruned, workflow succeeds.
+        harness.StubDecision("decide", (ctx, _) => ValueTask.FromResult(skipAll));
+
+        var emptyBuilder = JobWorkflow.Named("empty-choice").Start(new ReserveArgs("ord-11"));
+        emptyBuilder
+            .Root.Named("decide")
+            .Decide(paths =>
+            {
+                paths.Path(proceed, p => p.Then(new CaptureArgs("ord-11")).Named("proceed")).Path(skipAll);
+            })
+            .Catch(new SummaryArgs("ord-11"))
+            .Named("catch");
+
+        var workflow = emptyBuilder.Build();
+        var emptyWfId = await harness.Scheduler.EnqueueAsync(workflow, AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(emptyWfId, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        (await harness.GetSelectedDecisionAsync(emptyWfId, "decide", AbortToken)).Should().Be(skipAll);
+        harness.InvocationCount("proceed").Should().Be(0);
+        harness.InvocationCount("catch").Should().Be(0);
+
+        var skipped = await harness.GetSkippedWorkflowStepsAsync(emptyWfId, AbortToken);
+        skipped.Should().ContainSingle(s => string.Equals(s.StepName, "proceed", StringComparison.Ordinal));
+
+        // 2. Decider fails without choosing -> Catch runs and all decision paths are pruned.
+        harness.ClearStubs();
+        harness.Stub("decide", (ctx, _) =>
+        {
+            ctx.Fail("risk engine unavailable");
+            return ValueTask.CompletedTask;
+        });
+
+        var failWfId = await harness.Scheduler.EnqueueAsync(workflow, AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(failWfId, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        (await harness.GetSelectedDecisionAsync(failWfId, "decide", AbortToken)).Should().BeNull();
+        harness.InvocationCount("catch").Should().Be(1);
+        harness.InvocationCount("proceed").Should().Be(0);
+        (await harness.GetSkippedWorkflowStepsAsync(failWfId, AbortToken))
+            .Should()
+            .ContainSingle(s => string.Equals(s.StepName, "proceed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_persist_step_result_and_decision_atomically_discard_on_crash_and_prioritize_cancel_over_invalid_decision()
+    {
+        var approve = new JobDecisionPath("approve");
+        var reject = new JobDecisionPath("reject");
+        var unknown = new JobDecisionPath("not-declared");
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.score", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.branch", (_, _) => ValueTask.CompletedTask)
+            .AddJob<SummaryArgs>("orders.catch", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        // 1. Attempt 1 calls SetResult + Decide(reject) then crashes before settlement; attempt 2 picks approve and
+        // persists both the step result and SelectedDecisionPath atomically on success.
+        var attempts = 0;
+        ReservationResult? downstreamResult = null;
+        harness.Stub("score", (ctx, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                ctx.SetResult(_ReserveKey, new ReservationResult("crashed-hold"));
+                ctx.Decide(reject);
+                harness.SimulateCrash(ctx);
+            }
+
+            ctx.SetResult(_ReserveKey, new ReservationResult("committed-hold"));
+            ctx.Decide(approve);
+            return ValueTask.CompletedTask;
+        });
+        harness.Stub("approve-step", async (ctx, ct) =>
+        {
+            var res = await ctx.GetStepResultAsync(_ReserveKey, ct);
+            res.TryGetValue(out downstreamResult).Should().BeTrue();
+        });
+
+        var builder = JobWorkflow
+            .Named("atomic-decision-result")
+            .Start(new ReserveArgs("ord-20"), new JobOptions { Retries = 1 });
+        builder
+            .Root.Named(_ReserveKey)
+            .Named("score")
+            .Decide(paths =>
+            {
+                paths
+                    .Path(approve, p => p.Then(new CaptureArgs("ord-20")).Named("approve-step"))
+                    .Path(reject, p => p.Then(new CaptureArgs("ord-20")).Named("reject-step"));
+            })
+            .Catch(new SummaryArgs("ord-20"))
+            .Named("catch-step");
+
+        var wf = builder.Build();
+        var wfId = await harness.Scheduler.EnqueueAsync(wf, AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        // Crash left decider InProgress with no decision persisted and no path pruned yet.
+        (await harness.GetSelectedDecisionAsync(wfId, AbortToken)).Should().BeNull();
+        harness.InvocationCount("approve-step").Should().Be(0);
+        harness.InvocationCount("reject-step").Should().Be(0);
+
+        // Reclaim after lease expiry: retry succeeds with approve + committed-hold.
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(wfId, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        (await harness.GetSelectedDecisionAsync(wfId, "score", AbortToken)).Should().Be(approve);
+        downstreamResult.Should().Be(new ReservationResult("committed-hold"));
+        harness.InvocationCount("approve-step").Should().Be(1);
+        harness.InvocationCount("reject-step").Should().Be(0);
+
+        // 2. Durable cancellation requested during an InvalidDecision exit settles Cancelled (never Failed/Catch).
+        harness.ClearStubs();
+        harness.Stub("score", async (ctx, ct) =>
+        {
+            await ctx.RequestCancellationAsync(ct);
+            try
+            {
+                ctx.Decide(unknown);
+            }
+            catch (InvalidOperationException)
+            {
+                // Swallow InvalidDecision exception; handler exits via cancellation after durable cancel was requested.
+                throw new OperationCanceledException();
+            }
+        });
+
+        var cancelWfId = await harness.Scheduler.EnqueueAsync(wf, AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var cancelledDecider = await harness.GetTimeJobAsync(cancelWfId, AbortToken);
+        cancelledDecider!.Status.Should().Be(JobStatus.Cancelled);
+        cancelledDecider.SelectedDecisionPath.Should().BeNull();
+        harness.InvocationCount("catch-step").Should().Be(0);
+
+        // 3. StubDecisionById, StubDecisionForFunction, and duplicate-label ambiguity on GetSelectedDecisionAsync.
+        harness.ClearStubs();
+        harness.StubDecisionForFunction("orders.score", reject);
+        var byFnWfId = await harness.Scheduler.EnqueueAsync(wf, AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        (await harness.GetSelectedDecisionAsync(byFnWfId, "score", AbortToken)).Should().Be(reject);
+
+        var dupLabelBuilder = JobWorkflow.Named("dup-label").Start(new ReserveArgs("ord-21"));
+        dupLabelBuilder
+            .Root.Named("same")
+            .Decide(paths => paths.Path(approve, p => p.Then(new CaptureArgs("ord-21")).Named("same")));
+        var dupLabelWfId = await harness.Scheduler.EnqueueAsync(dupLabelBuilder.Build(), AbortToken);
+        harness.ClearStubs();
+        harness.StubDecisionById(dupLabelWfId, approve);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetSelectedDecisionAsync(dupLabelWfId, AbortToken)).Should().Be(approve);
+        var ambiguous = () => harness.GetSelectedDecisionAsync(dupLabelWfId, "same", AbortToken);
+        await ambiguous.Should().ThrowAsync<InvalidOperationException>();
+    }
 }

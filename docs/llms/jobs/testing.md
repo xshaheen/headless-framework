@@ -56,9 +56,50 @@ public static class WorkflowHarnessExample
 }
 ```
 
-- **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, and step-result commits all follow real scheduler semantics.
+- **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, decisions, and step-result commits all follow real scheduler semantics.
 - **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.
+- **Decisions and pruning.** Drive a decider with `harness.StubDecision(label, path)` (or `StubDecisionById` / `StubDecisionForFunction`, including dynamic selectors), then inspect `harness.GetSelectedDecisionAsync(workflowId, label, ct)`, `harness.GetSkippedWorkflowStepsAsync(workflowId, ct)`, and each invocation's `DecisionPath` and `SelectedDecisionPath`.
 - **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class DecisionHarnessExample
+{
+    private static readonly JobDecisionPath _Approve = new("approve");
+    private static readonly JobDecisionPath _Reject = new("reject");
+
+    public static async Task VerifyDecisionAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ProcessOrder>("orders.decide", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CancelOrder>("orders.cancel", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        harness.StubDecision("decide", _Approve);
+
+        var builder = JobWorkflow.Named("risk").Start(new ProcessOrder("ord-1"));
+        builder
+            .Root.Named("decide")
+            .Decide(paths =>
+            {
+                paths
+                    .Path(_Approve, p => p.Then(new ShipOrder("ord-1")).Named("ship"))
+                    .Path(_Reject, p => p.Then(new CancelOrder("ord-1")).Named("cancel"));
+            });
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+
+        var selected = await harness.GetSelectedDecisionAsync(workflowId, "decide", ct);
+        var skipped = await harness.GetSkippedWorkflowStepsAsync(workflowId, ct);
+        // Assert selected == _Approve, skipped contains "cancel" with a SkippedReason, and harness.InvocationCount("cancel") == 0.
+    }
+}
+```
 
 ## Unit-test a handler
 

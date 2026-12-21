@@ -77,6 +77,10 @@ export interface Run {
   joinId?: string
   /** Set only on a fan-out join. */
   joinPolicy?: JoinPolicy
+  /** Declared decision path when this step is the root of a decision path. */
+  decisionPath?: string
+  /** Selected decision path recorded on a decider when it succeeded. */
+  selectedDecisionPath?: string
   businessKey?: string
   cancelRequested?: boolean
   version: string

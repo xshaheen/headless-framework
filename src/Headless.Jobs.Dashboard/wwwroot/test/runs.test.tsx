@@ -1547,4 +1547,26 @@ describe('jobs create form', () => {
     expect(within(panel(plain.id)).queryByText('Culture', { selector: 'dt' })).toBeNull()
     expect(within(panel(plain.id)).queryByText('UI culture', { selector: 'dt' })).toBeNull()
   })
+
+  it('shows selected decision path on a decider and decision path plus skip reason on a pruned path run', async () => {
+    const decider = run('Succeeded', { function: 'orders.score', selectedDecisionPath: 'approve' })
+    const pruned = run('Skipped', {
+      function: 'orders.review',
+      parentId: decider.id,
+      decisionPath: 'review',
+      skippedReason: 'Decision path was not selected.',
+    })
+    const actor = user()
+
+    list({ runs: [decider, pruned] })
+
+    await actor.click(await screen.findByRole('row', { name: /orders\.score/ }))
+    await actor.click(within(panel(decider.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(decider.id), 'Selected path')).toBe('approve')
+
+    await actor.click(screen.getByRole('row', { name: /orders\.review/ }))
+    await actor.click(within(panel(pruned.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(pruned.id), 'Decision path')).toBe('review')
+    expect(field(panel(pruned.id), 'Skipped because')).toBe('Decision path was not selected.')
+  })
 })

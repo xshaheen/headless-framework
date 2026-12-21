@@ -28,7 +28,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
         }
 
-        if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadata(job))
+        if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(job))
         {
             throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
         }

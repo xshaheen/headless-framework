@@ -116,6 +116,40 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     JobContract.ValidateVersion(node.ResultVersion!);
                 }
 
+                if (node.SelectedDecisionPath is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Workflow step '{node.Function}' cannot supply SelectedDecisionPath at enqueue."
+                    );
+                }
+
+                if (node.DecisionPath is not null)
+                {
+                    JobContract.ValidateName(node.DecisionPath);
+                }
+
+                if (node.DeclaredDecisionPaths is { } declaredPaths)
+                {
+                    if (declaredPaths.Length == 0)
+                    {
+                        throw new InvalidOperationException(
+                            $"Workflow decider '{node.Function}' must declare at least one decision path."
+                        );
+                    }
+
+                    var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var path in declaredPaths)
+                    {
+                        var validated = JobContract.ValidateName(path);
+                        if (!seenPaths.Add(validated))
+                        {
+                            throw new InvalidOperationException(
+                                $"Workflow decider '{node.Function}' declares duplicate decision path '{validated}'."
+                            );
+                        }
+                    }
+                }
+
                 _RejectKeyedParent(node.ParentId);
                 _RejectFanOutAttach(node, addedToStoredParent: false);
                 if (!seen.Add(node.Id) || _timeJobs.ContainsKey(node.Id))
@@ -492,6 +526,39 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult<DateTime?>(null);
+        }
+    }
+
+    // Re-stamps a ready Idle completion row to now (past or future) inside a cascade-recovery sweep so the main peek
+    // picks it up promptly once the final stranded descendants are skipped.
+    private void _ReleaseReadyWorkflowCompletion(Guid workflowId, DateTimeOffset now)
+    {
+        if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))
+        {
+            return;
+        }
+
+        foreach (var memberId in memberIds.Keys)
+        {
+            if (
+                _timeJobs.TryGetValue(memberId, out var member)
+                && JobContract.IsWorkflowCompletionFunction(member.Function)
+                && member.Status == JobStatus.Idle
+                && _WorkflowCompletionAllowsClaim(member)
+            )
+            {
+                var updated = _CloneTicker(member);
+                updated.ExecutionTime = now.UtcDateTime;
+                updated.Lease = _Revoked(member.Lease);
+                updated.UpdatedAt = now;
+                updated.ChangedAt = _NextChangeMarker();
+                if (_TryUpdateTimeJob(member.Id, updated, member))
+                {
+                    _SyncReconcileCandidate(updated);
+                }
+
+                break;
+            }
         }
     }
 

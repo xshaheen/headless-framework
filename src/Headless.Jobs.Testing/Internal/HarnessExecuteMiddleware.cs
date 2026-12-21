@@ -52,6 +52,8 @@ internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, Tim
                     StepName = jobContext.StepName,
                     ResultName = jobContext.ResultName,
                     ResultVersion = jobContext.ResultVersion,
+                    DecisionPath = jobContext.DecisionPath,
+                    SelectedDecisionPath = jobContext.AttemptState?.SelectedDecisionPath,
                     Attempt = context.Attempt,
                     StartedAt = startedAt,
                     CompletedAt = timeProvider.GetUtcNow(),
