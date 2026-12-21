@@ -54,27 +54,41 @@ public sealed class HF2003HF2004HF2005ReceiverTests : TestBase
     }
 
     [Fact]
-    public async Task should_report_multi_key_lock_acquisition_through_the_extension_members()
+    public async Task should_report_multi_key_and_reader_writer_lock_acquisition_without_a_fix()
     {
         const string source =
             _Prelude
             + """
-                public sealed class Handler(IDistributedLock locks, IDistributedReadWriteLock readWrite, IUnitOfWorkFactory factory)
+                public sealed class Handler(
+                    IDistributedLock locks,
+                    IDistributedReadWriteLock readWrite,
+                    IDistributedSemaphoreProvider semaphores,
+                    IUnitOfWorkFactory factory
+                )
                 {
                     public Task Handle(DbContext db, CancellationToken ct) =>
                         factory.RunAsync(db, async (unit, token) =>
                         {
                             await using var both = await locks.AcquireAllAsync(["orders:1", "orders:2"], cancellationToken: token);
                             await using var maybe = await locks.TryAcquireAllAsync(["orders:3", "orders:4"], cancellationToken: token);
+                            await using var read = await readWrite.AcquireReadLockAsync("catalog:0", cancellationToken: token);
                             await using var reads = await readWrite.AcquireAllReadAsync(["catalog:1", "catalog:2"], cancellationToken: token);
+                            await using var mixed = await readWrite.AcquireAllAsync(
+                                [new DistributedReadWriteLockRequest("catalog:3", DistributedLockMode.Read)],
+                                cancellationToken: token
+                            );
+                            await using var slots = await semaphores.AcquireAllAsync(
+                                [new DistributedSemaphoreRequest("api:1", 2)],
+                                cancellationToken: token
+                            );
                         }, cancellationToken: ct);
                 }
                 """;
 
         var diagnostics = await AnalyzerHarness.AnalyzeAsync(source, AbortToken);
 
-        // The reader-writer composite has no transaction-scoped counterpart, so only the two mutex calls are reported.
-        diagnostics.Should().HaveCount(2);
+        // Mutex and reader-writer calls have transaction-scoped counterparts on unit.TransactionLocks; semaphores do not.
+        diagnostics.Should().HaveCount(5);
         diagnostics.Should().AllSatisfy(diagnostic => diagnostic.Id.Should().Be("HF2003"));
         diagnostics
             .Should()

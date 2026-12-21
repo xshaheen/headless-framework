@@ -37,7 +37,7 @@
     <value>This lock is independent of unit of work '{0}'; if it should end with the transaction, take it through '{1}'</value>
   </data>
   <data name="TransactionLocksReceiverDescription" xml:space="preserve">
-    <value>An IDistributedLock lease outlives the transaction and is released or renewed separately. A transaction lock taken through the unit is released by the database when the unit commits or rolls back. Keep the autonomous lock when it must outlive the transaction. No code fix is offered because the two calls take different arguments and return different handles.</value>
+    <value>An IDistributedLock or IDistributedReadWriteLock lease outlives the transaction and is released or renewed separately. A transaction lock taken through the unit is released by the database when the unit commits or rolls back. Keep the autonomous lock when it must outlive the transaction. No code fix is offered because the two calls take different arguments and return different handles.</value>
   </data>
   <data name="LeasesReceiverTitle" xml:space="preserve">
     <value>Fenced lease changed outside the unit of work's transaction</value>

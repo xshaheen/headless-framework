@@ -18,6 +18,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
     private readonly ServiceProvider _services;
     private readonly IUnitOfWorkFactory _factory;
     private readonly IDistributedLock _lockProvider;
+    private readonly IDistributedReadWriteLock _readWriteLockProvider;
 
     public PostgresUnitOfWorkTransactionLockTests(PostgreSqlDistributedLockFixture fixture)
     {
@@ -31,6 +32,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         _services = services.BuildServiceProvider();
         _factory = _services.GetRequiredService<IUnitOfWorkFactory>();
         _lockProvider = _services.GetRequiredService<IDistributedLock>();
+        _readWriteLockProvider = _services.GetRequiredService<IDistributedReadWriteLock>();
     }
 
     protected override async ValueTask DisposeAsyncCore()
@@ -462,6 +464,318 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
             AbortToken
         );
         lease.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_allow_concurrent_units_to_hold_the_same_resource_shared_and_release_when_they_end()
+    {
+        // given
+        var resource = _CreateResourceName();
+        var key = _KeyFor(resource);
+
+        // when — two concurrent units acquire the same resource shared
+        await using (var first = await _BeginUnitAsync())
+        await using (var second = await _BeginUnitAsync())
+        {
+            var firstHandle = await first.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+            var secondHandle = await second.Locks.TryAcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+            // then — both hold it at once
+            firstHandle.Should().Be(new TransactionLockHandle(resource));
+            secondHandle.Should().Be(new TransactionLockHandle(resource));
+            (await _CountAdvisoryLocksAsync(key)).Should().Be(2);
+
+            await first.Unit.CompleteAsync(AbortToken);
+            (await _CountAdvisoryLocksAsync(key)).Should().Be(1);
+            // second disposes without complete (implicit rollback)
+        }
+
+        (await _CountAdvisoryLocksAsync(key)).Should().Be(0);
+        (await _TrySessionLockAsync(key)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_make_exclusive_wait_for_every_shared_holder_and_shared_wait_for_exclusive()
+    {
+        // given — two shared holders on one resource
+        var resource = _CreateResourceName();
+        await using var readerOne = await _BeginUnitAsync();
+        await using var readerTwo = await _BeginUnitAsync();
+        await readerOne.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+        await readerTwo.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var writer = await _BeginUnitAsync();
+
+        // when — exclusive waits while both readers hold it
+        var writerAcquire = writer.Locks.AcquireAsync(resource, TimeSpan.FromSeconds(10), AbortToken).AsTask();
+        await _WaitUntilWaitingOnAdvisoryLockAsync(writer.Connection);
+
+        // releasing only the first reader leaves the writer waiting on the second
+        await readerOne.Unit.CompleteAsync(AbortToken);
+        await using (var probe = await _BeginUnitAsync())
+        {
+            (await probe.Locks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
+        }
+        writerAcquire.IsCompleted.Should().BeFalse();
+
+        // releasing the last reader grants the writer
+        await readerTwo.Unit.RollbackAsync();
+        var writerHandle = await writerAcquire;
+        writerHandle.Should().Be(new TransactionLockHandle(resource));
+
+        // now a shared acquirer waits while the exclusive holder holds it
+        await using var waitingReader = await _BeginUnitAsync();
+        var readerAcquire = waitingReader
+            .Locks.AcquireSharedAsync(resource, TimeSpan.FromSeconds(10), AbortToken)
+            .AsTask();
+        await _WaitUntilWaitingOnAdvisoryLockAsync(waitingReader.Connection);
+        readerAcquire.IsCompleted.Should().BeFalse();
+
+        await writer.Unit.CompleteAsync(AbortToken);
+        var readerHandle = await readerAcquire;
+        readerHandle.Should().Be(new TransactionLockHandle(resource));
+        await waitingReader.Unit.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_make_shared_and_exclusive_acquires_contend_on_the_same_resource()
+    {
+        // given — a unit holds a shared transaction lock
+        var resource = LockKey.For<PostgresUnitOfWorkTransactionLockTests>(Guid.NewGuid());
+        await using var sharedHolder = await _BeginUnitAsync();
+        await sharedHolder.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+
+        await using var exclusiveContender = await _BeginUnitAsync();
+
+        // then — exclusive transaction lock and session mutex both contend; session read lock coexists
+        (await exclusiveContender.Locks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
+
+        var sessionExclusive = await _lockProvider.TryAcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+            AbortToken
+        );
+        sessionExclusive.Should().BeNull();
+
+        await using var sessionRead = await _readWriteLockProvider.TryAcquireReadLockAsync(
+            resource,
+            new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.Zero },
+            AbortToken
+        );
+        sessionRead.Should().NotBeNull();
+        await sessionRead!.ReleaseAsync();
+
+        await sharedHolder.Unit.CompleteAsync(AbortToken);
+
+        // and once an exclusive holder takes it, a shared acquirer contends
+        await exclusiveContender.Locks.AcquireAsync(resource, cancellationToken: AbortToken);
+        await using var sharedContender = await _BeginUnitAsync();
+        (await sharedContender.Locks.TryAcquireSharedAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
+        await exclusiveContender.Unit.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_take_nothing_from_a_contended_mixed_set_and_keep_prior_holds_and_usability()
+    {
+        // given — contender already holds a shared lock and an exclusive lock; another unit holds "blocked" shared
+        var prefix = "uow-transaction-lock-mixed:" + Guid.NewGuid() + ":";
+        var earlierShared = prefix + "a";
+        var earlierExclusive = prefix + "b";
+        var freeShared = prefix + "c";
+        var freeExclusive = prefix + "d";
+        var blocked = prefix + "e";
+
+        await using var holder = await _BeginUnitAsync();
+        await holder.Locks.AcquireSharedAsync(blocked, cancellationToken: AbortToken);
+
+        await using var contender = await _BeginUnitAsync();
+        await contender.Locks.AcquireSharedAsync(earlierShared, cancellationToken: AbortToken);
+        await contender.Locks.AcquireAsync(earlierExclusive, cancellationToken: AbortToken);
+
+        // when — mixed set requests blocked exclusively (conflicts with holder's shared lock)
+        DistributedReadWriteLockRequest[] requests =
+        [
+            new(blocked, DistributedLockMode.Write),
+            new(freeExclusive, DistributedLockMode.Write),
+            new(freeShared, DistributedLockMode.Read),
+            new(earlierShared, DistributedLockMode.Read),
+            new(earlierExclusive, DistributedLockMode.Write),
+        ];
+
+        var handles = await contender.Locks.TryAcquireAllAsync(requests, TimeSpan.FromMilliseconds(300), AbortToken);
+
+        // then — refused all-or-nothing: neither new lock remains held, prior holds survive in their original modes,
+        // and the unit stays usable
+        handles.Should().BeNull();
+        (await _CountAdvisoryLocksAsync(_KeyFor(freeShared))).Should().Be(0);
+        (await _CountAdvisoryLocksAsync(_KeyFor(freeExclusive))).Should().Be(0);
+        (await _CountAdvisoryLocksAsync(_KeyFor(earlierShared))).Should().Be(1);
+        (await _CountAdvisoryLocksAsync(_KeyFor(earlierExclusive))).Should().Be(1);
+        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+
+        await using (var probe = await _BeginUnitAsync())
+        {
+            (await probe.Locks.TryAcquireAsync(earlierShared, cancellationToken: AbortToken)).Should().BeNull();
+            (await probe.Locks.TryAcquireSharedAsync(earlierShared, cancellationToken: AbortToken))
+                .Should()
+                .NotBeNull();
+            (await probe.Locks.TryAcquireSharedAsync(earlierExclusive, cancellationToken: AbortToken))
+                .Should()
+                .BeNull();
+            await probe.Unit.CompleteAsync(AbortToken);
+        }
+
+        // throwing AcquireAllAsync also rolls back new locks and leaves the transaction usable
+        var act = () =>
+            contender
+                .Locks.AcquireAllAsync(
+                    [
+                        new DistributedReadWriteLockRequest(freeShared, DistributedLockMode.Read),
+                        new DistributedReadWriteLockRequest(blocked, DistributedLockMode.Write),
+                    ],
+                    TimeSpan.FromMilliseconds(300),
+                    AbortToken
+                )
+                .AsTask()
+                .Bounded(TimeSpan.FromSeconds(10));
+
+        (await act.Should().ThrowAsync<LockAcquisitionTimeoutException>())
+            .Which.Resource.Should()
+            .Be($"r:{freeShared}+w:{blocked}");
+        (await _CountAdvisoryLocksAsync(_KeyFor(freeShared))).Should().Be(0);
+        (await _CurrentLockTimeoutAsync(contender)).Should().Be("0");
+        (await contender.Locks.TryAcquireSharedAsync(freeShared, cancellationToken: AbortToken)).Should().NotBeNull();
+        await contender.Unit.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_deduplicate_mixed_set_with_exclusive_winning_over_shared()
+    {
+        // given
+        var (first, second) = _CreateOrderedPair();
+        await using var holder = await _BeginUnitAsync();
+
+        // when — first appears as both Read and Write; Write must win
+        var handles = await holder.Locks.AcquireAllAsync(
+            [
+                new DistributedReadWriteLockRequest(second, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Write),
+            ],
+            cancellationToken: AbortToken
+        );
+
+        // then — first is held exclusively (blocks another reader), second is held shared (admits another reader)
+        handles.Select(h => h.Resource).Should().Equal(first, second);
+        await using var other = await _BeginUnitAsync();
+        (await other.Locks.TryAcquireSharedAsync(first, cancellationToken: AbortToken)).Should().BeNull();
+        (await other.Locks.TryAcquireSharedAsync(second, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(second));
+        await other.Unit.CompleteAsync(AbortToken);
+        await holder.Unit.CompleteAsync(AbortToken);
+    }
+
+    [Fact]
+    public async Task should_allow_same_or_weaker_reentry_and_refuse_shared_to_exclusive_upgrade()
+    {
+        // given — a unit holds one resource shared and another exclusive
+        var (heldShared, free) = _CreateOrderedPair();
+        var heldExclusive = _CreateResourceName();
+        await using var unit = await _BeginUnitAsync();
+        await unit.Locks.AcquireSharedAsync(heldShared, cancellationToken: AbortToken);
+        await unit.Locks.AcquireAsync(heldExclusive, cancellationToken: AbortToken);
+
+        // same-mode and weaker-mode re-entry succeed immediately
+        (await unit.Locks.TryAcquireSharedAsync(heldShared, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(heldShared));
+        (await unit.Locks.TryAcquireSharedAsync(heldExclusive, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(heldExclusive));
+        (await unit.Locks.TryAcquireAsync(heldExclusive, cancellationToken: AbortToken))
+            .Should()
+            .Be(new TransactionLockHandle(heldExclusive));
+
+        // when — attempting to upgrade heldShared from shared to exclusive (single or in a mixed set, async or sync)
+        var singleUpgrade = async () => await unit.Locks.AcquireAsync(heldShared, cancellationToken: AbortToken);
+        var setUpgrade = async () =>
+            await unit.Locks.TryAcquireAllAsync(
+                [
+                    new DistributedReadWriteLockRequest(free, DistributedLockMode.Write),
+                    new DistributedReadWriteLockRequest(heldShared, DistributedLockMode.Write),
+                ],
+                cancellationToken: AbortToken
+            );
+        var syncUpgrade = () => unit.Locks.TryAcquire(heldShared);
+
+        // then — refused before acquiring anything; free is untouched and heldShared remains Shared
+        await singleUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        await setUpgrade.Should().ThrowAsync<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        syncUpgrade.Should().Throw<InvalidOperationException>().WithMessage($"*{heldShared}*");
+        (await _CountAdvisoryLocksAsync(_KeyFor(free))).Should().Be(0);
+
+        await using (var other = await _BeginUnitAsync())
+        {
+            (await other.Locks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
+            (await other.Locks.TryAcquireAsync(heldShared, cancellationToken: AbortToken)).Should().BeNull();
+            (await other.Locks.TryAcquireSharedAsync(heldShared, cancellationToken: AbortToken)).Should().NotBeNull();
+            await other.Unit.CompleteAsync(AbortToken);
+        }
+
+        // transaction remains usable and releases its locks on complete
+        (await unit.Locks.TryAcquireAsync(free, cancellationToken: AbortToken)).Should().NotBeNull();
+        await unit.Unit.CompleteAsync(AbortToken);
+        (await _CountAdvisoryLocksAsync(_KeyFor(heldShared))).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_acquire_shared_and_mixed_sets_synchronously()
+    {
+        // given
+        var prefix = "uow-transaction-lock-sync-mixed:" + Guid.NewGuid() + ":";
+        var first = prefix + "a";
+        var second = prefix + "b";
+        var third = prefix + "c";
+        var contended = _CreateResourceName();
+        await using var holder = await _BeginUnitAsync();
+        await holder.Locks.AcquireAsync(contended, cancellationToken: AbortToken);
+        await using var scope = await _BeginUnitAsync();
+        var locks = scope.Locks;
+
+        // when
+        var singleShared = locks.AcquireShared(first);
+        var sharedSet = locks.AcquireAllShared([second, first], TimeSpan.FromSeconds(5));
+        var mixedSet = locks.AcquireAll(
+            [
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(third, DistributedLockMode.Write),
+            ],
+            TimeSpan.FromSeconds(5)
+        );
+        var contendedShared = locks.TryAcquireShared(contended, TimeSpan.FromMilliseconds(200));
+        var contendedSharedSet = locks.TryAcquireAllShared([first, contended], TimeSpan.FromMilliseconds(200));
+        var contendedMixed = locks.TryAcquireAll(
+            [
+                new DistributedReadWriteLockRequest(first, DistributedLockMode.Read),
+                new DistributedReadWriteLockRequest(contended, DistributedLockMode.Read),
+            ],
+            TimeSpan.FromMilliseconds(200)
+        );
+
+        // then
+        singleShared.Should().Be(new TransactionLockHandle(first));
+        sharedSet.Select(h => h.Resource).Should().Equal(first, second);
+        mixedSet.Select(h => h.Resource).Should().Equal(first, third);
+        contendedShared.Should().BeNull();
+        contendedSharedSet.Should().BeNull();
+        contendedMixed.Should().BeNull();
+        (await _CurrentLockTimeoutAsync(scope)).Should().Be("0");
+
+        await scope.Unit.CompleteAsync(AbortToken);
+        (await _CountAdvisoryLocksAsync(_KeyFor(first))).Should().Be(0);
+        (await _CountAdvisoryLocksAsync(_KeyFor(second))).Should().Be(0);
+        (await _CountAdvisoryLocksAsync(_KeyFor(third))).Should().Be(0);
     }
 
     private async Task<UnitScope> _BeginUnitAsync()
