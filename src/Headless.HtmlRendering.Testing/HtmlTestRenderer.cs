@@ -2,7 +2,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using Headless.Checks;
-using Headless.HtmlRendering.Razor;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -13,8 +12,8 @@ namespace Headless.HtmlRendering.Testing;
 
 /// <summary>
 /// Self-contained <see cref="IHtmlRenderer"/> for unit and snapshot tests. Builds an isolated DI container with
-/// <c>UseRazor()</c>, optional service registrations, and optional <see cref="RazorHtmlRenderingOptions"/> overrides,
-/// requiring no ASP.NET Core host or test-framework coupling.
+/// <c>AddHeadlessHtmlRendering()</c>, optional service registrations, and optional <see cref="HtmlRenderingOptions"/>
+/// overrides, requiring no ASP.NET Core host or test-framework coupling.
 /// </summary>
 [PublicAPI]
 public sealed class HtmlTestRenderer : IHtmlRenderer, IAsyncDisposable, IDisposable
@@ -29,26 +28,24 @@ public sealed class HtmlTestRenderer : IHtmlRenderer, IAsyncDisposable, IDisposa
     /// Optional callback to register services that rendered components resolve via <c>@inject</c>.
     /// </param>
     /// <param name="configureOptions">
-    /// Optional callback to customize <see cref="RazorHtmlRenderingOptions"/> (for example a custom
-    /// <see cref="System.Text.Encodings.Web.HtmlEncoder"/> or <see cref="RazorHtmlRenderingOptions.DefaultCulture"/>).
+    /// Optional callback to customize <see cref="HtmlRenderingOptions"/> (for example a custom
+    /// <see cref="System.Text.Encodings.Web.HtmlEncoder"/> or <see cref="HtmlRenderingOptions.DefaultCulture"/>).
     /// </param>
     public HtmlTestRenderer(
         Action<IServiceCollection>? configureServices = null,
-        Action<RazorHtmlRenderingOptions>? configureOptions = null
+        Action<HtmlRenderingOptions>? configureOptions = null
     )
     {
         var services = new ServiceCollection();
-        services.AddHeadlessHtmlRendering(setup =>
+
+        if (configureOptions is not null)
         {
-            if (configureOptions is not null)
-            {
-                setup.UseRazor(configureOptions);
-            }
-            else
-            {
-                setup.UseRazor();
-            }
-        });
+            services.AddHeadlessHtmlRendering(configureOptions);
+        }
+        else
+        {
+            services.AddHeadlessHtmlRendering();
+        }
 
         configureServices?.Invoke(services);
         services.TryAddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);

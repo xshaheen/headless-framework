@@ -1,10 +1,10 @@
 # Headless.HtmlRendering
 
-Unified setup builder (`AddHeadlessHtmlRendering`) and provider registration gates for Headless HTML rendering.
+ASP.NET Core Razor `HtmlRenderer` implementation, DI registration (`AddHeadlessHtmlRendering`), RTL-aware print and email layouts, and bidi/email components.
 
 ## Why use this package
 
-Provides the single composition-root entry point for selecting an HTML rendering provider (such as `UseRazor()` from `Headless.HtmlRendering.Razor`) with single-provider and single-registration enforcement.
+Renders typed `.razor` documents and branded email layouts with no web host (`Microsoft.AspNetCore.App` is not required). Ships `PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `<Ltr>`, `<EmailButton>`, and `<EmailDivider>` with per-render culture isolation and clean UTF-8 Arabic encoding by default.
 
 ## Install
 

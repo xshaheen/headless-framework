@@ -108,7 +108,6 @@ Headless.Hashing.Argon2
 Headless.Hosting
 Headless.HtmlRendering
 Headless.HtmlRendering.Abstractions
-Headless.HtmlRendering.Razor
 Headless.HtmlRendering.Testing
 Headless.Http.Resilience
 Headless.Idempotency

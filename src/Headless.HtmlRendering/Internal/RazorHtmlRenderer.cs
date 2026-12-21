@@ -3,7 +3,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Encodings.Web;
 using System.Text.Unicode;
-using Headless.HtmlRendering.Razor;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,7 +19,7 @@ namespace Headless.HtmlRendering.Internal;
 /// </summary>
 internal sealed class RazorHtmlRenderer(
     IServiceScopeFactory scopeFactory,
-    IOptions<RazorHtmlRenderingOptions> razorOptions,
+    IOptions<HtmlRenderingOptions> renderingOptions,
     ILoggerFactory? loggerFactory = null
 ) : IHtmlRenderer
 {
@@ -33,7 +32,7 @@ internal sealed class RazorHtmlRenderer(
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var configuredOptions = razorOptions.Value;
+        var configuredOptions = renderingOptions.Value;
         var (culture, uiCulture) = _ResolveCultures(options, configuredOptions);
         var context = new HtmlRenderContext
         {
@@ -68,7 +67,7 @@ internal sealed class RazorHtmlRenderer(
 
     private static (CultureInfo Culture, CultureInfo UiCulture) _ResolveCultures(
         HtmlRenderOptions? renderOptions,
-        RazorHtmlRenderingOptions configuredOptions
+        HtmlRenderingOptions configuredOptions
     )
     {
         if (renderOptions?.Culture is not null)

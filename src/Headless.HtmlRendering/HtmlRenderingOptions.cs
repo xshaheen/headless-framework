@@ -3,11 +3,11 @@
 using System.Text.Encodings.Web;
 using FluentValidation;
 
-namespace Headless.HtmlRendering.Razor;
+namespace Headless.HtmlRendering;
 
-/// <summary>Options that configure the Razor <see cref="IHtmlRenderer"/> provider.</summary>
+/// <summary>Options that configure <see cref="IHtmlRenderer"/>.</summary>
 [PublicAPI]
-public sealed class RazorHtmlRenderingOptions
+public sealed class HtmlRenderingOptions
 {
     /// <summary>
     /// Gets or sets the <see cref="System.Text.Encodings.Web.HtmlEncoder"/> used when rendering dynamic text nodes.
@@ -27,9 +27,9 @@ public sealed class RazorHtmlRenderingOptions
     public string? DefaultCulture { get; set; }
 }
 
-internal sealed class RazorHtmlRenderingOptionsValidator : AbstractValidator<RazorHtmlRenderingOptions>
+internal sealed class HtmlRenderingOptionsValidator : AbstractValidator<HtmlRenderingOptions>
 {
-    public RazorHtmlRenderingOptionsValidator()
+    public HtmlRenderingOptionsValidator()
     {
         RuleFor(x => x.DefaultCulture)
             .Must(CultureHelper.IsValidCultureCode)

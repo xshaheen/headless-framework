@@ -1,6 +1,6 @@
 ---
 domain: HTML Rendering
-packages: HtmlRendering.Abstractions, HtmlRendering, HtmlRendering.Razor, HtmlRendering.Testing
+packages: HtmlRendering.Abstractions, HtmlRendering, HtmlRendering.Testing
 ---
 
 # HTML Rendering
@@ -9,30 +9,29 @@ packages: HtmlRendering.Abstractions, HtmlRendering, HtmlRendering.Razor, HtmlRe
 
 ## Orientation
 
-Install `Headless.HtmlRendering.Abstractions` in projects that call `IHtmlRenderer` or author custom templates on `HtmlTemplateBase<TModel>` / `HtmlComponentBase`. Also reference `Headless.HtmlRendering.Razor` in template libraries that use the built-in print or email layouts (`PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider`). Install `Headless.HtmlRendering` and `Headless.HtmlRendering.Razor` at the composition root. Install `Headless.HtmlRendering.Testing` in unit and snapshot test projects.
+Install `Headless.HtmlRendering.Abstractions` in projects that only inject `IHtmlRenderer` or author custom templates on `HtmlTemplateBase<TModel>` / `HtmlComponentBase` without the built-in layouts. Install `Headless.HtmlRendering` at the composition root and in template libraries that use the built-in print or email layouts (`PrintDocumentLayout`, `EmailDocumentLayout`, `HtmlDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider`). Install `Headless.HtmlRendering.Testing` in unit and snapshot test projects.
 
 | Need | Package | Entry point |
 | --- | --- | --- |
 | Template contracts and `IHtmlRenderer` | `Headless.HtmlRendering.Abstractions` | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlComponentBase`, `HtmlRenderOptions`, `HtmlRenderContext` |
-| DI registration and provider gates | `Headless.HtmlRendering` | `AddHeadlessHtmlRendering(Action<HeadlessHtmlRenderingSetupBuilder>)` |
-| Razor renderer, RTL print & email layouts | `Headless.HtmlRendering.Razor` | `UseRazor(...)`, `HtmlDocumentLayout`, `PrintDocumentLayout`, `EmailDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider` |
+| Razor renderer, DI setup, RTL print & email layouts | `Headless.HtmlRendering` | `AddHeadlessHtmlRendering(...)`, `HtmlRenderingOptions`, `HtmlDocumentLayout`, `PrintDocumentLayout`, `EmailDocumentLayout`, `Ltr`, `EmailButton`, `EmailDivider` |
 | Standalone unit and snapshot tests | `Headless.HtmlRendering.Testing` | `HtmlTestRenderer`, `HtmlSnapshotNormalizer` |
 
 Use `Headless.NET.Sdk.Razor` for projects that contain `.razor` templates. Short localized text (email subjects, SMS, push notifications) stays in `Headless.Generator.Resources` catalogs ([Utilities](utilities.md#headlessgeneratorresources)).
 
 ```csharp
-builder.Services.AddHeadlessHtmlRendering(setup => setup.UseRazor());
+builder.Services.AddHeadlessHtmlRendering();
 ```
 
-**Verify:** start the host. A missing provider, multiple providers, or a second `AddHeadlessHtmlRendering` call throws `InvalidOperationException` during registration. An invalid `DefaultCulture` fails startup with `OptionsValidationException`. Render one template in a test with `HtmlTestRenderer` and assert `<html lang="..." dir="...">` and HTML-encoded dynamic text.
+**Verify:** start the host with `"HtmlRendering": { "DefaultCulture": "xx-INVALID" }` bound to `AddHeadlessHtmlRendering(builder.Configuration.GetSection("HtmlRendering"))` and confirm startup fails with `OptionsValidationException`. Render one template in a test with `HtmlTestRenderer` and assert `<html lang="..." dir="...">` and HTML-encoded dynamic text.
 
 ## Agent Rules
 
-- Call `AddHeadlessHtmlRendering` once per service collection and select exactly one provider (`UseRazor()`). Zero providers, multiple providers, or a second call throws `InvalidOperationException` without mutating the service collection.
+- Register `IHtmlRenderer` directly on `IServiceCollection` with `AddHeadlessHtmlRendering(...)`. Calling it more than once is idempotent (`TryAddSingleton`) and layers option delegates.
 - Inherit typed templates from `HtmlTemplateBase<TModel>` and render them with `renderer.RenderAsync<TTemplate, TModel>(model, options, cancellationToken)` so model types and template properties are checked at compile time. Use the dictionary overload only when a component declares multiple independent `[Parameter]` properties.
 - Pass an explicit `HtmlRenderOptions` (`HtmlRenderOptions.ForCulture("ar-EG")`, or `HtmlRenderOptions.ForCulture("en-US", uiCulture: "ar-EG")`) when rendering for a specific recipient or document language in a background worker, job, or message consumer. Never rely on the worker's ambient culture for recipient-facing output.
 - Do not inject `Microsoft.AspNetCore.Components.Web.HtmlRenderer` directly or register it as a singleton. `HtmlRenderer` retains every rendered component until disposed and serializes calls through a single dispatcher; `IHtmlRenderer` opens and disposes an `AsyncServiceScope` and `HtmlRenderer` per render.
-- Do not override `RazorHtmlRenderingOptions.HtmlEncoder` with `HtmlEncoder.Default` when rendering Arabic or other non-ASCII scripts unless you specifically want numeric `&#x...;` entities. The default encoder uses `UnicodeRanges.All`, which outputs clean UTF-8 while still HTML-encoding `<`, `>`, `&`, `"`, and `'`.
+- Do not override `HtmlRenderingOptions.HtmlEncoder` with `HtmlEncoder.Default` when rendering Arabic or other non-ASCII scripts unless you specifically want numeric `&#x...;` entities. The default encoder uses `UnicodeRanges.All`, which outputs clean UTF-8 while still HTML-encoding `<`, `>`, `&`, `"`, and `'`.
 - Wrap LTR tokens inside Arabic RTL prose (invoice numbers, phone numbers, negative amounts, dates, URLs) in `<Ltr>` for print documents or `<Ltr EmailSafe="true">` for emails so bidirectional reordering does not flip punctuation or signs.
 - Keep `PrintDocumentLayout` CSS parameters (`CustomCss`, `CustomPageSize`, `Margin`, `FontFamily`) and `EmailLayoutTheme` tokens strictly to trusted developer-authored values; never pass untrusted user input into CSS parameters or `MarkupString`. Built-in guards reject `</style` breakouts, CSS declaration injection characters (`;`, `{`, `}`, `(`, `)`, `url(`, `expression(`), invalid `Dir`/`Align` values, non-positive pixel widths/sizes, and unsafe `EmailButton.Href` schemes (allowing only `http`, `https`, `mailto`, `tel`, and `#` fragments).
 - Keep `Headless.HtmlRendering` decoupled from `Headless.Emails`: render the HTML body with `IHtmlRenderer`, render `Subject` and plain-text `MessageText` from `Headless.Generator.Resources`, and pass both to `SendSingleEmailRequest`.
@@ -47,7 +46,7 @@ Each `RenderAsync` call applies `HtmlRenderOptions` inside the per-render dispat
 
 | `HtmlRenderOptions.Culture` | `HtmlRenderOptions.UiCulture` | Effective formatting culture | Effective UI culture (`lang`, `dir`, catalogs) |
 | --- | --- | --- | --- |
-| `null` | `null` | `RazorHtmlRenderingOptions.DefaultCulture` if set, else ambient `CurrentCulture` | `RazorHtmlRenderingOptions.DefaultCulture` if set, else ambient `CurrentUICulture` |
+| `null` | `null` | `HtmlRenderingOptions.DefaultCulture` if set, else ambient `CurrentCulture` | `HtmlRenderingOptions.DefaultCulture` if set, else ambient `CurrentUICulture` |
 | Set (e.g. `ar-EG`) | `null` | `ar-EG` | `ar-EG` |
 | `null` | Set (e.g. `ar-EG`) | `DefaultCulture` if set, else ambient `CurrentCulture` | `ar-EG` |
 | Set (e.g. `en-US`) | Set (e.g. `ar-EG`) | `en-US` (Western digits/dates) | `ar-EG` (Arabic strings and RTL layout) |
@@ -91,7 +90,7 @@ Contracts and base component classes for authoring typed Razor HTML templates wi
 dotnet add package Headless.HtmlRendering.Abstractions
 ```
 
-Author an abstractions-only typed template in a `Headless.NET.Sdk.Razor` project (no dependency on `Headless.HtmlRendering.Razor`):
+Author an abstractions-only typed template in a `Headless.NET.Sdk.Razor` project (no dependency on `Headless.HtmlRendering`):
 
 ```razor
 @inherits HtmlTemplateBase<InvoiceModel>
@@ -131,7 +130,7 @@ var html = await htmlRenderer.RenderAsync<InvoiceDocument, InvoiceModel>(
 
 ## Headless.HtmlRendering
 
-The composition-root setup entry point (`AddHeadlessHtmlRendering`) and `HeadlessHtmlRenderingSetupBuilder`.
+The ASP.NET Core `HtmlRenderer` implementation, `AddHeadlessHtmlRendering` registration overloads, and RTL-aware print and email layouts and primitives.
 
 ### Setup
 
@@ -139,39 +138,14 @@ The composition-root setup entry point (`AddHeadlessHtmlRendering`) and `Headles
 dotnet add package Headless.HtmlRendering
 ```
 
-```csharp
-builder.Services.AddHeadlessHtmlRendering(setup => setup.UseRazor());
-```
-
-**Verify:** calling `AddHeadlessHtmlRendering(_ => { })` or calling `AddHeadlessHtmlRendering` twice throws `InvalidOperationException` immediately and leaves `IServiceCollection` unchanged.
-
-### Design and runtime behavior
-
-- Registration enforces a single provider and a single `AddHeadlessHtmlRendering` call per `IServiceCollection`.
-- Provider packages contribute their registrations through `IHtmlRenderingProviderOptionsExtension`.
-
----
-
-## Headless.HtmlRendering.Razor
-
-The ASP.NET Core `HtmlRenderer` provider plus RTL-aware print and email layouts and primitives.
-
-### Setup
-
-```bash
-dotnet add package Headless.HtmlRendering.Razor
-```
-
-`UseRazor` exposes parameterless, `IConfiguration`, `Action<RazorHtmlRenderingOptions>`, and `Action<RazorHtmlRenderingOptions, IServiceProvider>` overloads:
+`AddHeadlessHtmlRendering` exposes parameterless, `IConfiguration`, `Action<HtmlRenderingOptions>`, and `Action<HtmlRenderingOptions, IServiceProvider>` overloads:
 
 ```csharp
 // Follow ambient culture (recommended for ASP.NET Core hosts and culture-propagating workers):
-builder.Services.AddHeadlessHtmlRendering(setup => setup.UseRazor());
+builder.Services.AddHeadlessHtmlRendering();
 
 // Or bind from configuration (for example HtmlRendering:DefaultCulture):
-builder.Services.AddHeadlessHtmlRendering(setup =>
-    setup.UseRazor(builder.Configuration.GetSection("HtmlRendering"))
-);
+builder.Services.AddHeadlessHtmlRendering(builder.Configuration.GetSection("HtmlRendering"));
 ```
 
 Author a printable document template with the built-in `PrintDocumentLayout` and `<Ltr>` components:
@@ -268,6 +242,6 @@ public sealed class InvoiceTemplateTests : Headless.Testing.Tests.TestBase
 
 ### Design and runtime behavior
 
-- `HtmlTestRenderer` implements `IHtmlRenderer`, builds an isolated `ServiceProvider` with `UseRazor()` and `NullLoggerFactory.Instance`, and accepts optional `configureServices` (for `@inject` stubs) and `configureOptions` delegates.
+- `HtmlTestRenderer` implements `IHtmlRenderer`, builds an isolated `ServiceProvider` with `AddHeadlessHtmlRendering()` and `NullLoggerFactory.Instance`, and accepts optional `configureServices` (for `@inject` stubs) and `configureOptions` delegates.
 - `RenderSnapshotAsync` renders the component and passes the output through `HtmlSnapshotNormalizer.Normalize`, which normalizes CRLF/CR to LF, trims trailing spaces per line, and collapses extra blank lines.
 - Dispose `HtmlTestRenderer` (`await using`) after the test to release its service provider.

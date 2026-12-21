@@ -18,7 +18,7 @@ public sealed class RazorHtmlRendererTests : TestBase
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddScoped<IScopedGreetingService, ScopedGreetingService>();
-        services.AddHeadlessHtmlRendering(setup => setup.UseRazor());
+        services.AddHeadlessHtmlRendering();
         configure?.Invoke(services);
 
         return services.BuildServiceProvider(

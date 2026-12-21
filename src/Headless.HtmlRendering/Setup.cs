@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.HtmlRendering.Internal;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Headless.HtmlRendering;
 
@@ -12,54 +15,69 @@ public static class SetupHtmlRendering
     extension(IServiceCollection services)
     {
         /// <summary>
-        /// Registers <see cref="IHtmlRenderer"/> using the single provider selected in <paramref name="configure"/>
-        /// (for example <c>setup.UseRazor()</c> from <c>Headless.HtmlRendering.Razor</c>). Contributions are queued
-        /// until the setup gates pass, so a failed setup leaves <paramref name="services"/> unchanged.
+        /// Registers <see cref="IHtmlRenderer"/> with default <see cref="HtmlRenderingOptions"/>.
         /// </summary>
-        /// <param name="configure">A delegate that selects the HTML rendering provider.</param>
         /// <returns>The service collection for chaining.</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="configure"/> is <see langword="null"/>.</exception>
-        /// <exception cref="InvalidOperationException">
-        /// Zero or multiple providers were selected, or <c>AddHeadlessHtmlRendering</c> was already called on this
-        /// <see cref="IServiceCollection"/>.
-        /// </exception>
-        public IServiceCollection AddHeadlessHtmlRendering(Action<HeadlessHtmlRenderingSetupBuilder> configure)
+        public IServiceCollection AddHeadlessHtmlRendering()
         {
-            Argument.IsNotNull(configure);
+            services.AddOptions<HtmlRenderingOptions, HtmlRenderingOptionsValidator>();
 
-            var setup = new HeadlessHtmlRenderingSetupBuilder(services);
-            configure(setup);
+            return services._AddHtmlRenderingCore();
+        }
 
-            return _AddHtmlRenderingCore(services, setup);
+        /// <summary>
+        /// Registers <see cref="IHtmlRenderer"/> and binds <see cref="HtmlRenderingOptions"/> from
+        /// <paramref name="configuration"/>. Options are validated at host startup.
+        /// </summary>
+        /// <param name="configuration">The configuration section that binds <see cref="HtmlRenderingOptions"/>.</param>
+        /// <returns>The service collection for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <see langword="null"/>.</exception>
+        public IServiceCollection AddHeadlessHtmlRendering(IConfiguration configuration)
+        {
+            Argument.IsNotNull(configuration);
+
+            services.Configure<HtmlRenderingOptions, HtmlRenderingOptionsValidator>(configuration);
+
+            return services._AddHtmlRenderingCore();
+        }
+
+        /// <summary>
+        /// Registers <see cref="IHtmlRenderer"/> and configures <see cref="HtmlRenderingOptions"/> with a delegate.
+        /// Options are validated at host startup.
+        /// </summary>
+        /// <param name="setupAction">Configures <see cref="HtmlRenderingOptions"/>.</param>
+        /// <returns>The service collection for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
+        public IServiceCollection AddHeadlessHtmlRendering(Action<HtmlRenderingOptions> setupAction)
+        {
+            Argument.IsNotNull(setupAction);
+
+            services.Configure<HtmlRenderingOptions, HtmlRenderingOptionsValidator>(setupAction);
+
+            return services._AddHtmlRenderingCore();
+        }
+
+        /// <summary>
+        /// Registers <see cref="IHtmlRenderer"/> and configures <see cref="HtmlRenderingOptions"/> with a delegate that
+        /// can resolve services. Options are validated at host startup.
+        /// </summary>
+        /// <param name="setupAction">Configures <see cref="HtmlRenderingOptions"/> using resolved services.</param>
+        /// <returns>The service collection for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="setupAction"/> is <see langword="null"/>.</exception>
+        public IServiceCollection AddHeadlessHtmlRendering(Action<HtmlRenderingOptions, IServiceProvider> setupAction)
+        {
+            Argument.IsNotNull(setupAction);
+
+            services.Configure<HtmlRenderingOptions, HtmlRenderingOptionsValidator>(setupAction);
+
+            return services._AddHtmlRenderingCore();
+        }
+
+        private IServiceCollection _AddHtmlRenderingCore()
+        {
+            services.TryAddSingleton<IHtmlRenderer, RazorHtmlRenderer>();
+
+            return services;
         }
     }
-
-    private static IServiceCollection _AddHtmlRenderingCore(
-        IServiceCollection services,
-        HeadlessHtmlRenderingSetupBuilder setup
-    )
-    {
-        if (setup.Extensions.Count != 1)
-        {
-            throw new InvalidOperationException(
-                setup.Extensions.Count == 0
-                    ? "Headless.HtmlRendering requires exactly one provider. Call `UseRazor` (Headless.HtmlRendering.Razor)."
-                    : "Headless.HtmlRendering allows only one provider. Multiple providers were configured."
-            );
-        }
-
-        if (services.Any(static descriptor => descriptor.ServiceType == typeof(HtmlRenderingRegistration)))
-        {
-            throw new InvalidOperationException(
-                "AddHeadlessHtmlRendering was already called on this service collection. Configure HTML rendering in a single AddHeadlessHtmlRendering call."
-            );
-        }
-
-        services.AddSingleton(new HtmlRenderingRegistration());
-        setup.Extensions[0].AddServices(services);
-
-        return services;
-    }
-
-    private sealed record HtmlRenderingRegistration;
 }

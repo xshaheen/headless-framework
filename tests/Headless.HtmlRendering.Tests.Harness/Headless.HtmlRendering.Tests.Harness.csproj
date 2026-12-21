@@ -11,6 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.HtmlRendering.Abstractions\Headless.HtmlRendering.Abstractions.csproj" />
-    <ProjectReference Include="..\..\src\Headless.HtmlRendering.Razor\Headless.HtmlRendering.Razor.csproj" />
+    <ProjectReference Include="..\..\src\Headless.HtmlRendering\Headless.HtmlRendering.csproj" />
   </ItemGroup>
 </Project>

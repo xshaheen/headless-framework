@@ -302,7 +302,6 @@
     <Folder Name="/HtmlRendering/">
         <Project Path="src/Headless.HtmlRendering.Abstractions/Headless.HtmlRendering.Abstractions.csproj" />
         <Project Path="src/Headless.HtmlRendering/Headless.HtmlRendering.csproj" />
-        <Project Path="src/Headless.HtmlRendering.Razor/Headless.HtmlRendering.Razor.csproj" />
         <Project Path="src/Headless.HtmlRendering.Testing/Headless.HtmlRendering.Testing.csproj" />
     </Folder>
     <Folder Name="/HtmlRendering/Tests/">

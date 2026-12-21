@@ -12,6 +12,5 @@
   <ItemGroup>
     <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
     <ProjectReference Include="..\Headless.HtmlRendering\Headless.HtmlRendering.csproj" />
-    <ProjectReference Include="..\Headless.HtmlRendering.Razor\Headless.HtmlRendering.Razor.csproj" />
   </ItemGroup>
 </Project>
