@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Runtime.InteropServices;
+using Headless.Checks;
 
 namespace Headless.Tabular;
 
@@ -44,8 +45,17 @@ public readonly record struct TabularCellValue
     /// <summary>Gets whether the cell is empty.</summary>
     public bool IsEmpty => Kind == TabularCellKind.Null;
 
-    /// <summary>Gets the text value when <see cref="Kind" /> is <see cref="TabularCellKind.Text" />.</summary>
+    /// <summary>
+    /// Gets the text value when <see cref="Kind" /> is <see cref="TabularCellKind.Text" />, or the canonical formula
+    /// expression (without a leading <c>'='</c>) when <see cref="Kind" /> is <see cref="TabularCellKind.Formula" />.
+    /// </summary>
     public string? TextValue { get; }
+
+    /// <summary>
+    /// Gets the canonical Excel formula expression (without a leading <c>'='</c>) when <see cref="Kind" /> is
+    /// <see cref="TabularCellKind.Formula" />, or <see langword="null" /> for non-formula cells.
+    /// </summary>
+    public string? FormulaValue => Kind == TabularCellKind.Formula ? TextValue : null;
 
     /// <summary>Gets the integer value when <see cref="Kind" /> is <see cref="TabularCellKind.Integer" />.</summary>
     public long IntegerValue { get; }
@@ -93,6 +103,28 @@ public readonly record struct TabularCellValue
     /// <summary>Creates a <see cref="DateTimeOffset" /> cell.</summary>
     public static TabularCellValue FromDateTimeOffset(DateTimeOffset value) =>
         new(TabularCellKind.DateTimeOffset, dateTimeOffset: value);
+
+    /// <summary>
+    /// Creates an explicit Excel formula cell (for deliberate calculated columns in <c>.xlsx</c> templates). A leading
+    /// <c>'='</c> is stripped automatically because OOXML <c>&lt;f&gt;</c> stores expressions without it. Plain
+    /// <see cref="FromText" /> cells still never emit <c>&lt;f&gt;</c> elements and never prefix <c>'\''</c>.
+    /// </summary>
+    public static TabularCellValue Formula(string expression)
+    {
+        Argument.IsNotNullOrWhiteSpace(expression);
+        var normalized = expression.Trim();
+        if (normalized.StartsWith('='))
+        {
+            normalized = normalized[1..].TrimStart();
+        }
+
+        if (normalized.Length == 0)
+        {
+            throw new ArgumentException("Formula expression must not be empty.", nameof(expression));
+        }
+
+        return new(TabularCellKind.Formula, text: normalized);
+    }
 
     public static TabularCellValue ToTabularCellValue(string? value) => FromText(value);
 
@@ -199,5 +231,8 @@ public enum TabularCellKind
 
     /// <summary>A UTC-convertible date and time offset.</summary>
     DateTimeOffset = 8,
+
+    /// <summary>An explicit opt-in Excel formula expression (never produced by <see cref="TabularCellValue.FromText" />).</summary>
+    Formula = 9,
 }
 #pragma warning restore CA1720

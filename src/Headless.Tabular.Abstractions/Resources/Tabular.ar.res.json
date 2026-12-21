@@ -12,14 +12,6 @@
     "tabular_zip_ratio_exceeded": "يتجاوز أرشيف .xlsx الحد الأقصى لنسبة الضغط وهو {@maxCompressionRatio}.",
     "tabular_invalid_archive": "الملف ليس أرشيف مصنف .xlsx صالحاً.",
     "tabular_sheet_not_found": "ورقة العمل '{@sheet}' غير موجودة في المصنف.",
-    "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله.",
-    "tabular_import_not_found": "عملية الاستيراد الجدولي '{@importId}' غير موجودة.",
-    "tabular_import_expired": "انتهت صلاحية معاينة الاستيراد الجدولي '{@importId}'. يرجى رفع الملف ومعاينته مرة أخرى.",
-    "tabular_import_hash_mismatch": "لا تتطابق بصمة الملف المرحّل مع قيمة SHA-256 المتوقعة.",
-    "tabular_import_invalid_state": "لا يمكن تنفيذ هذا الإجراء لعملية الاستيراد '{@importId}' في الحالة '{@status}'.",
-    "tabular_import_handler_not_found": "لا يوجد معالج استيراد جدولي مسجّل للنوع '{@importType}'.",
-    "tabular_import_blob_missing": "الملف المرحّل لعملية الاستيراد '{@importId}' لم يعد متاحاً في تخزين الملفات.",
-    "tabular_import_has_invalid_rows": "تحتوي معاينة الاستيراد على {@invalidCount} صف غير صالح ولا يمكن تأكيدها.",
-    "tabular_import_lease_conflict": "عملية الاستيراد الجدولي '{@importId}' قيد المعالجة حالياً من عامل آخر."
+    "tabular_malformed_record": "الصف {@rowNumber} غير سليم التنسيق وتعذّر تحليله."
   }
 }

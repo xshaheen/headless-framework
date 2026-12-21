@@ -30,8 +30,26 @@ public sealed class TabularReadOptions
     /// </summary>
     public int? CodePage { get; init; }
 
-    /// <summary>Whether the first non-directive row contains column headers. Default: <see langword="true" />.</summary>
+    /// <summary>Whether the sheet or file contains a header row. Default: <see langword="true" />.</summary>
     public bool HasHeaderRow { get; init; } = true;
+
+    /// <summary>
+    /// One-based row number that contains the column headers when <see cref="HasHeaderRow" /> is <see langword="true" />
+    /// (for example, <c>2</c> when row 1 holds a grouped banner or title). Default: <c>1</c>.
+    /// </summary>
+    public int HeaderRowIndex { get; init; } = 1;
+
+    /// <summary>
+    /// Optional one-based first data row number. When <see langword="null" />, data starts at
+    /// <c>HeaderRowIndex + 1</c> when <see cref="HasHeaderRow" /> is <see langword="true" />, or at <c>1</c> otherwise.
+    /// </summary>
+    public int? StartRow { get; init; }
+
+    /// <summary>
+    /// Whether completely blank rows are skipped while preserving each yielded row's actual one-based row number.
+    /// Default: <see langword="true" />.
+    /// </summary>
+    public bool SkipEmptyRows { get; init; } = true;
 
     /// <summary>
     /// Explicit CSV field delimiter (for example, <c>","</c> or <c>";"</c>). When <see langword="null" />, the CSV

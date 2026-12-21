@@ -652,6 +652,17 @@ internal static class XlsxTabularWriter
                         .ConfigureAwait(false);
                     break;
                 }
+
+                case TabularCellKind.Formula:
+                    await _WriteFormulaCellAsync(
+                            xml,
+                            i,
+                            rowIndex,
+                            cell.FormulaValue!,
+                            customStyle >= 0 ? customStyle : _StyleGeneral
+                        )
+                        .ConfigureAwait(false);
+                    break;
             }
         }
 
@@ -708,6 +719,27 @@ internal static class XlsxTabularWriter
         await _Start(xml, "v", _SpreadsheetNs).ConfigureAwait(false);
         await xml.WriteStringAsync(invariantValue).ConfigureAwait(false);
         await xml.WriteEndElementAsync().ConfigureAwait(false); // v
+        await xml.WriteEndElementAsync().ConfigureAwait(false); // c
+    }
+
+    private static async ValueTask _WriteFormulaCellAsync(
+        XmlWriter xml,
+        int columnIndex,
+        int rowIndex,
+        string formula,
+        int styleIndex
+    )
+    {
+        await _Start(xml, "c", _SpreadsheetNs).ConfigureAwait(false);
+        await _Attr(xml, "r", _CellRef(columnIndex, rowIndex)).ConfigureAwait(false);
+        if (styleIndex != _StyleGeneral)
+        {
+            await _Attr(xml, "s", styleIndex.ToString(CultureInfo.InvariantCulture)).ConfigureAwait(false);
+        }
+
+        await _Start(xml, "f", _SpreadsheetNs).ConfigureAwait(false);
+        await xml.WriteStringAsync(SanitizeXmlString(formula)).ConfigureAwait(false);
+        await xml.WriteEndElementAsync().ConfigureAwait(false); // f
         await xml.WriteEndElementAsync().ConfigureAwait(false); // c
     }
 

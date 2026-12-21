@@ -227,9 +227,12 @@ Headless.Sql.SqlServer
 Headless.Sql.Sqlite
 Headless.Tabular
 Headless.Tabular.Abstractions
-Headless.Tabular.InMemory
-Headless.Tabular.PostgreSql
-Headless.Tabular.SqlServer
+Headless.Tabular.Imports
+Headless.Tabular.Imports.Abstractions
+Headless.Tabular.Imports.InMemory
+Headless.Tabular.Imports.PostgreSql
+Headless.Tabular.Imports.Sql
+Headless.Tabular.Imports.SqlServer
 Headless.Testing
 Headless.Testing.AspNetCore
 Headless.Testing.Database

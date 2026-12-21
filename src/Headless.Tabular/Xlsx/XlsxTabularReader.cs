@@ -3,38 +3,51 @@
 using System.Runtime.CompilerServices;
 using Headless.Checks;
 using Headless.Tabular.Guards;
+using Microsoft.Extensions.Options;
 using Sylvan.Data.Excel;
 
 namespace Headless.Tabular.Xlsx;
 
 /// <summary>
-/// Guarded forward-only <c>.xlsx</c> reader wrapping <see cref="ExcelDataReader" /> (Sylvan.Data.Excel) behind
-/// <see cref="TabularZipGuard" />. Rejects legacy <c>.xls</c>, enforces zip budgets before parsing, and applies
-/// explicit parse culture plus row, column, and record-length limits.
+/// Guarded forward-only <c>.xlsx</c> worksheet reader reporting actual 1-based Excel row numbers
+/// (<see cref="ExcelDataReader.RowNumber" />) with <c>HeaderRowIndex</c>, <c>StartRow</c>, and <c>SkipEmptyRows</c>
+/// support.
 /// </summary>
 internal sealed class XlsxTabularReader : ITabularRowReader
 {
+    private readonly XlsxTabularWorkbookSession _workbookSession;
     private readonly ExcelDataReader _reader;
     private readonly TabularLimitsOptions _limits;
     private readonly TabularReadOptions _options;
     private readonly List<TabularRowError> _errors = [];
     private readonly string[] _headers;
     private readonly Dictionary<string, int> _headerIndex;
+    private readonly int _startRow;
+    private readonly bool _ownsWorkbookSession;
+    private TabularRow? _preReadFirstDataRow;
     private bool _disposed;
 
-    private XlsxTabularReader(
+    internal XlsxTabularReader(
+        XlsxTabularWorkbookSession workbookSession,
         ExcelDataReader reader,
         TabularLimitsOptions limits,
         TabularReadOptions options,
         string[] headers,
-        Dictionary<string, int> headerIndex
+        Dictionary<string, int> headerIndex,
+        int startRow,
+        TabularRow? preReadFirstDataRow,
+        bool ownsWorkbookSession
     )
     {
+        _workbookSession = workbookSession;
         _reader = reader;
         _limits = limits;
         _options = options;
         _headers = headers;
         _headerIndex = headerIndex;
+        _startRow = startRow;
+        _preReadFirstDataRow = preReadFirstDataRow;
+        _ownsWorkbookSession = ownsWorkbookSession;
     }
 
     public TabularFormat Format => TabularFormat.Xlsx;
@@ -43,7 +56,152 @@ internal sealed class XlsxTabularReader : ITabularRowReader
 
     public IReadOnlyList<TabularRowError> Errors => _errors;
 
-    public static async ValueTask<XlsxTabularReader> OpenAsync(
+    public static async ValueTask<ITabularRowReader> OpenAsync(
+        Stream stream,
+        TabularReadOptions options,
+        TabularLimitsOptions limits,
+        CancellationToken cancellationToken
+    )
+    {
+        var session = await XlsxTabularWorkbookSession
+            .OpenAsync(stream, options, limits, cancellationToken)
+            .ConfigureAwait(false);
+
+        try
+        {
+            return await session
+                .OpenConfiguredSheetAndOwnSessionAsync(options, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    public async IAsyncEnumerable<TabularRow> ReadRowsAsync(
+        [EnumeratorCancellation] CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+
+        var dataRowCount = 0;
+
+        if (_preReadFirstDataRow is { } first)
+        {
+            _preReadFirstDataRow = null;
+            dataRowCount++;
+            if (dataRowCount > _limits.MaxRows)
+            {
+                throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
+            }
+
+            yield return first;
+        }
+
+        while (await _reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var excelRowNumber = _reader.RowNumber;
+            if (excelRowNumber < _startRow)
+            {
+                continue;
+            }
+
+            var rowFieldCount = Math.Max(_headers.Length, _reader.RowFieldCount);
+            if (rowFieldCount > _limits.MaxColumns)
+            {
+                throw new TabularException(
+                    TabularErrors.TabularColumnLimitExceeded(_limits.MaxColumns),
+                    rowNumber: excelRowNumber
+                );
+            }
+
+            var (values, isEmpty) = await XlsxTabularWorkbookSession
+                .ReadRowValuesAsync(_reader, rowFieldCount, excelRowNumber, _limits, _options, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (isEmpty && _options.SkipEmptyRows)
+            {
+                continue;
+            }
+
+            dataRowCount++;
+            if (dataRowCount > _limits.MaxRows)
+            {
+                throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
+            }
+
+            yield return new TabularRow(excelRowNumber, _headers, values, _headerIndex);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        if (_ownsWorkbookSession)
+        {
+            await _workbookSession.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+}
+
+/// <summary>
+/// Multi-sheet <c>.xlsx</c> workbook reader wrapping <see cref="ExcelDataReader" /> (Sylvan.Data.Excel) behind
+/// <see cref="TabularZipGuard" /> so callers can inspect worksheet names and read multiple sheets without re-opening
+/// or re-buffering the archive.
+/// </summary>
+internal sealed class XlsxTabularWorkbookReader(IOptions<TabularOptions> options) : ITabularWorkbookReader
+{
+    public async ValueTask<ITabularWorkbookSession> OpenAsync(
+        Stream stream,
+        TabularReadOptions? readOptions = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(stream);
+
+        var effectiveOptions = readOptions ?? new TabularReadOptions();
+        var limits = effectiveOptions.Limits ?? options.Value.Limits;
+
+        return await XlsxTabularWorkbookSession
+            .OpenAsync(stream, effectiveOptions, limits, cancellationToken)
+            .ConfigureAwait(false);
+    }
+}
+
+/// <summary>Active multi-sheet <c>.xlsx</c> workbook reading session over a single <see cref="ExcelDataReader" />.</summary>
+internal sealed class XlsxTabularWorkbookSession : ITabularWorkbookSession
+{
+    private readonly ExcelDataReader _reader;
+    private readonly TabularLimitsOptions _defaultLimits;
+    private readonly TabularReadOptions _defaultOptions;
+    private readonly string[] _worksheetNames;
+    private bool _disposed;
+
+    private XlsxTabularWorkbookSession(
+        ExcelDataReader reader,
+        TabularLimitsOptions defaultLimits,
+        TabularReadOptions defaultOptions,
+        string[] worksheetNames
+    )
+    {
+        _reader = reader;
+        _defaultLimits = defaultLimits;
+        _defaultOptions = defaultOptions;
+        _worksheetNames = worksheetNames;
+    }
+
+    public IReadOnlyList<string> WorksheetNames => _worksheetNames;
+
+    public static async ValueTask<XlsxTabularWorkbookSession> OpenAsync(
         Stream stream,
         TabularReadOptions options,
         TabularLimitsOptions limits,
@@ -57,57 +215,22 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         ExcelDataReader? reader = null;
         try
         {
+            // Always use ExcelSchema.NoHeaders and ReadHiddenWorksheets = true so callers can read hidden _meta/_lists
+            // sheets, control HeaderRowIndex/StartRow/SkipEmptyRows, and preserve exact 1-based Excel row numbers.
             var excelOptions = new ExcelDataReaderOptions
             {
                 Culture = options.Culture,
                 OwnsStream = ownsStream,
-                Schema = options.HasHeaderRow ? ExcelSchema.Dynamic : ExcelSchema.NoHeaders,
+                Schema = ExcelSchema.NoHeaders,
+                ReadHiddenWorksheets = true,
             };
 
             reader = await ExcelDataReader
                 .CreateAsync(seekable, ExcelWorkbookType.ExcelXml, excelOptions, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (!string.IsNullOrEmpty(options.SheetName))
-            {
-                if (!reader.TryOpenWorksheet(options.SheetName))
-                {
-                    throw new TabularException(TabularErrors.TabularSheetNotFound(options.SheetName));
-                }
-            }
-            else if (options.SheetIndex > 0)
-            {
-                var names = reader.WorksheetNames.ToArray();
-                if (options.SheetIndex >= names.Length || !reader.TryOpenWorksheet(names[options.SheetIndex]))
-                {
-                    throw new TabularException(
-                        TabularErrors.TabularSheetNotFound(options.SheetIndex.ToString(CultureInfo.InvariantCulture))
-                    );
-                }
-            }
-
-            var fieldCount = reader.FieldCount;
-            if (fieldCount > limits.MaxColumns)
-            {
-                throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
-            }
-
-            var headers = new string[fieldCount];
-            for (var i = 0; i < fieldCount; i++)
-            {
-                if (options.HasHeaderRow)
-                {
-                    var name = reader.GetName(i) ?? string.Empty;
-                    headers[i] = options.TrimWhitespace ? name.Trim() : name;
-                }
-                else
-                {
-                    headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
-                }
-            }
-
-            var headerIndex = _BuildHeaderIndex(headers);
-            return new XlsxTabularReader(reader, limits, options, headers, headerIndex);
+            var names = reader.WorksheetNames.ToArray();
+            return new XlsxTabularWorkbookSession(reader, limits, options, names);
         }
         catch (TabularException)
         {
@@ -137,86 +260,290 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         }
     }
 
-    public async IAsyncEnumerable<TabularRow> ReadRowsAsync(
-        [EnumeratorCancellation] CancellationToken cancellationToken = default
+    public bool TryGetWorksheetIndex(string sheetName, out int sheetIndex)
+    {
+        Ensure.NotDisposed(_disposed, this);
+        Argument.IsNotNullOrEmpty(sheetName);
+
+        for (var i = 0; i < _worksheetNames.Length; i++)
+        {
+            if (string.Equals(_worksheetNames[i], sheetName, StringComparison.OrdinalIgnoreCase))
+            {
+                sheetIndex = i;
+                return true;
+            }
+        }
+
+        sheetIndex = -1;
+        return false;
+    }
+
+    public ValueTask<ITabularRowReader> OpenWorksheetAsync(
+        string sheetName,
+        TabularReadOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        Argument.IsNotNullOrEmpty(sheetName);
+
+        if (!_reader.TryOpenWorksheet(sheetName))
+        {
+            throw new TabularException(TabularErrors.TabularSheetNotFound(sheetName));
+        }
+
+        return _CreateSheetReaderAsync(options ?? _defaultOptions, ownsWorkbookSession: false, cancellationToken);
+    }
+
+    public ValueTask<ITabularRowReader> OpenWorksheetAsync(
+        int sheetIndex,
+        TabularReadOptions? options = null,
+        CancellationToken cancellationToken = default
     )
     {
         Ensure.NotDisposed(_disposed, this);
 
-        var dataRowNumber = 0;
+        if (
+            sheetIndex < 0
+            || sheetIndex >= _worksheetNames.Length
+            || !_reader.TryOpenWorksheet(_worksheetNames[sheetIndex])
+        )
+        {
+            throw new TabularException(
+                TabularErrors.TabularSheetNotFound(sheetIndex.ToString(CultureInfo.InvariantCulture))
+            );
+        }
+
+        return _CreateSheetReaderAsync(options ?? _defaultOptions, ownsWorkbookSession: false, cancellationToken);
+    }
+
+    internal ValueTask<ITabularRowReader> OpenConfiguredSheetAndOwnSessionAsync(
+        TabularReadOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!string.IsNullOrEmpty(options.SheetName))
+        {
+            if (!_reader.TryOpenWorksheet(options.SheetName))
+            {
+                throw new TabularException(TabularErrors.TabularSheetNotFound(options.SheetName));
+            }
+        }
+        else if (options.SheetIndex != 0)
+        {
+            if (
+                options.SheetIndex < 0
+                || options.SheetIndex >= _worksheetNames.Length
+                || !_reader.TryOpenWorksheet(_worksheetNames[options.SheetIndex])
+            )
+            {
+                throw new TabularException(
+                    TabularErrors.TabularSheetNotFound(options.SheetIndex.ToString(CultureInfo.InvariantCulture))
+                );
+            }
+        }
+        else if (_worksheetNames.Length > 0)
+        {
+            _reader.TryOpenWorksheet(_worksheetNames[0]);
+        }
+
+        return _CreateSheetReaderAsync(options, ownsWorkbookSession: true, cancellationToken);
+    }
+
+    private async ValueTask<ITabularRowReader> _CreateSheetReaderAsync(
+        TabularReadOptions options,
+        bool ownsWorkbookSession,
+        CancellationToken cancellationToken
+    )
+    {
+        var limits = options.Limits ?? _defaultLimits;
+        var headerRowIndex = options.HeaderRowIndex;
+        if (options.HasHeaderRow && headerRowIndex < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "HeaderRowIndex must be at least 1.");
+        }
+
+        var startRow = options.StartRow ?? (options.HasHeaderRow ? headerRowIndex + 1 : 1);
+        if (startRow < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "StartRow must be at least 1.");
+        }
+
+        if (options.HasHeaderRow && startRow <= headerRowIndex)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "StartRow must be greater than HeaderRowIndex.");
+        }
+
+        string[] headers = [];
+        TabularRow? preReadFirstDataRow = null;
+        var hasFoundHeaders = !options.HasHeaderRow;
 
         while (await _reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            dataRowNumber++;
-            if (dataRowNumber > _limits.MaxRows)
+            var excelRowNumber = _reader.RowNumber;
+
+            if (options.HasHeaderRow && !hasFoundHeaders)
             {
-                throw new TabularException(TabularErrors.TabularRowLimitExceeded(_limits.MaxRows));
+                if (excelRowNumber < headerRowIndex)
+                {
+                    continue;
+                }
+
+                if (excelRowNumber == headerRowIndex)
+                {
+                    headers = await _ReadHeadersAsync(_reader, limits, options, cancellationToken)
+                        .ConfigureAwait(false);
+                    break;
+                }
+
+                // HeaderRowIndex was empty / absent in the worksheet; synthesize empty headers and keep this row if >= startRow.
+                hasFoundHeaders = true;
             }
 
-            var rowFieldCount = Math.Max(_headers.Length, _reader.RowFieldCount);
-            if (rowFieldCount > _limits.MaxColumns)
+            if (excelRowNumber < startRow)
+            {
+                continue;
+            }
+
+            var fieldCount = _reader.RowFieldCount;
+            if (fieldCount > limits.MaxColumns)
             {
                 throw new TabularException(
-                    TabularErrors.TabularColumnLimitExceeded(_limits.MaxColumns),
-                    rowNumber: dataRowNumber
+                    TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns),
+                    rowNumber: excelRowNumber
                 );
             }
 
-            var values = new string?[rowFieldCount];
-            var totalChars = 0;
-
-            for (var i = 0; i < rowFieldCount; i++)
-            {
-                string? text;
-                if (
-                    i >= _reader.RowFieldCount
-                    || await _reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false)
+            var (values, isEmpty) = await ReadRowValuesAsync(
+                    _reader,
+                    Math.Max(headers.Length, fieldCount),
+                    excelRowNumber,
+                    limits,
+                    options,
+                    cancellationToken
                 )
-                {
-                    text = null;
-                }
-                else
-                {
-                    text = _ReadCellText(_reader, i, _options.Culture);
-                    if (text is not null && _options.TrimWhitespace)
-                    {
-                        text = text.Trim();
-                    }
-                }
+                .ConfigureAwait(false);
 
-                values[i] = text;
+            if (isEmpty && options.SkipEmptyRows)
+            {
+                continue;
+            }
 
-                if (text is not null)
+            if (!options.HasHeaderRow)
+            {
+                headers = _BuildSyntheticHeaders(values.Length);
+            }
+
+            preReadFirstDataRow = new TabularRow(excelRowNumber, headers, values, _BuildHeaderIndex(headers));
+            break;
+        }
+
+        var headerIndex = _BuildHeaderIndex(headers);
+        return new XlsxTabularReader(
+            this,
+            _reader,
+            limits,
+            options,
+            headers,
+            headerIndex,
+            startRow,
+            preReadFirstDataRow,
+            ownsWorkbookSession
+        );
+    }
+
+    private static async ValueTask<string[]> _ReadHeadersAsync(
+        ExcelDataReader reader,
+        TabularLimitsOptions limits,
+        TabularReadOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        var fieldCount = reader.RowFieldCount;
+        if (fieldCount > limits.MaxColumns)
+        {
+            throw new TabularException(TabularErrors.TabularColumnLimitExceeded(limits.MaxColumns));
+        }
+
+        var headers = new string[fieldCount];
+        for (var i = 0; i < fieldCount; i++)
+        {
+            if (await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false))
+            {
+                headers[i] = string.Empty;
+            }
+            else
+            {
+                var raw = ReadCellText(reader, i, options.Culture) ?? string.Empty;
+                headers[i] = options.TrimWhitespace ? raw.Trim() : raw;
+            }
+        }
+
+        // Trim trailing empty header columns caused by Excel trailing formatted cells.
+        var lastNonEmpty = headers.Length - 1;
+        while (lastNonEmpty >= 0 && string.IsNullOrEmpty(headers[lastNonEmpty]))
+        {
+            lastNonEmpty--;
+        }
+
+        return lastNonEmpty == headers.Length - 1 ? headers : headers[..(lastNonEmpty + 1)];
+    }
+
+    internal static async ValueTask<(string?[] Values, bool IsEmpty)> ReadRowValuesAsync(
+        ExcelDataReader reader,
+        int width,
+        int excelRowNumber,
+        TabularLimitsOptions limits,
+        TabularReadOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        var values = new string?[width];
+        var totalChars = 0;
+        var isEmpty = true;
+
+        for (var i = 0; i < width; i++)
+        {
+            string? text;
+            if (i >= reader.RowFieldCount || await reader.IsDBNullAsync(i, cancellationToken).ConfigureAwait(false))
+            {
+                text = null;
+            }
+            else
+            {
+                text = ReadCellText(reader, i, options.Culture);
+                if (text is not null && options.TrimWhitespace)
                 {
-                    totalChars += text.Length;
-                    if (totalChars > _limits.MaxRecordLength)
-                    {
-                        throw new TabularException(
-                            TabularErrors.TabularRecordLengthExceeded(dataRowNumber, _limits.MaxRecordLength),
-                            rowNumber: dataRowNumber
-                        );
-                    }
+                    text = text.Trim();
                 }
             }
 
-            yield return new TabularRow(dataRowNumber, _headers, values, _headerIndex);
+            values[i] = text;
+
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                isEmpty = false;
+            }
+
+            if (text is not null)
+            {
+                totalChars += text.Length;
+                if (totalChars > limits.MaxRecordLength)
+                {
+                    throw new TabularException(
+                        TabularErrors.TabularRecordLengthExceeded(excelRowNumber, limits.MaxRecordLength),
+                        rowNumber: excelRowNumber
+                    );
+                }
+            }
         }
+
+        return (values, isEmpty);
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        await _reader.DisposeAsync().ConfigureAwait(false);
-    }
-
-    private static string? _ReadCellText(ExcelDataReader reader, int ordinal, CultureInfo culture)
+    internal static string? ReadCellText(ExcelDataReader reader, int ordinal, CultureInfo culture)
     {
         var dataType = reader.GetExcelDataType(ordinal);
         return dataType switch
@@ -231,6 +558,17 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         };
     }
 
+    private static string[] _BuildSyntheticHeaders(int count)
+    {
+        var headers = new string[count];
+        for (var i = 0; i < count; i++)
+        {
+            headers[i] = $"Column{(i + 1).ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        return headers;
+    }
+
     private static Dictionary<string, int> _BuildHeaderIndex(string[] headers)
     {
         var map = new Dictionary<string, int>(headers.Length, StringComparer.OrdinalIgnoreCase);
@@ -243,5 +581,16 @@ internal sealed class XlsxTabularReader : ITabularRowReader
         }
 
         return map;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        await _reader.DisposeAsync().ConfigureAwait(false);
     }
 }

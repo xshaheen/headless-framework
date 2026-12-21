@@ -145,6 +145,9 @@ internal static class CsvTabularWriter
                 case TabularCellKind.DateTimeOffset:
                     writer.WriteField(cell.DateTimeOffsetValue, "O".AsSpan());
                     break;
+                case TabularCellKind.Formula:
+                    writer.WriteField("=" + cell.FormulaValue);
+                    break;
             }
         }
     }

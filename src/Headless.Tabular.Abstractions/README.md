@@ -1,18 +1,10 @@
 # Headless.Tabular.Abstractions
 
-Contracts for Headless tabular import and export (CSV and `.xlsx`).
+Zero-database contracts for Headless CSV and `.xlsx` reading, writing, multi-sheet workbooks, and template generation:
 
-## Why use this package
+- `ITabularReader`, `ITabularWriter`, `ITabularExportService`
+- `ITabularWorkbookReader`, `ITabularWorkbookSession` (multi-sheet `.xlsx` reading with exact 1-based Excel row numbers)
+- `IXlsxWorkbookWriter` and workbook/template models (visibility, defined names, dropdown validations, merged cells, declarative styles, opt-in formula cells)
+- `TabularCellValue`, `TabularRow`, `TabularLimitsOptions`, `TabularException`, and localized `TabularErrors` (`en`, `ar`, `ar-EG`)
 
-Reference this package from domain or application libraries that define `ITabularImportHandler<TRow>`, stream CSV or `.xlsx` files through `ITabularReader` and `ITabularWriter`, or enlist chunk checkpoints through `unit.Tabular` without depending on concrete parser or storage packages.
-
-## Install
-
-```bash
-dotnet add package Headless.Tabular.Abstractions
-```
-
-## Documentation
-
-- [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
-- [Tabular Import and Export guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/tabular.md#headlesstabularabstractions)
+For stateful preview-then-confirm imports and multi-part blob exports, see `Headless.Tabular.Imports.Abstractions`.

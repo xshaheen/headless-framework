@@ -20,7 +20,7 @@ public sealed class XlsxTabularTests : TestBase
     private static (ITabularReader Reader, ITabularWriter Writer) _CreateServices()
     {
         var services = new ServiceCollection();
-        services.AddHeadlessTabularFormats();
+        services.AddHeadlessTabular();
         var sp = services.BuildServiceProvider();
         return (sp.GetRequiredService<ITabularReader>(), sp.GetRequiredService<ITabularWriter>());
     }

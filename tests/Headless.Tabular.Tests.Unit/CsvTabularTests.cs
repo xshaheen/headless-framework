@@ -17,7 +17,7 @@ public sealed class CsvTabularTests : TestBase
     )
     {
         var services = new ServiceCollection();
-        services.AddHeadlessTabularFormats(configure);
+        services.AddHeadlessTabular(configure);
         var sp = services.BuildServiceProvider();
         return (sp.GetRequiredService<ITabularReader>(), sp.GetRequiredService<ITabularWriter>());
     }

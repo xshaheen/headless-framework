@@ -15,14 +15,6 @@
     "tabular_zip_ratio_exceeded": "The .xlsx archive exceeds the maximum allowed compression ratio of {@maxCompressionRatio}.",
     "tabular_invalid_archive": "The file is not a valid .xlsx workbook archive.",
     "tabular_sheet_not_found": "The worksheet '{@sheet}' was not found in the workbook.",
-    "tabular_malformed_record": "Row {@rowNumber} is malformed and could not be parsed.",
-    "tabular_import_not_found": "The tabular import run '{@importId}' was not found.",
-    "tabular_import_expired": "The tabular import preview '{@importId}' has expired. Upload and preview the file again.",
-    "tabular_import_hash_mismatch": "The staged file hash does not match the expected SHA-256 digest.",
-    "tabular_import_invalid_state": "The tabular import run '{@importId}' cannot perform this action while in status '{@status}'.",
-    "tabular_import_handler_not_found": "No tabular import handler is registered for import type '{@importType}'.",
-    "tabular_import_blob_missing": "The staged file for import run '{@importId}' is no longer available in blob storage.",
-    "tabular_import_has_invalid_rows": "The import preview contains {@invalidCount} invalid rows and cannot be confirmed.",
-    "tabular_import_lease_conflict": "The tabular import run '{@importId}' is currently being processed by another worker."
+    "tabular_malformed_record": "Row {@rowNumber} is malformed and could not be parsed."
   }
 }
