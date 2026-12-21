@@ -36,4 +36,10 @@ public static class IdempotencyFieldLimits
     /// small; a larger payload belongs in the operation's own storage, with the recovery point naming it.
     /// </summary>
     public const int RecoveryStateMaxLength = 64 * 1024;
+
+    /// <summary>The maximum length of a record tag.</summary>
+    public const int TagMaxLength = IdempotencyTagValidation.TagMaxLength;
+
+    /// <summary>The maximum number of tags allowed in a single tagging call.</summary>
+    public const int MaxTagsPerCall = IdempotencyTagValidation.MaxTagsPerCall;
 }

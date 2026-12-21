@@ -44,7 +44,7 @@ public sealed partial class SqlServerSharedSchemaTests(SqlServerSharedSchemaFixt
             ["DistributedLocks"] = [],
             ["Features"] = ["FeatureDefinitions", "FeatureGroupDefinitions", "FeatureValues"],
             ["Fencing"] = ["FencingLeases"],
-            ["Idempotency"] = ["IdempotencyRecords"],
+            ["Idempotency"] = ["IdempotencyRecords", "IdempotencyRecordTags"],
             ["Messaging"] =
             [
                 "MessagingInboxAudit",

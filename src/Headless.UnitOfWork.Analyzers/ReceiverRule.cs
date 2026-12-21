@@ -124,7 +124,18 @@ internal sealed record ReceiverRule(
         new(
             DiagnosticDescriptors.IdempotencyReceiver,
             "Headless.Idempotency.IIdempotentOperations",
-            ["AdmitAsync", "CompleteAsync", "SetRecoveryPointAsync", "ReleaseAsync"],
+            [
+                "AdmitAsync",
+                "CompleteAsync",
+                "SetRecoveryPointAsync",
+                "ReleaseAsync",
+                "AddTagAsync",
+                "AddTagsAsync",
+                "ReplaceResultAsync",
+                "ReplaceResultsByTagAsync",
+                "ReplaceHttpResponseAsync",
+                "ReplaceHttpResponsesByTagAsync",
+            ],
             "Idempotency",
             AccessorShape.Property,
             "Headless.Idempotency.UnitOfWorkIdempotency"

@@ -305,6 +305,37 @@ internal sealed class LosingCompletionSwitch
         {
             return inner.GetResultAsync(key, cancellationToken);
         }
+
+        public ValueTask AddTagsAsync(
+            IdempotentAdmission admission,
+            IReadOnlyCollection<string> tags,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return inner.AddTagsAsync(admission, tags, cancellationToken);
+        }
+
+        public ValueTask<bool> ReplaceResultAsync(
+            string key,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return inner.ReplaceResultAsync(key, result, contract, expectedContract, cancellationToken);
+        }
+
+        public ValueTask<int> ReplaceResultsByTagAsync(
+            string tag,
+            ReadOnlyMemory<byte> result,
+            string contract,
+            string? expectedContract = null,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return inner.ReplaceResultsByTagAsync(tag, result, contract, expectedContract, cancellationToken);
+        }
     }
 }
 

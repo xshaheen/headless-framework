@@ -168,4 +168,89 @@ public interface IIdempotentOperations
     /// </returns>
     /// <exception cref="ArgumentException">The key or current tenant id is invalid.</exception>
     ValueTask<IdempotentResult?> GetResultAsync(string key, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Associates one or more caller-supplied tags (such as a subject or resource identifier) with the admitted
+    /// operation's record in its own committed transaction, so settled records can later be replaced or scrubbed by
+    /// tag without scanning stored payloads.
+    /// </summary>
+    /// <remarks>
+    /// Fenced like <see cref="SetRecoveryPointAsync" />: the store verifies ownership under the row lock and throws
+    /// <see cref="StaleAdmissionException" /> when the attempt no longer owns the key. Adding a tag already associated
+    /// with the record is idempotent. Tags survive completion and are removed when the record is purged or reset after
+    /// its retention elapses. Prefer <c>unit.Idempotency.AddTagsAsync</c> when the operation's writes run in a unit of
+    /// work so tags commit or roll back with them.
+    /// </remarks>
+    /// <param name="admission">The admitted operation.</param>
+    /// <param name="tags">The non-empty collection of tags to associate with the record.</param>
+    /// <param name="cancellationToken">Token used to cancel the store calls before the commit.</param>
+    /// <returns>A task that completes when the tags are committed.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="admission" /> or <paramref name="tags" /> is <see langword="null" />.</exception>
+    /// <exception cref="ArgumentException">The admission is not admitted, or any tag is empty, invalid, or exceeds the tag limits.</exception>
+    /// <exception cref="StaleAdmissionException">The attempt no longer owns the key; nothing was stored.</exception>
+    ValueTask AddTagsAsync(
+        IdempotentAdmission admission,
+        IReadOnlyCollection<string> tags,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Replaces the stored result payload and contract of the settled record for <paramref name="key" /> in the
+    /// current tenant, keeping its admission row, fingerprint, lease state, generation, and retention intact.
+    /// </summary>
+    /// <remarks>
+    /// Use this to scrub or replace a completed payload (for example after subject erasure) without deleting the
+    /// settled admission row, so retries with the same key replay the replacement instead of re-executing the
+    /// operation. Pending or released records are never modified. Prefer <c>unit.Idempotency.ReplaceResultAsync</c>
+    /// when scrubbing must commit atomically with business-data erasure.
+    /// </remarks>
+    /// <param name="key">The idempotency key.</param>
+    /// <param name="result">The replacement result bytes.</param>
+    /// <param name="contract">The contract tag the replacement bytes are written under.</param>
+    /// <param name="expectedContract">
+    /// When specified, replaces the record only if its currently stored result uses this contract;
+    /// <see langword="null" /> matches any contract.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the store calls before the commit.</param>
+    /// <returns>
+    /// <see langword="true" /> when a settled record matched and its result was replaced; <see langword="false" />
+    /// when no settled record existed or its contract did not match <paramref name="expectedContract" />.
+    /// </returns>
+    /// <exception cref="ArgumentException">The key, contract, expected contract, or current tenant id is invalid.</exception>
+    ValueTask<bool> ReplaceResultAsync(
+        string key,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Replaces the stored result payload and contract of every settled record in the current tenant associated with
+    /// <paramref name="tag" />, keeping each record's admission row, fingerprint, lease state, generation, and
+    /// retention intact.
+    /// </summary>
+    /// <remarks>
+    /// Matches records by tag metadata (via the tag index on relational and cache stores, or tag sets in memory)
+    /// rather than scanning stored payloads. Pending or released records, non-matching records in the same tenant, and
+    /// records in other tenants are left untouched. Prefer <c>unit.Idempotency.ReplaceResultsByTagAsync</c> when
+    /// scrubbing must commit atomically with business-data erasure.
+    /// </remarks>
+    /// <param name="tag">The tag to match.</param>
+    /// <param name="result">The replacement result bytes.</param>
+    /// <param name="contract">The contract tag the replacement bytes are written under.</param>
+    /// <param name="expectedContract">
+    /// When specified, replaces only settled records whose currently stored result uses this contract;
+    /// <see langword="null" /> matches any contract.
+    /// </param>
+    /// <param name="cancellationToken">Token used to cancel the store calls before the commit.</param>
+    /// <returns>The number of settled records whose result was replaced.</returns>
+    /// <exception cref="ArgumentException">The tag, contract, expected contract, or current tenant id is invalid.</exception>
+    ValueTask<int> ReplaceResultsByTagAsync(
+        string tag,
+        ReadOnlyMemory<byte> result,
+        string contract,
+        string? expectedContract = null,
+        CancellationToken cancellationToken = default
+    );
 }

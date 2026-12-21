@@ -14,6 +14,8 @@ internal static class SqlServerIdempotencySchemaContribution
 {
     public const string StepVersion = "1";
 
+    public const string TagsStepVersion = "2";
+
     // Binary code-point order, so keys and tenant ids match case- and accent-sensitively whatever the database's
     // default collation is. It does not stop SQL Server padding trailing spaces before comparing, so 'a' and 'a '
     // would still collide; call validation refuses keys and tenant ids that start or end with whitespace, which is
@@ -33,8 +35,10 @@ internal static class SqlServerIdempotencySchemaContribution
         var settled = IdempotencyTable.StateLiteral(RowLeaseState.Settled);
         var released = IdempotencyTable.StateLiteral(RowLeaseState.Released);
         var tableName = $"{schema}.{t.TableName}";
+        var tagsTableName = $"{schema}.{t.TagsTableName}";
         var sequenceName = $"{schema}.{t.SequenceName}";
         var index = $"IX_{t.TableName}_RetentionUntil";
+        var tagsRecordIndex = $"IX_{t.TagsTableName}_Record";
         const string collation = _KeyCollation;
 
         string name(string pascal) => dialect.Quote(dialect.Name(pascal));
@@ -101,6 +105,29 @@ internal static class SqlServerIdempotencySchemaContribution
                 CREATE INDEX {dialect.Quote(index)} ON {t.Table} ({t.RetentionUntil});
             """;
 
+        // The nonclustered PK over (TenantId, Tag, IdempotencyKey) totals 640 nvarchar characters (1280 bytes, under
+        // SQL Server's 1700-byte nonclustered key limit) and serves tag lookups directly; the clustered index over
+        // (TenantId, IdempotencyKey) totals 768 bytes (under the 900-byte clustered key limit) and serves ON DELETE
+        // CASCADE and in-place retention resets.
+        var tagsSql = $"""
+            IF OBJECT_ID(N'{tagsTableName}', N'U') IS NULL
+                CREATE TABLE {t.TagsTable} (
+                    {t.TenantId} nvarchar({IdempotencyFieldLimits.TenantIdMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.Key} nvarchar({IdempotencyFieldLimits.KeyMaxLength}) COLLATE {collation} NOT NULL,
+                    {t.Tag} nvarchar({IdempotencyFieldLimits.TagMaxLength}) COLLATE {collation} NOT NULL,
+                    CONSTRAINT {name(
+                "PK_IdempotencyRecordTags"
+            )} PRIMARY KEY NONCLUSTERED ({t.TenantId} ASC, {t.Tag} ASC, {t.Key} ASC),
+                    CONSTRAINT {name("FK_IdempotencyRecordTags_Record")} FOREIGN KEY ({t.TenantId}, {t.Key})
+                        REFERENCES {t.Table} ({t.TenantId}, {t.Key}) ON DELETE CASCADE
+                );
+
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'{tagsTableName}') AND name = N'{tagsRecordIndex}')
+                CREATE CLUSTERED INDEX {dialect.Quote(
+                tagsRecordIndex
+            )} ON {t.TagsTable} ({t.TenantId} ASC, {t.Key} ASC);
+            """;
+
         return new SchemaContribution(
             feature: "Idempotency",
             dialect: SqlServerSchemaDialect.Instance,
@@ -109,8 +136,14 @@ internal static class SqlServerIdempotencySchemaContribution
             steps:
             [
                 new SchemaStep(StepVersion, "Create the generation sequence, record table, and retention index.", sql),
+                new SchemaStep(TagsStepVersion, "Create the record tags table and record lookup index.", tagsSql),
             ],
-            objects: [SchemaObject.Sequence(t.SequenceName), SchemaObject.Table(t.TableName)]
+            objects:
+            [
+                SchemaObject.Sequence(t.SequenceName),
+                SchemaObject.Table(t.TableName),
+                SchemaObject.Table(t.TagsTableName),
+            ]
         );
     }
 }

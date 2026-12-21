@@ -44,6 +44,16 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
             async () =>
                 await unit.Idempotency.CompleteAsync(admitted, _Bytes("r"), _Contract, cancellationToken: AbortToken),
             async () => await unit.Idempotency.ReleaseAsync(admitted, AbortToken),
+            async () => await unit.Idempotency.AddTagsAsync(admitted, ["subject:1"], AbortToken),
+            async () =>
+                await unit.Idempotency.ReplaceResultAsync(key, _Bytes("r"), _Contract, cancellationToken: AbortToken),
+            async () =>
+                await unit.Idempotency.ReplaceResultsByTagAsync(
+                    "subject:1",
+                    _Bytes("r"),
+                    _Contract,
+                    cancellationToken: AbortToken
+                ),
         ];
 
         foreach (var call in enlisted)
@@ -366,6 +376,49 @@ public sealed class CacheIdempotencyRecordStoreTests : TestBase
             });
 
         both.Should().Throw<InvalidOperationException>().WithMessage("*exactly one storage provider*");
+    }
+
+    [Fact]
+    public async Task should_prune_stale_tag_set_members_after_record_eviction()
+    {
+        await using var services = _CreateServices();
+        var operations = services.GetRequiredService<IIdempotentOperations>();
+        var cache = services.GetRequiredService<ICache>();
+        var evictedKey = _Key();
+        var keptKey = _Key();
+        const string tag = "subject:prune-test";
+
+        var first = await _AdmitAsync(operations, evictedKey);
+        await operations.AddTagAsync(first, tag, AbortToken);
+        await operations.CompleteAsync(first, _Bytes("first"), _Contract, cancellationToken: AbortToken);
+
+        var second = await _AdmitAsync(operations, keptKey);
+        await operations.AddTagAsync(second, tag, AbortToken);
+        await operations.CompleteAsync(second, _Bytes("second"), _Contract, cancellationToken: AbortToken);
+
+        // Simulate cache eviction of the first record while the tag set still references both keys.
+        await cache.RemoveAsync(
+            CacheIdempotencyRecordStore.RecordKey(_Prefix, new IdempotencyRecordKey("", evictedKey)),
+            AbortToken
+        );
+
+        var replaced = await operations.ReplaceResultsByTagAsync(
+            tag,
+            _Bytes("scrubbed"),
+            _Contract,
+            cancellationToken: AbortToken
+        );
+        replaced.Should().Be(1);
+
+        var tagMembers = await cache.GetAllSetMembersAsync<string>(
+            CacheIdempotencyRecordStore.TagKey(_Prefix, "", tag),
+            AbortToken
+        );
+        tagMembers.Value.Should().Equal([keptKey], "evicted key was pruned from the tag set");
+        Encoding
+            .UTF8.GetString((await operations.GetResultAsync(keptKey, AbortToken))!.Payload.Span)
+            .Should()
+            .Be("scrubbed");
     }
 
     private static ServiceProvider _CreateServices(FakeTimeProvider? time = null)
