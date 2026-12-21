@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using FluentValidation;
+using Headless.ConfigurationSchema;
 using Microsoft.AspNetCore.Http;
 
 namespace Headless.Tus;
@@ -10,8 +11,15 @@ namespace Headless.Tus;
 /// <c>MapHeadlessTus</c>. Every endpoint has its own instance, validated when the host starts.
 /// </summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class TusUploadEndpointOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for TUS upload endpoint options (<c>Headless:Tus:Endpoints</c>).
+    /// Default endpoints bind this section; named endpoints bind <c>Headless:Tus:Endpoints:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Tus:Endpoints";
+
     /// <summary>The largest upload the endpoint accepts, in bytes. Required: it must be positive.</summary>
     /// <remarks>
     /// A larger upload is refused with 413, whether its length is declared when it is created or only shows as its

@@ -19,6 +19,24 @@ public static class SetupSsh
 {
     extension(HeadlessBlobsSetupBuilder setup)
     {
+        /// <summary>
+        /// Uses SSH/SFTP as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="SshBlobStorageOptions"/> from the <see cref="SshBlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:SshNet</c>) configuration section.
+        /// </summary>
+        public HeadlessBlobsSetupBuilder UseSsh()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<SshBlobStorageOptions, SshBlobStorageOptionsValidator>(
+                    SshBlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services);
+            });
+
+            return setup;
+        }
+
         /// <summary>Uses SSH/SFTP as the default (unkeyed) <see cref="IBlobStorage"/>.</summary>
         public HeadlessBlobsSetupBuilder UseSsh(Action<SshBlobStorageOptions> setupAction)
         {
@@ -166,6 +184,25 @@ public static class SetupSshNamed
 {
     extension(HeadlessBlobInstanceBuilder instance)
     {
+        /// <summary>
+        /// Uses SSH/SFTP for this named instance, binding <see cref="SshBlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:SshNet:{name}</c> configuration section. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        public HeadlessBlobInstanceBuilder UseSsh()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(SshBlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<SshBlobStorageOptions, SshBlobStorageOptionsValidator>(sectionPath, name);
+                SetupSsh.AddBlobsNamedCore(services, name);
+            });
+
+            return instance;
+        }
+
         /// <summary>Uses SSH/SFTP for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through <see cref="IBlobStorageProvider"/>.</summary>
         public HeadlessBlobInstanceBuilder UseSsh(Action<SshBlobStorageOptions> setupAction)
         {

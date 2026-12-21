@@ -7,6 +7,7 @@ using Headless.Couchbase.Managers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Couchbase;
 
@@ -21,8 +22,10 @@ public static class SetupCouchbase
         /// <summary>
         /// Registers the framework-owned Couchbase services: <see cref="ICouchbaseClustersProvider"/>,
         /// <see cref="IBucketContextProvider"/>, <see cref="ICouchbaseManager"/>, and
-        /// <see cref="ICouchbaseAssemblyCollectionsReader"/>, each as a singleton, using the default
-        /// <see cref="CouchbaseManagerOptions"/> values.
+        /// <see cref="ICouchbaseAssemblyCollectionsReader"/>, each as a singleton, binding
+        /// <see cref="CouchbaseManagerOptions"/> from the <see cref="CouchbaseManagerOptions.SectionPath"/>
+        /// (<c>Headless:Couchbase</c>) configuration section when <see cref="IConfiguration"/> is registered in DI
+        /// (otherwise using default values).
         /// </summary>
         /// <remarks>
         /// The consumer must still register the two application-specific providers that supply per-cluster
@@ -38,7 +41,13 @@ public static class SetupCouchbase
         /// <returns>The same <paramref name="services"/> collection for chaining.</returns>
         public IServiceCollection AddHeadlessCouchbase()
         {
-            services.AddOptions<CouchbaseManagerOptions, CouchbaseManagerOptionsValidator>();
+            services
+                .AddOptions<CouchbaseManagerOptions, CouchbaseManagerOptionsValidator>()
+                .Configure<IServiceProvider>(
+                    static (options, sp) =>
+                        sp.GetService<IConfiguration>()?.GetSection(CouchbaseManagerOptions.SectionPath).Bind(options)
+                )
+                .TrackConfigurationSection(CouchbaseManagerOptions.SectionPath);
 
             return _AddCouchbaseCore(services);
         }

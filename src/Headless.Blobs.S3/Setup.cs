@@ -65,6 +65,28 @@ public static class SetupS3Blob
         }
 
         /// <summary>
+        /// Uses AWS S3 as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="S3BlobStorageOptions"/> from the <see cref="S3BlobStorageOptions.SectionPath"/>
+        /// (<c>Headless:Blobs:S3</c>) configuration section.
+        /// </summary>
+        /// <param name="awsOptions">
+        /// Optional per-store AWS SDK options (region, credentials, endpoint). When <see langword="null"/> the
+        /// SDK credential and region chain applies.
+        /// </param>
+        public HeadlessBlobsSetupBuilder UseS3(AWSOptions? awsOptions = null)
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<S3BlobStorageOptions, S3BlobStorageOptionsValidator>(
+                    S3BlobStorageOptions.SectionPath
+                );
+                _AddBlobsDefaultCore(services, awsOptions);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses AWS S3 as the default (unkeyed) <see cref="IBlobStorage"/>. The SDK resolves credentials and
         /// region through the standard AWS credential chain unless an explicit <paramref name="awsOptions"/> is
         /// supplied.
@@ -129,6 +151,25 @@ public static class SetupS3Blob
             {
                 services.Configure<S3BlobStorageOptions, S3BlobStorageOptionsValidator>(configuration);
                 _AddBlobsDefaultCore(services, awsOptions);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
+        /// Uses an S3-compatible endpoint as the default (unkeyed) <see cref="IBlobStorage"/>, binding
+        /// <see cref="S3CompatibleBlobStorageOptions"/> from the
+        /// <see cref="S3CompatibleBlobStorageOptions.SectionPath"/> (<c>Headless:Blobs:S3Compatible</c>)
+        /// configuration section.
+        /// </summary>
+        public HeadlessBlobsSetupBuilder UseS3Compatible()
+        {
+            setup.RegisterDefaultProvider(services =>
+            {
+                services.Configure<S3CompatibleBlobStorageOptions, S3CompatibleBlobStorageOptionsValidator>(
+                    S3CompatibleBlobStorageOptions.SectionPath
+                );
+                _AddS3CompatibleDefaultCore(services);
             });
 
             return setup;
@@ -477,6 +518,29 @@ public static class SetupS3BlobNamed
     extension(HeadlessBlobInstanceBuilder instance)
     {
         /// <summary>
+        /// Uses AWS S3 for this named instance, binding <see cref="S3BlobStorageOptions"/> from the
+        /// <c>Headless:Blobs:S3:{name}</c> configuration section. Named instances read only their own sub-section
+        /// and never inherit values from the default section.
+        /// </summary>
+        /// <param name="awsOptions">
+        /// Optional per-store AWS SDK options (region, credentials, endpoint). When <see langword="null"/> the
+        /// SDK credential and region chain applies.
+        /// </param>
+        public HeadlessBlobInstanceBuilder UseS3(AWSOptions? awsOptions = null)
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(S3BlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<S3BlobStorageOptions, S3BlobStorageOptionsValidator>(sectionPath, name);
+                SetupS3Blob.AddBlobsNamedCore(services, name, awsOptions);
+            });
+
+            return instance;
+        }
+
+        /// <summary>
         /// Uses AWS S3 for this named instance, resolvable as a keyed <see cref="IBlobStorage"/> or through
         /// <see cref="IBlobStorageProvider"/>.
         /// </summary>
@@ -547,6 +611,29 @@ public static class SetupS3BlobNamed
             {
                 services.Configure<S3BlobStorageOptions, S3BlobStorageOptionsValidator>(configuration, name);
                 SetupS3Blob.AddBlobsNamedCore(services, name, awsOptions);
+            });
+
+            return instance;
+        }
+
+        /// <summary>
+        /// Uses an S3-compatible endpoint for this named instance, binding
+        /// <see cref="S3CompatibleBlobStorageOptions"/> from the <c>Headless:Blobs:S3Compatible:{name}</c>
+        /// configuration section. Named instances read only their own sub-section and never inherit values from
+        /// the default section.
+        /// </summary>
+        public HeadlessBlobInstanceBuilder UseS3Compatible()
+        {
+            var name = instance.Name;
+            var sectionPath = ConfigurationPath.Combine(S3CompatibleBlobStorageOptions.SectionPath, name);
+
+            instance.RegisterProvider(services =>
+            {
+                services.Configure<S3CompatibleBlobStorageOptions, S3CompatibleBlobStorageOptionsValidator>(
+                    sectionPath,
+                    name
+                );
+                SetupS3Blob.AddS3CompatibleNamedCore(services, name);
             });
 
             return instance;

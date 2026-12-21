@@ -18,6 +18,27 @@ public static class SetupTusCloudflareR2
     extension(HeadlessTusSetupBuilder setup)
     {
         /// <summary>
+        /// Uses <see cref="TusS3Store"/> backed by Cloudflare R2, binding
+        /// <see cref="TusCloudflareR2StoreOptions"/> from the
+        /// <see cref="TusCloudflareR2StoreOptions.SectionPath"/> (<c>Headless:Tus:CloudflareR2</c>) configuration
+        /// section.
+        /// </summary>
+        /// <returns>The builder for chaining.</returns>
+        /// <remarks><inheritdoc cref="UseCloudflareR2(HeadlessTusSetupBuilder, IConfiguration)" path="/remarks"/></remarks>
+        public HeadlessTusSetupBuilder UseCloudflareR2()
+        {
+            setup.RegisterStore<TusS3Store>(static services =>
+            {
+                services.Configure<TusCloudflareR2StoreOptions, TusCloudflareR2StoreOptionsValidator>(
+                    TusCloudflareR2StoreOptions.SectionPath
+                );
+                _AddCloudflareR2Core(services);
+            });
+
+            return setup;
+        }
+
+        /// <summary>
         /// Uses <see cref="TusS3Store"/> backed by Cloudflare R2, constructing an internal R2-tuned
         /// <see cref="IAmazonS3"/> client without registering an ambient <see cref="IAmazonS3"/> in DI and forcing
         /// <see cref="TusS3Provider.R2"/>.

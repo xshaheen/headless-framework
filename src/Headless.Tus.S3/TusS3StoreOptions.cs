@@ -2,6 +2,7 @@
 
 using Amazon.S3.Model;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Tus;
 
@@ -14,8 +15,14 @@ namespace Headless.Tus;
 /// client comes from the application's DI registration, and its client-level settings (endpoint, path style,
 /// authentication region, checksum mode) are the application's to set.
 /// </remarks>
+[ConfigurationSchema(SectionPath)]
 public sealed class TusS3StoreOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for TUS S3 store options (<c>Headless:Tus:S3</c>).
+    /// </summary>
+    public const string SectionPath = "Headless:Tus:S3";
+
     /// <summary>The minimum size of every part except the last, which S3 and R2 both enforce.</summary>
     internal const int MinPartSize = 5 * 1024 * 1024;
 

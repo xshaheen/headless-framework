@@ -2,13 +2,21 @@
 
 using Amazon.S3;
 using FluentValidation;
+using Headless.ConfigurationSchema;
 
 namespace Headless.Blobs.S3;
 
 /// <summary>Configuration for the AWS S3 blob storage provider.</summary>
 [PublicAPI]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true, ExclusionPaths = [nameof(CannedAcl)])]
 public sealed class S3BlobStorageOptions
 {
+    /// <summary>
+    /// The canonical configuration section path for AWS S3 blob storage options (<c>Headless:Blobs:S3</c>).
+    /// Default registrations bind this section; named registrations bind <c>Headless:Blobs:S3:{name}</c>.
+    /// </summary>
+    public const string SectionPath = "Headless:Blobs:S3";
+
     /// <summary>
     /// When <see langword="true"/> (the default), uploads use chunked Transfer-Encoding, which allows streaming
     /// without a known <c>Content-Length</c>. Set to <see langword="false"/> when the S3-compatible endpoint

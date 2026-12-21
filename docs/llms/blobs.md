@@ -464,7 +464,7 @@ public sealed class PresignedService([FromKeyedServices("docs")] IPresignedUrlBl
 
 ### Configuration
 
-No options of its own. Each provider's `Use{Provider}` takes an `IConfiguration` section, an `Action<TOptions>`, or an `Action<TOptions, IServiceProvider>`.
+No options of its own. Each provider's `Use{Provider}` has a parameterless overload that binds its canonical `Headless:Blobs:{Provider}` section (and `Headless:Blobs:{Provider}:{name}` for named stores, without inheriting default values), plus `IConfiguration`, `Action<TOptions>`, and `Action<TOptions, IServiceProvider>` overloads. Every provider package ships a generated `ConfigurationSchema.json` for IDE completion and typo checking; see [Configuration schemas and IDE completion](utilities.md#configuration-schemas-and-ide-completion).
 
 ### Design and runtime behavior
 
@@ -630,7 +630,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 
 ### Configuration
 
-`S3BlobStorageOptions` (`UseS3`):
+`S3BlobStorageOptions` (`UseS3`, canonical section `Headless:Blobs:S3` / `Headless:Blobs:S3:{name}`, parameterless `UseS3()`):
 
 | Option | Default | Notes |
 | --- | --- | --- |
@@ -642,7 +642,7 @@ builder.Services.AddHeadlessBlobs(blobs =>
 | `PublicContainerBaseUrls` | `{}` | Maps container names to absolute HTTPS public base URLs. When non-empty, the store implements `IPublicUrlBlobStorage`. |
 | `HealthCheckContainerName` | `null` | When set, the health check lists one key of this bucket instead of listing buckets. |
 
-`S3CompatibleBlobStorageOptions` (`UseS3Compatible`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), `PublicContainerBaseUrls` (default `{}`), and `HealthCheckContainerName` (default `null`).
+`S3CompatibleBlobStorageOptions` (`UseS3Compatible`, canonical section `Headless:Blobs:S3Compatible` / `Headless:Blobs:S3Compatible:{name}`, parameterless `UseS3Compatible()`): `ServiceUrl`, `AccessKeyId`, `SecretAccessKey`, `AuthenticationRegion` (default `us-east-1`), `AllowInsecureHttp` (default `false`), `MaxBulkParallelism` (default `10`), `CacheControl` (default `must-revalidate, max-age=7776000`), `PublicContainerBaseUrls` (default `{}`), and `HealthCheckContainerName` (default `null`).
 
 `awsOptions` (`AWSOptions` from `AWSSDK.Extensions.NETCore.Setup`) overrides the SDK's credential and region chain.
 
@@ -706,6 +706,8 @@ Without a `clientFactory`, register a `BlobServiceClient` in DI. A missing clien
 **Verify:** the readiness health check `blobs-azure` (default store) or `blobs-azure-{name}` (named store), tagged `ready`, `headless`, and `blobs`, reports `Healthy`; `dotnet MyApp.dll check` runs it before a rollout ([Health checks](utilities.md#health-checks)). Invalid options fail the host start with `OptionsValidationException`.
 
 ### Configuration
+
+Canonical section `Headless:Blobs:Azure` (`AzureStorageOptions.SectionPath`; named stores bind `Headless:Blobs:Azure:{name}` via parameterless `UseAzure()`).
 
 | `AzureStorageOptions` | Default | Notes |
 | --- | --- | --- |
@@ -789,6 +791,8 @@ For local RustFS or MinIO, keep `UseCloudflareR2`, set `EndpointUrl` to the cont
 
 ### Configuration
 
+Canonical section `Headless:Blobs:CloudflareR2` (`R2BlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:CloudflareR2:{name}` via parameterless `UseCloudflareR2()`).
+
 | `R2BlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
 | `AccountId` | required | Cloudflare account id. |
@@ -844,6 +848,8 @@ Or bind a section with `blobs.UseFileSystem(builder.Configuration.GetSection("Fi
 
 ### Configuration
 
+Canonical section `Headless:Blobs:FileSystem` (`FileSystemBlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:FileSystem:{name}` via parameterless `UseFileSystem()`).
+
 | `FileSystemBlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
 | `BaseDirectoryPath` | required | Root directory. Each container is a directory under it. |
@@ -879,6 +885,8 @@ builder.Services.AddHeadlessBlobs(blobs => blobs.UseRedis(options => options.Max
 **Verify:** the host fails to start with `OptionsValidationException` when neither `ConnectionMultiplexer` nor a registered `IConnectionMultiplexer` exists. In a test, upload a blob and assert `ExistsAsync` returns `true`.
 
 ### Configuration
+
+Canonical section `Headless:Blobs:Redis` (`RedisBlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:Redis:{name}` via parameterless `UseRedis()`).
 
 | `RedisBlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
@@ -943,6 +951,8 @@ The store reads the `PrivateKey` stream once, when it creates its connection poo
 **Verify:** a key that cannot be parsed fails when the store is first resolved, so resolve `IBlobStorage` once after `builder.Build()` to fail at startup. In an integration test, upload a blob and assert `ExistsAsync` returns `true`.
 
 ### Configuration
+
+Canonical section `Headless:Blobs:SshNet` (`SshBlobStorageOptions.SectionPath`; named stores bind `Headless:Blobs:SshNet:{name}` via parameterless `UseSsh()`).
 
 | `SshBlobStorageOptions` | Default | Notes |
 | --- | --- | --- |
