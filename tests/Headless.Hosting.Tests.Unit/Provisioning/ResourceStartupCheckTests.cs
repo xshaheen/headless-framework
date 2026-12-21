@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Tests.Warmup;
 
 namespace Tests.Provisioning;
@@ -184,6 +185,76 @@ public sealed class ResourceStartupCheckTests : TestBase
         services.Count(static d => d.ImplementationType == typeof(ResourceReadinessWarmup)).Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_skip_all_startup_checks_without_resolving_provisioners_when_disabled()
+    {
+        // given: registered both before and after DisableResourceStartupChecks, plus an earlier per-kind override
+        var factoryCalls = 0;
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddResourceProvisioner(_ =>
+        {
+            factoryCalls++;
+            return _Missing("Schema", "orders", ResourceStartupCheck.FailStart);
+        });
+        builder.Services.ConfigureResourceProvisioning(o =>
+            o.StartupChecks["RabbitMQ"] = ResourceStartupCheck.FailStart
+        );
+        builder.Services.DisableResourceStartupChecks();
+        builder.Services.AddResourceProvisioner(_ =>
+        {
+            factoryCalls++;
+            return _Missing("RabbitMQ", "orders", ResourceStartupCheck.GateReadiness);
+        });
+        builder.Services.AddResourceProvisionerSource<ThrowingSource>();
+        using var host = builder.Build();
+
+        // when
+        await host.StartAsync(AbortToken);
+        await host.Services.WaitForWarmupAsync(AbortToken);
+        await host.StopAsync(AbortToken);
+
+        // then
+        _log.Should().BeEmpty();
+        factoryCalls.Should().Be(0, "short-circuiting skips resolving provisioners and sources");
+    }
+
+    [Fact]
+    public async Task should_allow_re_enabling_a_single_kind_after_disabling_all_startup_checks()
+    {
+        // given
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddResourceProvisioner(_ => _Missing("Schema", "orders", ResourceStartupCheck.FailStart));
+        builder.Services.AddResourceProvisioner(_ =>
+            _Missing("RabbitMQ", "orders", ResourceStartupCheck.GateReadiness)
+        );
+        builder.Services.DisableResourceStartupChecks();
+        builder.Services.ConfigureResourceProvisioning(o => o.StartupChecks["Schema"] = ResourceStartupCheck.FailStart);
+        using var host = builder.Build();
+
+        // when
+        var act = () => host.StartAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<ResourceProvisioningException>().WithMessage("*Schema orders*");
+        _log.Should().Equal("verify orders");
+    }
+
+    [Fact]
+    public async Task should_reject_an_undefined_default_startup_check_value()
+    {
+        // given
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddResourceProvisioner(_ => _Missing("Schema", "orders", ResourceStartupCheck.FailStart));
+        builder.Services.ConfigureResourceProvisioning(o => o.DefaultStartupCheck = (ResourceStartupCheck)99);
+        using var host = builder.Build();
+
+        // when
+        var act = () => host.StartAsync(AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<OptionsValidationException>();
+    }
+
     private RecordingProvisioner _Missing(string kind, string name, ResourceStartupCheck check)
     {
         var provisioner = new RecordingProvisioner(kind, name, _log)
@@ -224,5 +295,11 @@ public sealed class ResourceStartupCheckTests : TestBase
     {
         public Task<IReadOnlyList<IResourceProvisioner>> GetProvisionersAsync(CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<IResourceProvisioner>>([]);
+    }
+
+    private sealed class ThrowingSource : IResourceProvisionerSource
+    {
+        public Task<IReadOnlyList<IResourceProvisioner>> GetProvisionersAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("source must not be resolved when startup checks are disabled");
     }
 }

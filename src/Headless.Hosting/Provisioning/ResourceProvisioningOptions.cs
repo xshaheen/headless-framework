@@ -21,14 +21,26 @@ public sealed class ResourceProvisioningOptions
     public List<string> DestructiveEnvironments { get; set; } = [EnvironmentNames.Development, EnvironmentNames.Test];
 
     /// <summary>
+    /// Overrides the default <see cref="IResourceProvisioner.StartupCheck" /> for every registered resource whose
+    /// <see cref="IResourceProvisioner.Kind" /> has no entry in <see cref="StartupChecks" />. When
+    /// <see langword="null" /> (the default), each provisioner keeps its own choice. Set to
+    /// <see cref="ResourceStartupCheck.None" /> (or call <c>services.DisableResourceStartupChecks()</c>) for
+    /// database-free hosts that must skip every resource startup check without listing internal kind names.
+    /// </summary>
+    public ResourceStartupCheck? DefaultStartupCheck { get; set; }
+
+    /// <summary>
     /// Overrides <see cref="IResourceProvisioner.StartupCheck" /> by <see cref="IResourceProvisioner.Kind" />, compared
     /// case-insensitively: <c>options.StartupChecks["RabbitMQ"] = ResourceStartupCheck.None</c> stops a host from
-    /// checking its broker topology when it starts. A kind with no entry keeps the provisioner's own choice.
+    /// checking its broker topology when it starts. A kind with no entry uses <see cref="DefaultStartupCheck" /> when
+    /// set, otherwise the provisioner's own choice.
     /// </summary>
     public Dictionary<string, ResourceStartupCheck> StartupChecks { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     internal ResourceStartupCheck StartupCheckOf(IResourceProvisioner provisioner) =>
-        StartupChecks.TryGetValue(provisioner.Kind, out var check) ? check : provisioner.StartupCheck;
+        StartupChecks.TryGetValue(provisioner.Kind, out var check)
+            ? check
+            : DefaultStartupCheck ?? provisioner.StartupCheck;
 }
 
 internal sealed class ResourceProvisioningOptionsValidator : AbstractValidator<ResourceProvisioningOptions>
@@ -37,6 +49,7 @@ internal sealed class ResourceProvisioningOptionsValidator : AbstractValidator<R
     {
         RuleFor(x => x.DestructiveEnvironments).NotNull();
         RuleForEach(x => x.DestructiveEnvironments).NotEmpty();
+        RuleFor(x => x.DefaultStartupCheck).Must(static value => value is null || Enum.IsDefined(value.Value));
         RuleFor(x => x.StartupChecks).NotNull();
         RuleForEach(x => x.StartupChecks).Must(static entry => Enum.IsDefined(entry.Value));
     }

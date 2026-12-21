@@ -1377,23 +1377,44 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
+        // When scoped to this host, skip querying storage for message types this host has no tracked rows for.
+        var checkPublishes = hostWork is null || hostWork.HasWork(MessageType.Publish);
+        var checkReceives = hostWork is null || hostWork.HasWork(MessageType.Subscribe);
+
         if (
-            await _AnyAsync(monitoring, _ScheduledPublishes, _TakenBy(hostWork, MessageType.Publish), cancellationToken)
-                .ConfigureAwait(false)
-            || await _AnyAsync(
-                    monitoring,
-                    _ScheduledReceives,
-                    _TakenBy(hostWork, MessageType.Subscribe),
-                    cancellationToken
-                )
-                .ConfigureAwait(false)
+            (
+                checkPublishes
+                && await _AnyAsync(
+                        monitoring,
+                        _ScheduledPublishes,
+                        _TakenBy(hostWork, MessageType.Publish),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
+            || (
+                checkReceives
+                && await _AnyAsync(
+                        monitoring,
+                        _ScheduledReceives,
+                        _TakenBy(hostWork, MessageType.Subscribe),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+            )
         )
         {
             return true;
         }
 
         if (
-            !await _AnyAsync(monitoring, _QueuedPublishes, _TakenBy(hostWork, MessageType.Publish), cancellationToken)
+            !checkPublishes
+            || !await _AnyAsync(
+                    monitoring,
+                    _QueuedPublishes,
+                    _TakenBy(hostWork, MessageType.Publish),
+                    cancellationToken
+                )
                 .ConfigureAwait(false)
         )
         {
@@ -1472,30 +1493,33 @@ public sealed class MessagingTestHarness : IAsyncDisposable
         CancellationToken cancellationToken
     )
     {
-        var scheduledPublishes = await _ListAsync(
-                monitoring,
-                _ScheduledPublishes,
-                _TakenBy(hostWork, MessageType.Publish),
-                _DescribedRowLimit,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        var duePublishes = await _ReadDueQueuedPublishesAsync(
-                monitoring,
-                now,
-                hostWork,
-                _DescribedRowLimit,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        var scheduledReceives = await _ListAsync(
-                monitoring,
-                _ScheduledReceives,
-                _TakenBy(hostWork, MessageType.Subscribe),
-                _DescribedRowLimit,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var checkPublishes = hostWork is null || hostWork.HasWork(MessageType.Publish);
+        var checkReceives = hostWork is null || hostWork.HasWork(MessageType.Subscribe);
+
+        var scheduledPublishes = checkPublishes
+            ? await _ListAsync(
+                    monitoring,
+                    _ScheduledPublishes,
+                    _TakenBy(hostWork, MessageType.Publish),
+                    _DescribedRowLimit,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : [];
+        var duePublishes = checkPublishes
+            ? await _ReadDueQueuedPublishesAsync(monitoring, now, hostWork, _DescribedRowLimit, cancellationToken)
+                .ConfigureAwait(false)
+            : [];
+        var scheduledReceives = checkReceives
+            ? await _ListAsync(
+                    monitoring,
+                    _ScheduledReceives,
+                    _TakenBy(hostWork, MessageType.Subscribe),
+                    _DescribedRowLimit,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : [];
 
         return
         [

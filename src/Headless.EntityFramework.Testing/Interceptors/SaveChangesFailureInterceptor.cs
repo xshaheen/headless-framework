@@ -25,6 +25,10 @@ namespace Headless.EntityFramework.Testing;
 /// <see cref="DbFaultPoint.BeforeExecution"/>. After execution, <paramref name="shouldFire"/> sees the change tracker
 /// as the save left it, so entries are no longer <c>Added</c> or <c>Modified</c>.
 /// </param>
+/// <param name="armed">
+/// Whether the interceptor starts armed. Pass <see langword="false"/> to attach the interceptor during shared-host
+/// setup and call <see cref="Arm"/> right before the save under test. Defaults to <see langword="true"/>.
+/// </param>
 /// <exception cref="ArgumentNullException"><paramref name="exceptionFactory"/> is <see langword="null"/>.</exception>
 /// <exception cref="ArgumentOutOfRangeException">
 /// <paramref name="maxFailures"/> is less than 1 or <paramref name="skipMatches"/> is negative.
@@ -35,7 +39,8 @@ public class SaveChangesFailureInterceptor(
     Func<DbContext, bool>? shouldFire = null,
     int maxFailures = 1,
     int skipMatches = 0,
-    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution
+    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution,
+    bool armed = true
 ) : SaveChangesInterceptor
 {
     private readonly Func<DbContext, Exception> _exceptionFactory = Argument.IsNotNull(exceptionFactory);
@@ -43,10 +48,14 @@ public class SaveChangesFailureInterceptor(
     private readonly int _maxFailures = Argument.IsPositive(maxFailures);
     private readonly int _skipMatches = Argument.IsPositiveOrZero(skipMatches);
     private readonly DbFaultPoint _faultPoint = Argument.IsInEnum(faultPoint);
+    private int _armed = armed ? 1 : 0;
     private int _matchedCount;
     private int _failureCount;
 
-    /// <summary>Gets how many matching saves have been observed since creation or the last <see cref="Reset"/>.</summary>
+    /// <summary>Gets whether the interceptor is currently armed to match and fail saves.</summary>
+    public bool IsArmed => Volatile.Read(ref _armed) != 0;
+
+    /// <summary>Gets how many armed matching saves have been observed since creation or the last <see cref="Reset"/>.</summary>
     public int MatchedCount => Volatile.Read(ref _matchedCount);
 
     /// <summary>Gets how many matching saves have been failed since creation or the last <see cref="Reset"/>.</summary>
@@ -54,6 +63,12 @@ public class SaveChangesFailureInterceptor(
 
     /// <summary>Gets whether at least one matching save has been failed.</summary>
     public bool Fired => FailureCount > 0;
+
+    /// <summary>Arms the interceptor so subsequent matching saves are counted and failed.</summary>
+    public void Arm() => Volatile.Write(ref _armed, 1);
+
+    /// <summary>Disarms the interceptor so subsequent saves pass through without affecting counts.</summary>
+    public void Disarm() => Volatile.Write(ref _armed, 0);
 
     /// <summary>Resets <see cref="MatchedCount"/> and <see cref="FailureCount"/> to zero so the interceptor can fail again.</summary>
     public void Reset()
@@ -100,7 +115,12 @@ public class SaveChangesFailureInterceptor(
 
     private void _MaybeThrow(DbContext? context, DbFaultPoint point)
     {
-        if (point != _faultPoint || context is null || (_shouldFire is not null && !_shouldFire(context)))
+        if (
+            Volatile.Read(ref _armed) == 0
+            || point != _faultPoint
+            || context is null
+            || (_shouldFire is not null && !_shouldFire(context))
+        )
         {
             return;
         }
@@ -156,20 +176,27 @@ public class SaveChangesFailureInterceptor(
 /// <see cref="DbFaultPoint.BeforeExecution"/>. After execution the default filter matches any tracked
 /// <typeparamref name="TEntity"/> entry, because a completed save has already reset entry states.
 /// </param>
+/// <param name="armed">
+/// Whether the interceptor starts armed. Pass <see langword="false"/> to attach the interceptor during shared-host
+/// setup and call <see cref="SaveChangesFailureInterceptor.Arm"/> right before the save under test. Defaults to
+/// <see langword="true"/>.
+/// </param>
 [PublicAPI]
 public sealed class SaveChangesFailureInterceptor<TEntity>(
     Func<DbContext, Exception> exceptionFactory,
     Func<EntityEntry<TEntity>, bool>? entryFilter = null,
     int maxFailures = 1,
     int skipMatches = 0,
-    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution
+    DbFaultPoint faultPoint = DbFaultPoint.BeforeExecution,
+    bool armed = true
 )
     : SaveChangesFailureInterceptor(
         exceptionFactory,
         _CreatePredicate(entryFilter, faultPoint),
         maxFailures,
         skipMatches,
-        faultPoint
+        faultPoint,
+        armed
     )
     where TEntity : class
 {

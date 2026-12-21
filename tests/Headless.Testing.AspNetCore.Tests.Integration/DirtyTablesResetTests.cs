@@ -14,15 +14,26 @@ namespace Tests;
 public sealed class ResetPostgreSqlFixture : HeadlessPostgreSqlFixture, ICollectionFixture<ResetPostgreSqlFixture>;
 
 /// <summary>
-/// Runs the same reset scenarios under <see cref="DbAdapter.Postgres"/> and
-/// <see cref="HeadlessDbAdapter.PostgresDirtyTables"/>, so every guarantee the default reset gives is proven for both.
-/// A table's <c>pg_relation_filenode</c> changes on every truncate, which shows whether a reset touched it.
+/// Runs the same reset scenarios under <see cref="DbAdapter.Postgres"/>,
+/// <see cref="HeadlessDbAdapter.PostgresDirtyTables"/>, and <see cref="HeadlessDbAdapter.PostgresDirtyTablesDelete"/>,
+/// so every guarantee the default reset gives is proven for all three.
+/// A table's <c>pg_relation_filenode</c> changes on every truncate, which shows whether a truncate reset touched it.
 /// </summary>
 [Collection<ResetPostgreSqlFixture>]
 public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : TestBase
 {
     public static TheoryData<string> Adapters =>
+        [
+            nameof(DbAdapter.Postgres),
+            nameof(HeadlessDbAdapter.PostgresDirtyTables),
+            nameof(HeadlessDbAdapter.PostgresDirtyTablesDelete),
+        ];
+
+    public static TheoryData<string> LockingAdapters =>
         [nameof(DbAdapter.Postgres), nameof(HeadlessDbAdapter.PostgresDirtyTables)];
+
+    public static TheoryData<string> DirtyTableAdapters =>
+        [nameof(HeadlessDbAdapter.PostgresDirtyTables), nameof(HeadlessDbAdapter.PostgresDirtyTablesDelete)];
 
     private const string _Schema = """
         DROP SCHEMA IF EXISTS app CASCADE;
@@ -116,7 +127,7 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
     }
 
     [Theory]
-    [MemberData(nameof(Adapters))]
+    [MemberData(nameof(LockingAdapters))]
     public async Task should_wait_for_an_open_transaction_on_a_table_no_test_wrote(string adapter)
     {
         // given
@@ -209,8 +220,9 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
         (await _FileNodesAsync(connection)).Should().BeEquivalentTo(before);
     }
 
-    [Fact]
-    public async Task should_fail_instead_of_skipping_a_table_a_row_security_policy_hides()
+    [Theory]
+    [MemberData(nameof(DirtyTableAdapters))]
+    public async Task should_fail_instead_of_skipping_a_table_a_row_security_policy_hides(string adapter)
     {
         // given: roles are server-wide, so the name is unique to this run and dropped afterwards.
         var role = "reset_tester_" + Guid.NewGuid().ToString("N")[..12];
@@ -230,7 +242,7 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
 
         try
         {
-            var reset = await _CreateResetAsync(connection, nameof(HeadlessDbAdapter.PostgresDirtyTables));
+            var reset = await _CreateResetAsync(connection, adapter);
             await _ExecuteAsync(connection, $"SET ROLE {role};");
 
             // when
@@ -250,6 +262,69 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
                 $"RESET ROLE; DROP SCHEMA app CASCADE; DROP OWNED BY {role}; DROP ROLE {role};"
             );
         }
+    }
+
+    [Fact]
+    public async Task should_skip_clean_tables_not_block_readers_and_stay_clean_across_repeated_resets_with_replica_delete()
+    {
+        // given: an ALWAYS trigger fires even under session_replication_role = replica, proving DELETE is never run
+        // on a clean table; a concurrent reader on app.untouched proves no ACCESS EXCLUSIVE lock is taken.
+        await using var connection = await _OpenAsync();
+        await _ExecuteAsync(
+            connection,
+            _Schema
+                + """
+                CREATE FUNCTION app.forbid_delete_on_untouched() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    RAISE EXCEPTION 'clean table must not receive DELETE';
+                END;
+                $$;
+                CREATE TRIGGER forbid_delete BEFORE DELETE ON app.untouched
+                    FOR EACH STATEMENT EXECUTE FUNCTION app.forbid_delete_on_untouched();
+                ALTER TABLE app.untouched ENABLE ALWAYS TRIGGER forbid_delete;
+                """
+        );
+
+        var reset = await _CreateResetAsync(
+            connection,
+            nameof(HeadlessDbAdapter.PostgresDirtyTablesDelete),
+            _Countries
+        );
+
+        await using var reader = await _OpenAsync();
+        await using var readerTx = await reader.BeginTransactionAsync(AbortToken);
+        await using (var read = new NpgsqlCommand("SELECT count(*) FROM app.untouched;", reader, readerTx))
+        {
+            await read.ExecuteScalarAsync(AbortToken);
+        }
+
+        await _ExecuteAsync(connection, "SET lock_timeout = '50ms';");
+
+        // when: two consecutive write-and-reset cycles run while app.untouched is held open by a reader
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            await _ExecuteAsync(
+                connection,
+                """
+                INSERT INTO app.orders (name) VALUES ('a');
+                INSERT INTO app.order_lines (order_id) SELECT id FROM app.orders;
+                INSERT INTO app.left_side VALUES (1, NULL);
+                INSERT INTO app.right_side VALUES (1, 1);
+                UPDATE app.left_side SET right_id = 1;
+                """
+            );
+
+            await reset.ResetAsync(connection, AbortToken);
+
+            // then
+            (await _CountAsync(connection, "app.orders")).Should().Be(0);
+            (await _CountAsync(connection, "app.order_lines")).Should().Be(0);
+            (await _CountAsync(connection, "app.left_side")).Should().Be(0);
+            (await _CountAsync(connection, "app.right_side")).Should().Be(0);
+            (await _CountAsync(connection, "app.countries")).Should().Be(2);
+        }
+
+        await readerTx.RollbackAsync(AbortToken);
     }
 
     private async Task<NpgsqlConnection> _OpenAsync()
@@ -272,9 +347,13 @@ public sealed class DirtyTablesResetTests(ResetPostgreSqlFixture fixture) : Test
             connection,
             new DatabaseResetOptions
             {
-                DbAdapter = string.Equals(adapter, nameof(DbAdapter.Postgres), StringComparison.Ordinal)
-                    ? DbAdapter.Postgres
-                    : HeadlessDbAdapter.PostgresDirtyTables,
+                DbAdapter = adapter switch
+                {
+                    nameof(DbAdapter.Postgres) => DbAdapter.Postgres,
+                    nameof(HeadlessDbAdapter.PostgresDirtyTables) => HeadlessDbAdapter.PostgresDirtyTables,
+                    nameof(HeadlessDbAdapter.PostgresDirtyTablesDelete) => HeadlessDbAdapter.PostgresDirtyTablesDelete,
+                    _ => throw new ArgumentOutOfRangeException(nameof(adapter), adapter, "Unknown adapter"),
+                },
                 TablesToPreserve = [.. preserve],
             },
             AbortToken

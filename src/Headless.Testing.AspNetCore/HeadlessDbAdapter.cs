@@ -31,5 +31,29 @@ public static class HeadlessDbAdapter
     /// skipped.
     /// </para>
     /// </remarks>
-    public static IDbAdapter PostgresDirtyTables { get; } = new PostgresDirtyTablesDbAdapter();
+    public static IDbAdapter PostgresDirtyTables { get; } = new PostgresDirtyTablesDbAdapter(useReplicaDelete: false);
+
+    /// <summary>
+    /// A PostgreSQL adapter that clears only the tables holding rows using <c>DELETE</c> under
+    /// <c>SET LOCAL session_replication_role = replica</c> and <c>SET LOCAL row_security = off</c> inside one
+    /// <c>DO</c> block, avoiding <c>ACCESS EXCLUSIVE</c> table locks.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Prefer this over <see cref="PostgresDirtyTables"/> on schemas with active background readers or dispatchers
+    /// (such as messaging outbox pollers) where <c>LOCK TABLE ... IN ACCESS EXCLUSIVE MODE</c> adds lock overhead or
+    /// causes <c>40P01</c> deadlocks. Empty tables are skipped via <c>IF EXISTS (SELECT 1 FROM ...)</c>, foreign-key
+    /// cycles are cleared without disabling triggers per table, preserved tables keep their rows, and identity
+    /// sequences keep counting.
+    /// </para>
+    /// <para>
+    /// Requires permission to set <c>session_replication_role</c> (superuser, or a role granted
+    /// <c>SET ON PARAMETER session_replication_role</c> on PostgreSQL 15+) and reads with row-level security off, so a
+    /// role hidden by a policy fails the reset instead of silently skipping rows. Unlike
+    /// <see cref="PostgresDirtyTables"/>, it takes <c>ROW EXCLUSIVE</c> locks only on dirty tables and does not wait
+    /// for readers of untouched tables.
+    /// </para>
+    /// </remarks>
+    public static IDbAdapter PostgresDirtyTablesDelete { get; } =
+        new PostgresDirtyTablesDbAdapter(useReplicaDelete: true);
 }

@@ -13,7 +13,6 @@ using Headless.Testing.DependencyInjection;
 using Headless.Threading;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.Mvc.Testing.Handlers;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -60,6 +59,20 @@ namespace Headless.Testing.AspNetCore;
 /// Whether the host runs its seeders when it starts, as <c>AddDeployStepsOnStartup</c> does, so definitions and
 /// scheduled jobs exist before the tests run. Defaults to <see langword="true"/>.
 /// </param>
+/// <param name="verifyResources">
+/// Whether the host runs resource startup checks (<see cref="ResourceStartupCheck.FailStart"/> and
+/// <see cref="ResourceStartupCheck.GateReadiness"/>) when it starts. Defaults to <see langword="true"/>. Pass
+/// <see langword="false"/> for database-free host tests that exercise middleware, routing, rate limiting, CORS,
+/// OpenAPI, or serialization without external stores; this calls
+/// <c>services.DisableResourceStartupChecks()</c> before <paramref name="configureTestServices"/> runs, so a test can
+/// still opt individual kinds back in.
+/// </param>
+/// <param name="waitForWarmup">
+/// Whether <see cref="InitializeAsync"/> waits for gating <see cref="IWarmup"/> steps to complete before returning.
+/// Defaults to <see langword="true"/>. Pass <see langword="false"/> alongside <c>setupResources: false</c>,
+/// <c>seed: false</c>, and <c>verifyResources: false</c> for database-free host tests whose store-backed warm-ups
+/// cannot finish without a database.
+/// </param>
 [PublicAPI]
 public sealed class HeadlessTestServer<TProgram>(
     Action<IServiceCollection>? configureTestServices = null,
@@ -67,7 +80,9 @@ public sealed class HeadlessTestServer<TProgram>(
     Action<IHostBuilder>? configureHost = null,
     TimeSpan? warmupTimeout = null,
     bool setupResources = true,
-    bool seed = true
+    bool seed = true,
+    bool verifyResources = true,
+    bool waitForWarmup = true
 ) : IAsyncLifetime
     where TProgram : class
 {
@@ -173,26 +188,7 @@ public sealed class HeadlessTestServer<TProgram>(
     {
         Argument.IsNotNull(remoteIpAddress);
 
-        var factory = Factory;
-        options ??= factory.ClientOptions;
-
-        // The same handler chain WebApplicationFactory builds for CreateClient(options), over a server handler that
-        // stamps the address on each request's HttpContext before the application pipeline runs.
-        var handler = factory.Server.CreateHandler(context => context.Connection.RemoteIpAddress = remoteIpAddress);
-
-#pragma warning disable CA2000 // Each handler is owned by the one that wraps it, and the outermost by the returned client
-        if (options.HandleCookies)
-        {
-            handler = new CookieContainerHandler { InnerHandler = handler };
-        }
-
-        if (options.AllowAutoRedirect)
-        {
-            handler = new RedirectHandler(options.MaxAutomaticRedirections) { InnerHandler = handler };
-        }
-#pragma warning restore CA2000
-
-        return new HttpClient(handler) { BaseAddress = options.BaseAddress };
+        return Factory.CreateClient(remoteIpAddress, options);
     }
 
     /// <summary>Advances <see cref="TimeProvider"/> by the specified duration.</summary>
@@ -361,7 +357,9 @@ public sealed class HeadlessTestServer<TProgram>(
             },
             _warmupTimeout,
             setupResources,
-            seed
+            seed,
+            verifyResources,
+            waitForWarmup
         )
         {
             InitialTimeProvider = timeProvider ?? TimeProvider,
@@ -712,7 +710,8 @@ public sealed class HeadlessTestServer<TProgram>(
                 InitialTimeProvider,
                 _hostIdentity,
                 setupResources,
-                seed
+                seed,
+                verifyResources
             );
 #pragma warning restore CA2000
 
@@ -723,8 +722,10 @@ public sealed class HeadlessTestServer<TProgram>(
 
             // Wait for the warm-ups that gate readiness (definition caches, the topology check, Jobs activation), so a
             // test starts on the same host an orchestrator would send traffic to.
-            using (var cts = new CancellationTokenSource(_warmupTimeout))
+            if (waitForWarmup)
             {
+                using var cts = new CancellationTokenSource(_warmupTimeout);
+
                 try
                 {
                     await factory.Services.WaitForWarmupAsync(cts.Token).ConfigureAwait(false);
@@ -920,7 +921,8 @@ public sealed class HeadlessTestServer<TProgram>(
         TimeProvider? sharedClock,
         HostIdentityOptions? hostIdentity,
         bool setupResources,
-        bool seed
+        bool seed,
+        bool verifyResources
     ) : WebApplicationFactory<TProgram>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -944,6 +946,11 @@ public sealed class HeadlessTestServer<TProgram>(
                             : ResourceStartupAction.None;
                         options.Seed = seed;
                     });
+                }
+
+                if (!verifyResources)
+                {
+                    services.DisableResourceStartupChecks();
                 }
 
                 configureTestServices?.Invoke(services);

@@ -4,6 +4,8 @@ using System.Data;
 using System.Data.Common;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.Tests;
+using Respawn;
+using Respawn.Graph;
 
 namespace Tests;
 
@@ -98,5 +100,30 @@ public sealed class DatabaseResetTests : TestBase
             .NotContain(call =>
                 string.Equals(call.GetMethodInfo().Name, nameof(DbConnection.Close), StringComparison.Ordinal)
             );
+    }
+
+    [Fact]
+    public void should_fall_back_to_default_postgres_script_when_format_delete_statement_is_set_on_replica_delete_adapter()
+    {
+        var adapter = HeadlessDbAdapter.PostgresDirtyTablesDelete;
+        var table = new Table("app", "orders");
+        var graph = new GraphBuilder([table], []);
+
+        var custom = adapter.BuildDeleteCommandText(
+            graph,
+            new RespawnerOptions { FormatDeleteStatement = table => $"DELETE FROM {table.GetFullName('\"')};" }
+        );
+
+        custom.Should().Contain("DELETE FROM \"app\".\"orders\";").And.NotContain("session_replication_role");
+
+        var standard = adapter.BuildDeleteCommandText(graph, new RespawnerOptions());
+        standard
+            .Should()
+            .Contain("SET LOCAL row_security = off;")
+            .And.Contain("SET LOCAL session_replication_role = replica;")
+            .And.Contain("IF EXISTS (SELECT 1 FROM \"app\".\"orders\") THEN DELETE FROM \"app\".\"orders\"; END IF;");
+
+        var reseed = adapter.BuildReseedSql([table]);
+        reseed.Should().Be(DbAdapter.Postgres.BuildReseedSql([table]));
     }
 }
