@@ -220,6 +220,11 @@ Headless.Sql.Abstractions
 Headless.Sql.PostgreSql
 Headless.Sql.SqlServer
 Headless.Sql.Sqlite
+Headless.Tabular
+Headless.Tabular.Abstractions
+Headless.Tabular.InMemory
+Headless.Tabular.PostgreSql
+Headless.Tabular.SqlServer
 Headless.Testing
 Headless.Testing.AspNetCore
 Headless.Testing.Testcontainers

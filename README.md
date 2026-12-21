@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-235 packages &bull; One setup grammar &bull; Swap any provider in one line
+240 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -167,6 +167,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Arabic search | `AddHeadlessSearch` | `UsePostgreSql` |
 | Fencing (durable leases) | `AddHeadlessFencing` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` |
 | Idempotency | `AddHeadlessIdempotency` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory`, `UseCache` |
+| Tabular import & export | `AddHeadlessTabular` | `UsePostgreSql`, `UseSqlServer`, `UseInMemory` (or `AddHeadlessTabularFormats` for format-only streaming) |
 | Feature flags | `AddHeadlessFeatures` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
 | Field encryption | `AddHeadlessEncryption` | Key store: `UsePostgreSql`, `UseSqlServer`. Key-encryption key: `UseLocalKey`, `UseAzureKeyVault`, `UseAzureKeyVaultAesKey` |
 | Dynamic settings | `AddHeadlessSettings` | `UseEntityFramework<TContext>`, `UsePostgreSql`, `UseSqlServer` |
@@ -255,7 +256,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 235 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 240 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -648,6 +649,18 @@ Durable, tenant-scoped idempotent admission: admit a key once across processes a
 | [Headless.Idempotency.ResponseReplay](src/Headless.Idempotency.ResponseReplay/README.md) | Stripe-style HTTP idempotency middleware — cache and replay responses on retries |
 | [Headless.Idempotency.SqlServer](src/Headless.Idempotency.SqlServer/README.md) | SQL Server idempotency records |
 | [Headless.Idempotency.Sqlite](src/Headless.Idempotency.Sqlite/README.md) | SQLite idempotency records; admission commits on its own |
+
+### Tabular Import and Export
+
+Guarded CSV and `.xlsx` streaming readers and writers, multi-part blob exports, and a preview-then-confirm import pipeline with fenced chunked resume over Blobs, explicit `IUnitOfWork`, Jobs, and the Messaging outbox.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.Tabular.Abstractions](src/Headless.Tabular.Abstractions/README.md) | `ITabularReader`, `ITabularWriter`, `ITabularExportService`, `ITabularImportPipeline`, `ITabularImportInspector`, `unit.Tabular`, and localized `TabularErrors` |
+| [Headless.Tabular](src/Headless.Tabular/README.md) | Guarded CsvHelper and Sylvan `.xlsx` readers, zero-dependency streaming `.xlsx` writer, multi-part export, and import pipeline with Jobs/Outbox adapters |
+| [Headless.Tabular.InMemory](src/Headless.Tabular.InMemory/README.md) | In-process import-run ledger for tests and single-instance hosts |
+| [Headless.Tabular.PostgreSql](src/Headless.Tabular.PostgreSql/README.md) | PostgreSQL import-run ledger with fenced row leases and atomic `unit.Tabular` checkpoints |
+| [Headless.Tabular.SqlServer](src/Headless.Tabular.SqlServer/README.md) | SQL Server import-run ledger with fenced row leases and atomic `unit.Tabular` checkpoints |
 
 ### Unit of Work
 

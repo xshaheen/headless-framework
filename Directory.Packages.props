@@ -25,6 +25,7 @@
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
     <PackageVersion Include="Consul" Version="1.8.0" />
     <PackageVersion Include="CouchbaseNetClient" Version="3.10.2" />
+    <PackageVersion Include="CsvHelper" Version="34.1.0" />
     <PackageVersion Include="DeviceDetector.NET" Version="6.5.2" />
     <PackageVersion Include="DocumentFormat.OpenXml" Version="3.5.1" />
     <PackageVersion Include="FileSignatures" Version="7.3.0" />
@@ -152,6 +153,7 @@
     <PackageVersion Include="Scriban.Signed" Version="7.6.1" />
     <PackageVersion Include="SSH.NET" Version="2026.0.1" />
     <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
+    <PackageVersion Include="Sylvan.Data.Excel" Version="0.5.8" />
     <PackageVersion Include="System.Buffers" Version="4.6.1" />
     <!-- Transitive-only pin: keeps the IdentityModel family on one version; see Microsoft.IdentityModel.Protocols above. -->
     <PackageVersion Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />

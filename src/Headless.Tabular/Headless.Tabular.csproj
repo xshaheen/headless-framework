@@ -1,0 +1,56 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>CSV and .xlsx tabular format layer and preview-then-confirm import pipeline runtime for Headless: guarded CsvHelper and Sylvan.Data.Excel reading, zero-dependency streaming .xlsx writing, multi-part export, Blobs staging, fenced chunked resume, Jobs and Messaging outbox confirm adapters, and shared relational ledger storage.</Description>
+    <PackageTags>headless;tabular;csv;xlsx;excel;import;export;dotnet</PackageTags>
+    <RootNamespace>Headless.Tabular</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Headless.Tabular.InMemory" />
+    <InternalsVisibleTo Include="Headless.Tabular.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.Tabular.SqlServer" />
+    <InternalsVisibleTo Include="Headless.Tabular.Tests.Harness" />
+    <InternalsVisibleTo Include="Headless.Tabular.Tests.Unit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="CsvHelper" />
+    <PackageReference Include="FluentValidation" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+    <PackageReference Include="Sylvan.Data.Excel" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Blobs.Abstractions\Headless.Blobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Context.Abstractions\Headless.Context.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Context\Headless.Context.csproj" />
+    <ProjectReference Include="..\Headless.Fencing.Sql\Headless.Fencing.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
+    <ProjectReference Include="..\Headless.Jobs.Abstractions\Headless.Jobs.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Jobs\Headless.Jobs.csproj" />
+    <!-- Generates this assembly's JobsModule at build time; consumers need no dependency on the generator. -->
+    <ProjectReference
+      Include="..\Headless.Jobs.SourceGenerator\Headless.Jobs.SourceGenerator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference Include="..\Headless.Messaging.Abstractions\Headless.Messaging.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Messaging.Queue.Abstractions\Headless.Messaging.Queue.Abstractions.csproj" />
+    <!-- Generates this assembly's MessagingModule at build time; consumers need no dependency on the generator. -->
+    <ProjectReference
+      Include="..\Headless.Messaging.SourceGenerator\Headless.Messaging.SourceGenerator.csproj"
+      OutputItemType="Analyzer"
+      ReferenceOutputAssembly="false"
+      PrivateAssets="all"
+    />
+    <ProjectReference Include="..\Headless.MultiTenancy.Abstractions\Headless.MultiTenancy.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql.Abstractions\Headless.Sql.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.Sql\Headless.Sql.csproj" />
+    <ProjectReference Include="..\Headless.Tabular.Abstractions\Headless.Tabular.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork.Abstractions\Headless.UnitOfWork.Abstractions.csproj" />
+    <ProjectReference Include="..\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
+  </ItemGroup>
+</Project>
