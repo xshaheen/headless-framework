@@ -83,6 +83,7 @@ public static class SetupApiServices
         /// <item><description><see cref="Headless.VersionMismatchException"/> → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 carrying the exception's descriptors</description></item>
         /// <item><description><see cref="Headless.ConflictException"/> → 409</description></item>
         /// <item><description><see cref="IfMatchRequiredException"/> → 428 with <c>g:if_match_required</c></description></item>
+        /// <item><description><see cref="IfMatchInvalidException"/> → 400 with <c>g:if_match_invalid</c></description></item>
         /// <item><description><see cref="PreconditionFailedException"/> → 412 with <c>g:precondition_failed</c></description></item>
         /// <item><description><see cref="Headless.EntityNotFoundException"/> → 404</description></item>
         /// <item><description><see cref="Headless.MultiTenancy.CrossTenantWriteException"/> → 409 with <c>g:cross_tenant_write</c></description></item>

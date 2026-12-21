@@ -75,6 +75,14 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         null
     )]
     [InlineData(
+        "if-match-invalid",
+        StatusCodes.Status400BadRequest,
+        HeadlessProblemDetailsConstants.Titles.BadRequest,
+        "error",
+        GeneralErrors.Codes.IfMatchInvalid,
+        null
+    )]
+    [InlineData(
         "precondition-failed",
         StatusCodes.Status412PreconditionFailed,
         HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
@@ -105,6 +113,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             "entity-not-found" => new EntityNotFoundException("User", "123"),
             "not-implemented" => new NotImplementedException(),
             "if-match-required" => new IfMatchRequiredException(),
+            "if-match-invalid" => new IfMatchInvalidException(),
             "precondition-failed" => new PreconditionFailedException(),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
         };
@@ -142,6 +151,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
     // The precondition exceptions promise their message stays in server logs; the body carries only the descriptor.
     [Theory]
     [InlineData("if-match-required")]
+    [InlineData("if-match-invalid")]
     [InlineData("precondition-failed")]
     public async Task should_keep_a_precondition_exception_message_out_of_the_problem(string scenario)
     {
@@ -152,6 +162,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         Exception exception = scenario switch
         {
             "if-match-required" => new IfMatchRequiredException(message),
+            "if-match-invalid" => new IfMatchInvalidException(message),
             "precondition-failed" => new PreconditionFailedException(message),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario), scenario, message: null),
         };
