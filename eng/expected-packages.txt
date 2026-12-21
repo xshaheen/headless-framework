@@ -169,6 +169,7 @@ Headless.NetTopologySuite
 Headless.Notifications
 Headless.Notifications.Abstractions
 Headless.Notifications.AspNetCore
+Headless.Notifications.Dashboard
 Headless.Notifications.InMemory
 Headless.Notifications.PostgreSql
 Headless.Notifications.SqlServer

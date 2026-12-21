@@ -592,6 +592,7 @@
         <Project Path="src\Headless.Notifications.PostgreSql\Headless.Notifications.PostgreSql.csproj" />
         <Project Path="src\Headless.Notifications.SqlServer\Headless.Notifications.SqlServer.csproj" />
         <Project Path="src\Headless.Notifications.AspNetCore\Headless.Notifications.AspNetCore.csproj" />
+        <Project Path="src\Headless.Notifications.Dashboard\Headless.Notifications.Dashboard.csproj" />
         <Project Path="src\Headless.Notifications.Testing\Headless.Notifications.Testing.csproj" />
     </Folder>
     <Folder Name="/Notifications/Tests/">
@@ -599,6 +600,7 @@
         <Project Path="tests\Headless.Notifications.Tests.Unit\Headless.Notifications.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.InMemory.Tests.Unit\Headless.Notifications.InMemory.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.AspNetCore.Tests.Unit\Headless.Notifications.AspNetCore.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.Notifications.Dashboard.Tests.Unit\Headless.Notifications.Dashboard.Tests.Unit.csproj" />
         <Project Path="tests\Headless.Notifications.PostgreSql.Tests.Integration\Headless.Notifications.PostgreSql.Tests.Integration.csproj" />
         <Project Path="tests\Headless.Notifications.SqlServer.Tests.Integration\Headless.Notifications.SqlServer.Tests.Integration.csproj" />
     </Folder>

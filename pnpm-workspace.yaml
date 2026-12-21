@@ -9,5 +9,6 @@ packages:
   - src/Headless.Idempotency.Dashboard/wwwroot
   - src/Headless.Leases.Dashboard/wwwroot
   - src/Headless.Messaging.Dashboard/wwwroot
+  - src/Headless.Notifications.Dashboard/wwwroot
   - src/Headless.RateLimiting.Dashboard/wwwroot
   - src/Headless.Sequences.Dashboard/wwwroot

@@ -61,6 +61,7 @@ CLUSTER_DASHBOARD_DIR ?= src/Headless.Cluster.Dashboard/wwwroot
 IDEMPOTENCY_DASHBOARD_DIR ?= src/Headless.Idempotency.Dashboard/wwwroot
 LEASES_DASHBOARD_DIR ?= src/Headless.Leases.Dashboard/wwwroot
 SEQUENCES_DASHBOARD_DIR ?= src/Headless.Sequences.Dashboard/wwwroot
+NOTIFICATIONS_DASHBOARD_DIR ?= src/Headless.Notifications.Dashboard/wwwroot
 MESSAGING_COMPATIBILITY_DIR ?= tests/Headless.Messaging.PackageReference.Tests.Unit/Probes/Compatibility
 CONFIGURATION ?= Release
 TARGET_FRAMEWORK ?= net10.0
@@ -935,7 +936,7 @@ quality-fix-project: ## Apply analyzer fixes for QUALITY_DIAGNOSTICS in PROJECT,
 	$(DOTNET) csharpier format .
 
 .PHONY: dashboards
-dashboards: dashboard-shell dashboard-jobs dashboard-messaging dashboard-rate-limiting dashboard-cluster dashboard-dev-inbox dashboard-idempotency dashboard-leases dashboard-sequences ## Rebuild every SPA dashboard (pnpm install + vite build into wwwroot/dist).
+dashboards: dashboard-shell dashboard-jobs dashboard-messaging dashboard-notifications dashboard-rate-limiting dashboard-cluster dashboard-dev-inbox dashboard-idempotency dashboard-leases dashboard-sequences ## Rebuild every SPA dashboard (pnpm install + vite build into wwwroot/dist).
 
 # Internal: fail early with a clear message when Node/pnpm is missing.
 .PHONY: _node-check
@@ -978,6 +979,9 @@ dashboard-leases: _pnpm-workspace ## Rebuild the Leases dashboard module (pnpm i
 .PHONY: dashboard-sequences
 dashboard-sequences: _pnpm-workspace ## Rebuild the Sequences dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
 	cd "$(SEQUENCES_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
+.PHONY: dashboard-notifications
+dashboard-notifications: _pnpm-workspace ## Rebuild the Notifications dashboard module (pnpm install at the root workspace + its Vite and budget build into wwwroot/dist).
+	cd "$(NOTIFICATIONS_DASHBOARD_DIR)" && $(PNPM) run $(DASHBOARD_BUILD_SCRIPT)
 
 # The SPA gates CI's dashboard job runs, through each SPA's own package scripts. `type-check` plus `build-only` is
 # what `pnpm run build` runs, one after the other; they run apart here so a failure names its stage. The other scripts stay
@@ -997,6 +1001,7 @@ dashboard-sequences: _pnpm-workspace ## Rebuild the Sequences dashboard module (
 # cli-exclude: script:@headless/dashboard-module-idempotency/lint -- eslint --fix writes files; the gate runs lint:check
 # cli-exclude: script:@headless/dashboard-module-leases/lint -- eslint --fix writes files; the gate runs lint:check
 # cli-exclude: script:@headless/dashboard-module-sequences/lint -- eslint --fix writes files; the gate runs lint:check
+# cli-exclude: script:@headless/dashboard-module-notifications/lint -- eslint --fix writes files; the gate runs lint:check
 # dashboard_check <name> <dir>: run `pnpm install --frozen-lockfile` beside the nearest pnpm-lock.yaml at or above
 # <dir> (the repository root, since every SPA is a member of its workspace) only when node_modules/.modules.yaml there
 # is missing or older than the lockfile (the rule eng/DashboardSpa.targets uses), then run every gate script so one
@@ -1057,13 +1062,17 @@ dashboard-leases-test: ## Lint, type-check, unit-test, and build the Leases dash
 .PHONY: dashboard-sequences-test
 dashboard-sequences-test: ## Lint, type-check, unit-test, and build the Sequences dashboard module, size budgets included (CI's Sequences dashboard job).
 	@$(DASHBOARD_CHECK_FN); dashboard_check sequences "$(SEQUENCES_DASHBOARD_DIR)"
+.PHONY: dashboard-notifications-test
+dashboard-notifications-test: ## Lint, type-check, unit-test, and build the Notifications dashboard module, size budgets included (CI's Notifications dashboard job).
+	@$(DASHBOARD_CHECK_FN); dashboard_check notifications "$(NOTIFICATIONS_DASHBOARD_DIR)"
 
 .PHONY: dashboards-test
-dashboards-test: ## Run every dashboard SPA's CI gates (dashboard-shell-test, dashboard-jobs-test, dashboard-messaging-test, dashboard-rate-limiting-test, dashboard-cluster-test, dashboard-dev-inbox-test, dashboard-idempotency-test, dashboard-leases-test, dashboard-sequences-test); all run, every failure is reported.
+dashboards-test: ## Run every dashboard SPA's CI gates (dashboard-shell-test, dashboard-jobs-test, dashboard-messaging-test, dashboard-notifications-test, dashboard-rate-limiting-test, dashboard-cluster-test, dashboard-dev-inbox-test, dashboard-idempotency-test, dashboard-leases-test, dashboard-sequences-test); all run, every failure is reported.
 	@$(DASHBOARD_CHECK_FN); rc=0; \
 	dashboard_check shell "$(SHELL_DASHBOARD_DIR)" || rc=$$?; \
 	dashboard_check jobs "$(JOBS_DASHBOARD_DIR)" || { code=$$?; [ $$code -le $$rc ] || rc=$$code; }; \
 	dashboard_check messaging "$(MESSAGING_DASHBOARD_DIR)" || { code=$$?; [ $$code -le $$rc ] || rc=$$code; }; \
+	dashboard_check notifications "$(NOTIFICATIONS_DASHBOARD_DIR)" || { code=$$?; [ $$code -le $$rc ] || rc=$$code; }; \
 	dashboard_check rate-limiting "$(RATE_LIMITING_DASHBOARD_DIR)" || { code=$$?; [ $$code -le $$rc ] || rc=$$code; }; \
 	dashboard_check cluster "$(CLUSTER_DASHBOARD_DIR)" || { code=$$?; [ $$code -le $$rc ] || rc=$$code; }; \
 	dashboard_check dev-inbox "$(DEV_INBOX_DASHBOARD_DIR)" || { code=$$?; [ $$code -le $$rc ] || rc=$$code; }; \
@@ -1078,7 +1087,7 @@ dashboards-test: ## Run every dashboard SPA's CI gates (dashboard-shell-test, da
 # each also answers for its files.
 CHANGED_DASHBOARDS_FN = changed_dashboards() { \
 	local base spa dir file paths; base="$$(git merge-base "$(AFFECTED_BASE)" HEAD 2>/dev/null || true)"; \
-	for spa in "shell $(SHELL_DASHBOARD_DIR)" "jobs $(JOBS_DASHBOARD_DIR)" "messaging $(MESSAGING_DASHBOARD_DIR)" "rate-limiting $(RATE_LIMITING_DASHBOARD_DIR)" "cluster $(CLUSTER_DASHBOARD_DIR)" "dev-inbox $(DEV_INBOX_DASHBOARD_DIR)" "idempotency $(IDEMPOTENCY_DASHBOARD_DIR)" "leases $(LEASES_DASHBOARD_DIR)" "sequences $(SEQUENCES_DASHBOARD_DIR)"; do dir="$${spa\#* }"; paths=("$$dir"); \
+	for spa in "shell $(SHELL_DASHBOARD_DIR)" "jobs $(JOBS_DASHBOARD_DIR)" "messaging $(MESSAGING_DASHBOARD_DIR)" "notifications $(NOTIFICATIONS_DASHBOARD_DIR)" "rate-limiting $(RATE_LIMITING_DASHBOARD_DIR)" "cluster $(CLUSTER_DASHBOARD_DIR)" "dev-inbox $(DEV_INBOX_DASHBOARD_DIR)" "idempotency $(IDEMPOTENCY_DASHBOARD_DIR)" "leases $(LEASES_DASHBOARD_DIR)" "sequences $(SEQUENCES_DASHBOARD_DIR)"; do dir="$${spa\#* }"; paths=("$$dir"); \
 		for file in $(PNPM_WORKSPACE_FILES); do paths+=("$(PNPM_WORKSPACE_DIR)/$$file"); done; \
 		if [ -z "$$base" ] || [ -n "$$(git diff --name-only "$$base" -- "$${paths[@]}"; git ls-files --others --exclude-standard -- "$${paths[@]}")" ]; then echo "$$spa"; fi; \
 	done; }
@@ -1179,6 +1188,7 @@ up: ## Build and start the dashboard sandbox in the background (STORE=memory|pos
 	echo "  Rate limits module:  $(SANDBOX_URL)/headless/rate-limiting (the Headless dashboard's sign-in)"; \
 	echo "  Idempotency module:  $(SANDBOX_URL)/headless/idempotency (the Headless dashboard's sign-in)"; \
 	echo "  Sequences module:    $(SANDBOX_URL)/headless/sequences (the Headless dashboard's sign-in)"; \
+	echo "  Notifications module: $(SANDBOX_URL)/headless/notifications (the Headless dashboard's sign-in)"; \
 	echo "  Scenarios:          make seed SCENARIO=<name>; list them at $(SANDBOX_URL)/sandbox/scenarios"; \
 	echo "Next: make ready $(UP_ENV)"
 

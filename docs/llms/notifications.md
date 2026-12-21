@@ -1,6 +1,6 @@
 ---
 domain: Notifications
-packages: Notifications.Abstractions, Notifications, Notifications.InMemory, Notifications.PostgreSql, Notifications.SqlServer, Notifications.AspNetCore, Notifications.Testing
+packages: Notifications.Abstractions, Notifications, Notifications.InMemory, Notifications.PostgreSql, Notifications.SqlServer, Notifications.AspNetCore, Notifications.Dashboard, Notifications.Testing
 ---
 
 # Notifications
@@ -19,6 +19,7 @@ Install `Headless.Notifications.Abstractions` in domain and application librarie
 | SQL Server send ledger | `Headless.Notifications.SqlServer` | `setup.UseSqlServer(...)` |
 | In-memory send ledger (dev/tests only) | `Headless.Notifications.InMemory` | `setup.UseInMemory()` |
 | ASP.NET Core Minimal API and MVC webhook helpers | `Headless.Notifications.AspNetCore` | `app.MapNotificationCallback(...)` / `this.ProcessNotificationCallbackAsync(...)` |
+| Unified dashboard module (read-only ledger inspection UI and API) | `Headless.Notifications.Dashboard` | `dashboard.AddNotifications(...)` |
 | Test harness and assertions | `Headless.Notifications.Testing` | `services.AddNotificationTestHarness()` |
 
 ```csharp
@@ -123,7 +124,7 @@ Recipient locale resolves in the same dispatch-time seam through the shared `IRe
 
 ### Ledger inspection
 
-Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. Reads run lock-free (`READPAST` on SQL Server) and never block writers.
+Inject `INotificationLedgerInspector` for operator views, admin endpoints, and tests: `GetByIdAsync`, `GetByKeyAsync`, keyset-paged `ListAsync` (newest first, up to 500 per page), and per-status `CountAsync`. Reads run lock-free (`READPAST` on SQL Server) and never block writers. To expose a ready-made operator screen under `Headless.Dashboard`, install `Headless.Notifications.Dashboard` and call `dashboard.AddNotifications()`; see [Headless.Notifications.Dashboard](#headlessnotificationsdashboard).
 
 ---
 
@@ -290,6 +291,40 @@ Apply `[NotificationCallbackRawBody]` on MVC webhook actions so MVC's form value
 Status mapping: `Applied` / `AlreadyAtOrBeyond` -> `200`, `InvalidSignature` -> `401`, `MalformedPayload` -> `400`, `UnknownProvider` -> `404`, `NotFound` -> `NotFoundStatusCode` (default `404`), oversized body -> `413`.
 
 **Verify:** POST a signed webhook to the mapped route and assert HTTP `200` and the updated `DeliveryStatus` in `INotificationLedgerInspector`; POST with an invalid signature and assert HTTP `401`.
+
+---
+
+## Headless.Notifications.Dashboard
+
+Unified dashboard module (`notifications`, in the Platform product) providing a read-only operator view and HTTP API over `INotificationLedgerInspector`.
+
+### Setup
+
+```bash
+dotnet add package Headless.Notifications.Dashboard
+```
+
+```csharp
+using Headless.Dashboard;
+using Headless.Notifications;
+
+builder.Services.AddHeadlessNotifications(setup =>
+{
+    setup.UsePostgreSql(builder.Configuration.GetConnectionString("App")!);
+});
+builder.Services.AddHeadlessDashboard(dashboard => dashboard
+    .WithHostAuthentication(host => host.ViewPolicy = "ops.view")
+    .AddNotifications());
+
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.MapHeadlessDashboard();
+```
+
+`AddNotifications()` requires `INotificationLedgerInspector` (registered by `AddHeadlessNotifications(...)` with a storage provider) and fails startup if missing. It never exposes `CallbackToken` and declares no write or retry commands. See [Notifications module](dashboards/notifications-module.md) for the full endpoint contract, options, and filter parameters.
+
+**Verify:** `GET /headless/api/notifications/counts` returns `200` with per-status counts matching `INotificationLedgerInspector.CountAsync`, and the Platform tab's sidebar shows Notifications with the total sends count.
 
 ---
 
