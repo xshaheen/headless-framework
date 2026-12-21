@@ -12,8 +12,8 @@ namespace Headless;
 /// <summary>
 /// Reads a relational failure without referencing any ADO.NET driver: finds the database exception in a failure's
 /// chain, enumerates every SQL Server error number it carries, and recognizes a unique-key, foreign-key, CHECK, or NOT
-/// NULL violation, a value too long for its column, and a numeric overflow on PostgreSQL, SQL Server, and SQLite, with
-/// the violated constraint's name where the engine reports one. The unit of work's transient classifier reads faults the same way; build a narrower
+/// NULL violation, a value too long for its column, and a numeric overflow on PostgreSQL, SQL Server, and SQLite, and a
+/// PostgreSQL exclusion-constraint violation, with the violated constraint's name where the engine reports one. The unit of work's transient classifier reads faults the same way; build a narrower
 /// classifier (a conflict mapper, a duplicate-insert check) on these instead of reading driver properties by hand.
 /// </summary>
 /// <remarks>
@@ -306,6 +306,60 @@ public static partial class RelationalFaults
         }
 
         return _ReadSqliteExtendedErrorCode(databaseException) is _SqliteConstraintCheck;
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="exception" /> reports an exclusion-constraint violation: SQLSTATE <c>23P01</c> on
+    /// PostgreSQL (or any driver that reports SQLSTATE), raised when an <c>EXCLUDE</c> constraint refuses a row that
+    /// conflicts with an existing one, such as two overlapping reservations of the same room.
+    /// </summary>
+    /// <remarks>
+    /// SQL Server and SQLite have no exclusion constraints, so their failures never count.
+    /// </remarks>
+    /// <param name="exception">The failure, as thrown, or the database exception itself.</param>
+    /// <returns><see langword="true" /> when the statement failed on an exclusion constraint.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception" /> is <see langword="null" />.</exception>
+    public static bool IsExclusionViolation(Exception exception)
+    {
+        return IsExclusionViolation(exception, out _);
+    }
+
+    /// <summary>
+    /// Returns whether <paramref name="exception" /> reports an exclusion-constraint violation, as
+    /// <see cref="IsExclusionViolation(Exception)" /> does, and the constraint's name when the driver reports it.
+    /// </summary>
+    /// <remarks>
+    /// PostgreSQL reports the name in its own field, read from the driver's <c>ConstraintName</c> (Npgsql's
+    /// <c>PostgresException</c>); a driver that reports only SQLSTATE yields <see langword="null" />.
+    /// </remarks>
+    /// <param name="exception">The failure, as thrown, or the database exception itself.</param>
+    /// <param name="constraintName">
+    /// The violated exclusion constraint; <see langword="null" /> when the result is <see langword="false" /> or the
+    /// driver did not report a name.
+    /// </param>
+    /// <returns><see langword="true" /> when the statement failed on an exclusion constraint.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception" /> is <see langword="null" />.</exception>
+    public static bool IsExclusionViolation(Exception exception, out string? constraintName)
+    {
+        Argument.IsNotNull(exception);
+
+        constraintName = null;
+
+        if (
+            FindDatabaseException(exception) is not { } databaseException
+            || !string.Equals(
+                databaseException.SqlState,
+                SqlErrorCodes.PostgreSql.ExclusionViolation,
+                StringComparison.Ordinal
+            )
+        )
+        {
+            return false;
+        }
+
+        constraintName = _ReadPostgreSqlConstraintName(databaseException);
+
+        return true;
     }
 
     /// <summary>
