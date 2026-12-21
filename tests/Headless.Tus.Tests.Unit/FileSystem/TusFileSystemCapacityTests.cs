@@ -334,23 +334,47 @@ public sealed class TusFileSystemCapacityTests : TestBase
     [Fact]
     public async Task should_sync_owed_bytes_from_disk_when_append_fails_after_partial_write()
     {
-        // given - seeded store with an upload of 600 bytes
+        // given - seeded store with an upload larger than TusDiskBufferSize.Default (50 KiB) so partial bytes flush
+        _free = 100_000;
         var store = _Store();
         var context = new DefaultHttpContext();
         _accessor.HttpContext = context;
-        (await _ReserveAsync(store, context, 600)).Should().BeNull();
-        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+        (await _ReserveAsync(store, context, 80_000)).Should().BeNull();
+        var fileId = await store.CreateFileAsync(80_000, string.Empty, AbortToken);
         _accessor.HttpContext = null;
 
-        // when - append writes 250 bytes and then throws IOException
-        await using var failingStream = new FailingAfterBytesStream(250);
+        // when - append writes > 50 KiB so TusDiskStore flushes a chunk, then throws IOException
+        await using var failingStream = new FailingAfterBytesStream(60_000);
         var act = async () => await store.AppendDataAsync(fileId, failingStream, AbortToken);
         await act.Should().ThrowAsync<IOException>();
+
+        var flushed = await store.GetUploadOffsetAsync(fileId, AbortToken);
+        flushed.Should().BePositive();
+        _free -= flushed;
+
+        // then - synced offset keeps remaining room at 100_000 - 80_000 - 100 = 19_900
+        (await _ReserveAsync(store, new DefaultHttpContext(), 19_901)).Should().NotBeNull();
+        (await _ReserveAsync(store, new DefaultHttpContext(), 19_900)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_track_uploads_appended_before_first_capacity_check()
+    {
+        // given - upload created and partially appended BEFORE ReserveCapacityAsync ever seeds the tracker
+        var store = _Store();
+        var fileId = await store.CreateFileAsync(600, string.Empty, AbortToken);
+
+        await using (var body = new MemoryStream(new byte[250]))
+        {
+            await store.AppendDataAsync(fileId, body, AbortToken);
+        }
+
         _free -= 250;
 
-        // then - synced offset (250) leaves 350 owed, so 750 free - 350 owed - 100 floor = 300 available
+        // when & then - first capacity check seeds from disk (350 owed, 750 free, 100 floor -> 300 available)
         (await _ReserveAsync(store, new DefaultHttpContext(), 301)).Should().NotBeNull();
         (await _ReserveAsync(store, new DefaultHttpContext(), 300)).Should().BeNull();
+        store.OwedScanCount.Should().Be(1);
     }
 
     private sealed class FailingAfterBytesStream(int bytesBeforeThrow) : Stream
