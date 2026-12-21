@@ -456,7 +456,9 @@ internal sealed partial class IdempotencyMiddleware(
             await renewalStop.CancelAsync().ConfigureAwait(false);
             await renewal.ConfigureAwait(false);
 
-            var cacheable = (options.ShouldCacheResponse ?? DefaultCachePredicate.Instance)(context);
+            var cacheable = options.ShouldCacheResponse is { } shouldCacheResponse
+                ? shouldCacheResponse(context)
+                : DefaultCachePredicate.ShouldCache(context, _EndpointCacheControl(context, captureStream));
 
             if (cacheable && captureStream.TruncatedCapture)
             {
@@ -559,6 +561,17 @@ internal sealed partial class IdempotencyMiddleware(
     /// options ask for it. Once the response started the client already has it, and throwing would only log a 500 it
     /// never sees.
     /// </summary>
+    // Once the response started, its Cache-Control may hold a default that a wrapping middleware added from
+    // Response.OnStarting (UseHeadless() adds no-store to every response without one), which would make every response
+    // uncacheable. The value the endpoint had set when its first byte left is what the endpoint asked for. Before the
+    // response starts, no such callback has run, so the live header is the endpoint's own.
+    private static StringValues _EndpointCacheControl(HttpContext context, CaptureStream captureStream)
+    {
+        return context.Response.HasStarted && captureStream.Forwarded
+            ? captureStream.CacheControlOfCapture
+            : context.Response.Headers.CacheControl;
+    }
+
     private static bool _ShouldRethrowAfterHandler(HttpContext context, HttpIdempotencyOptions options)
     {
         return !context.Response.HasStarted && options.OnStoreError == OnStoreErrorBehavior.Throw;
