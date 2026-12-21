@@ -13,6 +13,7 @@ internal static class PostgreSqlPermissionsSchemaContribution
 {
     public const string TablesStepVersion = "1";
     public const string IndexesStepVersion = "2";
+    public const string TenantProviderIndexStepVersion = "3";
 
     private static readonly RelationalPermissionsTables _Defaults = new(
         PostgreSqlDialect.Instance,
@@ -66,13 +67,26 @@ internal static class PostgreSqlPermissionsSchemaContribution
             """
         );
 
-        var indexesSql = $"""
+        // A grant lookup filters on the tenant first, so the provider index leads with it.
+        var tenantProviderIndex =
+            $"""CREATE INDEX IF NOT EXISTS "ix_{grantsName}_tenant_id_provider_name_provider_key" ON {grantsTable} ("tenant_id", "provider_name", "provider_key");""";
+        var providerIndex =
+            $"""CREATE INDEX IF NOT EXISTS "ix_{grantsName}_provider_name_provider_key" ON {grantsTable} ("provider_name", "provider_key");""";
+        string indexesSql(bool tenantLeadsProviderIndex) => $"""
             CREATE UNIQUE INDEX IF NOT EXISTS "ix_{groupsName}_name" ON {groupsTable} ("name");
             CREATE INDEX IF NOT EXISTS "ix_{definitionsName}_group_name" ON {definitionsTable} ("group_name");
             CREATE UNIQUE INDEX IF NOT EXISTS "ix_{definitionsName}_name" ON {definitionsTable} ("name");
-            CREATE INDEX IF NOT EXISTS "ix_{grantsName}_tenant_id_provider_name_provider_key" ON {grantsTable} ("tenant_id", "provider_name", "provider_key");
+            {(tenantLeadsProviderIndex ? tenantProviderIndex : providerIndex)}
             CREATE UNIQUE INDEX IF NOT EXISTS "ix_{grantsName}_tenant_id_name_provider_name_provider_key" ON {grantsTable} ("tenant_id", "name", "provider_name", "provider_key") WHERE "tenant_id" IS NOT NULL;
             CREATE UNIQUE INDEX IF NOT EXISTS "ix_{grantsName}_name_provider_name_provider_key_no_tenant" ON {grantsTable} ("name", "provider_name", "provider_key") WHERE "tenant_id" IS NULL;
+            """;
+
+        var tenantProviderIndexSql = $"""
+            DROP INDEX IF EXISTS {PostgreSqlDialect.Instance.Qualify(
+                tables.Schema,
+                $"ix_{grantsName}_provider_name_provider_key"
+            )};
+            {tenantProviderIndex}
             """;
 
         return new SchemaContribution(
@@ -88,7 +102,20 @@ internal static class PostgreSqlPermissionsSchemaContribution
             steps:
             [
                 new SchemaStep(TablesStepVersion, "Create the grant, definition, and group tables.", tablesSql),
-                new SchemaStep(IndexesStepVersion, "Create the grant, definition, and group indexes.", indexesSql),
+                new SchemaStep(
+                    IndexesStepVersion,
+                    "Create the grant, definition, and group indexes.",
+                    indexesSql(tenantLeadsProviderIndex: false),
+                    // Every release from 0.65.0 until this step was restored shipped this step with the tenant-led
+                    // provider index, an edit made in place, and databases they provisioned recorded that text. The
+                    // next step builds that index everywhere else.
+                    [SchemaRunnerChecksum.ForSql(indexesSql(tenantLeadsProviderIndex: true))]
+                ),
+                new SchemaStep(
+                    TenantProviderIndexStepVersion,
+                    "Replace the grant provider index with one that leads with the tenant.",
+                    tenantProviderIndexSql
+                ),
             ],
             hostStateTables: [definitionsName, groupsName],
             objects:
