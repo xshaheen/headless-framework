@@ -6,10 +6,10 @@ namespace Headless.Features;
 
 /// <summary>Read-write contract for a feature value provider; extends <see cref="IFeatureValueReadProvider"/> with mutation operations.</summary>
 /// <remarks>
-/// New members arrive as default interface members. <see cref="SetAllEnlistedAsync" /> and
-/// <see cref="DeleteAllEnlistedAsync" /> default to throwing <see cref="NotSupportedException" />, so
-/// <c>unit.Features</c> refuses a provider that cannot write inside a unit of work;
-/// <see cref="StoreFeatureValueProvider" /> implements them.
+/// Core mutation members (<see cref="SetAsync"/>, <see cref="ClearAsync"/>, and <see cref="DeleteAllAsync"/>) are
+/// required. <see cref="SetAllEnlistedAsync" /> and <see cref="DeleteAllEnlistedAsync" /> default to throwing
+/// <see cref="NotSupportedException" />, so <c>unit.Features</c> refuses a provider that cannot write inside a unit of
+/// work; <see cref="StoreFeatureValueProvider" /> implements them.
 /// </remarks>
 public interface IFeatureValueProvider : IFeatureValueReadProvider
 {
@@ -30,6 +30,12 @@ public interface IFeatureValueProvider : IFeatureValueReadProvider
     /// <param name="providerKey">An optional key that qualifies the scope.</param>
     /// <param name="cancellationToken">Token to cancel the operation.</param>
     Task ClearAsync(FeatureDefinition feature, string? providerKey, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes every value this provider stores under <paramref name="providerKey"/> as one operation.</summary>
+    /// <param name="providerKey">An optional key that qualifies the scope (e.g. tenant or edition identifier).</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken = default);
 
     /// <summary>Stores or clears several values for <paramref name="providerKey"/> as one write.</summary>
     /// <remarks>
@@ -203,12 +209,12 @@ public interface IFeatureValueReadProvider
 
     /// <summary>
     /// Returns the stored value for <paramref name="feature"/> as seen inside <paramref name="unitOfWork" />'s
-    /// transaction. <c>FeatureManager</c> uses it for the inherited-value comparison of an enlisted write, so a value
-    /// the unit already wrote is seen.
+    /// transaction.
     /// </summary>
     /// <remarks>
     /// The default is <see cref="GetOrDefaultAsync"/>, which is right for a provider whose values do not live in the
-    /// unit's database (definition defaults). A provider that reads that database overrides it.
+    /// unit's database (definition defaults). A provider that reads that database overrides both this member and
+    /// <see cref="GetAllEnlistedAsync"/>, which <c>FeatureManager</c> calls for batched fallback reads.
     /// </remarks>
     /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
     /// <param name="feature">The feature definition to look up.</param>
@@ -223,5 +229,29 @@ public interface IFeatureValueReadProvider
     )
     {
         return GetOrDefaultAsync(feature, providerKey, cancellationToken);
+    }
+
+    /// <summary>
+    /// Returns the stored values for all <paramref name="features"/> as seen inside <paramref name="unitOfWork" />'s
+    /// transaction. <c>FeatureManager</c> uses it for batched inherited-value comparisons of an enlisted write, so
+    /// values the unit already wrote are seen.
+    /// </summary>
+    /// <remarks>
+    /// The default is <see cref="GetAllAsync"/>, which is right for a provider whose values do not live in the unit's
+    /// database (definition defaults). A provider that reads that database overrides it.
+    /// </remarks>
+    /// <param name="unitOfWork">The unit whose transaction runs the read.</param>
+    /// <param name="features">The feature definitions to look up.</param>
+    /// <param name="providerKey">An optional key that qualifies the scope.</param>
+    /// <param name="cancellationToken">Token to cancel the operation.</param>
+    /// <returns>A list of <see cref="FeatureValue"/> entries; a <see langword="null"/> <c>Value</c> indicates no stored entry.</returns>
+    Task<List<FeatureValue>> GetAllEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        FeatureDefinition[] features,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        return GetAllAsync(features, providerKey, cancellationToken);
     }
 }

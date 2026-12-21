@@ -70,6 +70,30 @@ internal sealed class FakeFeatureValueStore : IFeatureValueStore
         return Task.CompletedTask;
     }
 
+    public Task<IReadOnlyList<string>> DeleteAsync(
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var keysToRemove = _values
+            .Keys.Where(k =>
+                string.Equals(k.ProviderName, providerName, StringComparison.Ordinal)
+                && string.Equals(k.ProviderKey, providerKey, StringComparison.Ordinal)
+            )
+            .ToList();
+
+        var removedNames = new List<string>(keysToRemove.Count);
+
+        foreach (var key in keysToRemove)
+        {
+            _values.Remove(key);
+            removedNames.Add(key.Name);
+        }
+
+        return Task.FromResult<IReadOnlyList<string>>(removedNames);
+    }
+
     public Task SetAllAsync(
         IReadOnlyDictionary<string, string?> values,
         string providerName,

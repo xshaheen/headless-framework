@@ -217,7 +217,8 @@ public sealed class SettingManager(
         string? providerKey,
         bool fallback,
         string? tenantKey,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IUnitOfWork? unitOfWork = null
     )
     {
         var providers = valueProviderManager.Providers.SkipWhile(c =>
@@ -260,9 +261,12 @@ public sealed class SettingManager(
         if (notInherited.Count != 0)
         {
             var provider = headProvider;
-            var values = await provider
-                .GetAllAsync([.. notInherited], providerKey, cancellationToken)
-                .ConfigureAwait(false);
+            var notInheritedArray = notInherited.ToArray();
+            var values = unitOfWork is null
+                ? await provider.GetAllAsync(notInheritedArray, providerKey, cancellationToken).ConfigureAwait(false)
+                : await provider
+                    .GetAllEnlistedAsync(unitOfWork, notInheritedArray, providerKey, cancellationToken)
+                    .ConfigureAwait(false);
 
             var resolved = _ToResolvedValues(values);
 
@@ -277,15 +281,17 @@ public sealed class SettingManager(
         }
 
         var pending = inherited;
-        var cachedInherited = await _ReadCachedChainAsync(
-                providerList,
-                pending,
-                providerName,
-                providerKey,
-                tenantKey,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var cachedInherited = unitOfWork is null
+            ? await _ReadCachedChainAsync(
+                    providerList,
+                    pending,
+                    providerName,
+                    providerKey,
+                    tenantKey,
+                    cancellationToken
+                )
+                .ConfigureAwait(false)
+            : null;
 
         for (var i = 0; i < providerList.Count; i++)
         {
@@ -307,7 +313,13 @@ public sealed class SettingManager(
 
             var allowedArray = allowed.ToArray();
             var values = _TryAnswerFromCache(cachedInherited?[i]?.Entries, allowedArray)
-                ?? await provider.GetAllAsync(allowedArray, pk, cancellationToken).ConfigureAwait(false);
+                ?? (
+                    unitOfWork is null
+                        ? await provider.GetAllAsync(allowedArray, pk, cancellationToken).ConfigureAwait(false)
+                        : await provider
+                            .GetAllEnlistedAsync(unitOfWork, allowedArray, pk, cancellationToken)
+                            .ConfigureAwait(false)
+                );
             var resolved = _ToResolvedValues(values);
 
             if (resolved.Count == 0)
@@ -686,15 +698,50 @@ public sealed class SettingManager(
         }
 
         var writes = new List<KeyValuePair<SettingDefinition, string?>>(requested.Count);
+        Dictionary<string, string?>? fallbackValues = null;
+        var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
 
-        // Resolved once for the batch, and only when some value will be compared against what it inherits.
-        var fallbackTenantKey =
-            providers.Count > 1
-            && !forceToSet
-            && requested.Exists(item => item.Key.IsInherited && item.Value is not null)
-                ? await _ResolveUserTenantAsync(providerName, providerKey, providers, cancellationToken)
-                    .ConfigureAwait(false)
-                : null;
+        if (nextProvider is not null && !forceToSet && !_IsFallbackTenantUnknown(providerName, providerKey, providers))
+        {
+            var fallbackCandidates = new List<SettingDefinition>();
+
+            foreach (var (setting, value) in requested)
+            {
+                if (setting.IsInherited && value is not null)
+                {
+                    fallbackCandidates.Add(setting);
+                }
+            }
+
+            if (fallbackCandidates.Count != 0)
+            {
+                var fallbackTenantKey = await _ResolveUserTenantAsync(
+                        providerName,
+                        providerKey,
+                        providers,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                var resolvedFallback = await _GetAllFromProviderAsync(
+                        fallbackCandidates,
+                        nextProvider.Name,
+                        providerKey: null,
+                        fallback: true,
+                        fallbackTenantKey,
+                        cancellationToken,
+                        unitOfWork
+                    )
+                    .ConfigureAwait(false);
+
+                fallbackValues = new Dictionary<string, string?>(resolvedFallback.Count, StringComparer.Ordinal);
+
+                foreach (var item in resolvedFallback)
+                {
+                    fallbackValues[item.Name] = item.Value;
+                }
+            }
+        }
 
         foreach (var (setting, value) in requested)
         {
@@ -703,11 +750,8 @@ public sealed class SettingManager(
                     value,
                     providerName,
                     providerKey,
-                    providers,
-                    forceToSet,
-                    unitOfWork,
                     currentEncrypted.GetValueOrDefault(setting.Name),
-                    fallbackTenantKey,
+                    fallbackValues,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -765,38 +809,21 @@ public sealed class SettingManager(
         string? value,
         string providerName,
         string? providerKey,
-        List<ISettingValueReadProvider> providers,
-        bool forceToSet,
-        IUnitOfWork? unitOfWork,
         string? existingCiphertext,
-        string? fallbackTenantKey,
+        Dictionary<string, string?>? fallbackValues,
         CancellationToken cancellationToken
     )
     {
         if (
-            providers.Count > 1
-            && !forceToSet
+            fallbackValues is not null
             && setting.IsInherited
             && value is not null
-            && !_IsFallbackTenantUnknown(providerName, providerKey, providers)
+            && fallbackValues.TryGetValue(setting.Name, out var fallbackValue)
+            && string.Equals(fallbackValue, value, StringComparison.Ordinal)
         )
         {
-            var fallbackValue = await _CoreGetOrDefaultAsync(
-                    setting,
-                    providers[1].Name,
-                    providerKey: null,
-                    fallback: true,
-                    unitOfWork,
-                    fallbackTenantKey,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            if (string.Equals(fallbackValue.Value, value, StringComparison.Ordinal))
-            {
-                // Clear the value if it is same as it's fallback value
-                return null;
-            }
+            // Clear the value if it is same as its fallback value
+            return null;
         }
 
         // Encrypted after the fallback check: the fallback read returns plaintext, and each encryption draws a
@@ -896,24 +923,15 @@ public sealed class SettingManager(
         CancellationToken cancellationToken = default
     )
     {
-        var settings = await valueStore
-            .GetAllProviderValuesAsync(providerName, providerKey, cancellationToken)
+        var removedNames = await valueStore
+            .DeleteAsync(providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        foreach (var setting in settings)
-        {
-            await valueStore
-                .DeleteAsync(setting.Name, providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        if (settings.Count != 0)
+        if (removedNames.Count != 0)
         {
             // Every removed name rather than a wildcard: a receiver should be able to match on the names it
             // holds without knowing what else this provider scope contained.
-            var removedNames = settings.Select(x => x.Name).ToArray();
-
-            await _PublishChangedAsync(removedNames, providerName, providerKey).ConfigureAwait(false);
+            await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
         }
     }
 
@@ -1030,7 +1048,6 @@ public sealed class SettingManager(
                 providerName,
                 providerKey,
                 fallback,
-                unitOfWork: null,
                 tenantKey: null,
                 cancellationToken
             )
@@ -1038,16 +1055,14 @@ public sealed class SettingManager(
     }
 
     /// <summary>
-    /// Walks the provider chain for <paramref name="definition"/>; with a unit, each provider reads inside its
-    /// transaction (<see cref="ISettingValueReadProvider.GetOrDefaultEnlistedAsync"/>). A non-null
-    /// <paramref name="tenantKey"/> is the key the Tenant provider reads with; otherwise it is resolved from the call.
+    /// Walks the provider chain for <paramref name="definition"/>. A non-null <paramref name="tenantKey"/> is the key
+    /// the Tenant provider reads with; otherwise it is resolved from the call.
     /// </summary>
     private async Task<SettingValue> _CoreGetOrDefaultAsync(
         SettingDefinition definition,
         string? providerName,
         string? providerKey,
         bool fallback,
-        IUnitOfWork? unitOfWork,
         string? tenantKey,
         CancellationToken cancellationToken
     )
@@ -1071,22 +1086,24 @@ public sealed class SettingManager(
         var chain = providers.Where(provider => _AllowsProvider(definition, provider.Name)).ToArray();
         tenantKey ??= await _ResolveUserTenantAsync(providerName, providerKey, chain, cancellationToken)
             .ConfigureAwait(false);
-        var cached = unitOfWork is null
-            ? await _ReadCachedChainAsync(chain, settingName, providerName, providerKey, tenantKey, cancellationToken)
-                .ConfigureAwait(false)
-            : null;
+        var cached = await _ReadCachedChainAsync(
+                chain,
+                settingName,
+                providerName,
+                providerKey,
+                tenantKey,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         for (var i = 0; i < chain.Length; i++)
         {
             var provider = chain[i];
             var pk = _KeyFor(provider.Name, providerName, providerKey, tenantKey);
             var value =
-                cached?[i].HasValue == true ? cached[i].Value?.Value
-                : unitOfWork is null
-                    ? await provider.GetOrDefaultAsync(definition, pk, cancellationToken).ConfigureAwait(false)
-                : await provider
-                    .GetOrDefaultEnlistedAsync(unitOfWork, definition, pk, cancellationToken)
-                    .ConfigureAwait(false);
+                cached?[i].HasValue == true
+                    ? cached[i].Value?.Value
+                    : await provider.GetOrDefaultAsync(definition, pk, cancellationToken).ConfigureAwait(false);
 
             if (value is null)
             {

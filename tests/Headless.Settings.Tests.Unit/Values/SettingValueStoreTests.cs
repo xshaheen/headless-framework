@@ -594,6 +594,53 @@ public sealed class SettingValueStoreTests : TestBase
         _cache.ReceivedCalls().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_delete_all_records_in_a_scope_in_one_batch_and_sync_cache()
+    {
+        // given
+        const string providerName = "Tenant";
+        const string providerKey = "tenant-123";
+        List<SettingValueRecord> records =
+        [
+            new(Guid.NewGuid(), "Setting1", "v1", providerName, providerKey),
+            new(Guid.NewGuid(), "Setting2", "v2", providerName, providerKey),
+            new(Guid.NewGuid(), "Setting3", "v3", providerName, providerKey),
+        ];
+
+        _repository.GetListAsync(providerName, providerKey, AbortToken).Returns(records);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, providerKey, Arg.Any<CancellationToken>())
+            .Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync(providerName, providerKey, AbortToken);
+
+        // then
+        removed.Should().BeEquivalentTo(["Setting1", "Setting2", "Setting3"]);
+        await _repository.Received(1).GetListAsync(providerName, providerKey, AbortToken);
+        await _repository.Received(1).DeleteAsync(records, AbortToken);
+        await _repository
+            .DidNotReceive()
+            .FindAllAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_return_empty_and_skip_delete_when_scope_has_no_records()
+    {
+        // given
+        _repository.GetListAsync("Tenant", "empty-tenant", AbortToken).Returns([]);
+
+        // when
+        var removed = await _sut.DeleteAsync("Tenant", "empty-tenant", AbortToken);
+
+        // then
+        removed.Should().BeEmpty();
+        await _repository
+            .DidNotReceive()
+            .DeleteAsync(Arg.Any<IReadOnlyCollection<SettingValueRecord>>(), Arg.Any<CancellationToken>());
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
     #endregion
 
     #region GetAllProviderValuesAsync
@@ -641,6 +688,7 @@ public sealed class SettingValueStoreTests : TestBase
         "set-all-names",
         "set-all-provider-key",
         "delete-provider-key",
+        "delete-scope-provider-key",
     ];
 
     [Theory]
@@ -677,6 +725,7 @@ public sealed class SettingValueStoreTests : TestBase
                     AbortToken
                 ),
             "delete-provider-key" => async () => await _sut.DeleteAsync("Theme", "Tenant", "acme ", AbortToken),
+            "delete-scope-provider-key" => async () => await _sut.DeleteAsync("Tenant", "acme ", AbortToken),
             _ => throw new ArgumentOutOfRangeException(nameof(call), call, null),
         };
 

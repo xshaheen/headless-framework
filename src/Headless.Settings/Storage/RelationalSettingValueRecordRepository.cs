@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
 using Headless.Checks;
@@ -32,6 +33,27 @@ internal sealed class RelationalSettingValueRecordRepository(
     private const string _Owner = "the relational settings storage";
     private const string _Operation = "setting value";
 
+    /// <summary>
+    /// Keeps multi-row inserts bounded for predictable parse and lock duration: 100 rows use 600 parameters, well
+    /// below SQL Server's 2,100-parameter ceiling.
+    /// </summary>
+    private const int _MaxRowsPerInsert = 100;
+
+    /// <summary>
+    /// Keeps update batches bounded below SQL Server's 2,100-parameter ceiling: 500 statements use 1,500 parameters.
+    /// </summary>
+    private const int _MaxRowsPerUpdate = 500;
+
+    private static readonly string[] _InsertColumns =
+    [
+        "Id",
+        "Name",
+        "Value",
+        "ProviderName",
+        "ProviderKey",
+        "CreatedAt",
+    ];
+
     private readonly ISqlDialect _dialect = tables.Dialect;
 
     /// <summary>Read per statement, so a lookup parameter is sized to the column the options configured.</summary>
@@ -41,7 +63,7 @@ internal sealed class RelationalSettingValueRecordRepository(
     private readonly string _name = tables.Column("Name");
     private readonly string _providerName = tables.Column("ProviderName");
     private readonly string _providerKey = tables.Column("ProviderKey");
-    private readonly string _insert = _BuildInsert(tables);
+    private readonly ConcurrentDictionary<int, string> _insertSql = new();
     private readonly string _update = _BuildUpdate(tables);
 
     private readonly string _delete =
@@ -384,44 +406,15 @@ internal sealed class RelationalSettingValueRecordRepository(
         CancellationToken cancellationToken
     )
     {
-        foreach (var setting in inserted)
+        if (inserted.Count != 0)
         {
-            await using var command = _CreateCommand(connection, transaction, _insert);
-            _dialect.AddParameter(command, "Id", SqlColumnType.Guid, setting.Id);
-            _dialect.AddParameter(command, "Name", _Written, setting.Name);
-            _dialect.AddParameter(command, "Value", _Written, setting.Value);
-            _dialect.AddParameter(command, "ProviderName", _Written, setting.ProviderName);
-            _dialect.AddParameter(command, "ProviderKey", _Written, setting.ProviderKey);
-            // A caller-supplied CreatedAt is kept, as the EF path does, so pinned and backfilled timestamps round-trip;
-            // only a default one is stamped now.
-            _dialect.AddParameter(
-                command,
-                "CreatedAt",
-                SqlColumnType.Timestamp,
-                setting.CreatedAt == default ? timeProvider.GetUtcNow() : setting.CreatedAt
-            );
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await _InsertAsync(connection, transaction, inserted, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var setting in updated)
+        if (updated.Count != 0)
         {
-            await using var command = _CreateCommand(connection, transaction, _update);
-            _dialect.AddParameter(command, "Id", SqlColumnType.Guid, setting.Id);
-            _dialect.AddParameter(command, "Value", _Written, setting.Value);
-            _dialect.AddParameter(
-                command,
-                "UpdatedAt",
-                SqlColumnType.Timestamp,
-                setting.UpdatedAt is { } updatedAt && updatedAt != default ? updatedAt : timeProvider.GetUtcNow()
-            );
-            var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-            // An update that matched no row means another writer deleted it after the caller read it. Failing rolls
-            // the batch back so the caller can re-read and retry, instead of silently dropping that value.
-            if (affected == 0 && requireUpdatedRows)
-            {
-                throw new DBConcurrencyException("A value record in the batch was deleted by another writer.");
-            }
+            await _UpdateAsync(connection, transaction, updated, requireUpdatedRows, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         if (deleted.Count != 0)
@@ -430,6 +423,127 @@ internal sealed class RelationalSettingValueRecordRepository(
             _dialect.AddListParameter(command, "Ids", SqlColumnType.Guid, deleted.Select(x => x.Id).ToList());
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async Task _InsertAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        IReadOnlyCollection<SettingValueRecord> inserted,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var chunk in inserted.Chunk(_MaxRowsPerInsert))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var command = _CreateCommand(
+                connection,
+                transaction,
+                _insertSql.GetOrAdd(chunk.Length, _BuildInsertSql)
+            );
+
+            for (var rowIndex = 0; rowIndex < chunk.Length; rowIndex++)
+            {
+                _AddInsertParameters(command, chunk[rowIndex], rowIndex);
+            }
+
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task _UpdateAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        IReadOnlyCollection<SettingValueRecord> updated,
+        bool requireUpdatedRows,
+        CancellationToken cancellationToken
+    )
+    {
+        if (updated.Count == 1 || !connection.CanCreateBatch)
+        {
+            foreach (var setting in updated)
+            {
+                await using var command = _CreateCommand(connection, transaction, _update);
+                _AddUpdateParameters(command, setting);
+                var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                // An update that matched no row means another writer deleted it after the caller read it. Failing rolls
+                // the batch back so the caller can re-read and retry, instead of silently dropping that value.
+                if (affected == 0 && requireUpdatedRows)
+                {
+                    throw new DBConcurrencyException("A value record in the batch was deleted by another writer.");
+                }
+            }
+
+            return;
+        }
+
+        foreach (var chunk in updated.Chunk(_MaxRowsPerUpdate))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var batch = connection.CreateBatch();
+            batch.Transaction = transaction;
+            batch.Timeout = options.CommandTimeoutSeconds;
+
+            // The dialect binds parameters onto a DbCommand, so each statement is bound on a scratch command and its
+            // parameters are moved to the batch command.
+            await using (var binder = connection.CreateCommand())
+            {
+                foreach (var setting in chunk)
+                {
+                    binder.Parameters.Clear();
+                    _AddUpdateParameters(binder, setting);
+
+                    var statement = batch.CreateBatchCommand();
+                    statement.CommandType = CommandType.Text;
+                    statement.CommandText = _update;
+                    var bound = new DbParameter[binder.Parameters.Count];
+                    binder.Parameters.CopyTo(bound, 0);
+                    binder.Parameters.Clear();
+                    statement.Parameters.AddRange(bound);
+                    batch.BatchCommands.Add(statement);
+                }
+
+                binder.Parameters.Clear();
+            }
+
+            var affected = await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            // Each UPDATE targets a primary key (0 or 1 row), so fewer affected rows than statements means another
+            // writer deleted at least one row after the caller read it.
+            if (requireUpdatedRows && affected != chunk.Length)
+            {
+                throw new DBConcurrencyException("A value record in the batch was deleted by another writer.");
+            }
+        }
+    }
+
+    private void _AddInsertParameters(DbCommand command, SettingValueRecord setting, int rowIndex)
+    {
+        _dialect.AddParameter(command, _ParameterName("Id", rowIndex), SqlColumnType.Guid, setting.Id);
+        _dialect.AddParameter(command, _ParameterName("Name", rowIndex), _Written, setting.Name);
+        _dialect.AddParameter(command, _ParameterName("Value", rowIndex), _Written, setting.Value);
+        _dialect.AddParameter(command, _ParameterName("ProviderName", rowIndex), _Written, setting.ProviderName);
+        _dialect.AddParameter(command, _ParameterName("ProviderKey", rowIndex), _Written, setting.ProviderKey);
+        // A caller-supplied CreatedAt is kept, as the EF path does, so pinned and backfilled timestamps round-trip;
+        // only a default one is stamped now.
+        _dialect.AddParameter(
+            command,
+            _ParameterName("CreatedAt", rowIndex),
+            SqlColumnType.Timestamp,
+            setting.CreatedAt == default ? timeProvider.GetUtcNow() : setting.CreatedAt
+        );
+    }
+
+    private void _AddUpdateParameters(DbCommand command, SettingValueRecord setting)
+    {
+        _dialect.AddParameter(command, "Id", SqlColumnType.Guid, setting.Id);
+        _dialect.AddParameter(command, "Value", _Written, setting.Value);
+        _dialect.AddParameter(
+            command,
+            "UpdatedAt",
+            SqlColumnType.Timestamp,
+            setting.UpdatedAt is { } updatedAt && updatedAt != default ? updatedAt : timeProvider.GetUtcNow()
+        );
     }
 
     private (DbConnection Connection, DbTransaction Transaction) _Enlist(IUnitOfWork unitOfWork)
@@ -568,11 +682,29 @@ internal sealed class RelationalSettingValueRecordRepository(
             + $"AND (({providerKey} IS NULL AND @ProviderKey IS NULL) OR {providerKey} = @ProviderKey)";
     }
 
-    private static string _BuildInsert(RelationalSettingsTables t)
+    private string _BuildInsertSql(int rowCount)
     {
-        return $"INSERT INTO {t.Values} ({t.Column("Id")}, {t.Column("Name")}, {t.Column("Value")}, "
-            + $"{t.Column("ProviderName")}, {t.Column("ProviderKey")}, {t.Column("CreatedAt")}) "
-            + "VALUES (@Id, @Name, @Value, @ProviderName, @ProviderKey, @CreatedAt);";
+        var builder = new StringBuilder(160 + (rowCount * 120))
+            .Append("INSERT INTO ")
+            .Append(tables.Values)
+            .Append(" (")
+            .AppendJoin(", ", _InsertColumns.Select(tables.Column))
+            .Append(") VALUES ");
+
+        for (var rowIndex = 0; rowIndex < rowCount; rowIndex++)
+        {
+            builder
+                .Append(rowIndex > 0 ? ", (" : "(")
+                .AppendJoin(", ", _InsertColumns.Select(column => "@" + _ParameterName(column, rowIndex)))
+                .Append(')');
+        }
+
+        return builder.Append(';').ToString();
+    }
+
+    private static string _ParameterName(string name, int rowIndex)
+    {
+        return string.Create(CultureInfo.InvariantCulture, $"{name}_{rowIndex}");
     }
 
     private static string _BuildUpdate(RelationalSettingsTables t)
