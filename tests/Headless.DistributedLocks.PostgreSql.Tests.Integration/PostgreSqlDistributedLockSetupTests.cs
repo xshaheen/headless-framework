@@ -4,6 +4,7 @@ using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
 using Headless.Hosting.Schema;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
@@ -122,8 +123,14 @@ public sealed class PostgreSqlDistributedLockSetupTests : TestBase
     )
     {
         // given
+        using var configuration = new ConfigurationManager
+        {
+            [$"{PostgreSqlDistributedLockOptions.SectionPath}:KeyPrefix"] = "ignored:",
+            [$"{PostgreSqlDistributedLockOptions.SectionPath}:CommandTimeout"] = "invalid",
+        };
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
 
         if (standaloneFirst)
         {

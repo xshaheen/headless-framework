@@ -27,6 +27,12 @@ namespace Headless.DistributedLocks;
 )]
 public static class SetupDistributedLocksSqlServer
 {
+    private static readonly ServiceDescriptor _StandaloneBinding = ServiceDescriptor.Singleton<
+        IConfigureOptions<SqlServerDistributedLockOptions>
+    >(static sp => new ConfigureNamedOptions<SqlServerDistributedLockOptions>(Options.DefaultName, options =>
+        sp.GetService<IConfiguration>()?.GetSection(SqlServerDistributedLockOptions.SectionPath).Bind(options)
+    ));
+
     extension(IServiceCollection services)
     {
         /// <summary>
@@ -34,6 +40,8 @@ public static class SetupDistributedLocksSqlServer
         /// without making SQL Server the host's <see cref="IDistributedLock"/> provider.
         /// </summary>
         /// <remarks>
+        /// Standalone registration binds <see cref="SqlServerDistributedLockOptions.SectionPath"/> when present.
+        /// The unit supplies the connection, so no connection string is required.
         /// Use this when the host runs another <see cref="IDistributedLock"/> provider (such as Redis or InMemory) or
         /// none at all, and needs transaction-scoped SQL Server application locks on its units of work. It registers
         /// no connection factory, no release signal, and no fence-sequence schema contribution. Safe to call alongside
@@ -74,6 +82,8 @@ public static class SetupDistributedLocksSqlServer
                         + "provider for unit.TransactionLocks."
                 );
             }
+
+            services.Add(_StandaloneBinding);
 
             // Validate the transaction-lock subset without adding SqlServerDistributedLockOptionsValidator, which
             // requires a ConnectionString that standalone transaction locks do not use.
@@ -269,6 +279,8 @@ public static class SetupDistributedLocksSqlServer
         // The unit-of-work feature behind unit.TransactionLocks; resolved by GetFeature on a host that also registered
         // a unit-of-work provider, inert otherwise.
         services.AddHeadlessSqlServerTransactionLocks();
+        // UseSqlServer owns the options in either registration order. Its explicit overloads skip the section.
+        services.Remove(_StandaloneBinding);
         // The contribution factory reads options at first resolution, so EnableFencing keeps its contract: false
         // means the host never verifies the fence sequence, which nothing then reads.
         services.AddHeadlessSchemaContribution(sp =>

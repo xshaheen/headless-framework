@@ -811,6 +811,8 @@ builder.Services.AddHeadlessDistributedLocks(setup => setup.UseRedis());
 builder.Services.AddHeadlessPostgreSqlTransactionLocks(); // or AddHeadlessSqlServerTransactionLocks()
 ```
 
+Standalone registration reads `KeyPrefix` from `Headless:DistributedLocks:PostgreSql` or `Headless:DistributedLocks:SqlServer`, just like parameterless `UsePostgreSql()` or `UseSqlServer()`. SQL Server also reads `CommandTimeout`. The unit supplies the connection, so you can configure just the prefix. Keep the same effective prefix on every host that must contend for a resource. If an older standalone host ignored a custom prefix, drain it before switching keys.
+
 With `Headless.UnitOfWork.Analyzers` referenced, [HF2003](unit-of-work.md#hf2003) reports `IDistributedLock` (`AcquireAsync`, `TryAcquireAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`) and `IDistributedReadWriteLock` (`AcquireReadLockAsync`, `TryAcquireReadLockAsync`, `AcquireWriteLockAsync`, `TryAcquireWriteLockAsync`, `AcquireAllAsync`, `TryAcquireAllAsync`, `AcquireAllReadAsync`, `TryAcquireAllReadAsync`, `AcquireAllWriteAsync`, `TryAcquireAllWriteAsync`) calls made while a unit of work is in scope and names `unit.TransactionLocks`. It has no code fix: keep the autonomous lock when it must outlive the transaction.
 
 ```csharp

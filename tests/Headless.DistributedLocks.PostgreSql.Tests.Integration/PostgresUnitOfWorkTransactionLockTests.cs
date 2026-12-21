@@ -3,10 +3,13 @@
 using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Sql;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace Tests;
@@ -817,12 +820,36 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         await writer.CompleteAsync(AbortToken);
     }
 
-    [Fact]
-    public async Task should_interoperate_between_use_postgresql_host_and_standalone_transaction_locks_host()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("rolling:")]
+    public async Task should_interoperate_between_use_postgresql_host_and_standalone_transaction_locks_host(
+        string? keyPrefix
+    )
     {
-        // given — rolling deployment: host A uses UsePostgreSql (_factory); host B uses InMemory + standalone
+        // Only the full provider needs a connection string. Both hosts must derive the same key.
+        using var configuration = new ConfigurationManager();
+        if (keyPrefix is not null)
+        {
+            configuration[$"{PostgreSqlDistributedLockOptions.SectionPath}:KeyPrefix"] = keyPrefix;
+        }
+
+        var fullServices = new ServiceCollection();
+        fullServices.AddLogging();
+        fullServices.AddSingleton<IConfiguration>(configuration);
+        fullServices.AddPostgreSqlSql(_connectionString);
+        fullServices.AddHeadlessDistributedLocks(setup => setup.UsePostgreSql());
+        fullServices.AddUnitOfWork();
+        await using var fullProvider = fullServices.BuildServiceProvider();
+        var fullFactory = fullProvider.GetRequiredService<IUnitOfWorkFactory>();
+        fullProvider
+            .GetRequiredService<IOptions<PostgreSqlDistributedLockOptions>>()
+            .Value.KeyPrefix.Should()
+            .Be(keyPrefix ?? DistributedLockOptions.DefaultKeyPrefix);
+
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
         services.AddHeadlessDistributedLocks(setup => setup.UseInMemory());
         services.AddHeadlessPostgreSqlTransactionLocks();
         services.AddUnitOfWork();
@@ -831,8 +858,9 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         var standaloneFactory = standaloneProvider.GetRequiredService<IUnitOfWorkFactory>();
         var resource = _CreateResourceName();
 
-        await using var holder = await _BeginUnitAsync();
-        await holder.Locks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
+        await using var holderConnection = new NpgsqlConnection(_connectionString);
+        await using var holder = await fullFactory.BeginAsync(holderConnection, AbortToken);
+        await holder.TransactionLocks.AcquireSharedAsync(resource, cancellationToken: AbortToken);
 
         await using var contenderConnection = new NpgsqlConnection(_connectionString);
         await using var contender = await standaloneFactory.BeginAsync(contenderConnection, AbortToken);
@@ -840,7 +868,7 @@ public sealed class PostgresUnitOfWorkTransactionLockTests : TestBase
         // when / then — standalone host contends on the exact same key until the UsePostgreSql host rolls back
         (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken)).Should().BeNull();
 
-        await holder.Unit.RollbackAsync();
+        await holder.RollbackAsync();
 
         (await contender.TransactionLocks.TryAcquireAsync(resource, cancellationToken: AbortToken))
             .Should()
