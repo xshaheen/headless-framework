@@ -299,6 +299,16 @@
         <Project Path="tests/Headless.Generator.Resources.Tests.Unit/Headless.Generator.Resources.Tests.Unit.csproj" />
         <Project Path="tests/Headless.SourceGenerators.Tests.Harness/Headless.SourceGenerators.Tests.Harness.csproj" />
     </Folder>
+    <Folder Name="/HtmlRendering/">
+        <Project Path="src/Headless.HtmlRendering.Abstractions/Headless.HtmlRendering.Abstractions.csproj" />
+        <Project Path="src/Headless.HtmlRendering/Headless.HtmlRendering.csproj" />
+        <Project Path="src/Headless.HtmlRendering.Razor/Headless.HtmlRendering.Razor.csproj" />
+        <Project Path="src/Headless.HtmlRendering.Testing/Headless.HtmlRendering.Testing.csproj" />
+    </Folder>
+    <Folder Name="/HtmlRendering/Tests/">
+        <Project Path="tests/Headless.HtmlRendering.Tests.Harness/Headless.HtmlRendering.Tests.Harness.csproj" />
+        <Project Path="tests/Headless.HtmlRendering.Tests.Unit/Headless.HtmlRendering.Tests.Unit.csproj" />
+    </Folder>
     <Folder Name="/Identities/">
         <Project Path="src\Headless.Identity.Storage.EntityFramework\Headless.Identity.Storage.EntityFramework.csproj" />
     </Folder>

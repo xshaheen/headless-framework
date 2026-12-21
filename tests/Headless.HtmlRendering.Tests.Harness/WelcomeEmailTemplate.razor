@@ -1,0 +1,17 @@
+@inherits HtmlTemplateBase<WelcomeEmailModel>
+<EmailDocumentLayout Title="@Model.Title" Preheader="@Model.Preheader" Theme="@Model.Theme">
+    <Header>
+        <strong>@Model.Title</strong>
+    </Header>
+    <ChildContent>
+        <p>@(IsRightToLeft ? "مرحباً" : "Hello") @Model.RecipientName</p>
+        <p>@(IsRightToLeft ? "رقم الحساب:" : "Account:") <Ltr EmailSafe="true" Text="@Model.AccountCode" /></p>
+        <p>@(IsRightToLeft ? "الرصيد:" : "Balance:") <Ltr EmailSafe="true">@Model.Balance.ToString("N2", Culture)</Ltr></p>
+        <EmailButton Href="@Model.ActionUrl" Text="@Model.ActionText" />
+        <EmailDivider />
+        <p>@(IsRightToLeft ? "شكراً لانضمامك." : "Thanks for joining.")</p>
+    </ChildContent>
+    <Footer>
+        <span>@Language / @Direction</span>
+    </Footer>
+</EmailDocumentLayout>

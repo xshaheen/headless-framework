@@ -14,7 +14,7 @@
 
 [اللغة: العربية](README.ar.md)
 
-235 packages &bull; One setup grammar &bull; Swap any provider in one line
+239 packages &bull; One setup grammar &bull; Swap any provider in one line
 
 [Why Headless](#why-headless) &bull; [60-second start](#60-second-start) &bull; [One grammar, every domain](#one-grammar-every-domain) &bull; [What is in the box](#what-is-in-the-box) &bull; [Package catalog](#package-catalog)
 
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessCaching(setup => setup.UseRedis(...)); // production
 
 Every service, repository, and handler that injects `ICache` is untouched by that edit. The same holds for `IBlobStorage` across S3, Azure, Cloudflare R2, the file system, Redis, and SFTP; for `IEmailSender` across SES, Azure Communication Services, and SMTP; and for messaging across seven transports.
 
-**You install three packages, not 235.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
+**You install three packages, not 239.** The catalog is large because the provider matrix is large. A service that needs caching installs `Headless.Caching.Abstractions`, `Headless.Caching`, and one provider. Domain and application libraries reference the abstraction package alone. `Headless.Caching.Abstractions` pulls in two packages with no third-party dependencies: `Headless.Checks` and `Headless.Primitives`.
 
 **Tests do not need Docker to be fast.** Caching, distributed locks, and messaging ship in-memory providers; email, SMS, and push notifications ship dev providers that send nothing; blob storage runs against the local file system. Unit tests exercise the real contract with no containers. When you want the real backend, `Headless.Testing.Testcontainers` supplies the fixtures. The repository itself runs 123 unit-test projects and 63 integration-test projects on that split.
 
@@ -159,6 +159,7 @@ services.AddHeadless<Feature>(setup => setup.Use<Provider>(options => { ... }));
 | Blob storage | `AddHeadlessBlobs` | `UseS3`, `UseS3Compatible`, `UseAzure`, `UseCloudflareR2`, `UseFileSystem`, `UseRedis`, `UseSsh` (optional `AddS3BucketProvisioner` for S3 and R2) |
 | Resumable uploads (TUS) | `AddHeadlessTus` | `UseAzure`, `UseCloudflareR2`, `UseS3`, `UseFileSystem`, `UseStore` (any other `ITusStore`) |
 | Email | `AddHeadlessEmails` | `UseAwsSes`, `UseAzure`, `UseMailkit`, `UseDevelopment`, `UseNoop` |
+| HTML rendering | `AddHeadlessHtmlRendering` | `UseRazor` |
 | SMS | `AddHeadlessSms` | `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment` |
 | Push notifications | `AddHeadlessPushNotifications` | `UseFirebase`, `UseApns`, `UseWebPush`, `UseDevelopment`, `UseNoop` |
 | Distributed locks | `AddHeadlessDistributedLocks` | `UseInMemory`, `UseRedis`, `UsePostgreSql`, `UseSqlServer` |
@@ -255,7 +256,7 @@ Provider packages are ordinary NuGet packages. To add a custom backend, implemen
 ## Package catalog
 
 <details>
-<summary><strong>All 235 packages, grouped by domain</strong> — expand to browse</summary>
+<summary><strong>All 239 packages, grouped by domain</strong> — expand to browse</summary>
 
 ### API & Web
 
@@ -398,6 +399,17 @@ Runtime feature flags backed by persistent storage. Toggle features without a re
 | [Headless.Features.Storage.EntityFramework](src/Headless.Features.Storage.EntityFramework/README.md) | EF Core feature storage |
 | [Headless.Features.Storage.PostgreSql](src/Headless.Features.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL feature storage |
 | [Headless.Features.Storage.SqlServer](src/Headless.Features.Storage.SqlServer/README.md) | SQL Server raw-DDL feature storage |
+
+### HTML Rendering
+
+Typed, HTML-encoded, culture-aware HTML rendering for printable documents and RTL/LTR email layouts using Razor components with no web host required.
+
+| Package | Description |
+|---------|-------------|
+| [Headless.HtmlRendering.Abstractions](src/Headless.HtmlRendering.Abstractions/README.md) | `IHtmlRenderer`, `IHtmlTemplate<TModel>`, `HtmlTemplateBase<TModel>`, `HtmlRenderOptions`, and `HtmlRenderContext` |
+| [Headless.HtmlRendering](src/Headless.HtmlRendering/README.md) | Unified `AddHeadlessHtmlRendering` setup builder and provider gates |
+| [Headless.HtmlRendering.Razor](src/Headless.HtmlRendering.Razor/README.md) | ASP.NET Core `HtmlRenderer` provider, RTL-aware print and email layouts, and bidi/email components |
+| [Headless.HtmlRendering.Testing](src/Headless.HtmlRendering.Testing/README.md) | Standalone `HtmlTestRenderer` and snapshot normalizer for unit and snapshot tests |
 
 ### Identity
 

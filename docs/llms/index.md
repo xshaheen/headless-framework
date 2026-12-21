@@ -82,6 +82,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Task | Read |
 | --- | --- |
 | Send email | [Email](emails.md) |
+| Render typed HTML documents (printable pages) and RTL/LTR email layouts from Razor components | [HTML Rendering](html-rendering.md) |
 | Send SMS | [SMS](sms.md) |
 | Send push notifications | [Push Notifications](push-notifications.md) |
 | Process Paymob cash-in, cash-out, or service operations | [Payments](payments.md) |

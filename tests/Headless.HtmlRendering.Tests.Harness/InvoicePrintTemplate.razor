@@ -1,0 +1,29 @@
+@inherits HtmlTemplateBase<InvoicePrintModel>
+<PrintDocumentLayout Title="@Model.Title" PageSize="@Model.PageSize" Orientation="@Model.Orientation" CustomPageSize="@Model.CustomPageSize" Margin="@Model.Margin" FontFamily="@Model.FontFamily" CustomCss="@Model.CustomCss" Dir="@Model.Dir">
+    <Header>
+        <h1>@Model.Title</h1>
+        <p>@Model.CustomerName — <Ltr Text="@Model.InvoiceNumber" /> — <Ltr>@Model.PhoneNumber</Ltr></p>
+    </Header>
+    <ChildContent>
+        <table>
+            <thead>
+                <tr>
+                    <th>@(IsRightToLeft ? "البند" : "Item")</th>
+                    <th>@(IsRightToLeft ? "المبلغ" : "Amount")</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var line in Model.Lines)
+                {
+                    <tr>
+                        <td>@line.Description</td>
+                        <td class="amount"><Ltr>@line.Amount.ToString("N2", Culture)</Ltr></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </ChildContent>
+    <Footer>
+        <span>@Language (@Direction)</span>
+    </Footer>
+</PrintDocumentLayout>
