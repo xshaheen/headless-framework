@@ -4,6 +4,7 @@ using Headless.Sms;
 using Headless.Sms.Twilio;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http;
 using Microsoft.Extensions.Options;
 
 namespace Tests;
@@ -53,6 +54,34 @@ public sealed class TwilioSetupTests
         );
 
         provider.GetService<IBulkSmsSender>().Should().BeNull();
+    }
+
+    [Fact]
+    public void should_configure_infinite_handler_lifetime_and_pooled_connection_lifetime_for_default_client()
+    {
+        using var provider = _BuildProvider(setup =>
+            setup.UseTwilio(_Config(("Sid", _ValidSid), ("AuthToken", "token"), ("From", "+15551234567")))
+        );
+
+        var factoryOptions = provider
+            .GetRequiredService<IOptionsMonitor<HttpClientFactoryOptions>>()
+            .Get(SetupTwilio.HttpClientName);
+
+        factoryOptions.HandlerLifetime.Should().Be(Timeout.InfiniteTimeSpan);
+
+        var builder = provider.GetRequiredService<HttpMessageHandlerBuilder>();
+        builder.Name = SetupTwilio.HttpClientName;
+        foreach (var action in factoryOptions.HttpMessageHandlerBuilderActions)
+        {
+            action(builder);
+        }
+
+        using var primaryHandler = builder.PrimaryHandler;
+        primaryHandler
+            .Should()
+            .BeOfType<SocketsHttpHandler>()
+            .Which.PooledConnectionLifetime.Should()
+            .Be(TimeSpan.FromMinutes(2));
     }
 
     [Fact]

@@ -147,6 +147,15 @@ public static class SetupTwilio
             ? services.AddHttpClient(httpClientName)
             : services.AddHttpClient(httpClientName, configureClient);
 
+        // ITwilioRestClient is registered as a singleton and captures one HttpClient from IHttpClientFactory.
+        // Pinning a factory client defeats its 2-minute handler rotation, so disable handler rotation and bound
+        // pooled connection lifetimes on SocketsHttpHandler directly so DNS changes still take effect.
+        httpClientBuilder
+            .ConfigurePrimaryHttpMessageHandler(static () =>
+                new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) }
+            )
+            .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
+
         // SMS sends are not idempotent: a retried send can deliver twice. Twilio keeps a hand-written setup (its
         // sender wraps an SDK ITwilioRestClient the provider template cannot construct), but its pipeline is still
         // derived from the declared effect, so a host-wide default handler cannot re-enable retry.
