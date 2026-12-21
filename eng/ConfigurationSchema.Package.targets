@@ -25,11 +25,15 @@
     AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll"
   >
     <ParameterGroup>
-      <Segments ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Segments ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="false" />
       <OutputPath ParameterType="System.String" Required="true" />
       <TargetFramework ParameterType="System.String" Required="false" />
       <ActiveTargetFrameworks ParameterType="System.String" Required="false" />
       <ManifestDirectory ParameterType="System.String" Required="false" />
+      <ProjectFile ParameterType="System.String" Required="false" />
+      <AssetsFile ParameterType="System.String" Required="false" />
+      <DirectoryBuildPropsFile ParameterType="System.String" Required="false" />
+      <DirectoryBuildTargetsFile ParameterType="System.String" Required="false" />
     </ParameterGroup>
     <Task>
       <Code Type="Class" Language="cs">
@@ -40,13 +44,13 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Microsoft.Build.Framework;
 
 public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Utilities.Task
 {
-    [Required]
     public ITaskItem[] Segments { get; set; } = Array.Empty<ITaskItem>();
 
     [Required]
@@ -58,9 +62,17 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
 
     public string ManifestDirectory { get; set; } = string.Empty;
 
+    public string ProjectFile { get; set; } = string.Empty;
+
+    public string AssetsFile { get; set; } = string.Empty;
+
+    public string DirectoryBuildPropsFile { get; set; } = string.Empty;
+
+    public string DirectoryBuildTargetsFile { get; set; } = string.Empty;
+
     public override bool Execute()
     {
-        var currentPaths = Segments
+        var currentPaths = (Segments ?? Array.Empty<ITaskItem>())
             .Select(item => item.GetMetadata("FullPath"))
             .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -74,11 +86,23 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
             Directory.CreateDirectory(outputDirectory);
         }
 
-        using (AcquireLock(fullOutputPath + ".lock"))
+        var lockPath = ResolveLockPath(fullOutputPath);
+        var lockDirectory = Path.GetDirectoryName(lockPath);
+        if (!string.IsNullOrEmpty(lockDirectory))
+        {
+            Directory.CreateDirectory(lockDirectory);
+        }
+
+        using (AcquireLock(lockPath))
         {
             var allPaths = CollectUnionPaths(currentPaths);
             if (allPaths.Length == 0)
             {
+                if (File.Exists(fullOutputPath))
+                {
+                    File.Delete(fullOutputPath);
+                }
+
                 return true;
             }
 
@@ -154,6 +178,63 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
         return true;
     }
 
+    private string ResolveLockPath(string fullOutputPath)
+    {
+        if (string.IsNullOrWhiteSpace(ManifestDirectory))
+        {
+            return fullOutputPath + ".lock";
+        }
+
+        var fullManifestDir = Path.GetFullPath(ManifestDirectory);
+        var normalized = fullOutputPath.ToUpperInvariant();
+        var hash = ComputeSha256Hex(Encoding.UTF8.GetBytes(normalized)).Substring(0, 16);
+        return Path.Combine(fullManifestDir, ".merge-" + hash + ".lock");
+    }
+
+    private string ComputeProjectFingerprint()
+    {
+        var inputs = new[] { ProjectFile, AssetsFile, DirectoryBuildPropsFile, DirectoryBuildTargetsFile };
+        using (var sha = SHA256.Create())
+        {
+            foreach (var rawPath in inputs)
+            {
+                if (string.IsNullOrWhiteSpace(rawPath) || !File.Exists(rawPath))
+                {
+                    continue;
+                }
+
+                var fullPath = Path.GetFullPath(rawPath);
+                var header = Encoding.UTF8.GetBytes(fullPath.ToUpperInvariant() + "\0");
+                sha.TransformBlock(header, 0, header.Length, null, 0);
+
+                var bytes = File.ReadAllBytes(fullPath);
+                sha.TransformBlock(bytes, 0, bytes.Length, null, 0);
+            }
+
+            sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+            return ToHex(sha.Hash ?? Array.Empty<byte>());
+        }
+    }
+
+    private static string ComputeSha256Hex(byte[] bytes)
+    {
+        using (var sha = SHA256.Create())
+        {
+            return ToHex(sha.ComputeHash(bytes));
+        }
+    }
+
+    private static string ToHex(byte[] bytes)
+    {
+        var sb = new StringBuilder(bytes.Length * 2);
+        foreach (var b in bytes)
+        {
+            sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+        }
+
+        return sb.ToString();
+    }
+
     private string[] CollectUnionPaths(string[] currentPaths)
     {
         if (string.IsNullOrWhiteSpace(ManifestDirectory))
@@ -179,8 +260,13 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
             }
         }
 
+        var fingerprint = ComputeProjectFingerprint();
+        var fingerprintHeader = "#fp:" + fingerprint;
         var currentManifestPath = Path.Combine(fullManifestDir, currentKey + ".txt");
-        var currentManifestContent = string.Join("\n", currentPaths) + (currentPaths.Length > 0 ? "\n" : string.Empty);
+        var currentManifestLines = new List<string>(currentPaths.Length + 1) { fingerprintHeader };
+        currentManifestLines.AddRange(currentPaths);
+        var currentManifestContent = string.Join("\n", currentManifestLines) + "\n";
+
         if (
             !File.Exists(currentManifestPath)
             || !string.Equals(File.ReadAllText(currentManifestPath, Encoding.UTF8), currentManifestContent, StringComparison.Ordinal)
@@ -200,9 +286,16 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
                 continue;
             }
 
-            foreach (var line in File.ReadAllLines(manifestFile, Encoding.UTF8))
+            var lines = File.ReadAllLines(manifestFile, Encoding.UTF8);
+            if (lines.Length == 0 || !string.Equals(lines[0].Trim(), fingerprintHeader, StringComparison.Ordinal))
             {
-                var trimmed = line.Trim();
+                File.Delete(manifestFile);
+                continue;
+            }
+
+            for (var i = 1; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].Trim();
                 if (trimmed.Length > 0 && File.Exists(trimmed))
                 {
                     union.Add(trimmed);
@@ -649,7 +742,7 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
   <Target
     Name="_HeadlessMergeConfigurationSchemas"
     AfterTargets="PrepareForBuild"
-    Condition="'$(DesignTimeBuild)' != 'true' and '$(HeadlessMergeConfigurationSchema)' != 'false' and '@(JsonSchemaSegment)' != ''"
+    Condition="'$(DesignTimeBuild)' != 'true' and '$(HeadlessMergeConfigurationSchema)' != 'false'"
   >
     <_HeadlessMergeConfigurationSchemasTask
       Segments="@(JsonSchemaSegment)"
@@ -657,6 +750,10 @@ public sealed class _HeadlessMergeConfigurationSchemasTask : Microsoft.Build.Uti
       TargetFramework="$(TargetFramework)"
       ActiveTargetFrameworks="$(TargetFrameworks);$(TargetFramework)"
       ManifestDirectory="$(BaseIntermediateOutputPath)headless.appsettings.segments"
+      ProjectFile="$(MSBuildProjectFullPath)"
+      AssetsFile="$(ProjectAssetsFile)"
+      DirectoryBuildPropsFile="$(_DirectoryBuildPropsFile)"
+      DirectoryBuildTargetsFile="$(_DirectoryBuildTargetsFile)"
     />
   </Target>
 </Project>

@@ -41,7 +41,7 @@
     />
   </ItemGroup>
 
-  <ItemGroup Condition="Exists('$(ConfigurationSchemaPath)')">
+  <ItemGroup Condition="'$(ConfigurationSchemaGeneratorEnabled)' == 'true' and Exists('$(ConfigurationSchemaPath)')">
     <None Include="$(ConfigurationSchemaPath)" Pack="true" PackagePath="ConfigurationSchema.json" />
     <None
       Include="$(MSBuildThisFileDirectory)ConfigurationSchema.Package.targets"

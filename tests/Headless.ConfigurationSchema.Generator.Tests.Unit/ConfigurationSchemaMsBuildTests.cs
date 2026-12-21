@@ -355,6 +355,26 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         );
         optOutBuild.ExitCode.Should().Be(0, optOutBuild.CombinedOutput);
         File.Exists(mergedSchemaPath).Should().BeFalse();
+
+        // Overriding HeadlessMergedConfigurationSchemaPath places no lock file beside the custom output path.
+        var customOutputDir = Path.Combine(consumerDir, "schemas");
+        var customOutputPath = Path.Combine(customOutputDir, "custom.schema.json");
+        var overrideBuild = await _RunDotNetAsync(
+            [
+                "build",
+                consumerCsproj,
+                "-c",
+                "Release",
+                "-nologo",
+                "--no-restore",
+                $"/p:HeadlessMergedConfigurationSchemaPath={customOutputPath}",
+            ],
+            consumerDir,
+            TestContext.Current.CancellationToken
+        );
+        overrideBuild.ExitCode.Should().Be(0, overrideBuild.CombinedOutput);
+        File.Exists(customOutputPath).Should().BeTrue();
+        Directory.GetFiles(customOutputDir, "*.lock").Should().BeEmpty();
     }
 
     [Fact]
@@ -581,6 +601,106 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             )
             .Should()
             .BeEmpty();
+
+        // Dropping the net9.0 conditional schema import without cleaning obj/ must evict Net9Only from the merged schema.
+        await File.WriteAllTextAsync(
+            consumerCsproj,
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
+                <Nullable>enable</Nullable>
+              </PropertyGroup>
+              <Import Project="{pkg2Targets}" Condition="'$(TargetFramework)' == 'net10.0'" />
+            </Project>
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        var rebuildAfterDrop = await _RunDotNetAsync(
+            ["build", consumerCsproj, "-c", "Release", "-nologo", "-m"],
+            consumerDir,
+            TestContext.Current.CancellationToken
+        );
+        rebuildAfterDrop.ExitCode.Should().Be(0, rebuildAfterDrop.CombinedOutput);
+
+        var updatedJson = await File.ReadAllTextAsync(mergedSchemaPath, TestContext.Current.CancellationToken);
+        using (var updatedDoc = JsonDocument.Parse(updatedJson))
+        {
+            var headless = updatedDoc
+                .RootElement.GetProperty("properties")
+                .GetProperty("Headless")
+                .GetProperty("properties");
+            headless.TryGetProperty("Net9Only", out _).Should().BeFalse("removed net9.0 segment must be pruned");
+            headless.TryGetProperty("Net10Only", out _).Should().BeTrue("remaining net10.0 segment must stay");
+        }
+    }
+
+    [Fact]
+    public async Task should_not_pack_configuration_schema_when_generator_is_disabled()
+    {
+        var projectDir = Path.Combine(_tempDir, "DisabledGenPkg");
+        Directory.CreateDirectory(projectDir);
+
+        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
+        var generatorProjectPath = Path.Combine(
+            _repoRoot,
+            "src",
+            "Headless.ConfigurationSchema.Generator",
+            "Headless.ConfigurationSchema.Generator.csproj"
+        );
+
+        var csprojPath = Path.Combine(projectDir, "DisabledGenPkg.csproj");
+        await File.WriteAllTextAsync(
+            csprojPath,
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <ConfigurationSchemaGeneratorProjectPath>{generatorProjectPath}</ConfigurationSchemaGeneratorProjectPath>
+              </PropertyGroup>
+              <Import Project="{targetsPath}" />
+            </Project>
+            """,
+            TestContext.Current.CancellationToken
+        );
+        await File.WriteAllTextAsync(
+            Path.Combine(projectDir, "ConfigurationSchema.json"),
+            """{ "$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {} }""",
+            TestContext.Current.CancellationToken
+        );
+        await File.WriteAllTextAsync(
+            Path.Combine(projectDir, "Dummy.cs"),
+            "namespace DisabledGenPkg; public sealed class Dummy;",
+            TestContext.Current.CancellationToken
+        );
+
+        var packDir = Path.Combine(projectDir, "nupkg");
+        var packResult = await _RunDotNetAsync(
+            [
+                "pack",
+                csprojPath,
+                "-c",
+                "Release",
+                "-nologo",
+                "-o",
+                packDir,
+                "/p:ConfigurationSchemaGeneratorEnabled=false",
+            ],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        packResult.ExitCode.Should().Be(0, packResult.CombinedOutput);
+
+        var nupkg = Directory.GetFiles(packDir, "*.nupkg").Should().ContainSingle().Subject;
+        using var archive = System.IO.Compression.ZipFile.OpenRead(nupkg);
+        archive.Entries.Select(e => e.FullName).Should().NotContain("ConfigurationSchema.json");
+        archive
+            .Entries.Select(e => e.FullName)
+            .Should()
+            .NotContain(name => name.StartsWith("buildTransitive/", StringComparison.OrdinalIgnoreCase));
     }
 
     private static async Task<ProcessResult> _RunDotNetAsync(
