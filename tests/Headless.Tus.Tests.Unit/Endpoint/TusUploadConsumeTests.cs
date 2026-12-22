@@ -181,9 +181,11 @@ public sealed class TusUploadConsumeTests : TestBase
         var second = await _UploadAsync(host, Faker.Random.Bytes(300));
 
         // when - each is passed, as a lambda and as a method group
+#pragma warning disable AsyncFixer06 // The discarded value is the case under test: such a callback must keep binding to the plain-task overload.
         bool lambda = await _RunAsync(host, first, (uploads, fileId, token) =>
             uploads.TryConsumeAsync(fileId, (_, _, _) => Task.FromResult(42), token)
         );
+#pragma warning restore AsyncFixer06
         bool methodGroup = await _RunAsync(host, second, (uploads, fileId, token) =>
             uploads.TryConsumeAsync(fileId, _CountAsync, token)
         );
@@ -245,12 +247,12 @@ public sealed class TusUploadConsumeTests : TestBase
     )
     {
         Task<T>? pending = null;
-        _call = (uploads, fileId, token) =>
+        _call = async (uploads, fileId, token) =>
         {
             pending = call(uploads, fileId, token);
 
             // The scenario judges a failure itself, so the request does not fail with it.
-            return Task.WhenAny(pending);
+            _ = await Task.WhenAny(pending);
         };
         var uri = $"{_Consume}/{TusEndpointTestHost.FileIdOf(location)}";
         using var response = await host.SendAsync(HttpMethod.Post, uri);

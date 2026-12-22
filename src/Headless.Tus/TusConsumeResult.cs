@@ -25,15 +25,12 @@ public readonly struct TusConsumeResult<T>
     /// <exception cref="InvalidOperationException">
     /// <see cref="Outcome"/> is <see cref="TusConsumeOutcome.Unavailable"/>, so no callback returned a value.
     /// </exception>
-    public T Value
-    {
-        get =>
-            Outcome is TusConsumeOutcome.Unavailable
-                ? throw new InvalidOperationException(
-                    "The upload was unavailable, so there is no value. Check the outcome before reading the value."
-                )
-                : field;
-    }
+    public T Value =>
+        Outcome is TusConsumeOutcome.Unavailable
+            ? throw new InvalidOperationException(
+                "The upload was unavailable, so there is no value. Check the outcome before reading the value."
+            )
+            : field;
 
 #pragma warning disable CA1000 // The factories live on the result type, as on its siblings, so an implementation or a fake of ITusUploads creates one directly.
     /// <summary>The result of a call whose callback never ran.</summary>
