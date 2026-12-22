@@ -65,9 +65,13 @@ public sealed class RecordingEmailSender : IEmailSender, IBatchEmailSender
     )
     {
         Argument.IsNotNull(request);
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SendSingleEmailResponse>(cancellationToken);
+        }
+
         request.Validate();
-        return ValueTask.FromResult(_recorder.Record(_Snapshot(request), cancellationToken));
+        return _recorder.RecordAsync(_Snapshot(request), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -77,12 +81,17 @@ public sealed class RecordingEmailSender : IEmailSender, IBatchEmailSender
     )
     {
         Argument.IsNotNull(request);
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SendBatchEmailResponse>(cancellationToken);
+        }
+
         request.Validate();
         var emails = request.Emails.Select(_Snapshot).ToArray();
-        return ValueTask.FromResult(
-            SendBatchEmailResponse.FromResults(_recorder.RecordBatch(emails, cancellationToken))
-        );
+        var responses = _recorder.TryRecordBatch(emails, cancellationToken);
+        return responses is null
+            ? ValueTask.FromCanceled<SendBatchEmailResponse>(cancellationToken)
+            : ValueTask.FromResult(SendBatchEmailResponse.FromResults(responses));
     }
 
     private static SendSingleEmailRequest _Snapshot(SendSingleEmailRequest request)

@@ -121,15 +121,76 @@ public sealed class RecordingSmsSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_honor_cancellation_even_when_history_matches()
+    {
+        var sender = new RecordingSmsSender();
+        await sender.SendAsync(_Message(), AbortToken);
+        var cancelled = sender.WaitForAttemptAsync(_ => true, new CancellationToken(true));
+        await cancelled.Awaiting(t => t.Bounded()).Should().ThrowAsync<OperationCanceledException>();
+
+        using var source = new CancellationTokenSource();
+        var match = sender.WaitForAttemptAsync(
+            _ =>
+            {
+                source.Cancel();
+                return true;
+            },
+            source.Token
+        );
+        await match.Awaiting(t => t.Bounded()).Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_reject_null_text_without_consuming_scripts(bool bulk)
+    {
+        var sender = new RecordingSmsSender();
+        sender.EnqueueResponse(_First, SendSingleSmsResponse.Failed("refused"));
+        var send = async () =>
+        {
+            if (bulk)
+            {
+                await sender.SendBulkAsync(new() { Destinations = [_First], Text = null! }, AbortToken);
+            }
+            else
+            {
+                await sender.SendAsync(_Message(null!), AbortToken);
+            }
+        };
+
+        await send.Should().ThrowAsync<ArgumentNullException>();
+        sender.Attempts.Should().BeEmpty();
+        (await sender.SendAsync(_Message(), AbortToken)).Success.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_validate_all_destinations_before_recording_a_bulk_send()
+    {
+        var sender = new RecordingSmsSender();
+        sender.EnqueueResponse(_First, SendSingleSmsResponse.Failed("refused"));
+        var send = async () =>
+            await sender.SendBulkAsync(new() { Destinations = [_First, null!], Text = "body" }, AbortToken);
+
+        await send.Should().ThrowAsync<ArgumentNullException>();
+        sender.Attempts.Should().BeEmpty();
+        (await sender.SendAsync(_Message(), AbortToken)).Success.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_not_consume_a_response_when_validation_or_cancellation_prevents_sending()
     {
         var sender = new RecordingSmsSender();
         sender.EnqueueResponse(_First, SendSingleSmsResponse.Failed("refused"));
         var invalid = async () => await sender.SendAsync(_Message(""), AbortToken);
         await invalid.Should().ThrowAsync<ArgumentException>();
-        var cancelled = async () =>
-            await sender.SendBulkAsync(new() { Destinations = [_First], Text = "body" }, new CancellationToken(true));
-        await cancelled.Should().ThrowAsync<OperationCanceledException>();
+        var token = new CancellationToken(true);
+        var single = sender.SendAsync(_Message(), token).AsTask();
+        var bulk = sender.SendBulkAsync(new() { Destinations = [_First], Text = "body" }, token).AsTask();
+        await single.Awaiting(t => t).Should().ThrowAsync<OperationCanceledException>();
+        await bulk.Awaiting(t => t).Should().ThrowAsync<OperationCanceledException>();
+        single.IsCanceled.Should().BeTrue();
+        bulk.IsCanceled.Should().BeTrue();
         sender.Attempts.Should().BeEmpty();
         (await sender.SendAsync(_Message(), AbortToken)).Success.Should().BeFalse();
         sender.Accepted.Should().BeEmpty();

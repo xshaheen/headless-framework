@@ -88,15 +88,57 @@ public sealed class RecordingEmailSenderTests : TestBase
     }
 
     [Fact]
+    public async Task should_consume_separate_scripts_for_addresses_differing_only_by_case()
+    {
+        var sender = new RecordingEmailSender();
+        var refusal = SendSingleEmailResponse.Failed("refused");
+        sender.EnqueueResponse("a@example.org", SendSingleEmailResponse.Succeeded());
+        sender.EnqueueResponse("A@example.org", refusal);
+        var email = _Email("a@example.org") with
+        {
+            Destination = new() { ToAddresses = ["a@example.org", "A@example.org"] },
+        };
+
+        (await sender.SendAsync(email, AbortToken)).Should().BeSameAs(refusal);
+        (await sender.SendAsync(_Email("A@example.org"), AbortToken)).Success.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task should_reject_invalid_addresses_before_recording_any_email(string? address)
+    {
+        var sender = new RecordingEmailSender();
+        var email = _Email("a@example.org");
+        sender.EnqueueResponse("a@example.org", SendSingleEmailResponse.Failed("refused"));
+        var send = async () => await sender.SendBatchAsync(new() { Emails = [email, _Email(address!)] }, AbortToken);
+
+        await send.Should().ThrowAsync<ArgumentException>();
+        sender.Attempts.Should().BeEmpty();
+        (await sender.SendAsync(email, AbortToken)).Success.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task should_snapshot_the_request_and_find_a_send_before_or_after_subscribing()
     {
         var sender = new RecordingEmailSender();
         var recipients = new List<EmailRequestAddress> { "a@example.org" };
+        var cc = new List<EmailRequestAddress> { "cc@example.org" };
+        var bcc = new List<EmailRequestAddress> { "bcc@example.org" };
+        var replyTo = new List<EmailRequestAddress> { "reply@example.org" };
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal) { ["campaign"] = "launch" };
         var headers = new Dictionary<string, string>(StringComparer.Ordinal) { ["X-Test"] = "original" };
         byte[] bytes = [1, 2];
         var email = _Email("a@example.org") with
         {
-            Destination = new() { ToAddresses = recipients },
+            Destination = new()
+            {
+                ToAddresses = recipients,
+                CcAddresses = cc,
+                BccAddresses = bcc,
+            },
+            ReplyTo = replyTo,
+            Tags = tags,
             Headers = headers,
             Attachments = [new() { Name = "example", File = bytes }],
         };
@@ -105,12 +147,24 @@ public sealed class RecordingEmailSenderTests : TestBase
         wait.IsCompleted.Should().BeFalse();
         await sender.SendAsync(email, AbortToken);
         recipients.Clear();
+        cc.Clear();
+        bcc.Clear();
+        replyTo.Clear();
+        tags.Clear();
         headers.Clear();
         bytes[0] = 9;
 
         var match = await wait.Bounded();
         match.Request.Destination.ToAddresses.Should().ContainSingle().Which.EmailAddress.Should().Be("a@example.org");
         match.Request.Headers["X-Test"].Should().Be("original");
+        match.Request.Destination.CcAddresses.Should().ContainSingle().Which.EmailAddress.Should().Be("cc@example.org");
+        match
+            .Request.Destination.BccAddresses.Should()
+            .ContainSingle()
+            .Which.EmailAddress.Should()
+            .Be("bcc@example.org");
+        match.Request.ReplyTo.Should().ContainSingle().Which.EmailAddress.Should().Be("reply@example.org");
+        match.Request.Tags["campaign"].Should().Be("launch");
         match.Request.Attachments[0].File.ToArray().Should().Equal((byte)1, (byte)2);
         var existing = sender.WaitForAttemptAsync(a => a.Request.Attachments.Count > 0, AbortToken);
         existing.IsCompletedSuccessfully.Should().BeTrue();
@@ -126,8 +180,13 @@ public sealed class RecordingEmailSenderTests : TestBase
         var invalid = async () =>
             await sender.SendBatchAsync(new() { Emails = [email, email with { MessageText = null }] }, AbortToken);
         await invalid.Should().ThrowAsync<InvalidOperationException>();
-        var cancelled = async () => await sender.SendAsync(email, new CancellationToken(true));
-        await cancelled.Should().ThrowAsync<OperationCanceledException>();
+        var token = new CancellationToken(true);
+        var single = sender.SendAsync(email, token).AsTask();
+        var batch = sender.SendBatchAsync(new() { Emails = [email] }, token).AsTask();
+        await single.Awaiting(t => t).Should().ThrowAsync<OperationCanceledException>();
+        await batch.Awaiting(t => t).Should().ThrowAsync<OperationCanceledException>();
+        single.IsCanceled.Should().BeTrue();
+        batch.IsCanceled.Should().BeTrue();
         sender.Attempts.Should().BeEmpty();
         (await sender.SendAsync(email, AbortToken)).Success.Should().BeFalse();
         sender.Reset();

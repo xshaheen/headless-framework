@@ -58,22 +58,22 @@ internal sealed class SendRecorder<TKey, TRequest, TResponse, TAttempt>(
         }
     }
 
-    public TResponse Record(TRequest request, CancellationToken cancellationToken)
+    public ValueTask<TResponse> RecordAsync(TRequest request, CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return _Record(request);
+            return cancellationToken.IsCancellationRequested
+                ? ValueTask.FromCanceled<TResponse>(cancellationToken)
+                : ValueTask.FromResult(_Record(request));
         }
     }
 
-    public TResponse[] RecordBatch(TRequest[] requests, CancellationToken cancellationToken)
+    public TResponse[]? TryRecordBatch(TRequest[] requests, CancellationToken cancellationToken)
     {
         // Reset must not split a single batch across two tests.
         lock (_gate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Array.ConvertAll(requests, _Record);
+            return cancellationToken.IsCancellationRequested ? null : Array.ConvertAll(requests, _Record);
         }
     }
 

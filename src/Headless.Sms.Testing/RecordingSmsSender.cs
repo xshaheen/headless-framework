@@ -59,8 +59,12 @@ public sealed class RecordingSmsSender : ISmsSender, IBulkSmsSender
     {
         Argument.IsNotNull(request);
         Argument.IsNotNull(request.Destination);
-        Argument.IsNotEmpty(request.Text);
-        cancellationToken.ThrowIfCancellationRequested();
+        Argument.IsNotNullOrEmpty(request.Text);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SendSingleSmsResponse>(cancellationToken);
+        }
+
         var snapshot = new SendSingleSmsRequest
         {
             Destination = request.Destination,
@@ -68,7 +72,7 @@ public sealed class RecordingSmsSender : ISmsSender, IBulkSmsSender
             Text = request.Text,
             Properties = _CopyProperties(request.Properties),
         };
-        return ValueTask.FromResult(_recorder.Record(snapshot, cancellationToken));
+        return _recorder.RecordAsync(snapshot, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -78,10 +82,13 @@ public sealed class RecordingSmsSender : ISmsSender, IBulkSmsSender
     )
     {
         Argument.IsNotNull(request);
-        Argument.IsNotNull(request.Destinations);
-        Argument.IsNotEmpty(request.Destinations);
-        Argument.IsNotEmpty(request.Text);
-        cancellationToken.ThrowIfCancellationRequested();
+        Argument.IsNotNullOrEmpty(request.Destinations);
+        Argument.IsNotNullOrEmpty(request.Text);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<SendBulkSmsResponse>(cancellationToken);
+        }
+
         var properties = _CopyProperties(request.Properties);
         var messages = request
             .Destinations.Select(destination => new SendSingleSmsRequest
@@ -93,7 +100,12 @@ public sealed class RecordingSmsSender : ISmsSender, IBulkSmsSender
             })
             .ToArray();
 
-        var responses = _recorder.RecordBatch(messages, cancellationToken);
+        var responses = _recorder.TryRecordBatch(messages, cancellationToken);
+        if (responses is null)
+        {
+            return ValueTask.FromCanceled<SendBulkSmsResponse>(cancellationToken);
+        }
+
         var results = messages
             .Select((message, i) => new SmsRecipientResult(message.Destination, responses[i]))
             .ToArray();
