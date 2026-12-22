@@ -7,12 +7,14 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-/// <summary>A disposed server must leave nothing that keeps its host, and every service in it, in memory.</summary>
+/// <summary>A disposed test host must leave nothing that keeps its host, and every service in it, in memory.</summary>
 public sealed class HeadlessTestServerHostReleaseTests : TestBase
 {
     [Theory]
@@ -97,6 +99,68 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
         (await client.GetStringAsync("/", AbortToken)).Should().Be("ok");
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task should_free_a_plain_factory_host_once_it_is_disposed(bool inFactory, bool inBuilder)
+    {
+        // given
+        var hosts = new List<WeakReference>();
+
+        // when
+        for (var i = 0; i < 5; i++)
+        {
+            hosts.Add(await _StartAndDisposePlainHostAsync(inFactory, inBuilder));
+        }
+
+        // then
+        (await _CountAliveAsync(hosts)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_free_a_derived_host_that_also_registers_the_release_itself()
+    {
+        // given
+        await using var server = new HeadlessTestServer<Program>(services =>
+        {
+            services.AddRateLimiter(_ => { });
+            services.AddRateLimiterRelease();
+            services.AddSingleton<IStartupFilter>(new PlacementFilter(RateLimiterPlacement.StartupFilter));
+        });
+        await server.InitializeAsync();
+
+        // when
+        var host = await _StartAndDisposeVariantAsync(server);
+
+        // then
+        (await _CountAliveAsync([host])).Should().Be(0);
+    }
+
+    [Fact]
+    public void should_keep_one_release_ahead_of_every_startup_filter_when_registered_again()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddRateLimiterRelease();
+        services.Insert(
+            0,
+            ServiceDescriptor.Singleton<IStartupFilter>(new PlacementFilter(RateLimiterPlacement.StartupFilter))
+        );
+
+        // when
+        services.AddRateLimiterRelease();
+
+        // then
+        using var provider = services.BuildServiceProvider();
+        provider
+            .GetServices<IStartupFilter>()
+            .Select(filter => filter.GetType())
+            .Should()
+            .Equal(typeof(RateLimiterReleaseFilter), typeof(PlacementFilter));
+    }
+
     private static async Task<int> _CountAliveAsync(List<WeakReference> hosts)
     {
         for (var attempt = 0; attempt < 500; attempt++)
@@ -124,6 +188,43 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
         (await client.GetStringAsync("/", AbortToken)).Should().Be("ok");
 
         return new WeakReference(variant.Services);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> _StartAndDisposePlainHostAsync(bool inFactory, bool inBuilder)
+    {
+        await using var root = new PlainFactory(inFactory);
+        await using var factory = root.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+            {
+                if (inBuilder)
+                {
+                    services.AddRateLimiterRelease();
+                }
+
+                // The test application resolves a clock, which only HeadlessTestServer registers for it.
+                services.AddSingleton(TimeProvider.System);
+
+                // After the release on purpose: a startup filter registered later must be covered too.
+                services.AddRateLimiter(_ => { });
+                services.AddSingleton<IStartupFilter>(new PlacementFilter(RateLimiterPlacement.StartupFilter));
+            })
+        );
+        using var client = factory.CreateClient();
+        (await client.GetStringAsync("/", AbortToken)).Should().Be("ok");
+
+        return new WeakReference(factory.Services);
+    }
+
+    private sealed class PlainFactory(bool releasesRateLimiter) : WebApplicationFactory<Program>
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            if (releasesRateLimiter)
+            {
+                builder.ConfigureTestServices(services => services.AddRateLimiterRelease());
+            }
+        }
     }
 
     public enum RateLimiterPlacement
