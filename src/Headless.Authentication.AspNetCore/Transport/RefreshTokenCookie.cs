@@ -9,19 +9,25 @@ namespace Headless.Authentication.AspNetCore;
 internal sealed class RefreshTokenCookie(
     IHttpContextAccessor accessor,
     IOptionsMonitor<RefreshTokenCookieOptions> optionsMonitor,
-    TimeProvider timeProvider
+    TimeProvider timeProvider,
+    string optionsName
 ) : IRefreshTokenCookie
 {
     private readonly IHttpContextAccessor _accessor = Argument.IsNotNull(accessor);
     private readonly IOptionsMonitor<RefreshTokenCookieOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
+    private readonly string _optionsName = Argument.IsNotNull(optionsName);
 
-    public void Write(string token, DateTimeOffset expiresAt)
+    public void Write(string token, DateTimeOffset? expiresAt)
     {
         Argument.IsNotNullOrEmpty(token);
-        Argument.IsGreaterThan(expiresAt, _timeProvider.GetUtcNow());
 
-        var options = _optionsMonitor.CurrentValue;
+        if (expiresAt is { } expiry)
+        {
+            Argument.IsGreaterThan(expiry, _timeProvider.GetUtcNow(), paramName: nameof(expiresAt));
+        }
+
+        var options = _optionsMonitor.Get(_optionsName);
         var cookie = _CreateCookieOptions(options);
         cookie.Expires = expiresAt;
 
@@ -30,13 +36,13 @@ internal sealed class RefreshTokenCookie(
 
     public string? Read()
     {
-        var value = _GetContext().Request.Cookies[_optionsMonitor.CurrentValue.Name];
+        var value = _GetContext().Request.Cookies[_optionsMonitor.Get(_optionsName).Name];
         return string.IsNullOrEmpty(value) ? null : value;
     }
 
     public void Delete()
     {
-        var options = _optionsMonitor.CurrentValue;
+        var options = _optionsMonitor.Get(_optionsName);
         _GetContext().Response.Cookies.Delete(options.Name, _CreateCookieOptions(options));
     }
 
