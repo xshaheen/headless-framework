@@ -920,7 +920,11 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
         {
           id: 'arguments',
           label: 'Arguments',
-          content: isWait ? null : withheld ? <ArgumentsWithheld /> : payload.isSuccess ? <RunPayload runId={run.id} /> : null,
+          content: isWait ? null : withheld ? (
+            <ArgumentsWithheld />
+          ) : payload.isSuccess ? (
+            <RunPayload runId={run.id} />
+          ) : null,
         },
         {
           id: 'chain',

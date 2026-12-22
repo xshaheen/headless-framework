@@ -1679,7 +1679,10 @@ describe('jobs create form', () => {
 
   it('lists unmatched early signal replies with opaque URL selection, paging, refresh, and removed-row sync', async () => {
     const actor = user()
-    let current = Array.from({ length: 102 }, (_, index) => ({
+    const requestedLimits: (string | readonly string[] | undefined)[] = []
+    // Use a 20-row mocked page (22 total) so the virtualizer keeps the load-more sentinel below the fold while
+    // staying well under Vitest's 5s timeout on slower CI runners.
+    let current = Array.from({ length: 22 }, (_, index) => ({
       id: `opaque${index.toString(16).padStart(8, '0')}`,
       signalName: 'payment.captured',
       occurrence: index === 0 ? 'early  42' : `early-${index}`,
@@ -1693,9 +1696,9 @@ describe('jobs create form', () => {
       {
         extra: (request) => {
           if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {
-            const limit = Number(request.query?.limit ?? '100')
+            requestedLimits.push(request.query?.limit)
             const offset = request.query?.after ? Number(request.query.after) : 0
-            const items = current.slice(offset, offset + limit)
+            const items = current.slice(offset, offset + 20)
             const nextCursor = offset + items.length < current.length ? String(offset + items.length) : undefined
             return { items, nextCursor, snapshotAt: '2026-11-05T10:00:00Z' }
           }
@@ -1709,6 +1712,7 @@ describe('jobs create form', () => {
     const tableOccurrenceEl = await screen.findByText(
       (_, el) => el?.tagName === 'BDI' && el.textContent === 'early  42',
     )
+    expect(requestedLimits).toEqual(['100'])
     expect(tableOccurrenceEl.style.whiteSpace).toBe('break-spaces')
     const firstRow = tableOccurrenceEl.closest('[role="row"]') as HTMLElement
     expect(firstRow).toBeTruthy()
@@ -1726,9 +1730,9 @@ describe('jobs create form', () => {
     expect(view.location().search).not.toContain('tenant-a')
     expect(view.location().search).not.toContain('early')
 
-    // Load more reaches the 102nd (oldest) reply beyond the first 100-row page.
+    // Load more reaches the oldest reply on page 2 via nextCursor.
     await actor.click(screen.getByRole('button', { name: /Load more/i }))
-    expect(await screen.findByText('early-101')).toBeTruthy()
+    expect(await screen.findByText('early-21')).toBeTruthy()
 
     // Removing the open row and clicking persistent Refresh clears ?open= so the inspector stays in sync.
     current = current.slice(1)
@@ -1741,6 +1745,24 @@ describe('jobs create form', () => {
     // Pressing J moves row focus without re-opening a phantom inspector panel.
     await actor.keyboard('j')
     expect(view.location().search).not.toContain('open=')
+  })
+
+  it('omits the Arguments tab for a workflow wait even when the viewer lacks payload permission', async () => {
+    const wait = run('Idle', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-no-perm',
+      waitArmedAt: '2026-11-05T10:00:00Z',
+      waitDueAt: '2026-11-05T10:30:00Z',
+      waitOutcome: 'Armed',
+    })
+    const actor = user()
+    const view = list({ runs: [wait] }, '', { permissions: { canReadPayload: false } })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    expect(within(panel(wait.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+    expect(within(panel(wait.id)).queryByText('Needs payload permission')).toBeNull()
+    expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
   })
 
   it('shows terminal missing-timestamp copy on skipped un-armed waits and distinguishes :: occurrences', async () => {
