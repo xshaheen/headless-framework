@@ -14,19 +14,19 @@ importers:
     dependencies:
       '@tanstack/react-query':
         specifier: ^5.108.7
-        version: 5.108.7(@types/react@19.3.3)(react@19.3.1)
+        version: 5.108.7(@types/react@19.3.4)(react@19.3.1)
       '@uppy/core':
-        specifier: ^6.3.2
-        version: 6.3.2
+        specifier: ^6.4.0
+        version: 6.4.0
       '@uppy/dashboard':
-        specifier: ^6.0.3
-        version: 6.0.3(@uppy/core@6.3.2)
+        specifier: ^6.0.4
+        version: 6.0.4(@uppy/core@6.4.0)
       '@uppy/react':
-        specifier: ^6.1.1
-        version: 6.1.1(@uppy/core@6.3.2)(@uppy/dashboard@6.0.3(@uppy/core@6.3.2))(@uppy/google-drive-picker@2.0.1(@uppy/core@6.3.2))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.3.2))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^6.2.0
+        version: 6.2.0(@uppy/core@6.4.0)(@uppy/dashboard@6.0.4(@uppy/core@6.4.0))(@uppy/google-drive-picker@2.0.1(@uppy/core@6.4.0))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.4.0))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@uppy/tus':
-        specifier: ^6.0.1
-        version: 6.0.1(@uppy/core@6.3.2)
+        specifier: ^6.0.2
+        version: 6.0.2(@uppy/core@6.4.0)
       pretty-bytes:
         specifier: ^7.2.0
         version: 7.2.0
@@ -37,8 +37,8 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
       react-dropzone:
-        specifier: ^20.2.1
-        version: 20.2.1(@types/react@19.3.3)(react@19.3.1)
+        specifier: ^20.2.3
+        version: 20.2.3(@types/react@19.3.4)(react@19.3.1)
       tus-js-client:
         specifier: ^4.3.1
         version: 4.3.1
@@ -47,20 +47,20 @@ importers:
         version: 0.9.0(react@19.3.1)(tus-js-client@4.3.1)
     devDependencies:
       '@types/react':
-        specifier: ^19.3.3
-        version: 19.3.3
+        specifier: ^19.3.4
+        version: 19.3.4
       '@types/react-dom':
         specifier: ^19.3.0
-        version: 19.3.0(@types/react@19.3.3)
+        version: 19.3.0(@types/react@19.3.4)
       '@vitejs/plugin-react':
         specifier: ^6.3.1
-        version: 6.3.1(vite@8.4.2)
+        version: 6.3.1(vite@8.4.3)
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
       vite:
-        specifier: ^8.4.2
-        version: 8.4.2
+        specifier: ^8.4.3
+        version: 8.4.3
 
 packages:
 
@@ -171,6 +171,9 @@ packages:
   '@rolldown/pluginutils@1.1.1':
     resolution: {integrity: sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA==}
 
+  '@rolldown/pluginutils@1.1.2':
+    resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
+
   '@tanstack/query-core@5.108.7':
     resolution: {integrity: sha512-xtKF9iDnfshAv9PCytGLAjt7CmZASPhDLa+7CacrrvvAo4ZEMyIlYxM0hcXHsWjoMzbLuPlqcgungQibpaDsyA==}
 
@@ -192,8 +195,8 @@ packages:
     peerDependencies:
       '@types/react': ^19.3.0
 
-  '@types/react@19.3.3':
-    resolution: {integrity: sha512-K8uWpJc4teiuOPdiP1umjeA9rGMgVPiXuoL66fcS1QlwBT1WMqY8PORmub9FadopIs+RCW6siYEs7Lpq+vDlog==}
+  '@types/react@19.3.4':
+    resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==}
 
   '@typescript/typescript-aix-ppc64@7.0.2':
     resolution: {integrity: sha512-MTKKkWB7p/0E9xi1d1tHtZ5PiLkGEMIq88pK2CubZjOsLtYTLqhgIgi6zepFa+9GHZ6h05NMCkQxGKiPXMxXtQ==}
@@ -315,15 +318,15 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@uppy/components@2.1.1':
-    resolution: {integrity: sha512-U/QUqG0MJDYXIA9KG4P/akcOoKpmVXSdUsySMhZU1riLEA7cUM6iP0JffKMpjw3E8e+BoHrasLg0KrhcgMTU1A==}
+  '@uppy/components@2.2.0':
+    resolution: {integrity: sha512-Qsxqo/pr5epnJP6dugh1t3SK0K41cLzXFCWj74zUtKa6zNgv6diFjGgfTF8Vbp0c0+VXyFGD+y8xD0SyaO/ucQ==}
     peerDependencies:
-      '@uppy/core': ^6.3.1
+      '@uppy/core': ^6.4.0
       '@uppy/google-drive-picker': ^2.0.1
       '@uppy/google-photos-picker': ^2.0.1
-      '@uppy/image-editor': ^5.0.1
-      '@uppy/screen-capture': ^6.0.3
-      '@uppy/webcam': ^6.0.3
+      '@uppy/image-editor': ^5.0.2
+      '@uppy/screen-capture': ^6.0.4
+      '@uppy/webcam': ^6.0.4
     peerDependenciesMeta:
       '@uppy/image-editor':
         optional: true
@@ -332,13 +335,13 @@ packages:
       '@uppy/webcam':
         optional: true
 
-  '@uppy/core@6.3.2':
-    resolution: {integrity: sha512-xZOazr4P59wwEeGJVktH67/0D0OzWy3HbsdCKi368JKzSNgTmDHv2FvGbFqcNY4b3K3j09ji+AwE6Oif7IvTmg==}
+  '@uppy/core@6.4.0':
+    resolution: {integrity: sha512-ciXJoStThdZYm27uzSwLZJGtgIYu0UOQtWIheWrEB4wqtPW2mvbI5LjFCCKLInaaWJS3zZl0tD6d9ilewu+w5Q==}
 
-  '@uppy/dashboard@6.0.3':
-    resolution: {integrity: sha512-n8C/eFEApJSil3SX16+TRf+UdFILsxQaGkz1Izfw1QeMK/e6K3aqyBYQaq5Y2jULFPyJA0eYVCxn3xMq0uPJXg==}
+  '@uppy/dashboard@6.0.4':
+    resolution: {integrity: sha512-bUQUYtoVsfTb7KV68iLhq+ERfs4AjaoUKYZ67zHl04aGkoVQc2g/sF3kI4jLtyOlYgesZD4JqgANobUH3i1JbQ==}
     peerDependencies:
-      '@uppy/core': ^6.3.1
+      '@uppy/core': ^6.4.0
 
   '@uppy/google-drive-picker@2.0.1':
     resolution: {integrity: sha512-ZQ2n9r3Paur2HL1o0Ky8ffwP96NCTYmS9Z/fc8e6q7Re/msKqV2lkZqQ9IZgJ+6lN0pYNjFwCpQeCMxmIp5T2w==}
@@ -350,14 +353,14 @@ packages:
     peerDependencies:
       '@uppy/core': ^6.3.1
 
-  '@uppy/react@6.1.1':
-    resolution: {integrity: sha512-qTJkzyxeB8ui8AWHF9ZRluCv8CN74mtIIryO+UEzyiTb2BtG5c0ARM3FCTvfhCLXsM57vkL70xRyD/89SCsosA==}
+  '@uppy/react@6.2.0':
+    resolution: {integrity: sha512-qSrQHjvYM4UN4Gus1tHu/lk/8qIu7mtgcq8aBMEsmH50MNIXVljrsVx97ea+He+hkylnAvgDes5fw6kmglJVfw==}
     peerDependencies:
-      '@uppy/core': ^6.3.1
-      '@uppy/dashboard': ^6.0.3
-      '@uppy/screen-capture': ^6.0.3
-      '@uppy/status-bar': ^6.0.1
-      '@uppy/webcam': ^6.0.3
+      '@uppy/core': ^6.4.0
+      '@uppy/dashboard': ^6.0.4
+      '@uppy/screen-capture': ^6.0.4
+      '@uppy/status-bar': ^6.0.2
+      '@uppy/webcam': ^6.0.4
       react: ^18.0.0 || ^19.0.0
       react-dom: ^18.0.0 || ^19.0.0
     peerDependenciesMeta:
@@ -370,15 +373,15 @@ packages:
       '@uppy/webcam':
         optional: true
 
-  '@uppy/thumbnail-generator@6.0.1':
-    resolution: {integrity: sha512-tNMn3C6tepp0UDoN6L9L3OLNzwG999s1+crXGLpZI2xG2UZ2uyVFASy4rjJS7/2wsXFsE9+xf1t12Hob8ZYRlQ==}
+  '@uppy/thumbnail-generator@6.0.3':
+    resolution: {integrity: sha512-MPb0b+GLxTSSeTT30og4YACrv+w7nosBFW8jREIuNpgIyuPSlUiHwuWwo9z8K9J/cpKbluwREGSD7Rh9VsyfZA==}
     peerDependencies:
-      '@uppy/core': ^6.2.0
+      '@uppy/core': ^6.4.0
 
-  '@uppy/tus@6.0.1':
-    resolution: {integrity: sha512-svsbIJlVqKoudatxuFf+o7SiK/kklbcQiKDuIoTBfaHKNYJnfDvPjn16iHzQ0kyh6GfBmrc7NHUXXgv5sC6UWw==}
+  '@uppy/tus@6.0.2':
+    resolution: {integrity: sha512-2GZNd4FSI+Ypqe747oG9exRKLFyMmrGbt0xztnTQI83wYjpp8bNyqFd01Byvrw/hU2hJxMTt3P2x8vgtUSRqCQ==}
     peerDependencies:
-      '@uppy/core': ^6.3.1
+      '@uppy/core': ^6.4.0
 
   '@vitejs/plugin-react@6.3.1':
     resolution: {integrity: sha512-kYc/mQZ8hnpFXNJXdrbm6kUbLya+V+Q5o3V2j06tR+4lVSyY9Pgx0eBw+eYTVseNUiMY2hr/3PM/EHVOYNKuHw==}
@@ -413,8 +416,8 @@ packages:
   combine-errors@3.0.3:
     resolution: {integrity: sha512-C8ikRNRMygCwaTx+Ek3Yr+OuZzgZjduCOfSQBjbM8V3MfgcjSTeto/GXP6PAwKvJz/v15b7GHZvx5rOlczFw/Q==}
 
-  csstype@3.2.3:
-    resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
+  csstype@3.2.4:
+    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
 
   custom-error-instance@2.1.1:
     resolution: {integrity: sha512-p6JFxJc3M4OTD2li2qaHkDCw9SfMw82Ldr6OC9Je1aXiGfhx2W8p3GaoeaGrPJTUN9NirTM/KTxHWMUdR1rsUg==}
@@ -429,9 +432,6 @@ packages:
 
   eventemitter3@5.0.4:
     resolution: {integrity: sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==}
-
-  exifr@7.1.3:
-    resolution: {integrity: sha512-g/aje2noHivrRSLbAUtBPWFbxKdKhgj/xr1vATDdUXPOFYJlQ62Ft0oy+72V6XLIpDJfHs6gXLbBLAolqOXYRw==}
 
   fdir@6.5.0:
     resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
@@ -569,9 +569,6 @@ packages:
   mime-match@1.0.2:
     resolution: {integrity: sha512-VXp/ugGDVh3eCLOBCiHZMYWQaTNUHv2IJrut+yXA6+JbLPXHglHwfS/5A5L0ll+jkCY7fIzRJcH6OIunF+c6Cg==}
 
-  namespace-emitter@2.0.1:
-    resolution: {integrity: sha512-N/sMKHniSDJBjfrkbS/tpkPj4RAbvW3mr8UAzvlMHyun93XEm83IAvhWtJVHo+RHn/oO8Job5YN4b+wRjSVp5g==}
-
   nanoid@6.0.2:
     resolution: {integrity: sha512-hIvVOb9Qr1p/9CNNLOe0OlWvgx/ziTsVwKN/GDSsuArN2K0wDiafP3s0SWmsm7o2BdnyS8Z9Z64NFBUbn6ziBg==}
     engines: {node: ^22 || ^24 || >=26}
@@ -583,16 +580,16 @@ packages:
     cpu: [x64, arm64]
     os: [win32]
 
-  p-queue@9.3.3:
-    resolution: {integrity: sha512-NXAOdnEe5FsZJfT4oK84lE1Y5cFFdWlRuOo5tww8DyNMxyRXwn39fIkUtNLKppcPC+UYU/bXujNCUGDv01y7CA==}
+  p-queue@9.3.5:
+    resolution: {integrity: sha512-Lki/zhXFVmDhesBUn/yHRLW9Bte7mE7xoFHzTR8sIomV7a2z+LxYAPkGvdfidNiu4fKSfjtawixxSHcZci5QcQ==}
     engines: {node: '>=20'}
 
   p-retry@8.0.1:
     resolution: {integrity: sha512-NAigyu8hfvJe7MsS18mnc4is0MZtau3QMdBklaJKK23oBQb6occO3UPM3vHmTckW8KhfyjMZaUOqdTFEYliHgg==}
     engines: {node: '>=22'}
 
-  p-timeout@7.0.1:
-    resolution: {integrity: sha512-AxTM2wDGORHGEkPCt8yqxOTMgpfbEHqF51f/5fJCmwFC3C/zNcGT63SymH2ttOAaiIws2zVg4+izQCjrakcwHg==}
+  p-timeout@7.0.2:
+    resolution: {integrity: sha512-prbX4Z3YszrFNgH+MW5Zoeq3baXrMtP/MQnFeET90UB/GtGcGDQ5Usg9OCy6ETjTTntOw1SL2z9fMPUppN3Guw==}
     engines: {node: '>=20'}
 
   picocolors@1.1.1:
@@ -629,8 +626,8 @@ packages:
     peerDependencies:
       react: ^19.3.1
 
-  react-dropzone@20.2.1:
-    resolution: {integrity: sha512-8ldzI42a+iz6jlC5t0HoOO5ce65dU8ZGo8ZpesL2E57JByC8LBUieMrkGj97YYfgMaYKwkhpkfYxKOCKAekywA==}
+  react-dropzone@20.2.3:
+    resolution: {integrity: sha512-FjjKccxEb43zRIgfjeYS7EAhz2FzRXZmql4ypBTSqb3uxW30QaCYCCtjAyYNbRBxCHBtf7lGeoBaunKC7pV+0g==}
     engines: {node: '>= 22'}
     peerDependencies:
       '@types/react': '*'
@@ -692,8 +689,8 @@ packages:
   url-parse@1.5.10:
     resolution: {integrity: sha512-WypcfiRhfeUP9vvF0j6rw0J3hrWrw6iZv3+22h6iRMJ/8z1Tj6XfLP4DsUix5MhMPnXpiHDoKyoZ/bdCkwBCiQ==}
 
-  use-sync-external-store@1.6.0:
-    resolution: {integrity: sha512-Pp6GSwGP/NrPIrxVFAIkOQeyw8lFenOHijQWkUTrDvrF4ALqylP2C/KCkeS9dpUM3KvYRQhna5vt7IL95+ZQ9w==}
+  use-sync-external-store@1.7.0:
+    resolution: {integrity: sha512-6L+EeigHMQhdaIPNIFUKwfWJSwWFQ8gJbJ2DLOs5sDIegTwR9fRxvnM3uciHKjIZhFz+KAv2emhWMRvDmMcY8A==}
     peerDependencies:
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
@@ -703,8 +700,8 @@ packages:
       react: '>=16.8'
       tus-js-client: '>=2.2.0 <5.0.0'
 
-  vite@8.4.2:
-    resolution: {integrity: sha512-d4dCHvfwICKgIMhjM/z7jeDck0b8i/Wx+gXXKNPeJ/kWiwssd8b0euHVSV1AXPJfnT/WcTIaxsueWBemexUpzw==}
+  vite@8.4.3:
+    resolution: {integrity: sha512-mnTcDbQ162pSk9n/6RODI/jK0pz5CbqL23sIqwq6QUB3yseRLQZQX0lzrKP73vccwiE0aKCcI/WDQVX2dlp2Yg==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -805,24 +802,26 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.1': {}
 
+  '@rolldown/pluginutils@1.1.2': {}
+
   '@tanstack/query-core@5.108.7': {}
 
-  '@tanstack/react-query@5.108.7(@types/react@19.3.3)(react@19.3.1)':
+  '@tanstack/react-query@5.108.7(@types/react@19.3.4)(react@19.3.1)':
     dependencies:
       '@tanstack/query-core': 5.108.7
       react: 19.3.1
     optionalDependencies:
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
   '@transloadit/prettier-bytes@2.0.0': {}
 
-  '@types/react-dom@19.3.0(@types/react@19.3.3)':
+  '@types/react-dom@19.3.0(@types/react@19.3.4)':
     dependencies:
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
-  '@types/react@19.3.3':
+  '@types/react@19.3.4':
     dependencies:
-      csstype: 3.2.3
+      csstype: 3.2.4
 
   '@typescript/typescript-aix-ppc64@7.0.2':
     optional: true
@@ -884,11 +883,11 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@uppy/components@2.1.1(@uppy/core@6.3.2)(@uppy/google-drive-picker@2.0.1(@uppy/core@6.3.2))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.3.2))':
+  '@uppy/components@2.2.0(@uppy/core@6.4.0)(@uppy/google-drive-picker@2.0.1(@uppy/core@6.4.0))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.4.0))':
     dependencies:
-      '@uppy/core': 6.3.2
-      '@uppy/google-drive-picker': 2.0.1(@uppy/core@6.3.2)
-      '@uppy/google-photos-picker': 2.0.1(@uppy/core@6.3.2)
+      '@uppy/core': 6.4.0
+      '@uppy/google-drive-picker': 2.0.1(@uppy/core@6.4.0)
+      '@uppy/google-photos-picker': 2.0.1(@uppy/core@6.4.0)
       clsx: 2.1.1
       dequal: 2.0.3
       preact: 10.29.8
@@ -896,26 +895,25 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@uppy/core@6.3.2':
+  '@uppy/core@6.4.0':
     dependencies:
       '@transloadit/prettier-bytes': 2.0.0
       classnames: 2.5.1
       lodash: 4.18.1
       mime-match: 1.0.2
-      namespace-emitter: 2.0.1
       nanoid: 6.0.2
-      p-queue: 9.3.3
+      p-queue: 9.3.5
       p-retry: 8.0.1
       preact: 10.29.8
       type-fest: 5.10.0
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@uppy/dashboard@6.0.3(@uppy/core@6.3.2)':
+  '@uppy/dashboard@6.0.4(@uppy/core@6.4.0)':
     dependencies:
       '@transloadit/prettier-bytes': 2.0.0
-      '@uppy/core': 6.3.2
-      '@uppy/thumbnail-generator': 6.0.1(@uppy/core@6.3.2)
+      '@uppy/core': 6.4.0
+      '@uppy/thumbnail-generator': 6.0.3(@uppy/core@6.4.0)
       classnames: 2.5.1
       lodash: 4.18.1
       nanoid: 6.0.2
@@ -924,49 +922,48 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@uppy/google-drive-picker@2.0.1(@uppy/core@6.3.2)':
+  '@uppy/google-drive-picker@2.0.1(@uppy/core@6.4.0)':
     dependencies:
-      '@uppy/core': 6.3.2
+      '@uppy/core': 6.4.0
       preact: 10.29.8
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@uppy/google-photos-picker@2.0.1(@uppy/core@6.3.2)':
+  '@uppy/google-photos-picker@2.0.1(@uppy/core@6.4.0)':
     dependencies:
-      '@uppy/core': 6.3.2
+      '@uppy/core': 6.4.0
       preact: 10.29.8
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@uppy/react@6.1.1(@uppy/core@6.3.2)(@uppy/dashboard@6.0.3(@uppy/core@6.3.2))(@uppy/google-drive-picker@2.0.1(@uppy/core@6.3.2))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.3.2))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@uppy/react@6.2.0(@uppy/core@6.4.0)(@uppy/dashboard@6.0.4(@uppy/core@6.4.0))(@uppy/google-drive-picker@2.0.1(@uppy/core@6.4.0))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.4.0))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@uppy/components': 2.1.1(@uppy/core@6.3.2)(@uppy/google-drive-picker@2.0.1(@uppy/core@6.3.2))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.3.2))
-      '@uppy/core': 6.3.2
+      '@uppy/components': 2.2.0(@uppy/core@6.4.0)(@uppy/google-drive-picker@2.0.1(@uppy/core@6.4.0))(@uppy/google-photos-picker@2.0.1(@uppy/core@6.4.0))
+      '@uppy/core': 6.4.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
-      use-sync-external-store: 1.6.0(react@19.3.1)
+      use-sync-external-store: 1.7.0(react@19.3.1)
     optionalDependencies:
-      '@uppy/dashboard': 6.0.3(@uppy/core@6.3.2)
+      '@uppy/dashboard': 6.0.4(@uppy/core@6.4.0)
     transitivePeerDependencies:
       - '@uppy/google-drive-picker'
       - '@uppy/google-photos-picker'
       - '@uppy/image-editor'
       - preact-render-to-string
 
-  '@uppy/thumbnail-generator@6.0.1(@uppy/core@6.3.2)':
+  '@uppy/thumbnail-generator@6.0.3(@uppy/core@6.4.0)':
     dependencies:
-      '@uppy/core': 6.3.2
-      exifr: 7.1.3
+      '@uppy/core': 6.4.0
 
-  '@uppy/tus@6.0.1(@uppy/core@6.3.2)':
+  '@uppy/tus@6.0.2(@uppy/core@6.4.0)':
     dependencies:
-      '@uppy/core': 6.3.2
+      '@uppy/core': 6.4.0
       tus-js-client: 4.3.1
 
-  '@vitejs/plugin-react@6.3.1(vite@8.4.2)':
+  '@vitejs/plugin-react@6.3.1(vite@8.4.3)':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
-      vite: 8.4.2
+      vite: 8.4.3
 
   attr-accept@4.0.1: {}
 
@@ -981,7 +978,7 @@ snapshots:
       custom-error-instance: 2.1.1
       lodash.uniqby: 4.5.0
 
-  csstype@3.2.3: {}
+  csstype@3.2.4: {}
 
   custom-error-instance@2.1.1: {}
 
@@ -990,8 +987,6 @@ snapshots:
   detect-libc@2.1.2: {}
 
   eventemitter3@5.0.4: {}
-
-  exifr@7.1.3: {}
 
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
@@ -1091,23 +1086,21 @@ snapshots:
     dependencies:
       wildcard: 1.1.2
 
-  namespace-emitter@2.0.1: {}
-
   nanoid@6.0.2: {}
 
   napi-windows-process-start-time@0.1.0:
     optional: true
 
-  p-queue@9.3.3:
+  p-queue@9.3.5:
     dependencies:
       eventemitter3: 5.0.4
-      p-timeout: 7.0.1
+      p-timeout: 7.0.2
 
   p-retry@8.0.1:
     dependencies:
       is-network-error: 1.3.2
 
-  p-timeout@7.0.1: {}
+  p-timeout@7.0.2: {}
 
   picocolors@1.1.1: {}
 
@@ -1136,13 +1129,13 @@ snapshots:
       react: 19.3.1
       scheduler: 0.28.0
 
-  react-dropzone@20.2.1(@types/react@19.3.3)(react@19.3.1):
+  react-dropzone@20.2.3(@types/react@19.3.4)(react@19.3.1):
     dependencies:
       attr-accept: 4.0.1
       file-selector: 5.0.3
       react: 19.3.1
     optionalDependencies:
-      '@types/react': 19.3.3
+      '@types/react': 19.3.4
 
   react@19.3.1: {}
 
@@ -1153,7 +1146,7 @@ snapshots:
   rolldown@1.4.0:
     dependencies:
       '@oxc-project/types': 0.161.0
-      '@rolldown/pluginutils': 1.1.1
+      '@rolldown/pluginutils': 1.1.2
     optionalDependencies:
       '@rolldown/binding-android-arm-eabi': 1.4.0
       '@rolldown/binding-android-arm64': 1.4.0
@@ -1229,7 +1222,7 @@ snapshots:
       querystringify: 2.2.0
       requires-port: 1.0.0
 
-  use-sync-external-store@1.6.0(react@19.3.1):
+  use-sync-external-store@1.7.0(react@19.3.1):
     dependencies:
       react: 19.3.1
 
@@ -1238,7 +1231,7 @@ snapshots:
       react: 19.3.1
       tus-js-client: 4.3.1
 
-  vite@8.4.2:
+  vite@8.4.3:
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
