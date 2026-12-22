@@ -261,6 +261,43 @@ public sealed class EnumNamingBindingTests : TestBase
             .Contain(x => x.RoutePattern.RawText == "/self-list-form");
     }
 
+    [Theory]
+    [InlineData("/array-and-scalar")]
+    [InlineData("/scalar-and-array")]
+    public async Task should_refuse_a_repeated_value_a_single_parameter_reads_too(string url)
+    {
+        await using var app = await _StartAsync();
+        var client = app.GetTestClient();
+
+        (await client.GetStringAsync($"{url}?s=on-hold", AbortToken)).Should().Be("OnHold;OnHold");
+        // Enum.TryParse would OR the two members into a third one.
+        using var repeated = await client.GetAsync($"{url}?s=active&s=in_active", AbortToken);
+        await _ShouldBeInvalidParameterAsync(repeated, "s");
+    }
+
+    [Fact]
+    public async Task should_keep_a_quoted_flags_combination_of_a_header_list_together()
+    {
+        await using var app = await _StartAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/header-access");
+        request.Headers.TryAddWithoutValidation("X-Access", "\"can_read, can_write\", can_read");
+
+        using var response = await app.GetTestClient().SendAsync(request, AbortToken);
+
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("CanRead, CanWrite|CanRead");
+    }
+
+    [Fact]
+    public async Task should_ignore_the_static_properties_of_a_form_type()
+    {
+        await using var app = await _StartAsync();
+        using var form = new FormUrlEncodedContent([new("Status", "in_active"), new("Default", "other")]);
+
+        using var posted = await app.GetTestClient().PostAsync("/static-form", form, AbortToken);
+
+        (await posted.Content.ReadAsStringAsync(AbortToken)).Should().Be("InActive");
+    }
+
     [Fact]
     public async Task should_bind_the_endpoint_another_policy_puts_in_place_of_a_dynamic_one()
     {
@@ -451,6 +488,20 @@ public sealed class EnumNamingBindingTests : TestBase
                 $"{tree.Status},{tree.Owner?.Tree?.Owner?.Tree?.Status}"
             )
             .DisableAntiforgery();
+        app.MapGet(
+            "/array-and-scalar",
+            ([FromQuery(Name = "s")] NamedStatus[] all, [FromQuery(Name = "s")] NamedStatus one) =>
+                $"{string.Join('|', all)};{one}"
+        );
+        app.MapGet(
+            "/scalar-and-array",
+            ([FromQuery(Name = "s")] NamedStatus one, [FromQuery(Name = "s")] NamedStatus[] all) =>
+                $"{string.Join('|', all)};{one}"
+        );
+        app.MapGet("/header-access", ([FromHeader(Name = "X-Access")] NamedAccess[] access) =>
+            string.Join('|', access)
+        );
+        app.MapPost("/static-form", ([FromForm] NamedStatic value) => value.Status.ToString()).DisableAntiforgery();
         app.MapPost("/self-list-form", ([FromForm] NamedSelfList list) => list.Count).DisableAntiforgery();
         app.MapGet("/query", (NamedStatus? status) => status?.ToString() ?? "none");
         app.MapGet("/dynamic", (NamedStatus status) => status.ToString()).WithMetadata(new DynamicRoute());
@@ -587,6 +638,13 @@ public sealed class NamedOwnedTree
 public sealed class NamedTreeOwner
 {
     public NamedOwnedTree? Tree { get; set; }
+}
+
+public sealed class NamedStatic
+{
+    public static NamedStatus Default { get; set; } = NamedStatus.Active;
+
+    public NamedStatus Status { get; set; }
 }
 
 public sealed class NamedSelfList : List<NamedSelfList>;

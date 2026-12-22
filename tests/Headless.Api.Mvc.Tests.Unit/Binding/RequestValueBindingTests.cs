@@ -178,6 +178,9 @@ public sealed class RequestValueBindingTests : TestBase
     [InlineData("access?access=read&access=WRITE", "Read, Write")]
     [InlineData("list?status=ACTIVE&status=on-hold", "Active|OnHold")]
     [InlineData("route/on-hold", "OnHold")]
+    [InlineData("map?map[on-hold]=a&map[ACTIVE]=b", "Active=b|OnHold=a")]
+    [InlineData("map?map[0].Key=on-hold&map[0].Value=a", "OnHold=a")]
+    [InlineData("map", "")]
     // An explicit [ModelBinder] wins over the naming too.
     [InlineData("custom?status=anything", "OnHold")]
     public async Task should_bind_the_spelling_of_the_host_naming(string url, string expected)
@@ -196,6 +199,8 @@ public sealed class RequestValueBindingTests : TestBase
     [InlineData("query?status=OnHold", "status")]
     [InlineData("access?access=read,2", "access")]
     [InlineData("route/3", "status")]
+    [InlineData("map?map[3]=a", "map[3]")]
+    [InlineData("map?map[bogus]=a", "map[bogus]")]
     public async Task should_answer_400_for_a_value_the_host_naming_does_not_know(string url, string parameter)
     {
         await using var app = await _StartAsync(JsonNamingPolicy.SnakeCaseUpper);
@@ -311,6 +316,10 @@ public sealed class BindingsController : ControllerBase
 
     [HttpGet("list")]
     public string List([FromQuery] MemberStatus[] status) => string.Join('|', status);
+
+    [HttpGet("map")]
+    public string Map([FromQuery] Dictionary<MemberStatus, string> map) =>
+        string.Join('|', map.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}"));
 
     [HttpGet("page")]
     public string Page([FromQuery] int index) => index.ToString(CultureInfo.InvariantCulture);

@@ -57,7 +57,8 @@ internal sealed class EnumNamingSchemaTransformer : IOpenApiSchemaTransformer
         // The shapes the exporter gives the platform's converter: a list of names has no type, and flags have no list.
         if (underlying.IsDefined(typeof(FlagsAttribute), inherit: false))
         {
-            schema.Type = nullable ? JsonSchemaType.String | JsonSchemaType.Null : JsonSchemaType.String;
+            // Nullable and required uses share the component, and the generator marks the nullable ones where they are.
+            schema.Type = JsonSchemaType.String;
 
             return;
         }

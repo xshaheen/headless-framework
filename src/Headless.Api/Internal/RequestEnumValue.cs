@@ -54,8 +54,14 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
             );
         }
 
-        // Two parameters may read the same request value, which is checked and rewritten once.
-        return [.. values.DistinctBy(x => (x.Source, x.Name.ToUpperInvariant(), x.EnumType))];
+        // Two parameters may read the same request value, which is checked and rewritten once. It may repeat only when
+        // every one of them takes several values.
+        return
+        [
+            .. values
+                .GroupBy(x => (x.Source, x.Name.ToUpperInvariant(), x.EnumType))
+                .Select(x => x.First() with { IsCollection = x.All(value => value.IsCollection) }),
+        ];
     }
 
     private static void _CollectParameter(
@@ -250,7 +256,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
         Type type
     )
     {
-        var properties = type.GetProperties();
+        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
 
         if (type.GetConstructors() is [var constructor] && constructor.GetParameters() is { Length: > 0 } parameters)
         {
@@ -278,7 +284,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
     // them initializes. It supports no type with several constructors.
     private static IEnumerable<(Type Type, string Name)> _FormMembers(Type type)
     {
-        var properties = type.GetProperties();
+        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
         var constructors = type.GetConstructors();
 
         if (constructors.Length > 1)

@@ -132,7 +132,15 @@ internal sealed class EnumNamingRequestRewriter(
                     return value.Name;
                 }
 
-                request.Headers[value.Name] = rewritten;
+                if (value.IsCollection)
+                {
+                    // Quotes a [Flags] combination, so ASP.NET Core does not split it into two items.
+                    request.Headers.SetCommaSeparatedValues(value.Name, rewritten.ToArray()!);
+                }
+                else
+                {
+                    request.Headers[value.Name] = rewritten;
+                }
             }
         }
 

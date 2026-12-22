@@ -114,8 +114,10 @@ public sealed class EnumNamingDocumentTests : TestBase
             .ShouldBeJson("""{ "type": "string", "enum": ["not_started", "in_progress"] }""");
     }
 
-    [Fact]
-    public async Task should_describe_every_enum_shape_as_the_platform_converter_does()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_describe_every_enum_shape_as_the_platform_converter_does(bool nullableFirst)
     {
         var named = await _ShapesAsync(services =>
             services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy)
@@ -132,7 +134,7 @@ public sealed class EnumNamingDocumentTests : TestBase
         named["components"]!["schemas"]!.ToJsonString().Should().Contain("in_progress");
         named["components"]!["schemas"]!.ToJsonString().Should().Be(platform["components"]!["schemas"]!.ToJsonString());
 
-        static Task<JsonNode> _ShapesAsync(Action<IServiceCollection> configure) =>
+        Task<JsonNode> _ShapesAsync(Action<IServiceCollection> configure) =>
             OpenApiTestHost.GetDocumentAsync(
                 builder =>
                 {
@@ -140,7 +142,15 @@ public sealed class EnumNamingDocumentTests : TestBase
                     builder.Services.ConfigureHeadlessMinimalApi();
                     configure(builder.Services);
                 },
-                app => app.MapPost("/shapes", (TaskShapes body) => TypedResults.Ok(body)),
+                app =>
+                {
+                    if (nullableFirst)
+                    {
+                        app.MapPost("/nullable", (NullableTaskShapes body) => TypedResults.Ok(body));
+                    }
+
+                    app.MapPost("/shapes", (TaskShapes body) => TypedResults.Ok(body));
+                },
                 "v1",
                 AbortToken
             );
@@ -167,6 +177,13 @@ public sealed class EnumNamingDocumentTests : TestBase
         CanRead = 1,
         CanWrite = 2,
     }
+
+    public sealed record NullableTaskShapes(
+        TaskState? State,
+        TaskAccess? Access,
+        TaskAccess?[] Many,
+        Dictionary<string, TaskAccess?> ByName
+    );
 
     public sealed record TaskShapes(
         TaskState State,

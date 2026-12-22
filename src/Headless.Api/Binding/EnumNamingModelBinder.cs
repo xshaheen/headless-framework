@@ -47,9 +47,80 @@ internal sealed class EnumNamingModelBinder(EnumNaming naming, Type enumType, IM
     }
 }
 
+/// <summary>
+/// Reads the enum keys of a dictionary, <c>map[in_progress]=1</c>, by the host's <see cref="EnumNaming"/>. MVC converts
+/// such a key itself instead of asking for a binder, so the keys are renamed before it sees them.
+/// </summary>
+internal sealed class EnumNamingKeyModelBinder(EnumNames names, Type enumType, IModelBinder inner) : IModelBinder
+{
+    public async Task BindModelAsync(ModelBindingContext bindingContext)
+    {
+        if (bindingContext.ValueProvider is not IEnumerableValueProvider provider)
+        {
+            await inner.BindModelAsync(bindingContext).ConfigureAwait(false);
+
+            return;
+        }
+
+        bindingContext.ValueProvider = new KeyValueProvider(provider, names, enumType, bindingContext);
+
+        try
+        {
+            await inner.BindModelAsync(bindingContext).ConfigureAwait(false);
+        }
+        finally
+        {
+            bindingContext.ValueProvider = provider;
+        }
+    }
+
+    private sealed class KeyValueProvider(
+        IEnumerableValueProvider inner,
+        EnumNames names,
+        Type enumType,
+        ModelBindingContext context
+    ) : IEnumerableValueProvider
+    {
+        private readonly string _dictionary = context.ModelName;
+
+        public bool ContainsPrefix(string prefix) => inner.ContainsPrefix(prefix);
+
+        public ValueProviderResult GetValue(string key) => inner.GetValue(key);
+
+        public IDictionary<string, string> GetKeysFromPrefix(string prefix)
+        {
+            var keys = inner.GetKeysFromPrefix(prefix);
+
+            // The values may be dictionaries of their own.
+            if (!string.Equals(prefix, _dictionary, StringComparison.Ordinal))
+            {
+                return keys;
+            }
+
+            var named = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            foreach (var (key, fullName) in keys)
+            {
+                if (names.TryGetMemberNames(key, out var memberNames))
+                {
+                    named.TryAdd(memberNames, fullName);
+                }
+                else
+                {
+                    context.ModelState.TryAddModelError(fullName, $"The key '{key}' is not a name of {enumType.Name}.");
+                }
+            }
+
+            return named;
+        }
+    }
+}
+
 /// <summary>Puts <see cref="EnumNamingModelBinder"/> in front of MVC's own enum binder when the host has a naming.</summary>
 internal sealed class EnumNamingModelBinderProvider(EnumNaming naming) : IModelBinderProvider
 {
+    private readonly DictionaryModelBinderProvider _dictionaries = new();
+
     public IModelBinder? GetBinder(ModelBinderProviderContext context)
     {
         var source = context.BindingInfo.BindingSource;
@@ -57,13 +128,21 @@ internal sealed class EnumNamingModelBinderProvider(EnumNaming naming) : IModelB
         // The input formatter reads a body. HeaderModelBinder supplies the header's value provider and then asks again
         // with the source cleared, so claiming the header here would read an empty one. An explicit [ModelBinder] wins.
         if (
-            !context.Metadata.UnderlyingOrModelType.IsEnum
-            || source == BindingSource.Body
+            source == BindingSource.Body
             || source == BindingSource.Header
             || context.BindingInfo.BinderType is not null
         )
         {
             return null;
+        }
+
+        if (!context.Metadata.UnderlyingOrModelType.IsEnum)
+        {
+            return
+                _KeyType(context.Metadata.ModelType) is { IsEnum: true } keyType
+                && _dictionaries.GetBinder(context) is { } dictionary
+                ? new EnumNamingKeyModelBinder(naming.For(keyType), keyType, dictionary)
+                : null;
         }
 
         var inner = new SimpleTypeModelBinder(
@@ -73,6 +152,12 @@ internal sealed class EnumNamingModelBinderProvider(EnumNaming naming) : IModelB
 
         return new EnumNamingModelBinder(naming, context.Metadata.UnderlyingOrModelType, inner);
     }
+
+    private static Type? _KeyType(Type type) =>
+        type.GetInterfaces()
+            .Prepend(type)
+            .FirstOrDefault(x => x.IsGenericType && x.GetGenericTypeDefinition() == typeof(IDictionary<,>))
+            ?.GetGenericArguments()[0];
 }
 
 /// <summary>Adds <see cref="EnumNamingModelBinderProvider"/> to MVC when the host has a naming.</summary>
