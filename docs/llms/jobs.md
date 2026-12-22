@@ -67,6 +67,8 @@ The default path:
 | Branch exclusively onto one named workflow path | `Decide(...)`, `JobDecisionPath`, and `context.Decide(path)` | Conditional enqueueing or empty-step flags |
 | Pass durable typed data between workflow steps | `JobStepKey<T>`, `Named(key)`, `SetResult`, `GetStepResultAsync`, or typed `FanOut(key, ...)` + `GetJoinBranchResultsAsync` | Stashing results in an ad-hoc table or mutating arguments |
 | Pause a workflow for an external reply with a timeout | `JobSignalKey<T>`, `WaitFor`, `IJobScheduler.SignalAsync` (or `unit.Jobs.SignalAsync`), `context.GetSignalAsync` | Polling loops or ad-hoc correlation tables |
+| Undo prior workflow steps on unhandled failure or cancellation | `CompensateWith`, `context.RegisterCompensationAsync`, `JobCompensationOptions` | Ad-hoc cleanup inside `Catch` or swallowing failures |
+| Repair a halted rollback (`CompensationFailed`) or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing undo jobs |
 | Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
 | Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
@@ -157,10 +159,17 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.MaxWorkflowNodes = 512; // default: 512; total nodes allowed per workflow enqueue
         scheduler.MaxDecisionPaths = 64; // default: 64; maximum declared paths per decider step
         scheduler.MaxUnmatchedSignalReplies = 1_000; // default: 1,000; active unmatched early replies per (scope, signal)
+        scheduler.MaxCompensationsPerStep = 32; // default: 32; descriptors allowed on one workflow step
+        scheduler.MaxCompensationsPerWorkflow = 512; // default: 512; descriptors allowed across one workflow
+        scheduler.MaxCompensationPayloadBytes = 64 * 1024; // default: 64 KiB uncompressed per undo payload
+        scheduler.MaxWorkflowCompensationBytes = 8 * 1024 * 1024; // default: 8 MiB cumulative undo payload bytes per workflow
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
     options.SetSignalEarlyReplyLifetime(TimeSpan.FromHours(24)); // default: 24 hours
     options.SetSignalTombstoneRetention(TimeSpan.FromDays(30)); // default: 30 days
+    options.SetDefaultCompensationAttemptTimeout(TimeSpan.FromMinutes(5)); // default: 5 min per undo attempt
+    options.SetWorkflowCancellationGrace(TimeSpan.FromMinutes(2)); // default: 2 min before store force-terminates cancelled steps
+    options.SetWorkflowDispatchGrace(TimeSpan.FromMinutes(10)); // default: 10 min before unclaimed workflow members expire Failed
 
     options.ConfigureStorage(storage => storage.Schema = "background"); // default: "headless"
     options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
