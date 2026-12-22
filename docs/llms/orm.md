@@ -528,9 +528,9 @@ public sealed class OrganizationIdConverter()
 `Organization.Id` and `Member.OrganizationId` are both of type `OrganizationId`. `Organization` defines the tenant, so leave it unowned.
 
 - `ICurrentTenant.Id` stays a string. Headless converts it to the key for the query filter and for stamping, and converts the key back for the write guard.
-- The converter must return every tenant ID unchanged: ID to key to the same string, compared ordinally. When it throws, changes the ID (for example by lowercasing it), or drops it, queries, stamping, and saves under that tenant throw `InvalidOperationException`. They never fall back to an unfiltered query or to host rows.
+- The converter must return every tenant ID unchanged: ID to key to the same string, compared ordinally. When it throws, changes the ID (for example by lowercasing it), or drops it, queries and stamping under that tenant throw `InvalidOperationException`. They never fall back to an unfiltered query or to host rows.
 - `HasConversion<string>()` works for types EF Core converts itself, such as `Guid`. EF Core writes a `Guid` in lowercase with hyphens, so `ICurrentTenant.Id` must use that format.
-- A struct key's default value means "no tenant assigned", like `null` on a string. For host rows, make the property nullable (`OrganizationId?`).
+- A struct key's default value means "no tenant assigned", like `null` on a string, so the struct's `Equals` must treat two default values as equal. For host rows, make the property nullable (`OrganizationId?`).
 - `IMultiTenant.TenantId` stays a string. To use the interface with a typed property, implement the member explicitly: `string? IMultiTenant.TenantId => TenantId?.Value;`. Write LINQ against the typed property: a query that compares the interface member with a string throws when it runs.
 - A property type with no converter, or one that stores anything but a string, fails the model build with `InvalidOperationException` naming the property.
 - Tenant-owned Identity accepts only `string` tenant properties.

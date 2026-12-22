@@ -61,6 +61,69 @@ public sealed class TypedTenantKeyTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_the_tenant_when_it_converts_to_an_unset_struct_key()
+    {
+        await using var host = await KeyHost<GuidByProviderType>.CreateAsync(AbortToken);
+
+        await _ShouldRefuseAsync(host, Guid.Empty.ToString(), "*is not stored unchanged*");
+    }
+
+    [Fact]
+    public async Task should_isolate_derived_rows_when_the_converter_comes_from_the_foreign_key_principal()
+    {
+        await using var host = await KeyHost<InheritedKey>.CreateAsync(AbortToken, guard: true);
+        await host.AddAsync("tenant-a", AbortToken);
+        await host.AddAsync("tenant-b", AbortToken);
+
+        (await host.ReadAsync("tenant-a", AbortToken)).Should().Equal(new PlainStruct("tenant-a"));
+    }
+
+    [Fact]
+    public async Task should_reject_owned_changes_from_another_tenant()
+    {
+        await using var host = await KeyHost<InheritedKey>.CreateAsync(AbortToken, guard: true);
+        await host.AddAsync("tenant-a", AbortToken);
+
+        await host.UseAsync("tenant-a", async db =>
+        {
+            var row = await db.Set<DerivedRow>().SingleAsync(AbortToken);
+            row.Details.Note = "own tenant";
+            await db.SaveChangesAsync(AbortToken);
+
+            row.Details.Note = "other tenant";
+            host.CurrentTenant.Current = "tenant-b";
+            await db.Invoking(x => x.SaveChangesAsync(AbortToken)).Should().ThrowAsync<CrossTenantWriteException>();
+            return true;
+        });
+    }
+
+    [Fact]
+    public async Task should_read_the_executing_context_when_context_types_share_a_model()
+    {
+        await using var host = await KeyHost<SharedModelKey>.CreateAsync(AbortToken);
+        await host.AddAsync("tenant-a", AbortToken);
+        await host.AddAsync("tenant-b", AbortToken);
+
+        await host.UseAsync("tenant-a", async modelOwner =>
+        {
+            var services = new ServiceCollection();
+            services.AddHeadlessDbContext<SharedModelContext>(options =>
+                options.UseSqlite(modelOwner.Database.GetDbConnection()).UseModel(modelOwner.Model)
+            );
+            services.AddSingleton<ICurrentTenant>(new CountingCurrentTenant { Current = "tenant-b" });
+            await using var provider = services.BuildServiceProvider(validateScopes: true);
+            await using var scope = provider.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<SharedModelContext>();
+
+            (await db.Set<Row<PlainStruct>>().Select(x => x.TenantId).ToListAsync(AbortToken))
+                .Should()
+                .Equal(new PlainStruct("tenant-b"));
+            (await db.Set<StringRow>().Select(x => x.TenantId).ToListAsync(AbortToken)).Should().Equal("tenant-b");
+            return true;
+        });
+    }
+
+    [Fact]
     public async Task should_compile_one_plan_and_read_the_tenant_once_per_execution()
     {
         await using var host = await KeyHost<PlainStructKey>.CreateAsync(AbortToken);
@@ -79,7 +142,7 @@ public sealed class TypedTenantKeyTests : TestBase
     [Fact]
     public async Task should_throw_when_the_read_guard_is_on_and_no_tenant_is_set()
     {
-        await using var host = await KeyHost<PlainStructKey>.CreateAsync(AbortToken, guardReads: true);
+        await using var host = await KeyHost<PlainStructKey>.CreateAsync(AbortToken, guard: true);
 
         var read = () => host.ReadAsync(tenant: null, AbortToken);
 
@@ -166,6 +229,45 @@ public sealed class TypedTenantKeyTests : TestBase
                 .HasConversion(key => key.Value, value => new PlainStruct(value));
     }
 
+    // Only the principal's key names a converter; the tenant property gets it through the relationship.
+    private sealed class InheritedKey : IKeyMapping
+    {
+        public static IRow CreateRow() => new DerivedRow();
+
+        public static IQueryable<IRow> Rows(DbContext db) => db.Set<DerivedRow>();
+
+        public static void Configure(ModelBuilder modelBuilder)
+        {
+            modelBuilder
+                .Entity<Principal>()
+                .Property(x => x.Id)
+                .HasConversion(key => key.Value, value => new PlainStruct(value));
+            var root = modelBuilder.Entity<BaseRow>();
+            root.IsTenantOwned(nameof(BaseRow.PrincipalId));
+            root.HasOne<Principal>().WithMany().HasForeignKey(x => x.PrincipalId);
+            root.OwnsOne(x => x.Details);
+            modelBuilder.Entity<DerivedRow>();
+        }
+    }
+
+    private sealed class SharedModelKey : IKeyMapping
+    {
+        public static IRow CreateRow() => new Row<PlainStruct>();
+
+        public static IQueryable<IRow> Rows(DbContext db) => db.Set<Row<PlainStruct>>();
+
+        public static void Configure(ModelBuilder modelBuilder)
+        {
+            PlainStructKey.Configure(modelBuilder);
+            modelBuilder
+                .Entity<StringRow>()
+                .HasData(
+                    new StringRow { Id = 1, TenantId = "tenant-a" },
+                    new StringRow { Id = 2, TenantId = "tenant-b" }
+                );
+        }
+    }
+
     private sealed class BinaryKey : IKeyMapping
     {
         public static IRow CreateRow() => new Row<Guid?>();
@@ -206,6 +308,41 @@ public sealed class TypedTenantKeyTests : TestBase
         object? IRow.Key => TenantId;
     }
 
+    private sealed class StringRow : IMultiTenant
+    {
+        public int Id { get; set; }
+
+        public string? TenantId { get; set; }
+    }
+
+    private sealed class Principal
+    {
+        public PlainStruct Id { get; set; }
+    }
+
+    private abstract class BaseRow : IRow
+    {
+        public Guid Id { get; set; } = Guid.NewGuid();
+
+        public PlainStruct PrincipalId { get; set; }
+
+        public RowDetails Details { get; set; } = new();
+
+        object? IRow.Key => PrincipalId;
+    }
+
+    private sealed class DerivedRow : BaseRow;
+
+    private sealed class RowDetails
+    {
+        public string Note { get; set; } = "";
+    }
+
+    private sealed class SharedModelContext(DbContextOptions<SharedModelContext> options) : HeadlessDbContext(options)
+    {
+        public override string? DefaultSchema => null;
+    }
+
     private sealed class KeyContext<TMapping>(DbContextOptions<KeyContext<TMapping>> options)
         : HeadlessDbContext(options)
         where TMapping : IKeyMapping
@@ -244,7 +381,7 @@ public sealed class TypedTenantKeyTests : TestBase
     private sealed class KeyHost<TMapping> : IAsyncDisposable
         where TMapping : IKeyMapping
     {
-        private readonly SqliteConnection _connection = new("Data Source=:memory:");
+        private readonly SqliteConnection _connection = new("Data Source=:memory:;Foreign Keys=False");
 
         // EF Core shares compiled plans across contexts of one type, so a private cache keeps another test's plan out.
         private readonly MemoryCache _queryCache = new(new MemoryCacheOptions());
@@ -254,10 +391,7 @@ public sealed class TypedTenantKeyTests : TestBase
 
         public int Compilations { get; set; }
 
-        public static async Task<KeyHost<TMapping>> CreateAsync(
-            CancellationToken cancellationToken,
-            bool guardReads = false
-        )
+        public static async Task<KeyHost<TMapping>> CreateAsync(CancellationToken cancellationToken, bool guard = false)
         {
             var host = new KeyHost<TMapping>();
             await host._connection.OpenAsync(cancellationToken);
@@ -269,9 +403,11 @@ public sealed class TypedTenantKeyTests : TestBase
                     .UseMemoryCache(host._queryCache)
                     .LogTo((id, _) => id == CoreEventId.QueryCompilationStarting, _ => host.Compilations++)
             );
-            if (guardReads)
+            if (guard)
             {
-                builder.AddHeadlessTenancy(tenancy => tenancy.EntityFramework(ef => ef.GuardTenantReads()));
+                builder.AddHeadlessTenancy(tenancy =>
+                    tenancy.EntityFramework(ef => ef.GuardTenantReads().GuardTenantWrites())
+                );
             }
 
             services.AddSingleton<ICurrentTenant>(host.CurrentTenant);
@@ -282,21 +418,22 @@ public sealed class TypedTenantKeyTests : TestBase
             return host;
         }
 
-        public async Task AddAsync(string tenant, CancellationToken cancellationToken)
-        {
-            CurrentTenant.Current = tenant;
-            await using var scope = _provider.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<KeyContext<TMapping>>();
-            db.Add(TMapping.CreateRow());
-            await db.SaveChangesAsync(cancellationToken);
-        }
+        public Task AddAsync(string tenant, CancellationToken cancellationToken) => UseAsync(tenant, db =>
+            {
+                db.Add(TMapping.CreateRow());
+                return db.SaveChangesAsync(cancellationToken);
+            });
 
-        public async Task<List<object?>> ReadAsync(string? tenant, CancellationToken cancellationToken)
+        public Task<List<object?>> ReadAsync(string? tenant, CancellationToken cancellationToken) =>
+            UseAsync(tenant, async db =>
+                (await TMapping.Rows(db).ToListAsync(cancellationToken)).ConvertAll(x => x.Key)
+            );
+
+        public async Task<TResult> UseAsync<TResult>(string? tenant, Func<DbContext, Task<TResult>> use)
         {
             CurrentTenant.Current = tenant;
             await using var scope = _provider.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<KeyContext<TMapping>>();
-            return (await TMapping.Rows(db).ToListAsync(cancellationToken)).ConvertAll(x => x.Key);
+            return await use(scope.ServiceProvider.GetRequiredService<KeyContext<TMapping>>());
         }
 
         public async ValueTask DisposeAsync()

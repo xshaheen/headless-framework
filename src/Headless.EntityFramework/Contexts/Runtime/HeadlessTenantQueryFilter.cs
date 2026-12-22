@@ -36,14 +36,18 @@ internal static class HeadlessTenantQueryFilter
     /// <param name="required">Whether the tenant column is required, which makes a missing tenant a guard failure.</param>
     public static Expression CreateTenantAccess(DbContext db, IReadOnlyProperty property, bool required)
     {
+        // EF replaces only a constant whose static type the executing context derives from. Typed as the building
+        // context, it would keep that context's tenant when another context type shares the model.
+        var context = Expression.Constant(db, typeof(DbContext));
+
         if (property.ClrType == typeof(string))
         {
-            return Expression.Call(_GetTenantIdMethod, Expression.Constant(db), Expression.Constant(required));
+            return Expression.Call(_GetTenantIdMethod, context, Expression.Constant(required));
         }
 
         return Expression.Call(
             _GetTenantKeyMethod.MakeGenericMethod(HeadlessTenantKey.GetNullableKeyType(property)),
-            Expression.Constant(db),
+            context,
             Expression.Constant(property.DeclaringType.Name),
             Expression.Constant(required)
         );
