@@ -180,6 +180,50 @@ public sealed class UnitOfWorkAuthenticationTests : TestBase
         (await sessions.IsActiveAsync(sessionId, AbortToken)).Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_update_the_account_type_and_ignore_an_unknown_session()
+    {
+        await using var provider = _CreateProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var sessions = scope.ServiceProvider.GetRequiredService<ISessionManager>();
+        var sessionId = (await sessions.IssueAsync(_MakeSession("type-user"), AbortToken)).Session.SessionId;
+        var update = new SessionScopeUpdateRequest
+        {
+            SessionId = sessionId,
+            UpdateAccountType = true,
+            AccountType = "staff",
+        };
+
+        await using var unit = await _BeginAsync(provider);
+        (await unit.Sessions.UpdateScopeAsync(update, AbortToken))!.AccountType.Should().Be("staff");
+        (await unit.Sessions.UpdateScopeAsync(update with { SessionId = Guid.NewGuid() }, AbortToken))
+            .Should()
+            .BeNull();
+        await unit.CompleteAsync(AbortToken);
+
+        (await sessions.GetAsync(sessionId, AbortToken))!.AccountType.Should().Be("staff");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_challenge_lifetime_too_short_to_store()
+    {
+        await using var provider = _CreateProvider();
+        await using var unit = await _BeginAsync(provider);
+
+        var issue = () =>
+            unit.Challenges.IssueAsync(
+                new ChallengeIssueRequest
+                {
+                    Purpose = ChallengePurpose.SignInOtp,
+                    Target = "a@example.com",
+                    TimeToLive = TimeSpan.FromTicks(1),
+                },
+                AbortToken
+            );
+
+        await issue.Should().ThrowAsync<ArgumentOutOfRangeException>().WithMessage("*at least 1 microsecond*");
+    }
+
     private ValueTask<IUnitOfWork> _BeginAsync(IServiceProvider provider) =>
         provider.GetRequiredService<IUnitOfWorkFactory>().BeginAsync(cancellationToken: AbortToken);
 
