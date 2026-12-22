@@ -12,9 +12,12 @@ namespace Headless.Tus.Internal;
 
 internal sealed class TusLogPathRedactor(IServiceProvider services) : ILogPathRedactor
 {
-    // The logger factory is built before mapping. Read the final patterns (including route groups) on first use,
-    // since hosting logs the first request before routing populates its route values.
-    private readonly Lazy<Route[]> _routes = new(() => _GetRoutes(services));
+    // Hosting logs a request before routing populates its route values, so the patterns (including route groups) come
+    // from the endpoint list. Any traced HttpClient call can trigger a read, even while the host is still mapping
+    // endpoints, so the routes are kept only for the list they were read from. Not Lazy<T>: it would keep a failed or
+    // early read for the life of the process.
+    private volatile RouteSnapshot? _snapshot;
+    private EndpointDataSource? _source;
 
     public bool TryRedact(string path, [NotNullWhen(true)] out string? redacted)
     {
@@ -25,7 +28,7 @@ internal sealed class TusLogPathRedactor(IServiceProvider services) : ILogPathRe
         }
 
         var end = path.AsSpan().TrimEnd('/');
-        foreach (var route in _routes.Value)
+        foreach (var route in _GetRoutes())
         {
             if (route.Matches(path, end.Length))
             {
@@ -37,30 +40,58 @@ internal sealed class TusLogPathRedactor(IServiceProvider services) : ILogPathRe
         return false;
     }
 
-    private static Route[] _GetRoutes(IServiceProvider services)
+    private Route[] _GetRoutes()
+    {
+        var snapshot = _snapshot;
+
+        try
+        {
+            _source ??= services.GetService<EndpointDataSource>();
+            if (_source is null)
+            {
+                return [];
+            }
+
+            // Routing builds a new list for every change. Its change token cannot stand in for the list: routing
+            // publishes the new token before the new list, so a read between the two would pair it with the old one.
+            var endpoints = _source.Endpoints;
+            if (snapshot is null || !ReferenceEquals(snapshot.Endpoints, endpoints))
+            {
+                snapshot = new RouteSnapshot(endpoints, _ReadRoutes(endpoints));
+                _snapshot = snapshot;
+            }
+
+            return snapshot.Routes;
+        }
+#pragma warning disable CA1031, ERP022 // Redaction must not fail the call it observes, and it runs inside the logging pipeline, so it cannot log; the next call reads again.
+        catch (Exception)
+        {
+            return snapshot?.Routes ?? [];
+        }
+#pragma warning restore CA1031, ERP022
+    }
+
+    private static Route[] _ReadRoutes(IReadOnlyList<Endpoint> endpoints)
     {
         var routes = new List<Route>();
-        if (services.GetService<EndpointDataSource>() is { } source)
+        foreach (var route in endpoints.OfType<RouteEndpoint>())
         {
-            foreach (var route in source.Endpoints.OfType<RouteEndpoint>())
+            if (route.Metadata.GetMetadata<TusEndpointRegistration>() is null)
             {
-                if (route.Metadata.GetMetadata<TusEndpointRegistration>() is null)
-                {
-                    continue;
-                }
-
-                var matcher = new TemplateMatcher(new RouteTemplate(route.RoutePattern), []);
-                var segments = route.RoutePattern.PathSegments;
-                var literal =
-                    segments.Count > 1 && segments[^2].Parts is [RoutePatternLiteralPart part]
-                        ? "/" + part.Content
-                        : null;
-                routes.Add(new Route(matcher, segments.Count, literal));
+                continue;
             }
+
+            var matcher = new TemplateMatcher(new RouteTemplate(route.RoutePattern), []);
+            var segments = route.RoutePattern.PathSegments;
+            var literal =
+                segments.Count > 1 && segments[^2].Parts is [RoutePatternLiteralPart part] ? "/" + part.Content : null;
+            routes.Add(new Route(matcher, segments.Count, literal));
         }
 
         return [.. routes];
     }
+
+    private sealed record RouteSnapshot(IReadOnlyList<Endpoint> Endpoints, Route[] Routes);
 
     private sealed record Route(TemplateMatcher Matcher, int SegmentCount, string? Literal)
     {
