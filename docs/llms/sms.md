@@ -415,7 +415,7 @@ if (builder.Environment.IsDevelopment())
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `FilePath` | `null` | File to append a plain-text copy to. `null` writes no file. Must not be empty. |
+| `FilePath` | `null` | File to append a plain-text copy to. `null` writes no file. The first send creates the file and its parent folders when they are missing. Must not be empty. |
 | `CaptureCapacity` | `500` | Messages the store keeps before it drops the oldest. Greater than 0. All development senders share one store, which takes the largest value any of them sets. |
 
 An invalid value fails the start with `OptionsValidationException`.

@@ -423,7 +423,7 @@ Hello World!
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `FilePath` | `null` | File to append a plain-text copy to. `null` writes no file. Must not be empty. |
+| `FilePath` | `null` | File to append a plain-text copy to. `null` writes no file. The first send creates the file and its parent folders when they are missing. Must not be empty. |
 | `CaptureCapacity` | `500` | Emails the store keeps before it drops the oldest. Greater than 0. All development senders share one store, which takes the largest value any of them sets. |
 | `MaxCapturedAttachmentBytes` | `0` | Largest attachment whose content the store keeps. `0` keeps only the name, content type, and size. The limit applies to each attachment, and kept content stays in memory: with limit L and at most K attachments per email, it can reach `CaptureCapacity` × K × L bytes. |
 

@@ -177,6 +177,14 @@ internal sealed class DevSmsSender(
 
         try
         {
+            var directory = Path.GetDirectoryName(filePath);
+
+            // A bare file name has no folder part, and CreateDirectory rejects an empty path.
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
             await File.AppendAllTextAsync(filePath, sb.ToString(), cancellationToken).ConfigureAwait(false);
         }
         finally

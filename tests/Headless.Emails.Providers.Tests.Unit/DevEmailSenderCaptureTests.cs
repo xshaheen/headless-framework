@@ -165,16 +165,27 @@ public sealed class DevEmailSenderCaptureTests : TestBase
     [Fact]
     public async Task should_capture_a_file_write_failure_and_still_throw()
     {
-        // given: a file inside a directory that does not exist cannot be appended to
-        var path = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}", "out.txt");
-        using var sender = new DevEmailSender(new DevEmailOptions { FilePath = path }, _store);
+        // given: the parent of the path is a file, so the folder cannot be created
+        var parent = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}");
+        await File.WriteAllTextAsync(parent, "", AbortToken);
+        using var sender = new DevEmailSender(
+            new DevEmailOptions { FilePath = Path.Combine(parent, "out.txt") },
+            _store
+        );
 
-        // when
-        var act = async () => await sender.SendAsync(_Request(), AbortToken);
+        try
+        {
+            // when
+            var act = async () => await sender.SendAsync(_Request(), AbortToken);
 
-        // then
-        await act.Should().ThrowAsync<DirectoryNotFoundException>();
-        _store.Query(new()).Should().ContainSingle().Which.Succeeded.Should().BeFalse();
+            // then
+            await act.Should().ThrowAsync<IOException>();
+            _store.Query(new()).Should().ContainSingle().Which.Succeeded.Should().BeFalse();
+        }
+        finally
+        {
+            File.Delete(parent);
+        }
     }
 
     [Fact]
