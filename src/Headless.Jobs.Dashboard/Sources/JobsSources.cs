@@ -88,6 +88,34 @@ internal sealed class JobsSources(string moduleId, IJobsDashboardReader reader, 
             );
         }
 
+        var needsOperator = await _reader
+            .CountWorkflowsByStatusAsync(
+                JobWorkflowStatus.CompensationFailed,
+                JobRunCount.DefaultCap,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (needsOperator.Count > 0)
+        {
+            var countText =
+                needsOperator.Count.ToString(CultureInfo.InvariantCulture) + (needsOperator.Capped ? "+" : "");
+            items.Insert(
+                0,
+                new DashboardAttentionItem
+                {
+                    Id = "workflows:compensation-failed",
+                    GroupKey = "workflows:compensation-failed",
+                    Title =
+                        needsOperator.Count == 1 && !needsOperator.Capped
+                            ? "1 workflow needs compensation repair"
+                            : $"{countText} workflows need compensation repair",
+                    Severity = DashboardAttentionSeverity.Critical,
+                    Count = needsOperator.Count,
+                    Target = JobsViews.Ref(_moduleId, JobsViews.WorkflowKind, "compensation-failed"),
+                }
+            );
+        }
+
         var nodes = await _reader.GetNodesAsync(cancellationToken).ConfigureAwait(false);
         var claimed = nodes.SelectMany(static node => node.ClaimedFunctions ?? []).ToHashSet(StringComparer.Ordinal);
 

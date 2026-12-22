@@ -276,6 +276,102 @@ public static class SandboxJobIds
     public const string WorkflowChargeStep = "sandbox.workflow-charge";
     public const string WorkflowRiskDecider = "sandbox.workflow-risk-decider";
     public const string WorkflowPostPaymentStep = "sandbox.workflow-post-payment";
+    public const string WorkflowReserveStock = "sandbox.workflow-reserve-stock";
+    public const string WorkflowReleaseStock = "sandbox.workflow-release-stock";
+    public const string WorkflowCapturePayment = "sandbox.workflow-capture-payment";
+    public const string WorkflowRefundPayment = "sandbox.workflow-refund-payment";
+    public const string WorkflowShipOrderFails = "sandbox.workflow-ship-order-fails";
+}
+
+/// <summary>Input for <see cref="WorkflowReserveStockJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose stock is reserved.</param>
+public sealed record WorkflowReserveStockArgs(int OrderId);
+
+/// <summary>Input for <see cref="WorkflowReleaseStockJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose stock reservation is released.</param>
+public sealed record WorkflowReleaseStockArgs(int OrderId);
+
+/// <summary>Workflow step that reserves inventory for an order.</summary>
+[Job(SandboxJobIds.WorkflowReserveStock)]
+public sealed class WorkflowReserveStockJob : IJob<WorkflowReserveStockArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowReserveStockArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+/// <summary>Compensation undo that releases reserved inventory.</summary>
+[Job(SandboxJobIds.WorkflowReleaseStock)]
+public sealed class WorkflowReleaseStockJob : IJob<WorkflowReleaseStockArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowReleaseStockArgs> context, CancellationToken cancellationToken) =>
+        ValueTask.CompletedTask;
+}
+
+/// <summary>Input for <see cref="WorkflowCapturePaymentJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being charged.</param>
+/// <param name="RefundShouldFail">Whether the dynamically registered refund undo should fail to demonstrate operator repair.</param>
+public sealed record WorkflowCapturePaymentArgs(int OrderId, bool RefundShouldFail);
+
+/// <summary>Input for <see cref="WorkflowRefundPaymentJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being refunded.</param>
+/// <param name="ShouldFail">Whether the refund undo throws to leave the workflow in <c>CompensationFailed</c>.</param>
+public sealed record WorkflowRefundPaymentArgs(int OrderId, bool ShouldFail);
+
+/// <summary>Workflow step that captures payment and registers its dynamic refund compensation.</summary>
+[Job(SandboxJobIds.WorkflowCapturePayment)]
+public sealed class WorkflowCapturePaymentJob : IJob<WorkflowCapturePaymentArgs>
+{
+    public async ValueTask ExecuteAsync(
+        JobContext<WorkflowCapturePaymentArgs> context,
+        CancellationToken cancellationToken
+    )
+    {
+        await context.RegisterCompensationAsync(
+            new WorkflowRefundPaymentArgs(context.Request.OrderId, context.Request.RefundShouldFail),
+            new JobCompensationOptions { OperationKey = "refund-payment", Retries = 0 },
+            cancellationToken
+        );
+    }
+}
+
+/// <summary>Compensation undo that refunds payment or fails on purpose so the dashboard shows a repairable workflow.</summary>
+[Job(SandboxJobIds.WorkflowRefundPayment)]
+public sealed class WorkflowRefundPaymentJob : IJob<WorkflowRefundPaymentArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowRefundPaymentArgs> context, CancellationToken cancellationToken)
+    {
+        if (context.Request.ShouldFail)
+        {
+            throw new InvalidOperationException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Refund gateway returned 503 for order {context.Request.OrderId}."
+                )
+            );
+        }
+
+        return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowShipOrderFailsJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose shipment step fails to trigger compensation.</param>
+public sealed record WorkflowShipOrderFailsArgs(int OrderId);
+
+/// <summary>Workflow step that fails permanently to trigger reverse-order compensation.</summary>
+[Job(SandboxJobIds.WorkflowShipOrderFails)]
+public sealed class WorkflowShipOrderFailsJob : IJob<WorkflowShipOrderFailsArgs>
+{
+    public ValueTask ExecuteAsync(JobContext<WorkflowShipOrderFailsArgs> context, CancellationToken cancellationToken)
+    {
+        context.Fail(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Carrier rejected shipment for order {context.Request.OrderId}."
+            )
+        );
+        return ValueTask.CompletedTask;
+    }
 }
 
 /// <summary>Input for <see cref="WorkflowPostPaymentStepJob"/>.</summary>

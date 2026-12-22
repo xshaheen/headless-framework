@@ -56,9 +56,17 @@ internal static class JobsRules
     public const string CancelFirst = "Cancel first";
     public const string ChainForceDelete = "Part of a chain — chain steps are not deleted one by one";
     public const string RunningCronDelete = "Running — wait or cancel the occurrence";
+    public const string CompensationJobMutation =
+        "Compensation undo jobs are owned by workflow rollback and cannot be mutated individually";
+    public const string ActiveWorkflowDelete = "Workflow is still running, compensating, or awaiting repair";
 
     public static string? Requeue(JobRunSummary run, bool isChainMember)
     {
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Status is JobStatus.InProgress or JobStatus.Queued)
         {
             return RunningRequeue;
@@ -92,6 +100,11 @@ internal static class JobsRules
             return OccurrenceCancel;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Status is not (JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress))
         {
             return Finished;
@@ -107,6 +120,11 @@ internal static class JobsRules
             return RunningDelete;
         }
 
+        if (run.Kind == JobRunKind.TimeJob && run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Kind == JobRunKind.TimeJob && run.BusinessKey is not null)
         {
             return KeyedDelete;
@@ -119,9 +137,9 @@ internal static class JobsRules
                 return WorkflowMemberDelete;
             }
 
-            if (workflowStatus == JobWorkflowStatus.Running)
+            if (workflowStatus is { } status && !status.IsFinal())
             {
-                return RunningWorkflowDelete;
+                return status == JobWorkflowStatus.Running ? RunningWorkflowDelete : ActiveWorkflowDelete;
             }
         }
 
@@ -169,6 +187,11 @@ internal static class JobsRules
             return OccurrenceEdit;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.BusinessKey is not null)
         {
             return KeyedEdit;
@@ -201,6 +224,11 @@ internal static class JobsRules
             return OccurrenceDuplicate;
         }
 
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
+        }
+
         if (run.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress)
         {
             return UnfinishedDuplicate;
@@ -216,6 +244,11 @@ internal static class JobsRules
         if (run.Kind == JobRunKind.CronJobOccurrence)
         {
             return OccurrenceForceDelete;
+        }
+
+        if (run.IsCompensationJob)
+        {
+            return CompensationJobMutation;
         }
 
         if (run.BusinessKey is not null)

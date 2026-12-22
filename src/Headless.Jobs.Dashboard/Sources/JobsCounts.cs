@@ -17,7 +17,7 @@ internal sealed class JobsCounts(IJobsDashboardReader reader)
 
     public async Task<IReadOnlyDictionary<string, DashboardCount>> GetCountsAsync(CancellationToken cancellationToken)
     {
-        var counts = new Dictionary<string, DashboardCount>(_Statuses.Length, StringComparer.Ordinal);
+        var counts = new Dictionary<string, DashboardCount>(_Statuses.Length + 1, StringComparer.Ordinal);
 
         // One status at a time, so one counts request holds at most one store connection at a time.
         foreach (var status in _Statuses)
@@ -26,6 +26,19 @@ internal sealed class JobsCounts(IJobsDashboardReader reader)
             var count = await _reader.CountRunsAsync(query, cancellationToken).ConfigureAwait(false);
             counts[status.ToString()] = new DashboardCount { Count = count.Count, Capped = count.Capped };
         }
+
+        var needsOperator = await _reader
+            .CountWorkflowsByStatusAsync(
+                JobWorkflowStatus.CompensationFailed,
+                JobRunCount.DefaultCap,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        counts["WorkflowsCompensationFailed"] = new DashboardCount
+        {
+            Count = needsOperator.Count,
+            Capped = needsOperator.Capped,
+        };
 
         return counts;
     }

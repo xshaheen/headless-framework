@@ -60,6 +60,19 @@ internal sealed class JobsChangePublisher : IAsyncDisposable
         }
     }
 
+    /// <summary>Publishes that a workflow instance transitioned so workflow lists, details, and Needs-you badges refresh.</summary>
+    public void PublishWorkflowChanged(Guid workflowId, long revision)
+    {
+        _publisher.Publish(
+            new DashboardChange
+            {
+                Target = JobsViews.Ref(JobsDashboardOptions.ModuleId, JobsViews.WorkflowKind, workflowId.ToString("D")),
+                Version = revision.ToString(CultureInfo.InvariantCulture),
+                AffectsAttention = true,
+            }
+        );
+    }
+
     /// <summary>Publishes that a row is gone, so open views refetch it and show it no longer exists.</summary>
     public void PublishRemoved(JobChangeKind kind, Guid id)
     {
