@@ -524,6 +524,82 @@ public static class JobsSignalScenarios
             stored.Payload.Should().NotBeNull();
             stored.Version.Should().Be("v2");
         }
+
+        // 3. Early-reply wait auto-settlement inside parent settlement still surfaces successor wake time.
+        {
+            var corr = Guid.NewGuid().ToString("N");
+            var occurrence = $"early-wake-{corr}";
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, new PaymentReceipt("wake-1", 10m), ct))
+                .Should()
+                .Be(JobSignalOutcome.Stored);
+
+            var builder = JobWorkflow.Named("early-reply-wake").Start(new SignalStepArgs(corr, "start"));
+            builder
+                .Root.Named("start")
+                .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMinutes(10))
+                .Named("wait")
+                .Then(new SignalStepArgs(corr, "after"))
+                .Named("after");
+
+            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var claimedRoot = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+            await SettleSucceededAsync(store, claimedRoot, timeProvider, ct);
+
+            var steps = await LoadWorkflowStepsAsync(store, wfId, ct);
+            steps
+                .Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal))
+                .Status.Should()
+                .Be(JobStatus.Succeeded);
+
+            var wakeUtc = await store.ApplyParentTerminalRunConditionsAsync(wfId, ct);
+            wakeUtc.Should().NotBeNull("early-reply auto-settled wait must surface released successor wake time");
+        }
+
+        // 4. Timeout on a claimed InProgress wait with CancelRequested skips timed descendants and releases completion.
+        {
+            var corr = Guid.NewGuid().ToString("N");
+            var occurrence = $"cancel-timeout-{corr}";
+            var builder = JobWorkflow.Named("cancel-claimed-wait-timeout").Start(new SignalStepArgs(corr, "start"));
+            builder
+                .Root.Named("start")
+                .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(50))
+                .Named("wait")
+                .Then(new SignalStepArgs(corr, "timed-after"), timeProvider.GetUtcNow().AddMinutes(5))
+                .Named("timed-after");
+
+            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var claimedRoot = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+            await SettleSucceededAsync(store, claimedRoot, timeProvider, ct);
+
+            // real-wait: wait for the 50ms real-database-clock wait timeout to lapse so the wait can be claimed.
+            await Task.Delay(120, ct);
+
+            var steps = await LoadWorkflowStepsAsync(store, wfId, ct);
+            var waitStep = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
+            var afterStep = steps.Single(s => string.Equals(s.StepName, "timed-after", StringComparison.Ordinal));
+
+            var claimedWait = (await store.AcquireImmediateTimeJobsAsync([waitStep.Id], ct)).Single();
+            var waitFenced = JobsLeaseTables.TimeJob(claimedWait.Id, claimedWait.Lease.Generation);
+
+            (await store.RequestTimeJobCancellationAsync(waitStep.Id, ct)).Should().BeTrue();
+
+            var timeoutResult = await store.TimeoutWorkflowWaitAsync(waitFenced, ct);
+            timeoutResult.Outcome.Should().Be(WorkflowWaitTimeoutOutcome.Cancelled);
+
+            var waitAfter = (await store.GetTimeJobByIdAsync(waitStep.Id, ct))!;
+            waitAfter.Status.Should().Be(JobStatus.Cancelled);
+            var childAfter = (await store.GetTimeJobByIdAsync(afterStep.Id, ct))!;
+            childAfter.Status.Should().Be(JobStatus.Skipped);
+
+            var peeked = await store.GetEarliestTimeJobsAsync(ct);
+            var completionCandidate = peeked.Jobs.Single(x =>
+                x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+            );
+            completionCandidate.ExecutionTime.Should().NotBeNull();
+            completionCandidate
+                .ExecutionTime!.Value.Should()
+                .BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
+        }
     }
 
     public static async Task GraphTopologiesTwoWaitsLeafPrunedFailedParentAndFanOutJoinCatchAsync(

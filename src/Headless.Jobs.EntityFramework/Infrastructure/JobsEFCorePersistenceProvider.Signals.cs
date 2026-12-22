@@ -959,12 +959,36 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 return WorkflowWaitTimeoutResult.Lost;
             }
 
+            waitJob.Status = JobStatus.Cancelled;
+
+            // Mirror _SendSignalToOwnedWaitAsync: skip every Idle descendant (timed and untimed) using already-locked
+            // Level 2 members and Level 4 keys, then bring forward and release workflow completion.
+            var directChildIds = lockedMembers
+                .Values.Where(x => x.ParentId == waitJob.Id && x.Status == JobStatus.Idle)
+                .Select(static x => x.Id)
+                .ToList();
+            if (directChildIds.Count > 0)
+            {
+                await _SkipSubtreeFromLockedMembersAsync(
+                        dbContext,
+                        directChildIds,
+                        lockedMembers,
+                        lockedKeys,
+                        ChainRunConditionRules.ParentCancelledSkipReason,
+                        now,
+                        changedIds: null,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
             await _CloseSignalKeysInTxAsync(dbContext, [keyRow], now, cancellationToken).ConfigureAwait(false);
-            await ApplyCancelledParentRunConditionsAsync(dbContext, waitJob.Id, cancellationToken)
-                .ConfigureAwait(false);
+
             if (waitJob.WorkflowId is { } cancelWfId)
             {
                 await BringFutureWorkflowCompletionForwardAsync(dbContext, cancelWfId, cancellationToken)
+                    .ConfigureAwait(false);
+                await _ReleaseReadyWorkflowCompletionInTxAsync(dbContext, cancelWfId, now, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -1270,115 +1294,199 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return result;
     }
 
-    // Arms one or more matching idle unarmed wait rows inside an existing transaction (used by
-    // ApplyParentTerminalRunConditionsAsync and _SettleStrandedUntimedChildrenAsync).
-    protected override async Task<DateTime?> ArmMatchingWaitsInTransactionAsync(
+    // Pre-locks a cancellation root (or fan-out/join group) and its reachable subtree in strict Level 2 (ORDER BY Id)
+    // -> Level 3 (completion row) order before any TimeJobs mutation runs.
+    protected override async Task PreLockCancellationSubtreeAsync(
         TDbContext dbContext,
-        Guid[] waitIds,
+        Guid[] rootJobIds,
         CancellationToken cancellationToken
     )
     {
-        if (waitIds.Length == 0 || !_IsSignalKeysMapped(dbContext))
+        if (rootJobIds.Length == 0 || !_IsSignalKeysMapped(dbContext))
+        {
+            return;
+        }
+
+        var memberIds = await _DiscoverSubtreeMemberIdsAsync(dbContext, rootJobIds, cancellationToken)
+            .ConfigureAwait(false);
+        if (memberIds.Count == 0)
+        {
+            return;
+        }
+
+        // Level 2: lock member + reachable subtree in SQL ORDER BY Id.
+        var lockedMembers = await _LockTimeJobsByIdOrderAsync(dbContext, memberIds, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Level 3: lock completion row(s) in Id order.
+        var workflowIds = lockedMembers
+            .Values.Where(static x => x.WorkflowId.HasValue)
+            .Select(static x => x.WorkflowId!.Value)
+            .Distinct()
+            .Order();
+        foreach (var wfId in workflowIds)
+        {
+            await _LockWorkflowCompletionRowAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // Arms one or more matching idle unarmed wait rows and closes any deferred closing-skipped or cancelled wait
+    // keys in ONE single ordinal-ordered Level 4 lock pass inside an existing transaction.
+    protected override async Task<DateTime?> ArmMatchingWaitsInTransactionAsync(
+        TDbContext dbContext,
+        Guid[] waitIds,
+        IReadOnlyCollection<Guid>? additionalClosingSkippedIds,
+        IReadOnlyCollection<Guid>? directCloseJobIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!_IsSignalKeysMapped(dbContext))
+        {
+            return null;
+        }
+
+        // Resolve which deferred skipped rows are closing waits via unlocked AsNoTracking reads before taking Level 4.
+        var closingSkippedWaitIds = additionalClosingSkippedIds is { Count: > 0 }
+            ? await _FilterClosingSkippedWaitIdsAsync(dbContext, additionalClosingSkippedIds, cancellationToken)
+                .ConfigureAwait(false)
+            : [];
+
+        var hasDirectClose = directCloseJobIds is { Count: > 0 };
+        if (waitIds.Length == 0 && closingSkippedWaitIds.Count == 0 && !hasDirectClose)
         {
             return null;
         }
 
         var memberIdSet = new HashSet<Guid>();
-        var workflowIds = new HashSet<Guid>();
-        foreach (var waitId in waitIds)
+        var lockedMembers = new Dictionary<Guid, LockedTimeJob>();
+
+        if (waitIds.Length > 0)
         {
-            var subIds = await _DiscoverWaitSettlementMemberIdsAsync(dbContext, waitId, cancellationToken)
+            var discovered = await _DiscoverSubtreeMemberIdsAsync(dbContext, waitIds, cancellationToken)
                 .ConfigureAwait(false);
-            memberIdSet.UnionWith(subIds);
+            memberIdSet.UnionWith(discovered);
+
+            if (memberIdSet.Count > 0)
+            {
+                // Level 2: lock wait rows and potential settlement rows in SQL ORDER BY Id.
+                lockedMembers = await _LockTimeJobsByIdOrderAsync(dbContext, [.. memberIdSet], cancellationToken)
+                    .ConfigureAwait(false);
+
+                var workflowIds = new HashSet<Guid>();
+                foreach (var waitId in waitIds)
+                {
+                    if (lockedMembers.TryGetValue(waitId, out var w) && w.WorkflowId is { } wfId)
+                    {
+                        workflowIds.Add(wfId);
+                    }
+                }
+
+                // Level 3: lock completion row(s) in Id order.
+                foreach (var wfId in workflowIds.Order())
+                {
+                    await _LockWorkflowCompletionRowAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
+                }
+            }
         }
 
-        if (memberIdSet.Count == 0)
+        // Union all Level 4 signal-key owners (wait settlement subtrees + closing skipped waits + direct cancelled rows)
+        // so every Level 4 lock is acquired in ONE ordinal-ordered statement.
+        var allKeyOwnerIds = new HashSet<Guid>(memberIdSet);
+        var closeOwnerIds = new HashSet<Guid>(closingSkippedWaitIds);
+        if (directCloseJobIds is { Count: > 0 })
+        {
+            closeOwnerIds.UnionWith(directCloseJobIds);
+        }
+
+        allKeyOwnerIds.UnionWith(closeOwnerIds);
+
+        if (allKeyOwnerIds.Count == 0)
         {
             return null;
         }
 
-        // Level 2: lock wait rows and potential settlement rows in SQL ORDER BY Id.
-        var lockedMembers = await _LockTimeJobsByIdOrderAsync(dbContext, [.. memberIdSet], cancellationToken)
-            .ConfigureAwait(false);
-
-        foreach (var waitId in waitIds)
-        {
-            if (lockedMembers.TryGetValue(waitId, out var w) && w.WorkflowId is { } wfId)
-            {
-                workflowIds.Add(wfId);
-            }
-        }
-
-        // Level 3: lock completion row(s) in Id order.
-        foreach (var wfId in workflowIds.Order())
-        {
-            await _LockWorkflowCompletionRowAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
-        }
-
-        // Level 4: lock signal keys in ordinal key order.
-        var lockedKeys = await _LockSignalKeysByOwnersAsync(dbContext, [.. memberIdSet], cancellationToken)
-            .ConfigureAwait(false);
-
-        var parentIds = waitIds
-            .Select(id => lockedMembers.TryGetValue(id, out var w) ? w.ParentId : null)
-            .Where(static pid => pid.HasValue)
-            .Select(static pid => pid!.Value)
-            .Distinct()
-            .ToArray();
-
-        var parents = await dbContext
-            .Set<TTimeJob>()
-            .AsNoTracking()
-            .Where(x => ((IEnumerable<Guid>)parentIds).Contains(x.Id))
-            .Select(x => new
-            {
-                x.Id,
-                x.Status,
-                x.ExecutedAt,
-                x.SelectedDecisionPath,
-            })
-            .ToDictionaryAsync(x => x.Id, cancellationToken)
+        // Level 4: lock all signal keys in ordinal key order in one batch.
+        var lockedKeys = await _LockSignalKeysByOwnersAsync(dbContext, [.. allKeyOwnerIds], cancellationToken)
             .ConfigureAwait(false);
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
         DateTime? earliest = null;
         var discarded = new List<DiscardedWaitEarlyReply>();
 
-        foreach (var waitId in waitIds)
+        if (waitIds.Length > 0 && lockedMembers.Count > 0)
         {
-            if (
-                !lockedMembers.TryGetValue(waitId, out var waitJob)
-                || waitJob.Status != JobStatus.Idle
-                || waitJob.ExecutionTime is not null
-                || waitJob.ParentId is not { } parentId
-                || !parents.TryGetValue(parentId, out var parent)
-                || !ChainRunConditionRules.ParentTerminalMatches(
-                    waitJob.RunCondition,
-                    parent.Status,
-                    parent.SelectedDecisionPath,
-                    waitJob.DecisionPath
-                )
-            )
-            {
-                continue;
-            }
+            var parentIds = waitIds
+                .Select(id => lockedMembers.TryGetValue(id, out var w) ? w.ParentId : null)
+                .Where(static pid => pid.HasValue)
+                .Select(static pid => pid!.Value)
+                .Distinct()
+                .ToArray();
 
-            var wake = await _ArmWaitInTxAsync(
-                    dbContext,
-                    waitJob,
-                    parent.ExecutedAt ?? now,
-                    lockedMembers,
-                    lockedKeys,
-                    now,
-                    changedIds: null,
-                    discarded,
-                    cancellationToken
-                )
+            var parents = await dbContext
+                .Set<TTimeJob>()
+                .AsNoTracking()
+                .Where(x => ((IEnumerable<Guid>)parentIds).Contains(x.Id))
+                .Select(x => new
+                {
+                    x.Id,
+                    x.Status,
+                    x.ExecutedAt,
+                    x.SelectedDecisionPath,
+                })
+                .ToDictionaryAsync(x => x.Id, cancellationToken)
                 .ConfigureAwait(false);
 
-            if (wake is { } candidate && (earliest is null || candidate < earliest))
+            foreach (var waitId in waitIds)
             {
-                earliest = candidate;
+                if (
+                    !lockedMembers.TryGetValue(waitId, out var waitJob)
+                    || waitJob.Status != JobStatus.Idle
+                    || waitJob.ExecutionTime is not null
+                    || waitJob.ParentId is not { } parentId
+                    || !parents.TryGetValue(parentId, out var parent)
+                    || !ChainRunConditionRules.ParentTerminalMatches(
+                        waitJob.RunCondition,
+                        parent.Status,
+                        parent.SelectedDecisionPath,
+                        waitJob.DecisionPath
+                    )
+                )
+                {
+                    continue;
+                }
+
+                var wake = await _ArmWaitInTxAsync(
+                        dbContext,
+                        waitJob,
+                        parent.ExecutedAt ?? now,
+                        lockedMembers,
+                        lockedKeys,
+                        now,
+                        changedIds: null,
+                        discarded,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                if (wake is { } candidate && (earliest is null || candidate < earliest))
+                {
+                    earliest = candidate;
+                }
+            }
+        }
+
+        if (closeOwnerIds.Count > 0 && lockedKeys.Count > 0)
+        {
+            var keysToClose = lockedKeys
+                .Where(k =>
+                    k.OwnerJobId is { } oid
+                    && closeOwnerIds.Contains(oid)
+                    && k.State is JobSignalKeyState.Reserved or JobSignalKeyState.Armed
+                )
+                .ToList();
+            if (keysToClose.Count > 0)
+            {
+                await _CloseSignalKeysInTxAsync(dbContext, keysToClose, now, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -1387,9 +1495,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     // Stranded-child recovery for unarmed wait rows (Lease.State == Idle, ExecutionTime == null) whose parent is
-    // already terminal. Arms matching waits via the shared arm path and skips non-matching ones.
+    // already terminal. Executes all Level 2 skip mutations first, then arms matching waits and closes all
+    // closing-skipped and cancelled keys in ONE single ordinal-ordered Level 4 pass.
     protected override async Task RecoverStrandedWorkflowWaitsAsync(
         TDbContext dbContext,
+        IReadOnlyCollection<Guid>? deferredSkippedIds,
+        IReadOnlyCollection<Guid>? directCloseJobIds,
         CancellationToken cancellationToken
     )
     {
@@ -1430,11 +1541,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        if (strandedWaits.Length == 0)
-        {
-            return;
-        }
-
         var toArm = new List<Guid>();
         var toSkipDecisionPrune = new List<Guid>();
         var toSkipCancel = new List<Guid>();
@@ -1468,8 +1574,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
 
         // Preserve Level 2 -> Level 3 -> Level 4 lock order: execute all Level 2 skip updates without closing Level 4
-        // keys first, then arm matching waits, then close all closing-skipped keys in one Level 4 pass.
-        var closingSkippedIds = new List<Guid>();
+        // keys first, then arm matching waits and close all closing keys in ONE ordinal-ordered Level 4 pass.
+        var directClose = new List<Guid>();
+        if (directCloseJobIds is { Count: > 0 })
+        {
+            directClose.AddRange(directCloseJobIds);
+        }
 
         if (toSkipDecisionPrune.Count > 0)
         {
@@ -1482,7 +1592,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            closingSkippedIds.AddRange(skipped);
+            directClose.AddRange(skipped);
         }
 
         if (toSkipCancel.Count > 0)
@@ -1496,7 +1606,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-            closingSkippedIds.AddRange(skipped);
+            directClose.AddRange(skipped);
         }
 
         if (toSkipParentFailed.Count > 0)
@@ -1512,14 +1622,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        if (toArm.Count > 0)
+        if (toArm.Count > 0 || deferredSkippedIds is { Count: > 0 } || directClose.Count > 0)
         {
-            await ArmMatchingWaitsInTransactionAsync(dbContext, [.. toArm], cancellationToken).ConfigureAwait(false);
-        }
-
-        if (closingSkippedIds.Count > 0)
-        {
-            await CloseSignalKeysForJobsInTransactionAsync(dbContext, closingSkippedIds, cancellationToken)
+            await ArmMatchingWaitsInTransactionAsync(
+                    dbContext,
+                    [.. toArm],
+                    additionalClosingSkippedIds: deferredSkippedIds,
+                    directCloseJobIds: directClose,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
     }
@@ -2157,8 +2268,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     // Walks from each skipped wait job up to its first non-Skipped ancestor to decide whether its signal key must
-    // close (cancelled ancestor, succeeded decider pruning unselected path, or settled wait's untaken branch) or stay
-    // Reserved (failed non-wait parent).
+    // close (cancelled ancestor, succeeded parent pruning an untaken decision or Catch branch, or timed-out wait) or
+    // stay Reserved (failed non-wait parent).
     protected override async Task CloseSignalKeysForClosingSkippedRowsAsync(
         TDbContext dbContext,
         IReadOnlyCollection<Guid> skippedJobIds,
@@ -2170,10 +2281,31 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return;
         }
 
+        var closingWaitIds = await _FilterClosingSkippedWaitIdsAsync(dbContext, skippedJobIds, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (closingWaitIds.Count > 0)
+        {
+            await CloseSignalKeysForJobsInTransactionAsync(dbContext, closingWaitIds, cancellationToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<List<Guid>> _FilterClosingSkippedWaitIdsAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> skippedJobIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (skippedJobIds.Count == 0)
+        {
+            return [];
+        }
+
         var skippedIds = skippedJobIds as Guid[] ?? [.. skippedJobIds.Distinct()];
 
         // Filter down to skipped wait rows first (most skips have zero wait rows, so zero ancestor walks!).
-        var waitRows = new List<(Guid Id, Guid? ParentId, RunCondition? RunCondition, string? SkippedReason)>();
+        var waitRows = new List<(Guid Id, Guid? ParentId, string? SkippedReason)>();
         foreach (var chunk in skippedIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
             var chunkWaits = await dbContext
@@ -2184,7 +2316,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     x.Id,
                     x.ParentId,
-                    x.RunCondition,
                     x.SkippedReason,
                 })
                 .ToArrayAsync(cancellationToken)
@@ -2192,59 +2323,48 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             foreach (var w in chunkWaits)
             {
-                waitRows.Add((w.Id, w.ParentId, w.RunCondition, w.SkippedReason));
+                waitRows.Add((w.Id, w.ParentId, w.SkippedReason));
             }
         }
 
         if (waitRows.Count == 0)
         {
-            return;
+            return [];
         }
 
         var closingWaitIds = new List<Guid>(waitRows.Count);
-        foreach (var wait in waitRows)
+        foreach (var (waitId, parentId, skippedReason) in waitRows)
         {
             if (
-                string.Equals(
-                    wait.SkippedReason,
-                    ChainRunConditionRules.WaitBranchNotTakenReason,
-                    StringComparison.Ordinal
-                )
+                string.Equals(skippedReason, ChainRunConditionRules.WaitBranchNotTakenReason, StringComparison.Ordinal)
                 || string.Equals(
-                    wait.SkippedReason,
+                    skippedReason,
                     ChainRunConditionRules.ParentCancelledSkipReason,
                     StringComparison.Ordinal
                 )
                 || string.Equals(
-                    wait.SkippedReason,
+                    skippedReason,
                     ChainRunConditionRules.ParentCancelledCascadeSkipReason,
                     StringComparison.Ordinal
                 )
                 || string.Equals(
-                    wait.SkippedReason,
+                    skippedReason,
                     ChainRunConditionRules.CancelledAncestorSkippedReason,
                     StringComparison.Ordinal
                 )
             )
             {
-                closingWaitIds.Add(wait.Id);
+                closingWaitIds.Add(waitId);
                 continue;
             }
 
-            if (
-                await _HasClosingNonSkippedAncestorAsync(dbContext, wait.ParentId, cancellationToken)
-                    .ConfigureAwait(false)
-            )
+            if (await _HasClosingNonSkippedAncestorAsync(dbContext, parentId, cancellationToken).ConfigureAwait(false))
             {
-                closingWaitIds.Add(wait.Id);
+                closingWaitIds.Add(waitId);
             }
         }
 
-        if (closingWaitIds.Count > 0)
-        {
-            await CloseSignalKeysForJobsInTransactionAsync(dbContext, closingWaitIds, cancellationToken)
-                .ConfigureAwait(false);
-        }
+        return closingWaitIds;
     }
 
     private static async Task<bool> _HasClosingNonSkippedAncestorAsync(
@@ -2612,18 +2732,29 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Discovery_And_Locking_Helpers
 
-    private static async Task<List<Guid>> _DiscoverWaitSettlementMemberIdsAsync(
+    private static Task<List<Guid>> _DiscoverWaitSettlementMemberIdsAsync(
         TDbContext dbContext,
         Guid waitJobId,
         CancellationToken cancellationToken
+    ) => _DiscoverSubtreeMemberIdsAsync(dbContext, [waitJobId], cancellationToken);
+
+    private static async Task<List<Guid>> _DiscoverSubtreeMemberIdsAsync(
+        TDbContext dbContext,
+        Guid[] rootJobIds,
+        CancellationToken cancellationToken
     )
     {
-        var jobs = dbContext.Set<TTimeJob>();
-        var discovered = new HashSet<Guid> { waitJobId };
-        var frontier = new List<Guid> { waitJobId };
+        if (rootJobIds.Length == 0)
+        {
+            return [];
+        }
 
-        // Discover the wait's full reachable subtree (direct successors + Catch subtree + OnSuccess subtree for
-        // timeout pruning or chained waits). Bounded by MaxChainDepth / MaxWorkflowNodes.
+        var jobs = dbContext.Set<TTimeJob>();
+        var discovered = new HashSet<Guid>(rootJobIds);
+        var frontier = new List<Guid>(discovered);
+
+        // Discover the full reachable subtree (direct successors + Catch subtree + OnSuccess subtree for
+        // cancellation, timeout pruning, or chained waits). Bounded by MaxChainDepth / MaxWorkflowNodes.
         for (var depth = 0; frontier.Count > 0 && depth < JobValueLimits.MaxPredecessorWalkHops; depth++)
         {
             var nextFrontier = new List<Guid>();

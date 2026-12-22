@@ -413,7 +413,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _SyncReconcileCandidate(cancelled);
 
                 _CloseSignalKeyLocked(keyRow, now);
-                _ApplyCancelledParentRunConditions(waitJob.Id, now);
+                foreach (var childId in _GetChildrenIds(waitJob.Id))
+                {
+                    _SkipRejectedBranch(
+                        childId,
+                        now,
+                        ChainRunConditionRules.ParentCancelledSkipReason,
+                        ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+                        closeSignalKeys: true
+                    );
+                }
+
                 if (waitJob.WorkflowId is { } cancelWorkflowId)
                 {
                     _ReleaseReadyWorkflowCompletion(cancelWorkflowId, now);

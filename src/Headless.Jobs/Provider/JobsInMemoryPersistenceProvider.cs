@@ -2438,6 +2438,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     }))
                 {
                     cancelled++;
+                    if (JobContract.IsWorkflowWaitFunction(job.Function))
+                    {
+                        lock (_keyedOperations)
+                        {
+                            _CloseSignalKeysForJobsLocked([job.Id], now);
+                        }
+                    }
+
                     _SettleUntimedChildrenOfEndedRow(job.Id, now);
                 }
 
@@ -3425,6 +3433,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 )
                 {
                     cancelled++;
+                    if (JobContract.IsWorkflowWaitFunction(job.Function))
+                    {
+                        lock (_keyedOperations)
+                        {
+                            _CloseSignalKeysForJobsLocked([job.Id], now);
+                        }
+                    }
+
                     _SettleUntimedChildrenOfEndedRow(job.Id, now);
                 }
 
