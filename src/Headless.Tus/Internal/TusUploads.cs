@@ -201,6 +201,32 @@ internal sealed class TusUploads(
     {
         Argument.IsNotNull(fileId);
         Argument.IsNotNull(consume);
+
+        var result = await TryConsumeAsync(
+                fileId,
+                async (upload, content, token) =>
+                {
+                    await consume(upload, content, token).ConfigureAwait(false);
+
+                    return TusConsumeDecision.Remove(true);
+                },
+                options,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return result.Outcome is TusConsumeOutcome.Removed;
+    }
+
+    public async Task<TusConsumeResult<T>> TryConsumeAsync<T>(
+        string fileId,
+        Func<TusUpload, Stream, CancellationToken, Task<TusConsumeDecision<T>>> consume,
+        TusConsumeOptions options,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(fileId);
+        Argument.IsNotNull(consume);
         Argument.IsNotNull(options);
         Argument.IsNotNull(options.EndpointName);
         cancellationToken.ThrowIfCancellationRequested();
@@ -208,7 +234,7 @@ internal sealed class TusUploads(
         var caller = await _ResolveCallerAsync(options.EndpointName).ConfigureAwait(false);
         if (caller is null)
         {
-            return false;
+            return TusConsumeResult<T>.Unavailable;
         }
 
         // Keep malformed and foreign ids out of the lock provider's resource names.
@@ -219,14 +245,14 @@ internal sealed class TusUploads(
                 != caller
             )
             {
-                return false;
+                return TusConsumeResult<T>.Unavailable;
             }
         }
 
         var fileLock = await _fileLockProvider.AquireLock(fileId).ConfigureAwait(false);
         if (!await fileLock.Lock().ConfigureAwait(false))
         {
-            return false;
+            return TusConsumeResult<T>.Unavailable;
         }
 
         try
@@ -234,39 +260,65 @@ internal sealed class TusUploads(
             var upload = await _ClaimAsync(fileId, caller, cancellationToken).ConfigureAwait(false);
             if (upload is null)
             {
-                return false;
+                return TusConsumeResult<T>.Unavailable;
             }
+
+            TusConsumeDecision<T> decision;
 
             try
             {
-                await _ProcessAsync(upload, consume, options.RequireSeekable, cancellationToken).ConfigureAwait(false);
-                // The consumer has accepted or refused the bytes even if its client disconnects now.
-                await upload.DeleteAsync(CancellationToken.None).ConfigureAwait(false);
-                return true;
+                decision = await _ProcessAsync(upload, consume, options.RequireSeekable, cancellationToken)
+                    .ConfigureAwait(false)
+                    ?? throw new InvalidOperationException(
+                        "The consume callback returned no decision. Return TusConsumeDecision.Remove(value) or "
+                            + "TusConsumeDecision.Keep(value)."
+                    );
+
+                if (!decision.KeepsUpload)
+                {
+                    // The consumer has accepted or refused the bytes even if its client disconnects now.
+                    await upload.DeleteAsync(CancellationToken.None).ConfigureAwait(false);
+
+                    return TusConsumeResult<T>.Removed(decision.Value);
+                }
             }
             catch (Exception failure)
-                when (upload.ExpiresAt is { } deadline && store is ITusUploadLifecycleStore lifecycle)
             {
-                using (tenantScope.Bind(caller.TenantId))
+                try
                 {
-                    try
-                    {
-                        await lifecycle
-                            .SetRetentionDeadlineAsync(fileId, deadline, CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception restoreFailure)
-                    {
-                        throw new AggregateException(failure, restoreFailure);
-                    }
+                    await _RestoreDeadlineAsync(upload).ConfigureAwait(false);
+                }
+                catch (Exception restoreFailure)
+                {
+                    throw new AggregateException(failure, restoreFailure);
                 }
 
                 throw;
             }
+
+            await _RestoreDeadlineAsync(upload).ConfigureAwait(false);
+
+            return TusConsumeResult<T>.Kept(decision.Value);
         }
         finally
         {
             await fileLock.ReleaseIfHeld().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Gives an upload that stays in the store the retention deadline its claim cleared.</summary>
+    private async Task _RestoreDeadlineAsync(TusUpload upload)
+    {
+        if (upload.ExpiresAt is not { } deadline || store is not ITusUploadLifecycleStore lifecycle)
+        {
+            return;
+        }
+
+        using (tenantScope.Bind(upload.TenantId))
+        {
+            await lifecycle
+                .SetRetentionDeadlineAsync(upload.FileId, deadline, CancellationToken.None)
+                .ConfigureAwait(false);
         }
     }
 
@@ -304,9 +356,9 @@ internal sealed class TusUploads(
         return upload;
     }
 
-    private static async Task _ProcessAsync(
+    private static async Task<TusConsumeDecision<T>> _ProcessAsync<T>(
         TusUpload upload,
-        Func<TusUpload, Stream, CancellationToken, Task> consume,
+        Func<TusUpload, Stream, CancellationToken, Task<TusConsumeDecision<T>>> consume,
         bool requireSeekable,
         CancellationToken cancellationToken
     )
@@ -315,8 +367,7 @@ internal sealed class TusUploads(
         cancellationToken.ThrowIfCancellationRequested();
         if (!requireSeekable || content.CanSeek)
         {
-            await consume(upload, content, cancellationToken).ConfigureAwait(false);
-            return;
+            return await consume(upload, content, cancellationToken).ConfigureAwait(false);
         }
 
         await using var buffer = new FileBufferingReadStream(content, 64 * 1024, upload.Length, Path.GetTempPath);
@@ -327,7 +378,7 @@ internal sealed class TusUploads(
         }
 
         buffer.Position = 0;
-        await consume(upload, buffer, cancellationToken).ConfigureAwait(false);
+        return await consume(upload, buffer, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

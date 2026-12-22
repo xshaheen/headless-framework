@@ -113,7 +113,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
     }
 
     [Fact]
-    public virtual async Task should_consume_only_the_callers_finished_upload_and_restore_retention_on_failure()
+    public virtual async Task should_consume_only_the_callers_finished_upload_and_restore_retention_on_failure_or_keep()
     {
         await _StartHostAsync(scopeByTenant: true, finishedUploadRetention: TimeSpan.FromDays(1));
         var content = Faker.Random.Bytes(80 * 1024);
@@ -130,6 +130,9 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
 
         using var failed = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri + "?fail");
         failed.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using var kept = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri + "?keep");
+        kept.StatusCode.Should().Be(HttpStatusCode.Accepted);
+        // The next call is given the deadline the kept upload carries, and answers with the content.
         using var own = await _SendAsync(_AliceAtAcme, HttpMethod.Post, uri);
         own.StatusCode.Should().Be(HttpStatusCode.OK);
         (await own.Content.ReadAsByteArrayAsync(AbortToken)).Should().Equal(content);
@@ -595,7 +598,7 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
         await using var output = new MemoryStream();
         try
         {
-            var consumed = await uploads.TryConsumeAsync(
+            var result = await uploads.TryConsumeAsync(
                 fileId,
                 async (upload, content, token) =>
                 {
@@ -609,21 +612,29 @@ public abstract class TusUploadLayerConformanceTestsBase(Func<ITusUploadLayerCon
                         throw new InvalidDataException("Transient processing failure");
                     }
 
+                    if (context.Request.Query.ContainsKey("keep"))
+                    {
+                        return TusConsumeDecision.Keep(StatusCodes.Status202Accepted);
+                    }
+
                     content.Position.Should().Be(0);
                     content.Seek(-1, SeekOrigin.End).Should().Be(upload.Length - 1);
                     content.Position = 0;
                     await content.CopyToAsync(output, token);
+
+                    return TusConsumeDecision.Remove(StatusCodes.Status200OK);
                 },
                 new TusConsumeOptions { EndpointName = _EndpointName, RequireSeekable = true },
                 context.RequestAborted
             );
 
-            if (!consumed)
+            if (result.Outcome is TusConsumeOutcome.Unavailable)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
 
+            context.Response.StatusCode = result.Value;
             await context.Response.Body.WriteAsync(output.ToArray(), context.RequestAborted);
         }
         catch (InvalidDataException)
