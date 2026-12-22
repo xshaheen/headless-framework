@@ -1699,7 +1699,21 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
         int limit,
         CancellationToken cancellationToken = default
-    );
+    ) => GetUnmatchedSignalRepliesAsync(limit, after: null, cancellationToken);
+
+    /// <summary>
+    /// Reads up to <paramref name="limit"/> active (unexpired) unmatched early signal replies ordered by
+    /// <c>(ReceivedAt DESC, ScopeKey ASC, SignalName ASC, Occurrence ASC)</c> strictly after <paramref name="after"/>
+    /// when supplied. Never returns signal payloads.
+    /// </summary>
+    /// <param name="limit">Maximum number of rows to return; must be positive.</param>
+    /// <param name="after">Optional keyset cursor from the last item of the previous page.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        JobUnmatchedSignalCursor? after,
+        CancellationToken cancellationToken = default
+    ) => Task.FromResult<IReadOnlyList<JobUnmatchedSignalReply>>([]);
 
     /// <summary>
     /// Overwrites the schedulable fields of existing time jobs and their child chains, refusing any job a node has

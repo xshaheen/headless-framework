@@ -264,7 +264,7 @@ public static class JobsSignalScenarios
         var builder = JobWorkflow.Named("sig-overdue-before-sweep").Start(new SignalStepArgs(corr, "start"));
         var wait = builder
             .Root.Named("start")
-            .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(50))
+            .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(500))
             .Named("wait");
         wait.Then(new SignalStepArgs(corr, "after-signal")).Named("after-signal");
         wait.Catch(new SignalStepArgs(corr, "catch-timeout")).Named("catch-timeout");
@@ -278,11 +278,20 @@ public static class JobsSignalScenarios
 
         var steps = await LoadWorkflowStepsAsync(store, wfId, ct);
         var waitRow = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
+        waitRow.Status.Should().Be(JobStatus.Idle);
         waitRow.WaitArmedAt.Should().NotBeNull();
         waitRow.ExecutionTime.Should().NotBeNull();
 
-        // real-wait: lets the real database clock advance past the 50ms armed wait timeout before any sweep runs.
-        await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
+        // Wait until the store's own clock advances past the armed wait deadline so host/container clock skew
+        // cannot make the send land before timeout.
+        var deadlineUtc = waitRow.ExecutionTime!.Value;
+        await Eventually.UntilAsync(
+            probeCt => store.GetEarliestTimeJobsAsync(probeCt),
+            earliest => earliest.StoreUtcNow >= deadlineUtc,
+            timeout: TimeSpan.FromSeconds(5),
+            interval: TimeSpan.FromMilliseconds(25),
+            cancellationToken: ct
+        );
 
         // Sending a signal after the due time but before the timeout sweep must settle timeout in place and return Closed.
         var outcome = await scheduler.SignalAsync(PaymentKeyV1, occurrence, new PaymentReceipt("late", 1m), ct);
@@ -475,7 +484,7 @@ public static class JobsSignalScenarios
             var builder = JobWorkflow.Named("cancel-claimed-wait-timeout").Start(new SignalStepArgs(corr, "start"));
             builder
                 .Root.Named("start")
-                .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(50))
+                .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(500))
                 .Named("wait")
                 .Then(new SignalStepArgs(corr, "timed-after"), timeProvider.GetUtcNow().AddMinutes(5))
                 .Named("timed-after");
@@ -484,14 +493,19 @@ public static class JobsSignalScenarios
             var claimedRoot = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
             await SettleSucceededAsync(store, claimedRoot, timeProvider, ct);
 
-            // real-wait: wait for the 50ms real-database-clock wait timeout to lapse so the wait can be claimed.
-            await Task.Delay(120, ct);
-
             var steps = await LoadWorkflowStepsAsync(store, wfId, ct);
             var waitStep = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
             var afterStep = steps.Single(s => string.Equals(s.StepName, "timed-after", StringComparison.Ordinal));
+            waitStep.Status.Should().Be(JobStatus.Idle);
 
-            var claimedWait = (await store.AcquireImmediateTimeJobsAsync([waitStep.Id], ct)).Single();
+            var claimedWaits = await Eventually.UntilAsync(
+                probeCt => store.AcquireImmediateTimeJobsAsync([waitStep.Id], probeCt),
+                static rows => rows.Length > 0,
+                timeout: TimeSpan.FromSeconds(5),
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+            var claimedWait = claimedWaits.Single();
             var waitFenced = JobsLeaseTables.TimeJob(claimedWait.Id, claimedWait.Lease.Generation);
 
             (await store.RequestTimeJobCancellationAsync(waitStep.Id, ct)).Should().BeTrue();
@@ -1011,6 +1025,42 @@ public static class JobsSignalScenarios
         var done = await JobsWorkflowInstanceScenarios.WaitForWorkflowTerminalAsync(scheduler, wfId, _WaitBudget, ct);
         done.Status.Should().Be(JobWorkflowStatus.Succeeded);
         probe.PaymentReceipts.Should().Equal(receipt);
+
+        // 4. Unrelated reader (wrong workflowId) and cross-tenant reader (rejectCrossTenant=true) are refused.
+        var completedSteps = await LoadWorkflowStepsAsync(store, wfId, ct);
+        var readerStep = completedSteps.Single(s => string.Equals(s.StepName, "after", StringComparison.Ordinal));
+        var wrongTenantRead = await store.ReadWorkflowSignalAsync(
+            wfId,
+            readerStep.Id,
+            callerTenantId: "tenant-b",
+            rejectCrossTenant: true,
+            PaymentKeyV1.Name,
+            ct
+        );
+        wrongTenantRead.Authorized.Should().BeFalse();
+        wrongTenantRead.Payload.Should().BeNull();
+
+        var unrelatedWorkflowRead = await store.ReadWorkflowSignalAsync(
+            Guid.NewGuid(),
+            readerStep.Id,
+            callerTenantId: "tenant-a",
+            rejectCrossTenant: true,
+            PaymentKeyV1.Name,
+            ct
+        );
+        unrelatedWorkflowRead.Authorized.Should().BeFalse();
+        unrelatedWorkflowRead.Payload.Should().BeNull();
+
+        var authorizedRead = await store.ReadWorkflowSignalAsync(
+            wfId,
+            readerStep.Id,
+            callerTenantId: "tenant-a",
+            rejectCrossTenant: true,
+            PaymentKeyV1.Name,
+            ct
+        );
+        authorizedRead.Authorized.Should().BeTrue();
+        authorizedRead.Payload.Should().NotBeNull();
     }
 
     public static async Task HeldReplyOutlivesEarlyReplyLifetimeCapAndBoundedSweepAsync(

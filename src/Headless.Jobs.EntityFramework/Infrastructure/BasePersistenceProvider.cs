@@ -500,7 +500,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var needsAttempt = endedAttempt is not null && AttemptsMapped<TimeJobAttemptEntity>();
         var needsValues = isSuccessSettlement && JobValuesMapped();
 
-        if (isSuccessSettlement && functionContexts.WorkflowId is not null)
+        if (
+            isSuccessSettlement
+            && functionContexts.WorkflowId is not null
+            && functionContexts.HasDirectWaitChild != false
+        )
         {
             var armedResult = await TryUpdateWorkflowStepWithWaitArmingAsync(
                     functionContexts,

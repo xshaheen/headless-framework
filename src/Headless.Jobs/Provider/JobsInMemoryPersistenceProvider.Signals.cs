@@ -11,13 +11,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
-    // Guarded by _keyedOperations so signal key transitions, wait arming, delivery, timeout, cancel, and deletion
-    // observe one atomic snapshot. Secondary indexes keep cap checks, workflow completion, cancellation, and deletion
-    // proportional to the affected workflow/signal instead of scanning the whole key map.
+    // Guarded by _keyedOperations so signal key transitions, wait arming, wait claims, delivery, timeout, cancel,
+    // pruning, and deletion observe one atomic snapshot. Secondary indexes keep cap checks, workflow completion,
+    // cancellation, deletion, and expiry sweeps proportional to affected/due entries instead of scanning the full map.
     private readonly Dictionary<SignalKeyId, JobSignalKeyEntity> _signalKeys = [];
     private readonly Dictionary<Guid, HashSet<SignalKeyId>> _signalKeysByWorkflow = [];
     private readonly Dictionary<Guid, SignalKeyId> _signalKeyByOwner = [];
     private readonly Dictionary<(string ScopeKey, string SignalName), HashSet<SignalKeyId>> _unmatchedKeysByScope = [];
+    private readonly SortedSet<ExpiryEntry> _unmatchedExpiryIndex = [];
+    private readonly SortedSet<ExpiryEntry> _tombstoneExpiryIndex = [];
+
+    private readonly record struct ExpiryEntry(DateTimeOffset ExpiresAt, SignalKeyId KeyId) : IComparable<ExpiryEntry>
+    {
+        public int CompareTo(ExpiryEntry other)
+        {
+            var cmp = ExpiresAt.CompareTo(other.ExpiresAt);
+            return cmp != 0 ? cmp : KeyId.CompareTo(other.KeyId);
+        }
+    }
 
     private void _IndexOwnedSignalKeyLocked(SignalKeyId keyId, Guid workflowId, Guid ownerJobId)
     {
@@ -31,7 +42,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         _signalKeyByOwner[ownerJobId] = keyId;
     }
 
-    private void _IndexUnmatchedSignalKeyLocked(SignalKeyId keyId)
+    private void _IndexUnmatchedSignalKeyLocked(SignalKeyId keyId, DateTimeOffset expiresAt)
     {
         var bucketKey = (keyId.ScopeKey, keyId.SignalName);
         if (!_unmatchedKeysByScope.TryGetValue(bucketKey, out var set))
@@ -41,9 +52,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         set.Add(keyId);
+        _unmatchedExpiryIndex.Add(new ExpiryEntry(expiresAt, keyId));
     }
 
-    private void _UnindexUnmatchedSignalKeyLocked(SignalKeyId keyId)
+    private void _UnindexUnmatchedSignalKeyLocked(SignalKeyId keyId, DateTimeOffset? previousExpiresAt)
     {
         var bucketKey = (keyId.ScopeKey, keyId.SignalName);
         if (_unmatchedKeysByScope.TryGetValue(bucketKey, out var set))
@@ -53,6 +65,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 _unmatchedKeysByScope.Remove(bucketKey);
             }
+        }
+
+        if (previousExpiresAt is { } exp)
+        {
+            _unmatchedExpiryIndex.Remove(new ExpiryEntry(exp, keyId));
+        }
+    }
+
+    private void _IndexTombstoneExpiryLocked(SignalKeyId keyId, DateTimeOffset expiresAt) =>
+        _tombstoneExpiryIndex.Add(new ExpiryEntry(expiresAt, keyId));
+
+    private void _UnindexTombstoneExpiryLocked(SignalKeyId keyId, DateTimeOffset? previousExpiresAt)
+    {
+        if (previousExpiresAt is { } exp)
+        {
+            _tombstoneExpiryIndex.Remove(new ExpiryEntry(exp, keyId));
         }
     }
 
@@ -167,6 +195,52 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         return Task.FromResult(new JobSignalSendResult { Outcome = JobSignalOutcome.Closed });
 
                     case JobSignalKeyState.Reserved:
+                        // Stranded wait whose matching parent is already terminal: arbitrate against the immutable
+                        // parent-derived deadline so a signal arriving past timeout cannot be held and later delivered.
+                        if (
+                            existing.OwnerJobId is { } reservedOwnerId
+                            && _timeJobs.TryGetValue(reservedOwnerId, out var reservedWait)
+                            && reservedWait.Status == JobStatus.Idle
+                            && reservedWait.ExecutionTime is null
+                            && reservedWait.ParentId is { } reservedParentId
+                            && reservedWait.WaitTimeoutTicks is { } reservedTimeoutTicks
+                            && _timeJobs.TryGetValue(reservedParentId, out var reservedParent)
+                            && ChainRunConditionRules.IsTerminal(reservedParent.Status)
+                            && ChainRunConditionRules.ParentTerminalMatches(
+                                reservedWait.RunCondition,
+                                reservedParent.Status,
+                                reservedParent.SelectedDecisionPath,
+                                reservedWait.DecisionPath
+                            )
+                        )
+                        {
+                            var parentTerminalAt = reservedParent.ExecutedAt ?? now;
+                            var strandedDueUtc = JobContract.SafeAddUtc(
+                                parentTerminalAt.UtcDateTime,
+                                TimeSpan.FromTicks(reservedTimeoutTicks)
+                            );
+                            if (now.UtcDateTime >= strandedDueUtc)
+                            {
+                                var strandedChanged = new List<Guid>();
+                                var strandedWake = _TimeoutArmedWaitLocked(
+                                    reservedWait,
+                                    existing,
+                                    now,
+                                    strandedChanged,
+                                    settledLease: null,
+                                    armAt: parentTerminalAt
+                                );
+                                return Task.FromResult(
+                                    new JobSignalSendResult
+                                    {
+                                        Outcome = JobSignalOutcome.Closed,
+                                        EarliestWakeUtc = strandedWake,
+                                        ChangedJobIds = strandedChanged,
+                                    }
+                                );
+                            }
+                        }
+
                         if (!string.Equals(existing.ExpectedVersion, version, StringComparison.Ordinal))
                         {
                             return Task.FromResult(new JobSignalSendResult { Outcome = JobSignalOutcome.Conflict });
@@ -199,109 +273,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         return Task.FromResult(new JobSignalSendResult { Outcome = JobSignalOutcome.Stored });
 
                     case JobSignalKeyState.Armed:
-                        if (existing.OwnerJobId is not { } ownerId || !_timeJobs.TryGetValue(ownerId, out var waitJob))
-                        {
-                            existing.State = JobSignalKeyState.Closed;
-                            existing.ClosedAt ??= now;
-                            existing.PendingPayload = null;
-                            return Task.FromResult(new JobSignalSendResult { Outcome = JobSignalOutcome.Closed });
-                        }
-
-                        if (waitJob.CancelRequested)
-                        {
-                            _CloseSignalKeyLocked(existing, now);
-                            var cancelChanged = new List<Guid>();
-                            if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
-                            {
-                                var cancelled = _CloneTicker(waitJob);
-                                cancelled.Status = JobStatus.Cancelled;
-                                cancelled.ExecutedAt = now;
-                                cancelled.Lease = _Revoked(waitJob.Lease);
-                                cancelled.UpdatedAt = now;
-                                cancelled.ChangedAt = _NextChangeMarker();
-                                _TryUpdateTimeJob(waitJob.Id, cancelled, waitJob);
-                                _SyncReconcileCandidate(cancelled);
-                                cancelChanged.Add(waitJob.Id);
-
-                                // Skip every Idle descendant (timed and untimed), closing any signal keys in their subtrees.
-                                foreach (var childId in _GetChildrenIds(waitJob.Id))
-                                {
-                                    _SkipRejectedBranch(
-                                        childId,
-                                        now,
-                                        ChainRunConditionRules.ParentCancelledSkipReason,
-                                        ChainRunConditionRules.ParentCancelledCascadeSkipReason,
-                                        closeSignalKeys: true
-                                    );
-                                }
-                            }
-
-                            if (waitJob.WorkflowId is { } cancelWfId)
-                            {
-                                _ReleaseReadyWorkflowCompletion(cancelWfId, now);
-                            }
-
-                            return Task.FromResult(
-                                new JobSignalSendResult
-                                {
-                                    Outcome = JobSignalOutcome.Closed,
-                                    EarliestWakeUtc = now.UtcDateTime,
-                                    ChangedJobIds = cancelChanged,
-                                }
-                            );
-                        }
-
-                        // Store-clock expiry check against the immutable wait deadline wins even when the timeout
-                        // sweep has not run yet or a retry backoff shifted ExecutionTime.
-                        if (
-                            JobContract.AuthoritativeWaitDeadlineUtc(
-                                waitJob.WaitArmedAt,
-                                waitJob.WaitTimeoutTicks,
-                                waitJob.ExecutionTime
-                            )
-                                is { } due
-                            && now.UtcDateTime >= due
-                        )
-                        {
-                            var changed = new List<Guid>();
-                            var wake = _TimeoutArmedWaitLocked(waitJob, existing, now, changed);
-                            return Task.FromResult(
-                                new JobSignalSendResult
-                                {
-                                    Outcome = JobSignalOutcome.Closed,
-                                    EarliestWakeUtc = wake,
-                                    ChangedJobIds = changed,
-                                }
-                            );
-                        }
-
-                        if (!string.Equals(existing.ExpectedVersion, version, StringComparison.Ordinal))
-                        {
-                            return Task.FromResult(new JobSignalSendResult { Outcome = JobSignalOutcome.Conflict });
-                        }
-
-                        var deliveredChanged = new List<Guid>();
-                        var discarded = new List<DiscardedWaitEarlyReply>();
-                        var deliveredWake = _ConsumeWaitSignalLocked(
-                            waitJob,
-                            existing,
-                            version,
-                            request.PayloadDigest,
-                            request.Payload,
-                            armAt: null,
-                            now,
-                            deliveredChanged,
-                            discarded
-                        );
-
                         return Task.FromResult(
-                            new JobSignalSendResult
-                            {
-                                Outcome = JobSignalOutcome.Delivered,
-                                EarliestWakeUtc = deliveredWake,
-                                ChangedJobIds = deliveredChanged,
-                                DiscardedVersionMismatches = discarded,
-                            }
+                            _SendToArmedWaitLocked(existing, version, request.PayloadDigest, request.Payload, now)
                         );
                 }
             }
@@ -335,6 +308,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 );
             }
 
+            if (existing is not null)
+            {
+                _UnindexUnmatchedSignalKeyLocked(keyId, existing.EarlyReplyExpiresAt);
+            }
+
+            var newExpiresAt = JobContract.SafeAddOffset(now, request.EarlyReplyLifetime);
             _signalKeys[keyId] = new JobSignalKeyEntity
             {
                 ScopeKey = keyId.ScopeKey,
@@ -349,13 +328,149 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 PayloadDigest = request.PayloadDigest,
                 PendingPayload = [.. request.Payload],
                 ReceivedAt = now,
-                EarlyReplyExpiresAt = JobContract.SafeAddOffset(now, request.EarlyReplyLifetime),
+                EarlyReplyExpiresAt = newExpiresAt,
             };
-            _IndexUnmatchedSignalKeyLocked(keyId);
+            _IndexUnmatchedSignalKeyLocked(keyId, newExpiresAt);
 
             return Task.FromResult(
                 new JobSignalSendResult { Outcome = JobSignalOutcome.Stored, ReplacedExpiredReply = replacedExpired }
             );
+        }
+    }
+
+    // Handles signal delivery/timeout/cancel for an Armed wait under _keyedOperations, retrying on any concurrent
+    // non-signal CAS mutation (such as CancelRequested) so key state, payloads, and children are never published unless
+    // the wait row transition actually succeeded.
+    private JobSignalSendResult _SendToArmedWaitLocked(
+        JobSignalKeyEntity existing,
+        string version,
+        string payloadDigest,
+        byte[] payload,
+        DateTimeOffset now
+    )
+    {
+        while (true)
+        {
+            if (existing.OwnerJobId is not { } ownerId || !_timeJobs.TryGetValue(ownerId, out var waitJob))
+            {
+                _CloseSignalKeyLocked(existing, now);
+                return new JobSignalSendResult { Outcome = JobSignalOutcome.Closed };
+            }
+
+            if (waitJob.CancelRequested)
+            {
+                var cancelChanged = new List<Guid>();
+                if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
+                {
+                    var cancelled = _CloneTicker(waitJob);
+                    cancelled.Status = JobStatus.Cancelled;
+                    cancelled.ExecutedAt = now;
+                    cancelled.Lease = _Revoked(waitJob.Lease);
+                    cancelled.UpdatedAt = now;
+                    cancelled.ChangedAt = _NextChangeMarker();
+                    if (!_TryUpdateTimeJob(waitJob.Id, cancelled, waitJob))
+                    {
+                        continue;
+                    }
+
+                    _SyncReconcileCandidate(cancelled);
+                    cancelChanged.Add(waitJob.Id);
+
+                    foreach (var childId in _GetChildrenIds(waitJob.Id))
+                    {
+                        _SkipRejectedBranch(
+                            childId,
+                            now,
+                            ChainRunConditionRules.ParentCancelledSkipReason,
+                            ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+                            closeSignalKeys: true
+                        );
+                    }
+                }
+
+                _CloseSignalKeyLocked(existing, now);
+
+                if (waitJob.WorkflowId is { } cancelWfId)
+                {
+                    _ReleaseReadyWorkflowCompletion(cancelWfId, now);
+                }
+
+                return new JobSignalSendResult
+                {
+                    Outcome = JobSignalOutcome.Closed,
+                    EarliestWakeUtc = now.UtcDateTime,
+                    ChangedJobIds = cancelChanged,
+                };
+            }
+
+            // Store-clock expiry check against the immutable wait deadline wins even when the timeout
+            // sweep has not run yet or a retry backoff shifted ExecutionTime.
+            if (
+                JobContract.AuthoritativeWaitDeadlineUtc(
+                    waitJob.WaitArmedAt,
+                    waitJob.WaitTimeoutTicks,
+                    waitJob.ExecutionTime
+                )
+                    is { } due
+                && now.UtcDateTime >= due
+            )
+            {
+                var changed = new List<Guid>();
+                if (
+                    !_TryTimeoutArmedWaitLocked(
+                        waitJob,
+                        existing,
+                        now,
+                        changed,
+                        settledLease: null,
+                        armAt: null,
+                        out var wake
+                    )
+                )
+                {
+                    continue;
+                }
+
+                return new JobSignalSendResult
+                {
+                    Outcome = JobSignalOutcome.Closed,
+                    EarliestWakeUtc = wake,
+                    ChangedJobIds = changed,
+                };
+            }
+
+            if (!string.Equals(existing.ExpectedVersion, version, StringComparison.Ordinal))
+            {
+                return new JobSignalSendResult { Outcome = JobSignalOutcome.Conflict };
+            }
+
+            var deliveredChanged = new List<Guid>();
+            var discarded = new List<DiscardedWaitEarlyReply>();
+            if (
+                !_TryConsumeWaitSignalLocked(
+                    waitJob,
+                    existing,
+                    version,
+                    payloadDigest,
+                    payload,
+                    armAt: null,
+                    now,
+                    deliveredChanged,
+                    discarded,
+                    out var deliveredWake
+                )
+            )
+            {
+                continue;
+            }
+
+            return new JobSignalSendResult
+            {
+                Outcome = JobSignalOutcome.Delivered,
+                EarliestWakeUtc = deliveredWake,
+                ChangedJobIds = deliveredChanged,
+                DiscardedVersionMismatches = discarded,
+            };
         }
     }
 
@@ -369,156 +484,186 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         lock (_keyedOperations)
         {
-            var now = _timeProvider.GetUtcNow();
-
-            if (!_timeJobs.TryGetValue(waitRow.Key, out var waitJob))
+            while (true)
             {
-                return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
-            }
+                var now = _timeProvider.GetUtcNow();
 
-            if (!_IsCurrentRun(waitJob.Status, waitJob.Lease, waitRow.Generation, now))
-            {
-                return Task.FromResult(
-                    ChainRunConditionRules.IsTerminal(waitJob.Status)
-                        ? WorkflowWaitTimeoutResult.AlreadySettled
-                        : WorkflowWaitTimeoutResult.Lost
-                );
-            }
-
-            if (
-                waitJob.SignalName is not { } signalName
-                || waitJob.SignalOccurrence is not { } occurrence
-                || !_signalKeys.TryGetValue(_SignalKeyOf(waitJob.TenantId, signalName, occurrence), out var keyRow)
-                || keyRow.OwnerJobId != waitJob.Id
-            )
-            {
-                return Task.FromResult(WorkflowWaitTimeoutResult.AlreadySettled);
-            }
-
-            if (waitJob.CancelRequested)
-            {
-                var settled = RowLeaseRules.Settle(waitJob.Lease, waitRow.Generation, now);
-                if (!settled.Wrote)
+                if (!_timeJobs.TryGetValue(waitRow.Key, out var waitJob))
                 {
                     return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
                 }
 
-                var cancelled = _CloneTicker(waitJob);
-                cancelled.Status = JobStatus.Cancelled;
-                cancelled.ExecutedAt = now;
-                cancelled.Lease = settled.Next;
-                cancelled.UpdatedAt = now;
-                cancelled.ChangedAt = _NextChangeMarker();
-                _TryUpdateTimeJob(waitJob.Id, cancelled, waitJob);
-                _SyncReconcileCandidate(cancelled);
-
-                _CloseSignalKeyLocked(keyRow, now);
-                foreach (var childId in _GetChildrenIds(waitJob.Id))
+                if (!_IsCurrentRun(waitJob.Status, waitJob.Lease, waitRow.Generation, now))
                 {
-                    _SkipRejectedBranch(
-                        childId,
-                        now,
-                        ChainRunConditionRules.ParentCancelledSkipReason,
-                        ChainRunConditionRules.ParentCancelledCascadeSkipReason,
-                        closeSignalKeys: true
+                    return Task.FromResult(
+                        ChainRunConditionRules.IsTerminal(waitJob.Status)
+                            ? WorkflowWaitTimeoutResult.AlreadySettled
+                            : WorkflowWaitTimeoutResult.Lost
                     );
                 }
 
-                if (waitJob.WorkflowId is { } cancelWorkflowId)
+                if (
+                    waitJob.SignalName is not { } signalName
+                    || waitJob.SignalOccurrence is not { } occurrence
+                    || !_signalKeys.TryGetValue(_SignalKeyOf(waitJob.TenantId, signalName, occurrence), out var keyRow)
+                    || keyRow.OwnerJobId != waitJob.Id
+                )
                 {
-                    _ReleaseReadyWorkflowCompletion(cancelWorkflowId, now);
+                    return Task.FromResult(WorkflowWaitTimeoutResult.AlreadySettled);
                 }
+
+                if (waitJob.CancelRequested)
+                {
+                    var settled = RowLeaseRules.Settle(waitJob.Lease, waitRow.Generation, now);
+                    if (!settled.Wrote)
+                    {
+                        return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
+                    }
+
+                    var cancelled = _CloneTicker(waitJob);
+                    cancelled.Status = JobStatus.Cancelled;
+                    cancelled.ExecutedAt = now;
+                    cancelled.Lease = settled.Next;
+                    cancelled.UpdatedAt = now;
+                    cancelled.ChangedAt = _NextChangeMarker();
+                    if (!_TryUpdateTimeJob(waitJob.Id, cancelled, waitJob))
+                    {
+                        continue;
+                    }
+
+                    _SyncReconcileCandidate(cancelled);
+                    _CloseSignalKeyLocked(keyRow, now);
+                    foreach (var childId in _GetChildrenIds(waitJob.Id))
+                    {
+                        _SkipRejectedBranch(
+                            childId,
+                            now,
+                            ChainRunConditionRules.ParentCancelledSkipReason,
+                            ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+                            closeSignalKeys: true
+                        );
+                    }
+
+                    if (waitJob.WorkflowId is { } cancelWorkflowId)
+                    {
+                        _ReleaseReadyWorkflowCompletion(cancelWorkflowId, now);
+                    }
+
+                    return Task.FromResult(
+                        new WorkflowWaitTimeoutResult
+                        {
+                            Outcome = WorkflowWaitTimeoutOutcome.Cancelled,
+                            EarliestWakeUtc = now.UtcDateTime,
+                        }
+                    );
+                }
+
+                if (keyRow.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed)
+                {
+                    return Task.FromResult(WorkflowWaitTimeoutResult.AlreadySettled);
+                }
+
+                if (keyRow.State == JobSignalKeyState.Reserved)
+                {
+                    // Never act on a Reserved key: hand the row back unarmed.
+                    var released = RowLeaseRules.Release(waitJob.Lease, waitRow.Generation, now);
+                    if (!released.Wrote)
+                    {
+                        return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
+                    }
+
+                    var unarmed = _CloneTicker(waitJob);
+                    unarmed.Status = JobStatus.Idle;
+                    unarmed.ExecutionTime = null;
+                    unarmed.Lease = released.Next;
+                    unarmed.UpdatedAt = now;
+                    unarmed.ChangedAt = _NextChangeMarker();
+                    if (!_TryUpdateTimeJob(waitJob.Id, unarmed, waitJob))
+                    {
+                        continue;
+                    }
+
+                    _SyncReconcileCandidate(unarmed);
+                    return Task.FromResult(
+                        new WorkflowWaitTimeoutResult { Outcome = WorkflowWaitTimeoutOutcome.Waiting }
+                    );
+                }
+
+                if (
+                    JobContract.AuthoritativeWaitDeadlineUtc(
+                        waitJob.WaitArmedAt,
+                        waitJob.WaitTimeoutTicks,
+                        waitJob.ExecutionTime
+                    )
+                        is { } due
+                    && now.UtcDateTime < due
+                )
+                {
+                    var released = RowLeaseRules.Release(waitJob.Lease, waitRow.Generation, now);
+                    if (!released.Wrote)
+                    {
+                        return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
+                    }
+
+                    var waiting = _CloneTicker(waitJob);
+                    waiting.Status = JobStatus.Idle;
+                    waiting.Lease = released.Next;
+                    waiting.UpdatedAt = now;
+                    waiting.ChangedAt = _NextChangeMarker();
+                    if (!_TryUpdateTimeJob(waitJob.Id, waiting, waitJob))
+                    {
+                        continue;
+                    }
+
+                    _SyncReconcileCandidate(waiting);
+                    return Task.FromResult(
+                        new WorkflowWaitTimeoutResult { Outcome = WorkflowWaitTimeoutOutcome.Waiting, NextDueUtc = due }
+                    );
+                }
+
+                var settleLease = RowLeaseRules.Settle(waitJob.Lease, waitRow.Generation, now);
+                if (!settleLease.Wrote)
+                {
+                    return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
+                }
+
+                var changed = new List<Guid>();
+                if (
+                    !_TryTimeoutArmedWaitLocked(
+                        waitJob,
+                        keyRow,
+                        now,
+                        changed,
+                        settleLease.Next,
+                        armAt: null,
+                        out var earliestWake
+                    )
+                )
+                {
+                    continue;
+                }
+
+                _CloseAttempt(
+                    _timeJobAttempts,
+                    waitJob.Id,
+                    waitJob.Lease.Holder,
+                    new JobAttemptEnd
+                    {
+                        Outcome = JobAttemptOutcome.Failed,
+                        EndedAt = now.UtcDateTime,
+                        FailureFingerprint = JobFailureFingerprints.WaitTimedOut,
+                    },
+                    insertWhenMissing: true
+                );
 
                 return Task.FromResult(
                     new WorkflowWaitTimeoutResult
                     {
-                        Outcome = WorkflowWaitTimeoutOutcome.Cancelled,
-                        EarliestWakeUtc = now.UtcDateTime,
+                        Outcome = WorkflowWaitTimeoutOutcome.TimedOut,
+                        EarliestWakeUtc = earliestWake,
                     }
                 );
             }
-
-            if (keyRow.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed)
-            {
-                return Task.FromResult(WorkflowWaitTimeoutResult.AlreadySettled);
-            }
-
-            if (keyRow.State == JobSignalKeyState.Reserved)
-            {
-                // Never act on a Reserved key: hand the row back unarmed.
-                var released = RowLeaseRules.Release(waitJob.Lease, waitRow.Generation, now);
-                if (!released.Wrote)
-                {
-                    return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
-                }
-
-                var unarmed = _CloneTicker(waitJob);
-                unarmed.Status = JobStatus.Idle;
-                unarmed.ExecutionTime = null;
-                unarmed.Lease = released.Next;
-                unarmed.UpdatedAt = now;
-                unarmed.ChangedAt = _NextChangeMarker();
-                _TryUpdateTimeJob(waitJob.Id, unarmed, waitJob);
-                _SyncReconcileCandidate(unarmed);
-                return Task.FromResult(new WorkflowWaitTimeoutResult { Outcome = WorkflowWaitTimeoutOutcome.Waiting });
-            }
-
-            if (
-                JobContract.AuthoritativeWaitDeadlineUtc(
-                    waitJob.WaitArmedAt,
-                    waitJob.WaitTimeoutTicks,
-                    waitJob.ExecutionTime
-                )
-                    is { } due
-                && now.UtcDateTime < due
-            )
-            {
-                var released = RowLeaseRules.Release(waitJob.Lease, waitRow.Generation, now);
-                if (!released.Wrote)
-                {
-                    return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
-                }
-
-                var waiting = _CloneTicker(waitJob);
-                waiting.Status = JobStatus.Idle;
-                waiting.Lease = released.Next;
-                waiting.UpdatedAt = now;
-                waiting.ChangedAt = _NextChangeMarker();
-                _TryUpdateTimeJob(waitJob.Id, waiting, waitJob);
-                _SyncReconcileCandidate(waiting);
-                return Task.FromResult(
-                    new WorkflowWaitTimeoutResult { Outcome = WorkflowWaitTimeoutOutcome.Waiting, NextDueUtc = due }
-                );
-            }
-
-            var settleLease = RowLeaseRules.Settle(waitJob.Lease, waitRow.Generation, now);
-            if (!settleLease.Wrote)
-            {
-                return Task.FromResult(WorkflowWaitTimeoutResult.Lost);
-            }
-
-            var changed = new List<Guid>();
-            var earliestWake = _TimeoutArmedWaitLocked(waitJob, keyRow, now, changed, settleLease.Next);
-            _CloseAttempt(
-                _timeJobAttempts,
-                waitJob.Id,
-                waitJob.Lease.Holder,
-                new JobAttemptEnd
-                {
-                    Outcome = JobAttemptOutcome.Failed,
-                    EndedAt = now.UtcDateTime,
-                    FailureFingerprint = JobFailureFingerprints.WaitTimedOut,
-                },
-                insertWhenMissing: true
-            );
-
-            return Task.FromResult(
-                new WorkflowWaitTimeoutResult
-                {
-                    Outcome = WorkflowWaitTimeoutOutcome.TimedOut,
-                    EarliestWakeUtc = earliestWake,
-                }
-            );
         }
     }
 
@@ -594,25 +739,27 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         lock (_keyedOperations)
         {
             var now = _timeProvider.GetUtcNow();
-            var expiredUnmatchedKeys = new List<SignalKeyId>();
+            var expiredUnmatchedEntries = new List<ExpiryEntry>();
             var expiredUnmatchedMeta = new List<ExpiredUnmatchedSignalReply>();
-            var expiredTombstoneKeys = new List<SignalKeyId>();
+            var expiredTombstoneEntries = new List<ExpiryEntry>();
 
-            foreach (var (keyId, row) in _signalKeys)
+            // Consume only the due prefix of the ordered expiry indexes so live owned keys and future entries are
+            // never scanned under _keyedOperations.
+            foreach (var entry in _unmatchedExpiryIndex)
             {
-                if (row.OwnerJobId is not null)
+                if (entry.ExpiresAt > now || expiredUnmatchedMeta.Count >= maxBatchSize)
                 {
-                    continue;
+                    break;
                 }
 
+                expiredUnmatchedEntries.Add(entry);
                 if (
-                    row.State == JobSignalKeyState.Unmatched
-                    && row.EarlyReplyExpiresAt is { } earlyExp
-                    && earlyExp <= now
-                    && expiredUnmatchedKeys.Count < maxBatchSize
+                    _signalKeys.TryGetValue(entry.KeyId, out var row)
+                    && row.OwnerJobId is null
+                    && row.State == JobSignalKeyState.Unmatched
+                    && row.EarlyReplyExpiresAt == entry.ExpiresAt
                 )
                 {
-                    expiredUnmatchedKeys.Add(keyId);
                     expiredUnmatchedMeta.Add(
                         new ExpiredUnmatchedSignalReply
                         {
@@ -624,33 +771,62 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         }
                     );
                 }
-                else if (
-                    row.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed
-                    && row.TombstoneExpiresAt is { } tombExp
-                    && tombExp <= now
-                    && expiredTombstoneKeys.Count < maxBatchSize
+            }
+
+            foreach (var entry in expiredUnmatchedEntries)
+            {
+                _unmatchedExpiryIndex.Remove(entry);
+                if (
+                    _signalKeys.TryGetValue(entry.KeyId, out var row)
+                    && row.OwnerJobId is null
+                    && row.State == JobSignalKeyState.Unmatched
+                    && row.EarlyReplyExpiresAt == entry.ExpiresAt
                 )
                 {
-                    expiredTombstoneKeys.Add(keyId);
+                    _signalKeys.Remove(entry.KeyId);
+                    _UnindexUnmatchedSignalKeyLocked(entry.KeyId, previousExpiresAt: null);
                 }
             }
 
-            foreach (var key in expiredUnmatchedKeys)
+            var deletedTombstones = 0;
+            foreach (var entry in _tombstoneExpiryIndex)
             {
-                _signalKeys.Remove(key);
-                _UnindexUnmatchedSignalKeyLocked(key);
+                if (entry.ExpiresAt > now || deletedTombstones >= maxBatchSize)
+                {
+                    break;
+                }
+
+                expiredTombstoneEntries.Add(entry);
+                if (
+                    _signalKeys.TryGetValue(entry.KeyId, out var row)
+                    && row.OwnerJobId is null
+                    && row.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed
+                    && row.TombstoneExpiresAt == entry.ExpiresAt
+                )
+                {
+                    deletedTombstones++;
+                }
             }
 
-            foreach (var key in expiredTombstoneKeys)
+            foreach (var entry in expiredTombstoneEntries)
             {
-                _signalKeys.Remove(key);
+                _tombstoneExpiryIndex.Remove(entry);
+                if (
+                    _signalKeys.TryGetValue(entry.KeyId, out var row)
+                    && row.OwnerJobId is null
+                    && row.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed
+                    && row.TombstoneExpiresAt == entry.ExpiresAt
+                )
+                {
+                    _signalKeys.Remove(entry.KeyId);
+                }
             }
 
             return Task.FromResult(
                 new JobSignalSweepResult
                 {
                     ExpiredUnmatchedReplies = expiredUnmatchedMeta,
-                    DeletedTombstones = expiredTombstoneKeys.Count,
+                    DeletedTombstones = deletedTombstones,
                 }
             );
         }
@@ -658,6 +834,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     public Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
         int limit,
+        JobUnmatchedSignalCursor? after,
         CancellationToken cancellationToken = default
     )
     {
@@ -667,16 +844,37 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         lock (_keyedOperations)
         {
             var now = _timeProvider.GetUtcNow();
+            var candidates = new List<JobSignalKeyEntity>();
+
+            foreach (var bucket in _unmatchedKeysByScope.Values)
+            {
+                foreach (var keyId in bucket)
+                {
+                    if (
+                        !_signalKeys.TryGetValue(keyId, out var row)
+                        || row.State != JobSignalKeyState.Unmatched
+                        || row.OwnerJobId is not null
+                        || row.EarlyReplyExpiresAt is not { } exp
+                        || exp <= now
+                    )
+                    {
+                        continue;
+                    }
+
+                    if (after is { } cursor && !_IsStrictlyAfterCursor(row, cursor))
+                    {
+                        continue;
+                    }
+
+                    candidates.Add(row);
+                }
+            }
+
             IReadOnlyList<JobUnmatchedSignalReply> items =
             [
-                .. _signalKeys
-                    .Values.Where(x =>
-                        x.State == JobSignalKeyState.Unmatched
-                        && x.OwnerJobId is null
-                        && x.EarlyReplyExpiresAt is { } exp
-                        && exp > now
-                    )
+                .. candidates
                     .OrderByDescending(static x => x.ReceivedAt ?? DateTimeOffset.MinValue)
+                    .ThenBy(static x => x.ScopeKey, StringComparer.Ordinal)
                     .ThenBy(static x => x.SignalName, StringComparer.Ordinal)
                     .ThenBy(static x => x.Occurrence, StringComparer.Ordinal)
                     .Take(limit)
@@ -695,8 +893,33 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    private static bool _IsStrictlyAfterCursor(JobSignalKeyEntity row, JobUnmatchedSignalCursor cursor)
+    {
+        var receivedAt = row.ReceivedAt ?? DateTimeOffset.MinValue;
+        var cmp = receivedAt.CompareTo(cursor.ReceivedAt);
+        if (cmp != 0)
+        {
+            return cmp < 0; // ReceivedAt DESC
+        }
+
+        cmp = string.CompareOrdinal(row.ScopeKey, cursor.ScopeKey);
+        if (cmp != 0)
+        {
+            return cmp > 0;
+        }
+
+        cmp = string.CompareOrdinal(row.SignalName, cursor.SignalName);
+        if (cmp != 0)
+        {
+            return cmp > 0;
+        }
+
+        return string.CompareOrdinal(row.Occurrence, cursor.Occurrence) > 0;
+    }
+
     // Validates workflow wait invariants and reserves all signal keys atomically under _keyedOperations.
-    private void _ValidateAndReserveWorkflowSignalsLocked(
+    // Returns any expired unmatched early replies replaced during reservation so the manager can report expiry.
+    private List<ExpiredUnmatchedSignalReply> _ValidateAndReserveWorkflowSignalsLocked(
         Guid workflowId,
         TTimeJob root,
         List<TTimeJob> flattened,
@@ -706,7 +929,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         var validatedWaits = ChainRunConditionRules.CollectAndValidateWorkflowWaits(root, flattened);
         if (validatedWaits.Count == 0)
         {
-            return;
+            return [];
         }
 
         var waits = new List<(SignalKeyId KeyId, TTimeJob Wait)>(validatedWaits.Count);
@@ -727,21 +950,47 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
+        var expiredReplaced = new List<ExpiredUnmatchedSignalReply>();
+
         foreach (var (keyId, wait) in waits)
         {
-            _UnindexUnmatchedSignalKeyLocked(keyId);
-            if (
-                _signalKeys.TryGetValue(keyId, out var existing)
-                && existing.State == JobSignalKeyState.Unmatched
-                && existing.EarlyReplyExpiresAt is { } exp
-                && exp > now
-            )
+            if (_signalKeys.TryGetValue(keyId, out var existing) && existing.State == JobSignalKeyState.Unmatched)
             {
-                existing.State = JobSignalKeyState.Reserved;
-                existing.OwnerJobId = wait.Id;
-                existing.WorkflowId = workflowId;
-                existing.ExpectedVersion = wait.SignalVersion;
-                existing.EarlyReplyExpiresAt = null;
+                var prevExpiresAt = existing.EarlyReplyExpiresAt;
+                _UnindexUnmatchedSignalKeyLocked(keyId, prevExpiresAt);
+
+                if (prevExpiresAt is { } exp && exp > now)
+                {
+                    existing.State = JobSignalKeyState.Reserved;
+                    existing.OwnerJobId = wait.Id;
+                    existing.WorkflowId = workflowId;
+                    existing.ExpectedVersion = wait.SignalVersion;
+                    existing.EarlyReplyExpiresAt = null;
+                }
+                else
+                {
+                    expiredReplaced.Add(
+                        new ExpiredUnmatchedSignalReply
+                        {
+                            SignalName = existing.SignalName,
+                            Occurrence = existing.Occurrence,
+                            TenantId = existing.TenantId,
+                            Version = existing.PayloadVersion,
+                            ReceivedAt = existing.ReceivedAt,
+                        }
+                    );
+                    _signalKeys[keyId] = new JobSignalKeyEntity
+                    {
+                        ScopeKey = keyId.ScopeKey,
+                        SignalName = wait.SignalName!,
+                        Occurrence = wait.SignalOccurrence!,
+                        TenantId = wait.TenantId,
+                        OwnerJobId = wait.Id,
+                        WorkflowId = workflowId,
+                        ExpectedVersion = wait.SignalVersion,
+                        State = JobSignalKeyState.Reserved,
+                    };
+                }
             }
             else
             {
@@ -760,6 +1009,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             _IndexOwnedSignalKeyLocked(keyId, workflowId, wait.Id);
         }
+
+        return expiredReplaced;
     }
 
     // Must be called under _keyedOperations right after a parent settles Succeeded or DueDone.
@@ -816,81 +1067,140 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         List<DiscardedWaitEarlyReply>? discarded = null
     )
     {
-        if (
-            !_timeJobs.TryGetValue(waitJobId, out var waitJob)
-            || !JobContract.IsWorkflowWaitFunction(waitJob.Function)
-            || waitJob.Status != JobStatus.Idle
-            || waitJob.ExecutionTime is not null
-            || waitJob.SignalName is not { } signalName
-            || waitJob.SignalOccurrence is not { } occurrence
-            || waitJob.WaitTimeoutTicks is not { } timeoutTicks
-        )
+        while (true)
         {
-            return null;
-        }
-
-        var keyId = _SignalKeyOf(waitJob.TenantId, signalName, occurrence);
-        if (
-            !_signalKeys.TryGetValue(keyId, out var keyRow)
-            || keyRow.OwnerJobId != waitJob.Id
-            || keyRow.State != JobSignalKeyState.Reserved
-        )
-        {
-            return null;
-        }
-
-        if (keyRow.PayloadDigest is not null && keyRow.PendingPayload is not null)
-        {
-            if (string.Equals(keyRow.PayloadVersion, waitJob.SignalVersion, StringComparison.Ordinal))
+            if (
+                !_timeJobs.TryGetValue(waitJobId, out var waitJob)
+                || !JobContract.IsWorkflowWaitFunction(waitJob.Function)
+                || waitJob.Status != JobStatus.Idle
+                || waitJob.ExecutionTime is not null
+                || waitJob.SignalName is not { } signalName
+                || waitJob.SignalOccurrence is not { } occurrence
+                || waitJob.WaitTimeoutTicks is not { } timeoutTicks
+            )
             {
-                return _ConsumeWaitSignalLocked(
-                    waitJob,
-                    keyRow,
-                    keyRow.PayloadVersion!,
-                    keyRow.PayloadDigest,
-                    keyRow.PendingPayload,
-                    armAt: parentTerminalAt,
-                    now,
-                    changedIds,
-                    discarded
-                );
+                return null;
             }
 
-            // Version mismatch on an early reply attached before arming: discard and keep wait armed.
-            discarded?.Add(
-                new DiscardedWaitEarlyReply
+            var keyId = _SignalKeyOf(waitJob.TenantId, signalName, occurrence);
+            if (
+                !_signalKeys.TryGetValue(keyId, out var keyRow)
+                || keyRow.OwnerJobId != waitJob.Id
+                || keyRow.State != JobSignalKeyState.Reserved
+            )
+            {
+                return null;
+            }
+
+            var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+
+            if (keyRow.PayloadDigest is not null && keyRow.PendingPayload is not null)
+            {
+                var receivedAtUtc = (keyRow.ReceivedAt ?? now).UtcDateTime;
+                if (receivedAtUtc >= dueUtc)
                 {
-                    WorkflowId = waitJob.WorkflowId ?? Guid.Empty,
-                    WaitJobId = waitJob.Id,
-                    SignalName = signalName,
-                    Occurrence = occurrence,
-                    ExpectedVersion = waitJob.SignalVersion!,
-                    ActualVersion = keyRow.PayloadVersion ?? string.Empty,
+                    // Held reply arrived after the wait's logical deadline during delayed recovery: time out instead
+                    // of delivering a late reply.
+                    if (
+                        !_TryTimeoutArmedWaitLocked(
+                            waitJob,
+                            keyRow,
+                            now,
+                            changedIds,
+                            settledLease: null,
+                            armAt: parentTerminalAt,
+                            out var timedOutWake
+                        )
+                    )
+                    {
+                        continue;
+                    }
+
+                    return timedOutWake;
                 }
-            );
-            keyRow.PayloadVersion = null;
-            keyRow.PayloadDigest = null;
-            keyRow.PendingPayload = null;
-            keyRow.ReceivedAt = null;
+
+                if (string.Equals(keyRow.PayloadVersion, waitJob.SignalVersion, StringComparison.Ordinal))
+                {
+                    if (
+                        !_TryConsumeWaitSignalLocked(
+                            waitJob,
+                            keyRow,
+                            keyRow.PayloadVersion!,
+                            keyRow.PayloadDigest,
+                            keyRow.PendingPayload,
+                            armAt: parentTerminalAt,
+                            now,
+                            changedIds,
+                            discarded,
+                            out var consumedWake
+                        )
+                    )
+                    {
+                        continue;
+                    }
+
+                    return consumedWake;
+                }
+
+                // Version mismatch on an early reply attached before arming: discard and keep wait armed (or time out
+                // if the deadline already passed during delayed recovery).
+                discarded?.Add(
+                    new DiscardedWaitEarlyReply
+                    {
+                        WorkflowId = waitJob.WorkflowId ?? Guid.Empty,
+                        WaitJobId = waitJob.Id,
+                        SignalName = signalName,
+                        Occurrence = occurrence,
+                        ExpectedVersion = waitJob.SignalVersion!,
+                        ActualVersion = keyRow.PayloadVersion ?? string.Empty,
+                    }
+                );
+                keyRow.PayloadVersion = null;
+                keyRow.PayloadDigest = null;
+                keyRow.PendingPayload = null;
+                keyRow.ReceivedAt = null;
+            }
+
+            if (now.UtcDateTime >= dueUtc)
+            {
+                if (
+                    !_TryTimeoutArmedWaitLocked(
+                        waitJob,
+                        keyRow,
+                        now,
+                        changedIds,
+                        settledLease: null,
+                        armAt: parentTerminalAt,
+                        out var expiredWake
+                    )
+                )
+                {
+                    continue;
+                }
+
+                return expiredWake;
+            }
+
+            var armed = _CloneTicker(waitJob);
+            armed.WaitArmedAt = parentTerminalAt;
+            armed.ExecutionTime = dueUtc;
+            armed.Lease = _Revoked(waitJob.Lease);
+            armed.UpdatedAt = now;
+            armed.ChangedAt = _NextChangeMarker();
+            if (!_TryUpdateTimeJob(waitJob.Id, armed, waitJob))
+            {
+                continue;
+            }
+
+            keyRow.State = JobSignalKeyState.Armed;
+            _SyncReconcileCandidate(armed);
+            changedIds?.Add(waitJob.Id);
+
+            return dueUtc;
         }
-
-        var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
-        keyRow.State = JobSignalKeyState.Armed;
-
-        var armed = _CloneTicker(waitJob);
-        armed.WaitArmedAt = parentTerminalAt;
-        armed.ExecutionTime = dueUtc;
-        armed.Lease = _Revoked(waitJob.Lease);
-        armed.UpdatedAt = now;
-        armed.ChangedAt = _NextChangeMarker();
-        _TryUpdateTimeJob(waitJob.Id, armed, waitJob);
-        _SyncReconcileCandidate(armed);
-        changedIds?.Add(waitJob.Id);
-
-        return dueUtc;
     }
 
-    private DateTime? _ConsumeWaitSignalLocked(
+    private bool _TryConsumeWaitSignalLocked(
         TTimeJob waitJob,
         JobSignalKeyEntity keyRow,
         string version,
@@ -899,9 +1209,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         DateTimeOffset? armAt,
         DateTimeOffset now,
         List<Guid>? changedIds,
-        List<DiscardedWaitEarlyReply>? discarded
+        List<DiscardedWaitEarlyReply>? discarded,
+        out DateTime? earliestWake
     )
     {
+        var succeeded = _CloneTicker(waitJob);
+        succeeded.Status = JobStatus.Succeeded;
+        succeeded.WaitArmedAt ??= armAt ?? now;
+        succeeded.ExecutedAt = now;
+        succeeded.Lease = _Revoked(waitJob.Lease);
+        succeeded.UpdatedAt = now;
+        succeeded.ChangedAt = _NextChangeMarker();
+        if (!_TryUpdateTimeJob(waitJob.Id, succeeded, waitJob))
+        {
+            earliestWake = null;
+            return false;
+        }
+
+        // Only publish signal value, key state, and downstream transitions after the wait row CAS succeeds.
         var valueKey = new JobValueKey(JobValueOwnerKind.TimeJob, waitJob.Id, JobValueKind.Signal, waitJob.SignalName!);
         _jobValues[valueKey] = new JobValueEntity
         {
@@ -922,18 +1247,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         keyRow.ClosedAt = now;
         keyRow.EarlyReplyExpiresAt = null;
 
-        var succeeded = _CloneTicker(waitJob);
-        succeeded.Status = JobStatus.Succeeded;
-        succeeded.WaitArmedAt ??= armAt ?? now;
-        succeeded.ExecutedAt = now;
-        succeeded.Lease = _Revoked(waitJob.Lease);
-        succeeded.UpdatedAt = now;
-        succeeded.ChangedAt = _NextChangeMarker();
-        _TryUpdateTimeJob(waitJob.Id, succeeded, waitJob);
         _SyncReconcileCandidate(succeeded);
         changedIds?.Add(waitJob.Id);
 
-        DateTime? earliestWake = null;
+        earliestWake = null;
         var hasReleasedRunnable = false;
         var onSuccessChildren = new List<TTimeJob>();
 
@@ -1000,7 +1317,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
-        return earliestWake;
+        return true;
     }
 
     private DateTime? _TimeoutArmedWaitLocked(
@@ -1008,13 +1325,37 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         JobSignalKeyEntity keyRow,
         DateTimeOffset now,
         List<Guid>? changedIds,
-        RowLeaseSnapshot? settledLease = null
+        RowLeaseSnapshot? settledLease = null,
+        DateTimeOffset? armAt = null
     )
     {
-        _CloseSignalKeyLocked(keyRow, now);
+        while (true)
+        {
+            if (!_timeJobs.TryGetValue(waitJob.Id, out var current))
+            {
+                return null;
+            }
 
+            if (_TryTimeoutArmedWaitLocked(current, keyRow, now, changedIds, settledLease, armAt, out var wake))
+            {
+                return wake;
+            }
+        }
+    }
+
+    private bool _TryTimeoutArmedWaitLocked(
+        TTimeJob waitJob,
+        JobSignalKeyEntity keyRow,
+        DateTimeOffset now,
+        List<Guid>? changedIds,
+        RowLeaseSnapshot? settledLease,
+        DateTimeOffset? armAt,
+        out DateTime? earliestWake
+    )
+    {
         var failed = _CloneTicker(waitJob);
         failed.Status = JobStatus.Failed;
+        failed.WaitArmedAt ??= armAt;
         failed.FailureFingerprint = JobFailureFingerprints.WaitTimedOut;
         failed.ExceptionMessage =
             $"Workflow wait timed out waiting for signal '{waitJob.SignalName}' (occurrence '{waitJob.SignalOccurrence}').";
@@ -1022,11 +1363,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         failed.Lease = settledLease ?? _Revoked(waitJob.Lease);
         failed.UpdatedAt = now;
         failed.ChangedAt = _NextChangeMarker();
-        _TryUpdateTimeJob(waitJob.Id, failed, waitJob);
+        if (!_TryUpdateTimeJob(waitJob.Id, failed, waitJob))
+        {
+            earliestWake = null;
+            return false;
+        }
+
+        // Only close key and settle child branches after the wait row CAS succeeds.
+        _CloseSignalKeyLocked(keyRow, now);
         _SyncReconcileCandidate(failed);
         changedIds?.Add(waitJob.Id);
 
-        DateTime? earliestWake = null;
+        earliestWake = null;
         var hasReleasedCatch = false;
 
         foreach (var childId in _GetChildrenIds(waitJob.Id))
@@ -1067,7 +1415,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
-        return earliestWake;
+        return true;
     }
 
     private DateTime? _ReleaseWaitSuccessorLocked(TTimeJob child, DateTimeOffset now, List<Guid>? changedIds)
@@ -1153,12 +1501,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     _signalKeyByOwner.Remove(ownerId);
                 }
 
+                _UnindexTombstoneExpiryLocked(keyId, row.TombstoneExpiresAt);
                 _CloseSignalKeyLocked(row, now);
                 row.OwnerJobId = null;
                 row.WorkflowId = null;
                 row.WorkflowDeletedAt = now;
                 var anchor = row.ClosedAt is { } closed && closed > now ? closed : now;
-                row.TombstoneExpiresAt = JobContract.SafeAddOffset(anchor, _signalTombstoneRetention);
+                var tombstoneExpiresAt = JobContract.SafeAddOffset(anchor, _signalTombstoneRetention);
+                row.TombstoneExpiresAt = tombstoneExpiresAt;
+                _IndexTombstoneExpiryLocked(keyId, tombstoneExpiresAt);
             }
         }
     }
@@ -1218,7 +1569,6 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 entry.WorkflowId,
                 entry.WaitJobId,
                 entry.SignalName,
-                entry.Occurrence,
                 entry.ExpectedVersion,
                 entry.ActualVersion
             );

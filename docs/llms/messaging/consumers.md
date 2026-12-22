@@ -55,16 +55,27 @@ services.ConfigureMessaging(messaging =>
 ```csharp
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 
 public sealed record PaymentSettledEvent(string OperationId, string ProviderRef, decimal Amount);
 public sealed record PaymentSignalPayload(string ProviderRef, decimal Amount);
+public sealed class SignalConflictException(string message) : Exception(message);
+
+public sealed class SignalRelayFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy
+            .Immediate(retries: 1)
+            .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
+            .FailOn<SignalConflictException>();
+}
 
 public static class PaymentWorkflowSignals
 {
     public static readonly JobSignalKey<PaymentSignalPayload> Settled = new("payments.settled", "v1");
 }
 
-[BusConsumer("orders.relay-payment-signal")]
+[BusConsumer("orders.relay-payment-signal", FailurePolicy = typeof(SignalRelayFailurePolicy))]
 public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<PaymentSettledEvent>
 {
     public async ValueTask ConsumeAsync(ConsumeContext<PaymentSettledEvent> context, CancellationToken ct)
@@ -77,11 +88,11 @@ public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<P
             ct
         );
 
-        // Delivered, Stored, AlreadyDelivered, and Closed are all safe to acknowledge;
-        // Conflict indicates a different payload or version for the same occurrence (do not retry).
+        // Delivered, Stored, AlreadyDelivered, and Closed are safe to acknowledge;
+        // Conflict is permanent (different payload or version for the same occurrence) and fails immediately.
         if (outcome == JobSignalOutcome.Conflict)
         {
-            throw new InvalidOperationException(
+            throw new SignalConflictException(
                 $"Conflicting payment signal for operation '{context.Message.OperationId}'."
             );
         }

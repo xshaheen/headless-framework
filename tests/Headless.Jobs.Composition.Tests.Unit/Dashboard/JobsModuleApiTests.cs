@@ -726,19 +726,44 @@ public sealed class JobsModuleApiTests : TestBase
 
         await scheduler.SignalAsync(signalKey, "order-1", "secret-payload-1", AbortToken);
         _time.Advance(TimeSpan.FromSeconds(5));
-        await scheduler.SignalAsync(signalKey, "order-2", "secret-payload-2", AbortToken);
+        // Tied ReceivedAt across distinct occurrences verifies canonical key tie-breaking across pages.
+        await scheduler.SignalAsync(signalKey, "order-2b", "secret-payload-2b", AbortToken);
+        await scheduler.SignalAsync(signalKey, "order-2a", "secret-payload-2a", AbortToken);
 
         var body = await host.GetAsync("/signals/unmatched?limit=10");
         var items = body.GetProperty("items").EnumerateArray().ToArray();
-        items.Should().HaveCount(2);
-        items[0].GetProperty("occurrence").GetString().Should().Be("order-2");
-        items[1].GetProperty("occurrence").GetString().Should().Be("order-1");
+        items.Should().HaveCount(3);
+        items[0].GetProperty("occurrence").GetString().Should().Be("order-2a");
+        items[1].GetProperty("occurrence").GetString().Should().Be("order-2b");
+        items[2].GetProperty("occurrence").GetString().Should().Be("order-1");
         items[0].GetProperty("signalName").GetString().Should().Be("orders.payment.captured");
         items[0].GetProperty("version").GetString().Should().Be("v1");
+        var opaqueId = items[0].GetProperty("id").GetString()!;
+        opaqueId.Should().HaveLength(32).And.MatchRegex("^[0-9a-f]{32}$");
+        opaqueId.Should().NotContain("order-2a").And.NotContain("orders.payment");
+        body.TryGetProperty("snapshotAt", out _).Should().BeTrue();
+        body.TryGetProperty("nextCursor", out _).Should().BeFalse();
         body.GetRawText().Should().NotContain("secret-payload");
 
-        var clamped = await host.GetAsync("/signals/unmatched?limit=1");
-        clamped.GetProperty("items").GetArrayLength().Should().Be(1);
+        // Keyset paging walks through tied timestamps down to the oldest reply.
+        var page1 = await host.GetAsync("/signals/unmatched?limit=1");
+        page1.GetProperty("items").GetArrayLength().Should().Be(1);
+        page1.GetProperty("items")[0].GetProperty("occurrence").GetString().Should().Be("order-2a");
+        var cursor1 = page1.GetProperty("nextCursor").GetString()!;
+        cursor1.Should().NotBeNullOrWhiteSpace();
+
+        var page2 = await host.GetAsync($"/signals/unmatched?limit=1&after={Uri.EscapeDataString(cursor1)}");
+        page2.GetProperty("items").GetArrayLength().Should().Be(1);
+        page2.GetProperty("items")[0].GetProperty("occurrence").GetString().Should().Be("order-2b");
+        var cursor2 = page2.GetProperty("nextCursor").GetString()!;
+
+        var page3 = await host.GetAsync($"/signals/unmatched?limit=1&after={Uri.EscapeDataString(cursor2)}");
+        page3.GetProperty("items").GetArrayLength().Should().Be(1);
+        page3.GetProperty("items")[0].GetProperty("occurrence").GetString().Should().Be("order-1");
+        page3.TryGetProperty("nextCursor", out _).Should().BeFalse();
+
+        using var badCursorResponse = await host.GetRawAsync("/signals/unmatched?after=!!!not-base64!!!");
+        await _AssertBadRequestAsync(badCursorResponse, "after", "invalid");
     }
 
     [Fact]
@@ -803,6 +828,13 @@ public sealed class JobsModuleApiTests : TestBase
         run.GetProperty("signalName").GetString().Should().Be("orders.payment.captured");
         run.GetProperty("signalOccurrence").GetString().Should().Be("order-42");
         run.GetProperty("waitOutcome").GetString().Should().Be("Armed");
+        var armedAt = run.GetProperty("waitArmedAt").GetDateTimeOffset();
+        run.GetProperty("waitDueAt").GetDateTimeOffset().Should().Be(armedAt.AddMinutes(10));
+
+        // Positive control: the payload endpoint is mapped for ordinary runs (200/404 only when absent),
+        // while workflow waits always refuse payload access with 404.
+        using var rootPayloadResponse = await host.GetRawAsync($"/runs/{rootId}/payload");
+        rootPayloadResponse.StatusCode.Should().NotBe(HttpStatusCode.MethodNotAllowed);
 
         using var payloadResponse = await host.GetRawAsync($"/runs/{waitId}/payload");
         payloadResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);

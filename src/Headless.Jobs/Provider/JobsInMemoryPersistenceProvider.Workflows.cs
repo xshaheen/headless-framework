@@ -133,7 +133,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 TimeJobDueTimeSeeding.Apply([root, completionJob], seeder, storeUtcNow.Value);
             }
 
-            _ValidateAndReserveWorkflowSignalsLocked(instance.Id, root, flattened, now);
+            var replacedExpired = _ValidateAndReserveWorkflowSignalsLocked(instance.Id, root, flattened, now);
 
             var storedInstance = _CloneWorkflowInstance(instance);
             storedInstance.ChangedAt = _NextChangeMarker();
@@ -150,7 +150,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             return Task.FromResult(
-                new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = committed }
+                new TimeJobDueTimeSeedResult
+                {
+                    StoreUtcNow = storeUtcNow,
+                    AffectedRows = committed,
+                    ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
+                }
             );
         }
     }

@@ -256,4 +256,11 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// </summary>
     /// <remarks>The setter is public so third-party persistence providers can write and copy the column.</remarks>
     public virtual DateTimeOffset? WaitArmedAt { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> when this workflow step has at least one direct durable wait child in the frozen
+    /// workflow graph, allowing wait-free steps to settle without probing the signal-key store.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual bool HasDirectWaitChild { get; set; }
 }

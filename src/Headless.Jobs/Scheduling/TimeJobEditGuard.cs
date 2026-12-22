@@ -138,6 +138,7 @@ internal static class TimeJobEditGuard
         || job.SignalVersion is not null
         || job.SignalOccurrence is not null
         || job.WaitTimeoutTicks is not null
+        || job.HasDirectWaitChild
         || job.RunCondition == RunCondition.OnDecision
         || JobContract.IsWorkflowWaitFunction(job.Function);
 

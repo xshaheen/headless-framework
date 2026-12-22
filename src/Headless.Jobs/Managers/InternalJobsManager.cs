@@ -380,6 +380,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DecisionPath = timeJob.DecisionPath,
             DeclaredDecisionPaths = timeJob.DeclaredDecisionPaths,
             SelectedDecisionPath = timeJob.SelectedDecisionPath,
+            HasDirectWaitChild = timeJob.HasDirectWaitChild,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -423,6 +424,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DecisionPath = child.DecisionPath,
             DeclaredDecisionPaths = child.DeclaredDecisionPaths,
             SelectedDecisionPath = child.SelectedDecisionPath,
+            HasDirectWaitChild = child.HasDirectWaitChild,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -2595,8 +2597,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 JobsSignalLog.UnmatchedEarlyReplyExpired(
                     logger,
                     expired.SignalName,
-                    expired.Occurrence,
-                    expired.TenantId ?? "(system)"
+                    expired.Version ?? string.Empty,
+                    expired.TenantId is null ? "system" : "tenant"
                 );
             }
         }

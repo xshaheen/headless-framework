@@ -140,8 +140,9 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
 
     public Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
         int limit,
+        JobUnmatchedSignalCursor? after,
         CancellationToken cancellationToken
-    ) => Store.GetUnmatchedSignalRepliesAsync(limit, cancellationToken);
+    ) => Store.GetUnmatchedSignalRepliesAsync(limit, after, cancellationToken);
 
     public async Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,

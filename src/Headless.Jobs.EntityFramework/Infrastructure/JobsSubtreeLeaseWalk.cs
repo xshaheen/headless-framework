@@ -72,14 +72,23 @@ internal static class JobsSubtreeLeaseWalk
                 .ToDictionary(g => g.Key, g => g.Select(x => x.NodeId).Distinct().ToArray());
             var parentIds = rootsByParent.Select(g => g.Key).ToArray();
 
-            var children = await jobs.AsNoTracking()
+            var childrenQuery = jobs.AsNoTracking()
                 .Where(x =>
                     x.ParentId != null
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                     && x.Status == JobStatus.Idle
                     && x.ExecutionTime == null
                     && x.Function != JobContract.WorkflowWaitFunction
-                )
+                );
+
+            // Claiming a due workflow wait root runs only the timeout handler; never pre-lease its Catch or
+            // OnSuccess descendants under the timeout worker's lease.
+            if (depth == 1)
+            {
+                childrenQuery = childrenQuery.Where(x => x.Parent!.Function != JobContract.WorkflowWaitFunction);
+            }
+
+            var children = await childrenQuery
                 .Select(x => new { x.Id, x.ParentId })
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -212,11 +221,16 @@ internal static class JobsSubtreeLeaseWalk
                 var nodeParameter = set.Parameter(nameof(TimeJobEntity.Id), node.Key);
                 var generationParameter = set.LeaseParameter(nameof(RowLeaseSnapshot.Generation), node.Generation);
                 var holderParameter = set.LeaseParameter(nameof(RowLeaseSnapshot.Holder), owner);
+                var rootNotWait =
+                    depth == 1
+                        ? $" AND EXISTS (SELECT 1 FROM {columns.Table} AS jobs_root_fn WHERE jobs_root_fn.{columns.Id} = {nodeParameter} AND jobs_root_fn.{set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)})"
+                        : string.Empty;
                 var where =
                     $"{set.InIds(nameof(TimeJobEntity.ParentId), frontier)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
+                    + rootNotWait
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_node", nodeParameter, generationParameter)}";
                 var deadline = JobsLeaseGrant.StoredDeadline(columns, "jobs_deadline", nodeParameter);

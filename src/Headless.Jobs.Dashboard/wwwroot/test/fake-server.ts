@@ -320,7 +320,7 @@ export interface FakeServer {
   functions?: JobFunction[]
   nodes?: JobNode[]
   /** Unmatched early signal replies, as `GET jobs/signals/unmatched` answers them. */
-  unmatchedSignals?: UnmatchedSignalReply[]
+  unmatchedSignals?: (Omit<UnmatchedSignalReply, 'id'> & { id?: string })[]
   /** The counts of one day for `GET jobs/series/daily`, `null` for a day the store could not read; zeros by default. */
   daily?: (date: string) => Partial<NonNullable<DailyBucket['counts']>> | null
   extra?: (request: ApiRequest) => unknown
@@ -422,7 +422,15 @@ export function server({
     }
 
     if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {
-      return { items: unmatchedSignals }
+      const limit = Number(query.limit ?? '100')
+      const offset = query.after ? Number(query.after) : 0
+      const normalized = unmatchedSignals.map((reply, index) => ({
+        ...reply,
+        id: reply.id ?? `sig${index.toString(16).padStart(8, '0')}`,
+      }))
+      const slice = normalized.slice(offset, offset + limit)
+      const nextCursor = offset + slice.length < normalized.length ? String(offset + slice.length) : undefined
+      return { items: slice, nextCursor, snapshotAt: '2026-11-05T10:00:00Z' }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/nodes') {

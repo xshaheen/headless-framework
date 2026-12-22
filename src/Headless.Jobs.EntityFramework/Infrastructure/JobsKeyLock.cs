@@ -113,9 +113,10 @@ internal static class JobsKeyLock
     }
 
     /// <summary>
-    /// Acquires a per-<c>(ScopeKey, SignalName)</c> Level-0 transaction advisory lock to serialize unmatched
-    /// early-reply quota counting and insertion. Always acquire after the single-key <c>jobs:sig</c> lock and before
-    /// any row lock so no cycle with multi-key enqueue (<c>jobs:sig</c> only) is possible.
+    /// Acquires a per-<c>(ScopeKey, SignalName)</c> Level-0a transaction advisory lock to serialize unmatched
+    /// early-reply quota counting and insertion. Always acquire BEFORE the Level-0b single-key <c>jobs:sig</c> lock
+    /// and before any row lock so multi-send units of work and multi-key enqueues (<c>jobs:sig</c> only) cannot form
+    /// a lock cycle.
     /// </summary>
     internal static async Task AcquireSignalQuotaLockAsync(
         DbContext context,

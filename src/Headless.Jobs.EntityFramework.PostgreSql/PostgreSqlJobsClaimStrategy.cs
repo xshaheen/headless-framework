@@ -956,7 +956,9 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             WITH RECURSIVE descendants (node_id, depth, root_id) AS (
                 SELECT child.{mapping.Id}, 2, child.{mapping.ParentId}
                 FROM {mapping.Table} AS child
+                INNER JOIN {mapping.Table} AS parent ON parent.{mapping.Id} = child.{mapping.ParentId}
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
+                  AND parent.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
                   AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'

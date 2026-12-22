@@ -154,6 +154,23 @@ public sealed record JobSignalSweepResult
     public static JobSignalSweepResult Empty { get; } = new();
 }
 
+/// <summary>Keyset cursor for paging active unmatched early signal replies newest-first.</summary>
+[PublicAPI]
+public sealed record JobUnmatchedSignalCursor
+{
+    /// <summary>Store-clock UTC instant when the last row on the previous page was received.</summary>
+    public required DateTimeOffset ReceivedAt { get; init; }
+
+    /// <summary>Canonical scope key (<c>system</c> or <c>tenant:{id}</c>) tie-breaker.</summary>
+    public required string ScopeKey { get; init; }
+
+    /// <summary>Ordinal signal name tie-breaker.</summary>
+    public required string SignalName { get; init; }
+
+    /// <summary>Ordinal occurrence tie-breaker.</summary>
+    public required string Occurrence { get; init; }
+}
+
 /// <summary>Dashboard projection of one active unmatched early signal reply (payload intentionally excluded).</summary>
 [PublicAPI]
 public sealed record JobUnmatchedSignalReply

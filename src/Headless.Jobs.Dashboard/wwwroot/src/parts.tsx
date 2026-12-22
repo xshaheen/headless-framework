@@ -447,22 +447,19 @@ export function RunFields({ run }: { run: Run }) {
       {run.signalName ? (
         <FieldGrid label="Wait">
           <GridField label="Signal" span={2}>
-            <Mono>{run.signalName}</Mono>
+            <Mono preserveWhitespace>{run.signalName}</Mono>
           </GridField>
           <Optional
             label="Occurrence"
             span={2}
-            value={run.signalOccurrence ? <Mono>{run.signalOccurrence}</Mono> : undefined}
+            value={run.signalOccurrence ? <Mono preserveWhitespace>{run.signalOccurrence}</Mono> : undefined}
           />
           <Optional label="Wait outcome" span={2} value={run.waitOutcome} />
           <GridField label="Armed" span={2}>
             <Timestamp value={run.waitArmedAt} missing={isFinished(run.status) ? 'Never armed' : 'Not armed yet'} />
           </GridField>
           <GridField label="Wait due" span={2}>
-            <Timestamp
-              value={run.executionTime}
-              missing={isFinished(run.status) ? 'Not set' : 'After parent settles'}
-            />
+            <Timestamp value={run.waitDueAt} missing={isFinished(run.status) ? 'Not set' : 'After parent settles'} />
           </GridField>
         </FieldGrid>
       ) : null}

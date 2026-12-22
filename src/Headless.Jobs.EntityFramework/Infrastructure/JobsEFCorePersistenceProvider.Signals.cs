@@ -18,7 +18,8 @@ namespace Headless.Jobs.Infrastructure;
 
 // Workflow wait and external signal store protocol for relational providers (PostgreSQL, SQL Server, portable EF).
 // Lock order invariant across every writer:
-//   Level 0: JobsKeyLock advisory lock (ordinal key order; ONLY in Enqueue and SignalAsync, before any row lock)
+//   Level 0a: JobsKeyLock bucket lock jobs:sigcap (unowned/unmatched send paths only, before Level 0b and row locks)
+//   Level 0b: JobsKeyLock key lock jobs:sig (ordinal key order; Enqueue and unowned send paths, before any row lock)
 //   Level 1: WorkflowInstances row
 //   Level 2: TimeJobs member rows (single statement ORDER BY Id)
 //   Level 3: TimeJobs completion row
@@ -28,6 +29,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
+    // Internal signal thrown before any write when a narrow-lock Reserved probe races with parent arming or stranded
+    // timeout; causes the enclosing transaction or savepoint to roll back and restart with full settlement locks.
+#pragma warning disable CA1064 // Internal control-flow sentinel caught inside this partial class; never escapes the persistence boundary.
+    private sealed class SignalStateChangedRetryException : Exception;
+#pragma warning restore CA1064
+
     private const int _MaxSignalDeadlockAttempts = 5;
     private const int _SignalMappingUnknown = 0;
     private const int _SignalMapped = 1;
@@ -62,9 +69,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         _ValidateSignalSendRequest(request);
 
+        var forceFullSettlementLocks = false;
         return await _ExecuteSignalTransactionWithDeadlockRetryAsync(
                 async (dbContext, ct) =>
-                    await _SendWorkflowSignalCoreAsync(dbContext, request, ct).ConfigureAwait(false),
+                {
+                    try
+                    {
+                        return await _SendWorkflowSignalCoreAsync(dbContext, request, forceFullSettlementLocks, ct)
+                            .ConfigureAwait(false);
+                    }
+                    catch (SignalStateChangedRetryException) when (!forceFullSettlementLocks)
+                    {
+                        forceFullSettlementLocks = true;
+                        throw;
+                    }
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -252,6 +271,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
         int limit,
+        JobUnmatchedSignalCursor? after,
         CancellationToken cancellationToken = default
     )
     {
@@ -272,7 +292,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
-                return await dbContext
+                var query = dbContext
                     .Set<JobSignalKeyEntity>()
                     .AsNoTracking()
                     .Where(x =>
@@ -280,8 +300,38 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         && x.OwnerJobId == null
                         && x.EarlyReplyExpiresAt != null
                         && x.EarlyReplyExpiresAt > now
-                    )
+                    );
+
+                if (after is not null)
+                {
+                    var afterReceivedAt = after.ReceivedAt;
+                    var afterScopeKey = after.ScopeKey;
+                    var afterSignalName = after.SignalName;
+                    var afterOccurrence = after.Occurrence;
+                    query = query.Where(x =>
+                        x.ReceivedAt < afterReceivedAt
+                        || (
+                            x.ReceivedAt == afterReceivedAt
+                            && (
+                                string.Compare(x.ScopeKey, afterScopeKey) > 0
+                                || (
+                                    x.ScopeKey == afterScopeKey
+                                    && (
+                                        string.Compare(x.SignalName, afterSignalName) > 0
+                                        || (
+                                            x.SignalName == afterSignalName
+                                            && string.Compare(x.Occurrence, afterOccurrence) > 0
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    );
+                }
+
+                return await query
                     .OrderByDescending(x => x.ReceivedAt)
+                    .ThenBy(x => x.ScopeKey)
                     .ThenBy(x => x.SignalName)
                     .ThenBy(x => x.Occurrence)
                     .Take(limit)
@@ -323,32 +373,34 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return ChainRunConditionRules.CollectAndValidateWorkflowWaits(root, flattened);
     }
 
-    // Must run inside an active transaction BEFORE inserting the workflow rows. Acquires Level 0 advisory locks in
-    // ordinal order, attaches any live unmatched early replies, replaces expired unmatched replies via conditional
-    // delete+insert, and throws InvalidOperationException on any collision (never relying on unique-constraint faults).
-    private async Task _ReserveWorkflowSignalKeysAsync(
+    // Must run inside an active transaction BEFORE inserting the workflow rows. Acquires Level 0b advisory locks in
+    // ordinal order, batch-probes existing keys, attaches live unmatched early replies against the live database clock,
+    // replaces expired unmatched replies via conditional delete (returning the actually removed rows for post-commit
+    // expiry telemetry), and throws InvalidOperationException on any collision without relying on unique-constraint faults.
+    private async Task<List<ExpiredUnmatchedSignalReply>> _ReserveWorkflowSignalKeysAsync(
         TDbContext dbContext,
         Guid workflowId,
         List<TTimeJob> waits,
         CancellationToken cancellationToken
     )
     {
+        var replacedExpired = new List<ExpiredUnmatchedSignalReply>();
         if (waits.Count == 0)
         {
-            return;
+            return replacedExpired;
         }
 
         _ValidateSignalModelOrdinalIfSupported(dbContext);
 
         var orderedWaits = waits
-            .Select(w =>
-                (
-                    ScopeKey: JobContract.CanonicalScopeKey(w.TenantId),
-                    SignalName: w.SignalName!,
-                    Occurrence: w.SignalOccurrence!,
-                    Wait: w
-                )
-            )
+            .Select(w => new WaitReservationTarget(
+                JobContract.CanonicalScopeKey(w.TenantId),
+                w.SignalName!,
+                w.SignalOccurrence!,
+                w.Id,
+                w.SignalVersion,
+                w
+            ))
             .OrderBy(static x => x.ScopeKey, StringComparer.Ordinal)
             .ThenBy(static x => x.SignalName, StringComparer.Ordinal)
             .ThenBy(static x => x.Occurrence, StringComparer.Ordinal)
@@ -362,50 +414,80 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             )
             .ConfigureAwait(false);
 
-        var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        var signalKeys = dbContext.Set<JobSignalKeyEntity>();
+        var provider = dbContext.Database.ProviderName;
+        var existingByKey = await _FetchExistingSignalKeyMetadataBatchAsync(
+                dbContext,
+                provider,
+                orderedWaits,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-        var existingRows = new Dictionary<(string ScopeKey, string SignalName, string Occurrence), JobSignalKeyEntity?>(
-            orderedWaits.Length
-        );
-
-        foreach (var (scopeKey, signalName, occurrence, _) in orderedWaits)
+        foreach (var target in orderedWaits)
         {
-            var existing = await signalKeys
-                .AsNoTracking()
-                .FirstOrDefaultAsync(
-                    x => x.ScopeKey == scopeKey && x.SignalName == signalName && x.Occurrence == occurrence,
+            var tuple = (target.ScopeKey, target.SignalName, target.Occurrence);
+            if (existingByKey.TryGetValue(tuple, out var existing) && existing.State != JobSignalKeyState.Unmatched)
+            {
+                throw new InvalidOperationException(
+                    $"Signal key '{target.SignalName}' occurrence '{target.Occurrence}' is already reserved or used in scope '{target.ScopeKey}'."
+                );
+            }
+        }
+
+        var existingUnmatchedTargets = orderedWaits
+            .Where(t => existingByKey.ContainsKey((t.ScopeKey, t.SignalName, t.Occurrence)))
+            .ToArray();
+
+        HashSet<(string ScopeKey, string SignalName, string Occurrence)> attachedKeys;
+        if (existingUnmatchedTargets.Length == 0)
+        {
+            attachedKeys = [];
+        }
+        else if (provider is JobsSqlDialects.PostgreSql or "Microsoft.EntityFrameworkCore.SqlServer")
+        {
+            var mapping = JobSignalKeyRelationalMapping.Create(dbContext);
+            // Statement 1: attach all still-live unmatched replies evaluated directly on the database clock under row lock.
+            attachedKeys = await _AttachLiveUnmatchedBatchRelationalAsync(
+                    dbContext,
+                    provider,
+                    mapping,
+                    workflowId,
+                    existingUnmatchedTargets,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
 
-            if (existing is not null && existing.State != JobSignalKeyState.Unmatched)
+            // Statement 2: conditionally delete any remaining previously-seen unmatched rows that expired before or
+            // during attachment, capturing only the rows this enqueue actually removed (not ones already swept).
+            var expiredCandidates = existingUnmatchedTargets
+                .Where(t => !attachedKeys.Contains((t.ScopeKey, t.SignalName, t.Occurrence)))
+                .ToArray();
+            if (expiredCandidates.Length > 0)
             {
-                throw new InvalidOperationException(
-                    $"Signal key '{signalName}' occurrence '{occurrence}' is already reserved or used in scope '{scopeKey}'."
-                );
+                var removed = await _DeleteExpiredUnmatchedBatchRelationalAsync(
+                        dbContext,
+                        provider,
+                        mapping,
+                        expiredCandidates,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                replacedExpired.AddRange(removed);
             }
-
-            existingRows[(scopeKey, signalName, occurrence)] = existing;
         }
-
-        foreach (var (scopeKey, signalName, occurrence, wait) in orderedWaits)
+        else
         {
-            var existing = existingRows[(scopeKey, signalName, occurrence)];
+            attachedKeys = [];
+            var signalKeys = dbContext.Set<JobSignalKeyEntity>();
+            var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
-            var attachedLiveUnmatched = false;
-            if (
-                existing is not null
-                && existing.State == JobSignalKeyState.Unmatched
-                && existing.EarlyReplyExpiresAt is { } exp
-                && exp > now
-            )
+            foreach (var target in existingUnmatchedTargets)
             {
                 var updated = await signalKeys
                     .Where(x =>
-                        x.ScopeKey == scopeKey
-                        && x.SignalName == signalName
-                        && x.Occurrence == occurrence
+                        x.ScopeKey == target.ScopeKey
+                        && x.SignalName == target.SignalName
+                        && x.Occurrence == target.Occurrence
                         && x.State == JobSignalKeyState.Unmatched
                         && x.OwnerJobId == null
                         && x.EarlyReplyExpiresAt != null
@@ -415,53 +497,399 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         setters =>
                             setters
                                 .SetProperty(x => x.State, JobSignalKeyState.Reserved)
-                                .SetProperty(x => x.OwnerJobId, wait.Id)
+                                .SetProperty(x => x.OwnerJobId, target.OwnerJobId)
                                 .SetProperty(x => x.WorkflowId, workflowId)
-                                .SetProperty(x => x.ExpectedVersion, wait.SignalVersion)
+                                .SetProperty(x => x.ExpectedVersion, target.ExpectedVersion)
                                 .SetProperty(x => x.EarlyReplyExpiresAt, (DateTimeOffset?)null),
                         cancellationToken
                     )
                     .ConfigureAwait(false);
-                attachedLiveUnmatched = updated == 1;
-            }
 
-            if (!attachedLiveUnmatched)
-            {
-                if (existing is not null)
+                if (updated == 1)
                 {
-                    // Expired unmatched reply (or one that raced with expiry/sweep): conditional delete avoids racing
-                    // with a concurrent sweep before inserting a fresh Reserved key under the held Level 0 lock.
-                    await signalKeys
+                    attachedKeys.Add((target.ScopeKey, target.SignalName, target.Occurrence));
+                }
+                else
+                {
+                    var deleted = await signalKeys
                         .Where(x =>
-                            x.ScopeKey == scopeKey
-                            && x.SignalName == signalName
-                            && x.Occurrence == occurrence
+                            x.ScopeKey == target.ScopeKey
+                            && x.SignalName == target.SignalName
+                            && x.Occurrence == target.Occurrence
                             && x.State == JobSignalKeyState.Unmatched
                             && x.OwnerJobId == null
                             && x.EarlyReplyExpiresAt <= now
                         )
                         .ExecuteDeleteAsync(cancellationToken)
                         .ConfigureAwait(false);
-                }
-
-                await signalKeys
-                    .AddAsync(
-                        new JobSignalKeyEntity
-                        {
-                            ScopeKey = scopeKey,
-                            SignalName = signalName,
-                            Occurrence = occurrence,
-                            TenantId = wait.TenantId,
-                            OwnerJobId = wait.Id,
-                            WorkflowId = workflowId,
-                            ExpectedVersion = wait.SignalVersion,
-                            State = JobSignalKeyState.Reserved,
-                        },
-                        cancellationToken
+                    if (
+                        deleted == 1
+                        && existingByKey.TryGetValue(
+                            (target.ScopeKey, target.SignalName, target.Occurrence),
+                            out var meta
+                        )
                     )
-                    .ConfigureAwait(false);
+                    {
+                        replacedExpired.Add(
+                            new ExpiredUnmatchedSignalReply
+                            {
+                                SignalName = target.SignalName,
+                                Occurrence = target.Occurrence,
+                                TenantId = meta.TenantId,
+                                Version = meta.PayloadVersion,
+                                ReceivedAt = meta.ReceivedAt,
+                            }
+                        );
+                    }
+                }
             }
         }
+
+        var toInsert = new List<JobSignalKeyEntity>(orderedWaits.Length - attachedKeys.Count);
+        foreach (var target in orderedWaits)
+        {
+            if (attachedKeys.Contains((target.ScopeKey, target.SignalName, target.Occurrence)))
+            {
+                continue;
+            }
+
+            toInsert.Add(
+                new JobSignalKeyEntity
+                {
+                    ScopeKey = target.ScopeKey,
+                    SignalName = target.SignalName,
+                    Occurrence = target.Occurrence,
+                    TenantId = target.Wait.TenantId,
+                    OwnerJobId = target.OwnerJobId,
+                    WorkflowId = workflowId,
+                    ExpectedVersion = target.ExpectedVersion,
+                    State = JobSignalKeyState.Reserved,
+                }
+            );
+        }
+
+        if (toInsert.Count > 0)
+        {
+            await dbContext.Set<JobSignalKeyEntity>().AddRangeAsync(toInsert, cancellationToken).ConfigureAwait(false);
+        }
+
+        return replacedExpired;
+    }
+
+    private sealed record WaitReservationTarget(
+        string ScopeKey,
+        string SignalName,
+        string Occurrence,
+        Guid OwnerJobId,
+        string? ExpectedVersion,
+        TTimeJob Wait
+    );
+
+    private sealed record ExistingSignalKeyMeta(
+        JobSignalKeyState State,
+        string? TenantId,
+        string? PayloadVersion,
+        DateTimeOffset? ReceivedAt
+    );
+
+    private static async Task<
+        Dictionary<(string ScopeKey, string SignalName, string Occurrence), ExistingSignalKeyMeta>
+    > _FetchExistingSignalKeyMetadataBatchAsync(
+        TDbContext dbContext,
+        string? provider,
+        WaitReservationTarget[] targets,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = new Dictionary<(string ScopeKey, string SignalName, string Occurrence), ExistingSignalKeyMeta>(
+            targets.Length
+        );
+
+        if (provider is JobsSqlDialects.PostgreSql or "Microsoft.EntityFrameworkCore.SqlServer")
+        {
+            var m = JobSignalKeyRelationalMapping.Create(dbContext);
+            var connection = JobsLeaseRows.Connection(dbContext);
+            var transaction = JobsLeaseRows.Transaction(dbContext);
+            var payload = JsonSerializer.Serialize(
+                targets.Select(static t => new
+                {
+                    t.ScopeKey,
+                    t.SignalName,
+                    t.Occurrence,
+                })
+            );
+
+            await using var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+            cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+                ? $"""
+                    SELECT s.{m.ScopeKey}, s.{m.SignalName}, s.{m.Occurrence}, s.{m.State}, s.{m.TenantId}, s.{m.PayloadVersion}, s.{m.ReceivedAt}
+                    FROM {m.Table} AS s
+                    INNER JOIN jsonb_to_recordset(CAST(@keys AS jsonb)) AS k("ScopeKey" text, "SignalName" text, "Occurrence" text)
+                        ON s.{m.ScopeKey} = k."ScopeKey"
+                       AND s.{m.SignalName} = k."SignalName"
+                       AND s.{m.Occurrence} = k."Occurrence";
+                    """
+                : $"""
+                    SELECT s.{m.ScopeKey}, s.{m.SignalName}, s.{m.Occurrence}, s.{m.State}, s.{m.TenantId}, s.{m.PayloadVersion}, s.{m.ReceivedAt}
+                    FROM {m.Table} AS s
+                    INNER JOIN OPENJSON(@keys) WITH (
+                        ScopeKey nvarchar(202) '$.ScopeKey',
+                        SignalName nvarchar(200) '$.SignalName',
+                        Occurrence nvarchar(200) '$.Occurrence'
+                    ) AS k
+                        ON s.{m.ScopeKey} = k.ScopeKey
+                       AND s.{m.SignalName} = k.SignalName
+                       AND s.{m.Occurrence} = k.Occurrence;
+                    """;
+#pragma warning restore CA2100
+            _AddParameter(cmd, "keys", payload, DbType.String);
+
+            await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var scopeKey = reader.GetString(0);
+                var signalName = reader.GetString(1);
+                var occurrence = reader.GetString(2);
+                var state = Enum.Parse<JobSignalKeyState>(reader.GetString(3), ignoreCase: false);
+                var tenantId = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(4);
+                var payloadVersion = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false)
+                    ? null
+                    : reader.GetString(5);
+                var receivedAt = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false)
+                    ? (DateTimeOffset?)null
+                    : await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false);
+                result[(scopeKey, signalName, occurrence)] = new ExistingSignalKeyMeta(
+                    state,
+                    tenantId,
+                    payloadVersion,
+                    receivedAt
+                );
+            }
+
+            return result;
+        }
+
+        // Portable fallback (e.g., SQLite): filter by distinct SignalName/Occurrence sets then match exact tuples.
+        var signalKeys = dbContext.Set<JobSignalKeyEntity>();
+        foreach (var target in targets)
+        {
+            var row = await signalKeys
+                .AsNoTracking()
+                .Where(x =>
+                    x.ScopeKey == target.ScopeKey
+                    && x.SignalName == target.SignalName
+                    && x.Occurrence == target.Occurrence
+                )
+                .Select(x => new
+                {
+                    x.State,
+                    x.TenantId,
+                    x.PayloadVersion,
+                    x.ReceivedAt,
+                })
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (row is not null)
+            {
+                result[(target.ScopeKey, target.SignalName, target.Occurrence)] = new ExistingSignalKeyMeta(
+                    row.State,
+                    row.TenantId,
+                    row.PayloadVersion,
+                    row.ReceivedAt
+                );
+            }
+        }
+
+        return result;
+    }
+
+    private static async Task<
+        HashSet<(string ScopeKey, string SignalName, string Occurrence)>
+    > _AttachLiveUnmatchedBatchRelationalAsync(
+        TDbContext dbContext,
+        string provider,
+        JobSignalKeyRelationalMapping m,
+        Guid workflowId,
+        WaitReservationTarget[] targets,
+        CancellationToken cancellationToken
+    )
+    {
+        var attached = new HashSet<(string ScopeKey, string SignalName, string Occurrence)>();
+        var connection = JobsLeaseRows.Connection(dbContext);
+        var transaction = JobsLeaseRows.Transaction(dbContext);
+        var payload = JsonSerializer.Serialize(
+            targets.Select(static t => new
+            {
+                t.ScopeKey,
+                t.SignalName,
+                t.Occurrence,
+                t.OwnerJobId,
+                t.ExpectedVersion,
+            })
+        );
+
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+        cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            ? $"""
+                WITH clock AS (SELECT clock_timestamp() AS now),
+                     targets AS (
+                         SELECT *
+                         FROM jsonb_to_recordset(CAST(@targets AS jsonb)) AS t(
+                             "ScopeKey" text,
+                             "SignalName" text,
+                             "Occurrence" text,
+                             "OwnerJobId" uuid,
+                             "ExpectedVersion" text
+                         )
+                     )
+                UPDATE {m.Table} AS s
+                SET {m.State} = '{nameof(JobSignalKeyState.Reserved)}',
+                    {m.OwnerJobId} = targets."OwnerJobId",
+                    {m.WorkflowId} = @workflowId,
+                    {m.ExpectedVersion} = targets."ExpectedVersion",
+                    {m.EarlyReplyExpiresAt} = NULL
+                FROM targets, clock
+                WHERE s.{m.ScopeKey} = targets."ScopeKey"
+                  AND s.{m.SignalName} = targets."SignalName"
+                  AND s.{m.Occurrence} = targets."Occurrence"
+                  AND s.{m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
+                  AND s.{m.OwnerJobId} IS NULL
+                  AND s.{m.EarlyReplyExpiresAt} IS NOT NULL
+                  AND s.{m.EarlyReplyExpiresAt} > clock.now
+                RETURNING s.{m.ScopeKey}, s.{m.SignalName}, s.{m.Occurrence};
+                """
+            : $"""
+                DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
+                UPDATE s
+                SET {m.State} = '{nameof(JobSignalKeyState.Reserved)}',
+                    {m.OwnerJobId} = t.OwnerJobId,
+                    {m.WorkflowId} = @workflowId,
+                    {m.ExpectedVersion} = t.ExpectedVersion,
+                    {m.EarlyReplyExpiresAt} = NULL
+                OUTPUT inserted.{m.ScopeKey}, inserted.{m.SignalName}, inserted.{m.Occurrence}
+                FROM {m.Table} AS s
+                INNER JOIN OPENJSON(@targets) WITH (
+                    ScopeKey nvarchar(202) '$.ScopeKey',
+                    SignalName nvarchar(200) '$.SignalName',
+                    Occurrence nvarchar(200) '$.Occurrence',
+                    OwnerJobId uniqueidentifier '$.OwnerJobId',
+                    ExpectedVersion nvarchar(64) '$.ExpectedVersion'
+                ) AS t
+                    ON s.{m.ScopeKey} = t.ScopeKey
+                   AND s.{m.SignalName} = t.SignalName
+                   AND s.{m.Occurrence} = t.Occurrence
+                WHERE s.{m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
+                  AND s.{m.OwnerJobId} IS NULL
+                  AND s.{m.EarlyReplyExpiresAt} IS NOT NULL
+                  AND s.{m.EarlyReplyExpiresAt} > @now;
+                """;
+#pragma warning restore CA2100
+        _AddParameter(cmd, "workflowId", workflowId, DbType.Guid);
+        _AddParameter(cmd, "targets", payload, DbType.String);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            attached.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        }
+
+        return attached;
+    }
+
+    private static async Task<List<ExpiredUnmatchedSignalReply>> _DeleteExpiredUnmatchedBatchRelationalAsync(
+        TDbContext dbContext,
+        string provider,
+        JobSignalKeyRelationalMapping m,
+        WaitReservationTarget[] candidates,
+        CancellationToken cancellationToken
+    )
+    {
+        var removed = new List<ExpiredUnmatchedSignalReply>(candidates.Length);
+        var connection = JobsLeaseRows.Connection(dbContext);
+        var transaction = JobsLeaseRows.Transaction(dbContext);
+        var payload = JsonSerializer.Serialize(
+            candidates.Select(static t => new
+            {
+                t.ScopeKey,
+                t.SignalName,
+                t.Occurrence,
+            })
+        );
+
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+        cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            ? $"""
+                WITH clock AS (SELECT clock_timestamp() AS now),
+                     targets AS (
+                         SELECT *
+                         FROM jsonb_to_recordset(CAST(@targets AS jsonb)) AS t(
+                             "ScopeKey" text,
+                             "SignalName" text,
+                             "Occurrence" text
+                         )
+                     )
+                DELETE FROM {m.Table} AS s
+                USING targets, clock
+                WHERE s.{m.ScopeKey} = targets."ScopeKey"
+                  AND s.{m.SignalName} = targets."SignalName"
+                  AND s.{m.Occurrence} = targets."Occurrence"
+                  AND s.{m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
+                  AND s.{m.OwnerJobId} IS NULL
+                  AND s.{m.EarlyReplyExpiresAt} IS NOT NULL
+                  AND s.{m.EarlyReplyExpiresAt} <= clock.now
+                RETURNING s.{m.SignalName}, s.{m.Occurrence}, s.{m.TenantId}, s.{m.PayloadVersion}, s.{m.ReceivedAt};
+                """
+            : $"""
+                DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
+                DELETE s
+                OUTPUT DELETED.{m.SignalName}, DELETED.{m.Occurrence}, DELETED.{m.TenantId}, DELETED.{m.PayloadVersion}, DELETED.{m.ReceivedAt}
+                FROM {m.Table} AS s
+                INNER JOIN OPENJSON(@targets) WITH (
+                    ScopeKey nvarchar(202) '$.ScopeKey',
+                    SignalName nvarchar(200) '$.SignalName',
+                    Occurrence nvarchar(200) '$.Occurrence'
+                ) AS t
+                    ON s.{m.ScopeKey} = t.ScopeKey
+                   AND s.{m.SignalName} = t.SignalName
+                   AND s.{m.Occurrence} = t.Occurrence
+                WHERE s.{m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
+                  AND s.{m.OwnerJobId} IS NULL
+                  AND s.{m.EarlyReplyExpiresAt} IS NOT NULL
+                  AND s.{m.EarlyReplyExpiresAt} <= @now;
+                """;
+#pragma warning restore CA2100
+        _AddParameter(cmd, "targets", payload, DbType.String);
+
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            removed.Add(
+                new ExpiredUnmatchedSignalReply
+                {
+                    SignalName = reader.GetString(0),
+                    Occurrence = reader.GetString(1),
+                    TenantId = await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false)
+                        ? null
+                        : reader.GetString(2),
+                    Version = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false)
+                        ? null
+                        : reader.GetString(3),
+                    ReceivedAt = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
+                        ? null
+                        : await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false),
+                }
+            );
+        }
+
+        return removed;
     }
 
     #endregion
@@ -473,6 +901,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private async Task<JobSignalSendResult> _SendWorkflowSignalCoreAsync(
         TDbContext dbContext,
         JobSignalSendRequest request,
+        bool forceFullSettlementLocks,
         CancellationToken cancellationToken
     )
     {
@@ -483,12 +912,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var occurrence = request.Occurrence;
         var version = request.Version;
 
-        // Level 0: advisory lock on the key before any row lock.
-        await JobsKeyLock
-            .AcquireSignalKeysAsync(dbContext, [(scopeKey, signalName, occurrence)], cancellationToken)
-            .ConfigureAwait(false);
-
-        // Discovery read (no lock yet on JobSignalKeys so we preserve Level 2 -> Level 3 -> Level 4 lock order).
+        // Discovery read (no locks yet). An already-committed owned key never needs Level 0a/0b advisory locks because
+        // Enqueue rejects collisions on owned keys and owned sends never fall back to inserting an unmatched reply.
         var probe = await dbContext
             .Set<JobSignalKeyEntity>()
             .AsNoTracking()
@@ -510,29 +935,67 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     scopeKey,
                     waitJobId,
                     probe.WorkflowId,
+                    probe.State,
+                    forceFullSettlementLocks,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
         }
 
-        // Unowned key (missing, Unmatched, or detached Consumed/Closed tombstone).
-        // When we may insert a new unmatched reply, acquire the Level 0b per-(ScopeKey, SignalName) quota lock BEFORE
-        // locking any Level 4 row so concurrent unmatched sends for distinct occurrences serialize around the cap.
-        if (probe is null || probe.State == JobSignalKeyState.Unmatched)
+        // Unowned key (missing, Unmatched, or detached Consumed/Closed tombstone that a concurrent sweep could remove):
+        // always acquire Level 0a (per-bucket quota lock) BEFORE Level 0b (per-key lock) and before any row lock so
+        // multi-send units of work and concurrent tombstone sweeps cannot invert locks or bypass quota admission.
+        await JobsKeyLock
+            .AcquireSignalQuotaLockAsync(dbContext, scopeKey, signalName, cancellationToken)
+            .ConfigureAwait(false);
+        await JobsKeyLock
+            .AcquireSignalKeysAsync(dbContext, [(scopeKey, signalName, occurrence)], cancellationToken)
+            .ConfigureAwait(false);
+
+        // Re-probe after Level 0 locks (unlocked) in case an Enqueue committed while we waited, preserving
+        // Level 0a -> 0b -> Level 1 -> Level 2 -> Level 3 -> Level 4 lock order.
+        var reprobe = await dbContext
+            .Set<JobSignalKeyEntity>()
+            .AsNoTracking()
+            .Where(x => x.ScopeKey == scopeKey && x.SignalName == signalName && x.Occurrence == occurrence)
+            .Select(x => new
+            {
+                x.OwnerJobId,
+                x.WorkflowId,
+                x.State,
+            })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (reprobe is { OwnerJobId: { } newlyOwnedWaitId })
         {
-            await JobsKeyLock
-                .AcquireSignalQuotaLockAsync(dbContext, scopeKey, signalName, cancellationToken)
+            return await _SendSignalToOwnedWaitAsync(
+                    dbContext,
+                    request,
+                    scopeKey,
+                    newlyOwnedWaitId,
+                    reprobe.WorkflowId,
+                    reprobe.State,
+                    forceFullSettlementLocks,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
-        var lockedKey = await _LockSingleSignalKeyAsync(dbContext, scopeKey, signalName, occurrence, cancellationToken)
+        var lockedKey = await _LockSingleSignalKeyAsync(
+                dbContext,
+                scopeKey,
+                signalName,
+                occurrence,
+                includePendingPayload: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
         if (lockedKey is not null)
         {
-            // Level 0 (jobs:sig) was acquired before the probe, so OwnerJobId cannot transition from null to non-null.
-            // Never acquire Level 2 while holding Level 4; fail loud if the invariant is somehow violated.
+            // Level 0b (jobs:sig) was acquired before reprobe, so OwnerJobId cannot transition from null to non-null.
             if (lockedKey.OwnerJobId is not null)
             {
                 throw new InvalidOperationException(
@@ -563,6 +1026,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             }
         }
 
+        // Fence quota admission with a shared per-(ScopeKey, SignalName) bucket write so a caller transaction running
+        // under PostgreSQL REPEATABLE READ or SQL Server SNAPSHOT with an older snapshot raises a retriable
+        // serialization conflict instead of admitting past MaxUnmatchedReplies.
+        await _TouchSignalQuotaBucketAsync(dbContext, scopeKey, signalName, cancellationToken).ConfigureAwait(false);
+
         // No active key (or replacing an expired unmatched reply): enforce the unmatched reply bound BEFORE writing.
         var activeUnmatched = await dbContext
             .Set<JobSignalKeyEntity>()
@@ -592,17 +1060,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         ExpiredUnmatchedSignalReply? replacedExpired = null;
         if (lockedKey is { State: JobSignalKeyState.Unmatched })
         {
-            replacedExpired = new ExpiredUnmatchedSignalReply
-            {
-                SignalName = lockedKey.SignalName,
-                Occurrence = lockedKey.Occurrence,
-                TenantId = lockedKey.TenantId,
-                Version = lockedKey.PayloadVersion,
-                ReceivedAt = lockedKey.ReceivedAt,
-            };
-
-            // Conditional delete avoids racing with a concurrent sweep.
-            await dbContext
+            // Conditional delete avoids racing with a concurrent sweep; report expiry only when this delete removed it.
+            var deleted = await dbContext
                 .Set<JobSignalKeyEntity>()
                 .Where(x =>
                     x.ScopeKey == scopeKey
@@ -614,6 +1073,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 )
                 .ExecuteDeleteAsync(cancellationToken)
                 .ConfigureAwait(false);
+
+            if (deleted == 1)
+            {
+                replacedExpired = new ExpiredUnmatchedSignalReply
+                {
+                    SignalName = lockedKey.SignalName,
+                    Occurrence = lockedKey.Occurrence,
+                    TenantId = lockedKey.TenantId,
+                    Version = lockedKey.PayloadVersion,
+                    ReceivedAt = lockedKey.ReceivedAt,
+                };
+            }
         }
 
         await dbContext
@@ -644,17 +1115,152 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return new JobSignalSendResult { Outcome = JobSignalOutcome.Stored, ReplacedExpiredReply = replacedExpired };
     }
 
+    private static async Task _TouchSignalQuotaBucketAsync(
+        TDbContext dbContext,
+        string scopeKey,
+        string signalName,
+        CancellationToken cancellationToken
+    )
+    {
+        var provider = dbContext.Database.ProviderName;
+        if (provider is not (JobsSqlDialects.PostgreSql or "Microsoft.EntityFrameworkCore.SqlServer"))
+        {
+            return;
+        }
+
+        var bucket = JobSignalQuotaBucketRelationalMapping.TryCreate(dbContext);
+        if (bucket is null)
+        {
+            return;
+        }
+
+        var connection = JobsLeaseRows.Connection(dbContext);
+        var transaction = JobsLeaseRows.Transaction(dbContext);
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+        cmd.CommandText = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            ? $"""
+                INSERT INTO {bucket.Table} ({bucket.ScopeKey}, {bucket.SignalName}, {bucket.Revision})
+                VALUES (@scopeKey, @signalName, 1)
+                ON CONFLICT ({bucket.ScopeKey}, {bucket.SignalName})
+                DO UPDATE SET {bucket.Revision} = {bucket.Table}.{bucket.Revision} + 1;
+                """
+            : $"""
+                UPDATE {bucket.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+                SET {bucket.Revision} = {bucket.Revision} + 1
+                WHERE {bucket.ScopeKey} = @scopeKey AND {bucket.SignalName} = @signalName;
+                IF @@ROWCOUNT = 0
+                BEGIN
+                    INSERT INTO {bucket.Table} ({bucket.ScopeKey}, {bucket.SignalName}, {bucket.Revision})
+                    VALUES (@scopeKey, @signalName, 1);
+                END;
+                """;
+#pragma warning restore CA2100
+        _AddParameter(cmd, "scopeKey", scopeKey, DbType.String);
+        _AddParameter(cmd, "signalName", signalName, DbType.String);
+        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task<JobSignalSendResult> _SendSignalToOwnedWaitAsync(
         TDbContext dbContext,
         JobSignalSendRequest request,
         string scopeKey,
         Guid waitJobId,
         Guid? workflowId,
+        JobSignalKeyState probedState,
+        bool forceFullSettlementLocks,
         CancellationToken cancellationToken
     )
     {
-        // Discover the wait and its reachable children/subtrees before taking row locks so we lock Level 2 (members
-        // ordered by Id) -> Level 3 (completion) -> Level 4 (signal keys ordered by key).
+        // Level 1: lock the workflow instance BEFORE any member or key lock so concurrent workflow deletion
+        // (which locks Level 1 before deleting deepest-level TimeJobs first) cannot deadlock with owned redelivery.
+        if (workflowId is { } wfId && _IsWorkflowInstanceMapped(dbContext))
+        {
+            var lockedInstance = await _LockWorkflowInstanceAsync(dbContext, wfId, cancellationToken)
+                .ConfigureAwait(false);
+            if (lockedInstance is null)
+            {
+                // Workflow deletion already committed and detached the key; classify from the tombstone alone.
+                var detachedKey = await _LockSingleSignalKeyAsync(
+                        dbContext,
+                        scopeKey,
+                        request.SignalName,
+                        request.Occurrence,
+                        includePendingPayload: false,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                return _ClassifyDetachedOrTerminalKey(detachedKey, request.Version, request.PayloadDigest);
+            }
+        }
+
+        // Narrow lock path: terminal redeliveries (Consumed/Closed) and Reserved early-reply storage do not settle
+        // descendants, so lock only the single Level 4 key without reading PendingPayload or locking the subtree.
+        // If a Reserved key transitioned to Armed (or became stranded past its deadline) concurrently, roll back and
+        // restart with full Level 1 -> Level 2 -> Level 3 -> Level 4 settlement locks.
+        if (
+            !forceFullSettlementLocks
+            && probedState is JobSignalKeyState.Consumed or JobSignalKeyState.Closed or JobSignalKeyState.Reserved
+        )
+        {
+            var narrowKey = await _LockSingleSignalKeyAsync(
+                    dbContext,
+                    scopeKey,
+                    request.SignalName,
+                    request.Occurrence,
+                    includePendingPayload: false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (narrowKey is null || narrowKey.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed)
+            {
+                return _ClassifyDetachedOrTerminalKey(narrowKey, request.Version, request.PayloadDigest);
+            }
+
+            if (narrowKey.State == JobSignalKeyState.Reserved)
+            {
+                var narrowNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+                var strandedDeadline = await _TryGetStrandedWaitDeadlineUtcAsync(
+                        dbContext,
+                        waitJobId,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                if (
+                    strandedDeadline is { } strandedDue
+                    && (
+                        (narrowKey.PayloadDigest is null && narrowNow.UtcDateTime >= strandedDue)
+                        || (
+                            narrowKey.PayloadDigest is not null
+                            && narrowKey.ReceivedAt is { } heldAt
+                            && heldAt.UtcDateTime >= strandedDue
+                        )
+                    )
+                )
+                {
+                    throw new SignalStateChangedRetryException();
+                }
+
+                return await _StoreReservedSignalReplyInTxAsync(
+                        dbContext,
+                        narrowKey,
+                        request,
+                        narrowNow,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            // State moved from Reserved to Armed between discovery and Level 4 lock; restart under full locks.
+            throw new SignalStateChangedRetryException();
+        }
+
+        // Full settlement path: discover the wait and its reachable children/subtrees before taking row locks so we
+        // lock Level 1 (already held) -> Level 2 (members ordered by Id) -> Level 3 (completion) -> Level 4 (keys).
         var memberIds = await _DiscoverWaitSettlementMemberIdsAsync(dbContext, waitJobId, cancellationToken)
             .ConfigureAwait(false);
 
@@ -663,16 +1269,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         // Level 3: lock workflow completion row.
-        if (workflowId is { } wfId)
+        if (workflowId is { } completionWfId)
         {
-            await _LockWorkflowCompletionRowAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
+            await _LockWorkflowCompletionRowAsync(dbContext, completionWfId, cancellationToken).ConfigureAwait(false);
         }
 
         // Level 4: lock signal keys owned by any member in this settlement set (ordered by key).
+        // Project PendingPayload only when a descendant wait exists that may immediately consume a held early reply.
+        var hasDescendantWait = lockedMembers.Values.Any(x =>
+            x.Id != waitJobId && JobContract.IsWorkflowWaitFunction(x.Function)
+        );
         var lockedKeys = await _LockSignalKeysByOwnerOrPrimaryAsync(
                 dbContext,
                 memberIds,
                 (scopeKey, request.SignalName, request.Occurrence),
+                includePendingPayload: hasDescendantWait,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -685,60 +1296,62 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
-        if (keyRow is null)
+        if (keyRow is null || keyRow.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed)
         {
-            return new JobSignalSendResult { Outcome = JobSignalOutcome.Closed };
+            return _ClassifyDetachedOrTerminalKey(keyRow, request.Version, request.PayloadDigest);
         }
 
         switch (keyRow.State)
         {
-            case JobSignalKeyState.Consumed:
-                return new JobSignalSendResult
-                {
-                    Outcome = _MatchesPayload(keyRow, request.Version, request.PayloadDigest)
-                        ? JobSignalOutcome.AlreadyDelivered
-                        : JobSignalOutcome.Conflict,
-                };
-
-            case JobSignalKeyState.Closed:
-                return new JobSignalSendResult { Outcome = JobSignalOutcome.Closed };
-
             case JobSignalKeyState.Reserved:
-                if (!string.Equals(keyRow.ExpectedVersion, request.Version, StringComparison.Ordinal))
+                if (lockedMembers.TryGetValue(waitJobId, out var reservedWait) && reservedWait.Status == JobStatus.Idle)
                 {
-                    return new JobSignalSendResult { Outcome = JobSignalOutcome.Conflict };
-                }
+                    var strandedInfo = await _TryGetStrandedWaitParentInfoAsync(
+                            dbContext,
+                            reservedWait,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
 
-                if (keyRow.PayloadDigest is not null)
-                {
-                    return new JobSignalSendResult
+                    if (
+                        strandedInfo is { } info
+                        && (
+                            (keyRow.PayloadDigest is null && now.UtcDateTime >= info.DueUtc)
+                            || (
+                                keyRow.PayloadDigest is not null
+                                && keyRow.ReceivedAt is { } heldAt
+                                && heldAt.UtcDateTime >= info.DueUtc
+                            )
+                        )
+                    )
                     {
-                        Outcome = _MatchesPayload(keyRow, request.Version, request.PayloadDigest)
-                            ? JobSignalOutcome.Stored
-                            : JobSignalOutcome.Conflict,
-                    };
+                        reservedWait.WaitArmedAt = info.ParentExecutedAt;
+                        reservedWait.ExecutionTime = info.DueUtc;
+                        var strandedChanged = new List<Guid>();
+                        var strandedWake = await _TimeoutArmedWaitInTxAsync(
+                                dbContext,
+                                reservedWait,
+                                keyRow,
+                                lockedMembers,
+                                lockedKeys,
+                                now,
+                                settledByFence: false,
+                                strandedChanged,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+
+                        return new JobSignalSendResult
+                        {
+                            Outcome = JobSignalOutcome.Closed,
+                            EarliestWakeUtc = strandedWake,
+                            ChangedJobIds = strandedChanged,
+                        };
+                    }
                 }
 
-                await dbContext
-                    .Set<JobSignalKeyEntity>()
-                    .Where(x =>
-                        x.ScopeKey == keyRow.ScopeKey
-                        && x.SignalName == keyRow.SignalName
-                        && x.Occurrence == keyRow.Occurrence
-                    )
-                    .ExecuteUpdateAsync(
-                        setters =>
-                            setters
-                                .SetProperty(x => x.PayloadVersion, request.Version)
-                                .SetProperty(x => x.PayloadDigest, request.PayloadDigest)
-                                .SetProperty(x => x.PendingPayload, request.Payload)
-                                .SetProperty(x => x.ReceivedAt, now)
-                                .SetProperty(x => x.EarlyReplyExpiresAt, (DateTimeOffset?)null),
-                        cancellationToken
-                    )
+                return await _StoreReservedSignalReplyInTxAsync(dbContext, keyRow, request, now, cancellationToken)
                     .ConfigureAwait(false);
-
-                return new JobSignalSendResult { Outcome = JobSignalOutcome.Stored };
 
             case JobSignalKeyState.Armed:
                 if (!lockedMembers.TryGetValue(waitJobId, out var waitJob))
@@ -878,6 +1491,177 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
+    private static JobSignalSendResult _ClassifyDetachedOrTerminalKey(
+        JobSignalKeyEntity? keyRow,
+        string version,
+        string payloadDigest
+    )
+    {
+        if (keyRow is null)
+        {
+            return new JobSignalSendResult { Outcome = JobSignalOutcome.Closed };
+        }
+
+        return keyRow.State switch
+        {
+            JobSignalKeyState.Consumed => new JobSignalSendResult
+            {
+                Outcome = _MatchesPayload(keyRow, version, payloadDigest)
+                    ? JobSignalOutcome.AlreadyDelivered
+                    : JobSignalOutcome.Conflict,
+            },
+            _ => new JobSignalSendResult { Outcome = JobSignalOutcome.Closed },
+        };
+    }
+
+    private static async Task<JobSignalSendResult> _StoreReservedSignalReplyInTxAsync(
+        TDbContext dbContext,
+        JobSignalKeyEntity keyRow,
+        JobSignalSendRequest request,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!string.Equals(keyRow.ExpectedVersion, request.Version, StringComparison.Ordinal))
+        {
+            return new JobSignalSendResult { Outcome = JobSignalOutcome.Conflict };
+        }
+
+        if (keyRow.PayloadDigest is not null)
+        {
+            return new JobSignalSendResult
+            {
+                Outcome = _MatchesPayload(keyRow, request.Version, request.PayloadDigest)
+                    ? JobSignalOutcome.Stored
+                    : JobSignalOutcome.Conflict,
+            };
+        }
+
+        await dbContext
+            .Set<JobSignalKeyEntity>()
+            .Where(x =>
+                x.ScopeKey == keyRow.ScopeKey && x.SignalName == keyRow.SignalName && x.Occurrence == keyRow.Occurrence
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(x => x.PayloadVersion, request.Version)
+                        .SetProperty(x => x.PayloadDigest, request.PayloadDigest)
+                        .SetProperty(x => x.PendingPayload, request.Payload)
+                        .SetProperty(x => x.ReceivedAt, now)
+                        .SetProperty(x => x.EarlyReplyExpiresAt, (DateTimeOffset?)null),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return new JobSignalSendResult { Outcome = JobSignalOutcome.Stored };
+    }
+
+    private static async Task<DateTime?> _TryGetStrandedWaitDeadlineUtcAsync(
+        TDbContext dbContext,
+        Guid waitJobId,
+        CancellationToken cancellationToken
+    )
+    {
+        var wait = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.Id == waitJobId)
+            .Select(x => new
+            {
+                x.Status,
+                x.ParentId,
+                x.RunCondition,
+                x.DecisionPath,
+                x.WaitTimeoutTicks,
+            })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (
+            wait is null
+            || wait.Status != JobStatus.Idle
+            || wait.ParentId is not { } parentId
+            || wait.WaitTimeoutTicks is not { } timeoutTicks
+        )
+        {
+            return null;
+        }
+
+        var parent = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.Id == parentId)
+            .Select(x => new
+            {
+                x.Status,
+                x.ExecutedAt,
+                x.SelectedDecisionPath,
+            })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (
+            parent is null
+            || parent.ExecutedAt is not { } parentExecutedAt
+            || !ChainRunConditionRules.ParentTerminalMatches(
+                wait.RunCondition,
+                parent.Status,
+                parent.SelectedDecisionPath,
+                wait.DecisionPath
+            )
+        )
+        {
+            return null;
+        }
+
+        return JobContract.SafeAddUtc(parentExecutedAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+    }
+
+    private static async Task<(DateTimeOffset ParentExecutedAt, DateTime DueUtc)?> _TryGetStrandedWaitParentInfoAsync(
+        TDbContext dbContext,
+        LockedTimeJob waitJob,
+        CancellationToken cancellationToken
+    )
+    {
+        if (waitJob.ParentId is not { } parentId || waitJob.WaitTimeoutTicks is not { } timeoutTicks)
+        {
+            return null;
+        }
+
+        var parent = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.Id == parentId)
+            .Select(x => new
+            {
+                x.Status,
+                x.ExecutedAt,
+                x.SelectedDecisionPath,
+            })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (
+            parent is null
+            || parent.ExecutedAt is not { } parentExecutedAt
+            || !ChainRunConditionRules.ParentTerminalMatches(
+                waitJob.RunCondition,
+                parent.Status,
+                parent.SelectedDecisionPath,
+                waitJob.DecisionPath
+            )
+        )
+        {
+            return null;
+        }
+
+        return (
+            parentExecutedAt,
+            JobContract.SafeAddUtc(parentExecutedAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks))
+        );
+    }
+
     #endregion
 
     #region Timeout_Handler
@@ -910,8 +1694,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             await _LockWorkflowCompletionRowAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
         }
 
-        // Level 4: lock owned signal keys in ordinal key order.
-        var lockedKeys = await _LockSignalKeysByOwnersAsync(dbContext, memberIds, cancellationToken)
+        // Level 4: lock owned signal keys in ordinal key order (no PendingPayload needed for timeout).
+        var lockedKeys = await _LockSignalKeysByOwnersAsync(
+                dbContext,
+                memberIds,
+                includePendingPayload: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
@@ -1110,16 +1899,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
-        if (functionContexts.WorkflowId is not { } workflowId || !_SignalKeysMapped())
+        if (
+            functionContexts.WorkflowId is not { } workflowId
+            || functionContexts.HasDirectWaitChild == false
+            || !_SignalKeysMapped()
+        )
         {
             return null;
         }
 
-        // Fast-path probe: check if this parent has any idle unarmed wait child.
-        await using (
-            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
-        )
+        // When the step carries HasDirectWaitChild == true from the frozen graph, skip the separate probe context.
+        // Only run the fallback probe when a caller constructed JobExecutionState manually without hydrating the hint.
+        if (functionContexts.HasDirectWaitChild is null)
         {
+            await using var probeContext = await DbContextFactory
+                .CreateDbContextAsync(cancellationToken)
+                .ConfigureAwait(false);
             if (!_IsSignalKeysMapped(probeContext))
             {
                 return null;
@@ -1247,7 +2042,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         var parentTerminalAt = parentState.ExecutedAt ?? now;
 
                         // Level 4: lock owned signal keys for the discovered member set in ordinal key order.
-                        var lockedKeys = await _LockSignalKeysByOwnersAsync(dbContext, [.. memberIdSet], ct)
+                        // Include PendingPayload because arming may consume a held early reply immediately.
+                        var lockedKeys = await _LockSignalKeysByOwnersAsync(
+                                dbContext,
+                                [.. memberIdSet],
+                                includePendingPayload: true,
+                                ct
+                            )
                             .ConfigureAwait(false);
 
                         foreach (var waitId in waitChildIds)
@@ -1405,8 +2206,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
-        // Level 4: lock all signal keys in ordinal key order in one batch.
-        var lockedKeys = await _LockSignalKeysByOwnersAsync(dbContext, [.. allKeyOwnerIds], cancellationToken)
+        // Level 4: lock all signal keys in ordinal key order in one batch. Include PendingPayload only when arming.
+        var lockedKeys = await _LockSignalKeysByOwnersAsync(
+                dbContext,
+                [.. allKeyOwnerIds],
+                includePendingPayload: waitIds.Length > 0,
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
@@ -1668,10 +2474,32 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return null;
         }
 
+        var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+
         if (keyRow.PayloadDigest is not null && keyRow.PendingPayload is not null)
         {
             if (string.Equals(keyRow.PayloadVersion, waitJob.SignalVersion, StringComparison.Ordinal))
             {
+                // Arbitrate against the immutable parent-based deadline: an on-time held reply survives delayed
+                // recovery, while a reply received at or after dueUtc must time out instead of being delivered.
+                if (keyRow.ReceivedAt is { } receivedAt && receivedAt.UtcDateTime >= dueUtc)
+                {
+                    waitJob.WaitArmedAt = parentTerminalAt;
+                    waitJob.ExecutionTime = dueUtc;
+                    return await _TimeoutArmedWaitInTxAsync(
+                            dbContext,
+                            waitJob,
+                            keyRow,
+                            lockedMembers,
+                            lockedKeys,
+                            now,
+                            settledByFence: false,
+                            changedIds,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 return await _ConsumeWaitSignalInTxAsync(
                         dbContext,
                         waitJob,
@@ -1690,7 +2518,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ConfigureAwait(false);
             }
 
-            // Version mismatch on an early reply attached before arming: discard and arm wait.
+            // Version mismatch on an early reply attached before arming: discard and evaluate deadline below.
             discarded.Add(
                 new DiscardedWaitEarlyReply
                 {
@@ -1709,7 +2537,25 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             keyRow.ReceivedAt = null;
         }
 
-        var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));
+        // If recovery runs after the immutable deadline with no valid on-time held reply, settle timeout immediately.
+        if (now.UtcDateTime >= dueUtc)
+        {
+            waitJob.WaitArmedAt = parentTerminalAt;
+            waitJob.ExecutionTime = dueUtc;
+            return await _TimeoutArmedWaitInTxAsync(
+                    dbContext,
+                    waitJob,
+                    keyRow,
+                    lockedMembers,
+                    lockedKeys,
+                    now,
+                    settledByFence: false,
+                    changedIds,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
         keyRow.State = JobSignalKeyState.Armed;
 
         await dbContext
@@ -1870,43 +2716,61 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
+        var waitChildren = new List<LockedTimeJob>();
+        var ordinaryChildren = new List<LockedTimeJob>();
         foreach (var child in onSuccessChildren)
         {
             if (JobContract.IsWorkflowWaitFunction(child.Function))
             {
-                var wake = await _ArmWaitInTxAsync(
-                        dbContext,
-                        child,
-                        now,
-                        lockedMembers,
-                        lockedKeys,
-                        now,
-                        changedIds,
-                        discarded,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-                if (wake is { } candidate && (earliestWake is null || candidate < earliestWake))
-                {
-                    earliestWake = candidate;
-                }
-
-                // If the chained wait consumed an early reply immediately and left no runnable child of its own,
-                // keep hasReleasedRunnable false so ready workflow completion is released below.
-                if (child.Status != JobStatus.Succeeded)
-                {
-                    hasReleasedRunnable = true;
-                }
+                waitChildren.Add(child);
             }
             else
             {
-                var wake = await _ReleaseWaitSuccessorInTxAsync(dbContext, child, now, changedIds, cancellationToken)
-                    .ConfigureAwait(false);
-                if (earliestWake is null || wake < earliestWake)
-                {
-                    earliestWake = wake;
-                }
+                ordinaryChildren.Add(child);
+            }
+        }
 
+        if (ordinaryChildren.Count > 0)
+        {
+            var wake = await _ReleaseWaitSuccessorsInTxAsync(
+                    dbContext,
+                    ordinaryChildren,
+                    now,
+                    changedIds,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (earliestWake is null || wake < earliestWake)
+            {
+                earliestWake = wake;
+            }
+
+            hasReleasedRunnable = true;
+        }
+
+        foreach (var child in waitChildren)
+        {
+            var wake = await _ArmWaitInTxAsync(
+                    dbContext,
+                    child,
+                    now,
+                    lockedMembers,
+                    lockedKeys,
+                    now,
+                    changedIds,
+                    discarded,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (wake is { } candidate && (earliestWake is null || candidate < earliestWake))
+            {
+                earliestWake = candidate;
+            }
+
+            // If the chained wait consumed an early reply immediately and left no runnable child of its own,
+            // keep hasReleasedRunnable false so ready workflow completion is released below.
+            if (child.Status != JobStatus.Succeeded)
+            {
                 hasReleasedRunnable = true;
             }
         }
@@ -1943,6 +2807,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             var timeoutMessage =
                 $"Workflow wait timed out waiting for signal '{waitJob.SignalName}' (occurrence '{waitJob.SignalOccurrence}').";
+            var armedAt = waitJob.WaitArmedAt;
+            var executionTime = waitJob.ExecutionTime;
             await dbContext
                 .Set<TTimeJob>()
                 .Where(x => x.Id == waitJob.Id)
@@ -1953,6 +2819,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .SetProperty(x => x.Status, JobStatus.Failed)
                             .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.WaitTimedOut)
                             .SetProperty(x => x.ExceptionMessage, timeoutMessage)
+                            .SetProperty(x => x.WaitArmedAt, armedAt)
+                            .SetProperty(x => x.ExecutionTime, executionTime)
                             .SetProperty(x => x.ExecutedAt, now)
                             .EndLease(RowLeaseState.Revoked)
                             .SetProperty(x => x.UpdatedAt, now),
@@ -1966,25 +2834,37 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         DateTime? earliestWake = null;
         var hasReleasedCatch = false;
+        var catchChildren = new List<LockedTimeJob>();
         var untakenRoots = new List<Guid>();
 
         foreach (var child in lockedMembers.Values.Where(x => x.ParentId == waitJob.Id && x.Status == JobStatus.Idle))
         {
             if (child.RunCondition == RunCondition.OnFailure)
             {
-                var wake = await _ReleaseWaitSuccessorInTxAsync(dbContext, child, now, changedIds, cancellationToken)
-                    .ConfigureAwait(false);
-                if (earliestWake is null || wake < earliestWake)
-                {
-                    earliestWake = wake;
-                }
-
-                hasReleasedCatch = true;
+                catchChildren.Add(child);
             }
             else if (child.RunCondition is RunCondition.OnSuccess or RunCondition.OnDecision)
             {
                 untakenRoots.Add(child.Id);
             }
+        }
+
+        if (catchChildren.Count > 0)
+        {
+            var wake = await _ReleaseWaitSuccessorsInTxAsync(
+                    dbContext,
+                    catchChildren,
+                    now,
+                    changedIds,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (earliestWake is null || wake < earliestWake)
+            {
+                earliestWake = wake;
+            }
+
+            hasReleasedCatch = true;
         }
 
         if (untakenRoots.Count > 0)
@@ -2016,33 +2896,71 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return earliestWake;
     }
 
-    private static async Task<DateTime> _ReleaseWaitSuccessorInTxAsync(
+    private static async Task<DateTime> _ReleaseWaitSuccessorsInTxAsync(
         TDbContext dbContext,
-        LockedTimeJob child,
+        List<LockedTimeJob> children,
         DateTimeOffset now,
         List<Guid>? changedIds,
         CancellationToken cancellationToken
     )
     {
-        var targetDue = child.ExecutionTime is { } existing && existing > now.UtcDateTime ? existing : now.UtcDateTime;
+        var nowUtc = now.UtcDateTime;
+        var immediateIds = new List<Guid>(children.Count);
+        var futureIds = new List<Guid>();
+        var earliestWake = DateTime.MaxValue;
 
-        await dbContext
-            .Set<TTimeJob>()
-            .Where(x => x.Id == child.Id && x.Status == JobStatus.Idle)
-            .ExecuteUpdateAsync(
-                setters =>
-                    setters
-                        .SetChangedAt()
-                        .SetProperty(x => x.ExecutionTime, targetDue)
-                        .EndLease(RowLeaseState.Revoked)
-                        .SetProperty(x => x.UpdatedAt, now),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        foreach (var child in children)
+        {
+            var targetDue = child.ExecutionTime is { } existing && existing > nowUtc ? existing : nowUtc;
+            if (targetDue < earliestWake)
+            {
+                earliestWake = targetDue;
+            }
 
-        child.ExecutionTime = targetDue;
-        changedIds?.Add(child.Id);
-        return targetDue;
+            if (child.ExecutionTime is { } existingFuture && existingFuture > nowUtc)
+            {
+                futureIds.Add(child.Id);
+            }
+            else
+            {
+                immediateIds.Add(child.Id);
+                child.ExecutionTime = nowUtc;
+            }
+
+            changedIds?.Add(child.Id);
+        }
+
+        foreach (var chunk in immediateIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        {
+            await dbContext
+                .Set<TTimeJob>()
+                .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Idle)
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetChangedAt()
+                            .SetProperty(x => x.ExecutionTime, nowUtc)
+                            .EndLease(RowLeaseState.Revoked)
+                            .SetProperty(x => x.UpdatedAt, now),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        foreach (var chunk in futureIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        {
+            await dbContext
+                .Set<TTimeJob>()
+                .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Idle)
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters.SetChangedAt().EndLease(RowLeaseState.Revoked).SetProperty(x => x.UpdatedAt, now),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        return earliestWake == DateTime.MaxValue ? nowUtc : earliestWake;
     }
 
     private static async Task _SkipSubtreeFromLockedMembersAsync(
@@ -2155,7 +3073,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return;
         }
 
-        var lockedKeys = await _LockSignalKeysByOwnersAsync(dbContext, jobIds, cancellationToken).ConfigureAwait(false);
+        var lockedKeys = await _LockSignalKeysByOwnersAsync(
+                dbContext,
+                jobIds,
+                includePendingPayload: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         var openKeys = lockedKeys
             .Where(static k => k.State is JobSignalKeyState.Reserved or JobSignalKeyState.Armed)
             .ToList();
@@ -2181,7 +3105,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return;
         }
 
-        var lockedKeys = await _LockSignalKeysByWorkflowIdsAsync(dbContext, [workflowId], cancellationToken)
+        var lockedKeys = await _LockSignalKeysByWorkflowIdsAsync(
+                dbContext,
+                [workflowId],
+                includePendingPayload: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         var openKeys = lockedKeys
             .Where(static k => k.State is JobSignalKeyState.Reserved or JobSignalKeyState.Armed)
@@ -2208,7 +3137,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return;
         }
 
-        var lockedKeys = await _LockSignalKeysByWorkflowIdsAsync(dbContext, workflowIds, cancellationToken)
+        var lockedKeys = await _LockSignalKeysByWorkflowIdsAsync(
+                dbContext,
+                workflowIds,
+                includePendingPayload: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
         if (lockedKeys.Count == 0)
         {
@@ -2217,6 +3151,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
         var defaultExpiry = JobContract.SafeAddOffset(now, SignalTombstoneRetention);
+
+        // Preserve TombstoneExpiresAt = max(ClosedAt, WorkflowDeletedAt) + retention even across backward DB clock
+        // adjustments: keys whose ClosedAt is already ahead of now get their own expiry; all others update in bulk.
+        var futureClosedTerminalKeys = lockedKeys
+            .Where(k =>
+                k.State is JobSignalKeyState.Consumed or JobSignalKeyState.Closed
+                && k.ClosedAt is { } closedAt
+                && closedAt > now
+            )
+            .ToList();
 
         // Set-based updates over workflowIds replace per-key round trips while keeping locks acquired in key order.
         foreach (var chunk in workflowIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
@@ -2244,13 +3188,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 )
                 .ConfigureAwait(false);
 
-            // 2. Already terminal keys (Consumed/Closed) keep their State and ClosedAt and detach cleanly.
+            // 2. Already terminal keys with ClosedAt <= now (or null) keep their State and ClosedAt and detach in bulk.
             await dbContext
                 .Set<JobSignalKeyEntity>()
                 .Where(x =>
                     x.WorkflowId != null
                     && ((IEnumerable<Guid>)chunk).Contains(x.WorkflowId.Value)
                     && (x.State == JobSignalKeyState.Consumed || x.State == JobSignalKeyState.Closed)
+                    && (x.ClosedAt == null || x.ClosedAt <= now)
                 )
                 .ExecuteUpdateAsync(
                     setters =>
@@ -2261,6 +3206,29 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             .SetProperty(x => x.WorkflowId, (Guid?)null)
                             .SetProperty(x => x.WorkflowDeletedAt, now)
                             .SetProperty(x => x.TombstoneExpiresAt, defaultExpiry),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        // 3. Rare backward-clock terminal keys where ClosedAt > now keep max(ClosedAt, now) + retention.
+        foreach (var key in futureClosedTerminalKeys)
+        {
+            var expiry = JobContract.SafeAddOffset(key.ClosedAt!.Value, SignalTombstoneRetention);
+            await dbContext
+                .Set<JobSignalKeyEntity>()
+                .Where(x =>
+                    x.ScopeKey == key.ScopeKey && x.SignalName == key.SignalName && x.Occurrence == key.Occurrence
+                )
+                .ExecuteUpdateAsync(
+                    setters =>
+                        setters
+                            .SetProperty(x => x.PendingPayload, (byte[]?)null)
+                            .SetProperty(x => x.EarlyReplyExpiresAt, (DateTimeOffset?)null)
+                            .SetProperty(x => x.OwnerJobId, (Guid?)null)
+                            .SetProperty(x => x.WorkflowId, (Guid?)null)
+                            .SetProperty(x => x.WorkflowDeletedAt, now)
+                            .SetProperty(x => x.TombstoneExpiresAt, expiry),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -2500,7 +3468,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         await using (var cmd = connection.CreateCommand())
         {
-            // Inline the enum state literal so PostgreSQL matches the filtered index IX_JobSignalKeys_EarlyReplyExpiresAt.
+            // Inline the enum state literal and use statement_timestamp() (STABLE) so PostgreSQL uses an Index Cond
+            // bound on IX_JobSignalKeys_EarlyReplyExpiresAt instead of scanning future-only rows.
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             cmd.CommandText = $"""
                 DELETE FROM {m.Table}
@@ -2510,7 +3479,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     WHERE {m.State} = '{nameof(JobSignalKeyState.Unmatched)}'
                       AND {m.OwnerJobId} IS NULL
                       AND {m.EarlyReplyExpiresAt} IS NOT NULL
-                      AND {m.EarlyReplyExpiresAt} <= clock_timestamp()
+                      AND {m.EarlyReplyExpiresAt} <= statement_timestamp()
                     ORDER BY {m.EarlyReplyExpiresAt}
                     LIMIT @batchSize
                     FOR UPDATE SKIP LOCKED
@@ -2556,7 +3525,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     WHERE {m.OwnerJobId} IS NULL
                       AND {m.State} IN ('{nameof(JobSignalKeyState.Consumed)}', '{nameof(JobSignalKeyState.Closed)}')
                       AND {m.TombstoneExpiresAt} IS NOT NULL
-                      AND {m.TombstoneExpiresAt} <= clock_timestamp()
+                      AND {m.TombstoneExpiresAt} <= statement_timestamp()
                     ORDER BY {m.TombstoneExpiresAt}
                     LIMIT @batchSize
                     FOR UPDATE SKIP LOCKED
@@ -3065,12 +4034,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
     }
 
-    // Level 4 lock: locks a single JobSignalKeys row by primary key.
+    // Level 4 lock: locks a single JobSignalKeys row by canonical key.
     private static async Task<JobSignalKeyEntity?> _LockSingleSignalKeyAsync(
         TDbContext dbContext,
         string scopeKey,
         string signalName,
         string occurrence,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
@@ -3086,6 +4056,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     _AddParameter(cmd, "signalName", signalName, DbType.String);
                     _AddParameter(cmd, "occurrence", occurrence, DbType.String);
                 },
+                includePendingPayload,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -3097,6 +4068,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         TDbContext dbContext,
         IReadOnlyCollection<Guid> ownerIds,
         (string ScopeKey, string SignalName, string Occurrence) primaryKey,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
@@ -3123,17 +4095,25 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             : "1 = 0";
                     return $"({m.ScopeKey} = @scopeKey AND {m.SignalName} = @signalName AND {m.Occurrence} = @occurrence) OR ({ownerClause})";
                 },
+                includePendingPayload,
                 cancellationToken
             );
         }
 
-        return _LockSignalKeysByOwnerOrPrimaryChunkedAsync(dbContext, distinct, primaryKey, cancellationToken);
+        return _LockSignalKeysByOwnerOrPrimaryChunkedAsync(
+            dbContext,
+            distinct,
+            primaryKey,
+            includePendingPayload,
+            cancellationToken
+        );
     }
 
     private static async Task<List<JobSignalKeyEntity>> _LockSignalKeysByOwnerOrPrimaryChunkedAsync(
         TDbContext dbContext,
         Guid[] distinct,
         (string ScopeKey, string SignalName, string Occurrence) primaryKey,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
@@ -3144,6 +4124,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 primaryKey.ScopeKey,
                 primaryKey.SignalName,
                 primaryKey.Occurrence,
+                includePendingPayload,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -3154,7 +4135,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         foreach (var chunk in distinct.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
         {
-            var rows = await _LockSignalKeysByOwnersAsync(dbContext, chunk, cancellationToken).ConfigureAwait(false);
+            var rows = await _LockSignalKeysByOwnersAsync(dbContext, chunk, includePendingPayload, cancellationToken)
+                .ConfigureAwait(false);
             foreach (var row in rows)
             {
                 if (seen.Add((row.ScopeKey, row.SignalName, row.Occurrence)))
@@ -3171,6 +4153,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private static Task<List<JobSignalKeyEntity>> _LockSignalKeysByOwnersAsync(
         TDbContext dbContext,
         IReadOnlyCollection<Guid> ownerIds,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
@@ -3192,17 +4175,26 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 m,
                 cmd =>
                     $"{m.OwnerJobId} IS NOT NULL AND {_BindGuidListClause(cmd, provider, m.OwnerJobId, "oids", distinct)}",
+                includePendingPayload,
                 cancellationToken
             );
         }
 
-        return _LockSignalKeysByGuidColumnChunkedAsync(dbContext, m, m.OwnerJobId, distinct, cancellationToken);
+        return _LockSignalKeysByGuidColumnChunkedAsync(
+            dbContext,
+            m,
+            m.OwnerJobId,
+            distinct,
+            includePendingPayload,
+            cancellationToken
+        );
     }
 
     // Level 4 lock: locks all JobSignalKeys belonging to workflowIds in ordinal key order.
     private static Task<List<JobSignalKeyEntity>> _LockSignalKeysByWorkflowIdsAsync(
         TDbContext dbContext,
         IReadOnlyCollection<Guid> workflowIds,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
@@ -3224,11 +4216,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 m,
                 cmd =>
                     $"{m.WorkflowId} IS NOT NULL AND {_BindGuidListClause(cmd, provider, m.WorkflowId, "wfids", distinct)}",
+                includePendingPayload,
                 cancellationToken
             );
         }
 
-        return _LockSignalKeysByGuidColumnChunkedAsync(dbContext, m, m.WorkflowId, distinct, cancellationToken);
+        return _LockSignalKeysByGuidColumnChunkedAsync(
+            dbContext,
+            m,
+            m.WorkflowId,
+            distinct,
+            includePendingPayload,
+            cancellationToken
+        );
     }
 
     private static async Task<List<JobSignalKeyEntity>> _LockSignalKeysByGuidColumnChunkedAsync(
@@ -3236,6 +4236,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         JobSignalKeyRelationalMapping m,
         string columnSql,
         Guid[] distinct,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
@@ -3248,6 +4249,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     dbContext,
                     m,
                     cmd => $"{columnSql} IS NOT NULL AND {_BindGuidListClause(cmd, provider, columnSql, "ids", chunk)}",
+                    includePendingPayload,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -3262,6 +4264,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         JobSignalKeyRelationalMapping m,
         string whereClause,
         Action<DbCommand> bindParameters,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     ) =>
         _LockSignalKeysWithDynamicWhereAsync(
@@ -3272,6 +4275,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 bindParameters(cmd);
                 return whereClause;
             },
+            includePendingPayload,
             cancellationToken
         );
 
@@ -3279,16 +4283,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         TDbContext dbContext,
         JobSignalKeyRelationalMapping m,
         Func<DbCommand, string> buildWhereAndBind,
+        bool includePendingPayload,
         CancellationToken cancellationToken
     )
     {
         var provider = dbContext.Database.ProviderName;
+        var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
 
+        var payloadCol = includePendingPayload ? m.PendingPayload : "NULL";
         var cols =
             $"{m.ScopeKey}, {m.SignalName}, {m.Occurrence}, {m.TenantId}, {m.OwnerJobId}, {m.WorkflowId}, "
-            + $"{m.ExpectedVersion}, {m.State}, {m.PayloadVersion}, {m.PayloadDigest}, {m.PendingPayload}, "
+            + $"{m.ExpectedVersion}, {m.State}, {m.PayloadVersion}, {m.PayloadDigest}, {payloadCol}, "
             + $"{m.ReceivedAt}, {m.EarlyReplyExpiresAt}, {m.ClosedAt}, {m.WorkflowDeletedAt}, {m.TombstoneExpiresAt}";
 
         await using var cmd = connection.CreateCommand();
@@ -3351,29 +4358,57 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     PayloadDigest = await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false)
                         ? null
                         : reader.GetString(9),
-                    PendingPayload = await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false)
-                        ? null
-                        : await reader.GetFieldValueAsync<byte[]>(10, cancellationToken).ConfigureAwait(false),
-                    ReceivedAt = await reader.IsDBNullAsync(11, cancellationToken).ConfigureAwait(false)
-                        ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(11, cancellationToken).ConfigureAwait(false),
-                    EarlyReplyExpiresAt = await reader.IsDBNullAsync(12, cancellationToken).ConfigureAwait(false)
-                        ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(12, cancellationToken).ConfigureAwait(false),
-                    ClosedAt = await reader.IsDBNullAsync(13, cancellationToken).ConfigureAwait(false)
-                        ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(13, cancellationToken).ConfigureAwait(false),
-                    WorkflowDeletedAt = await reader.IsDBNullAsync(14, cancellationToken).ConfigureAwait(false)
-                        ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(14, cancellationToken).ConfigureAwait(false),
-                    TombstoneExpiresAt = await reader.IsDBNullAsync(15, cancellationToken).ConfigureAwait(false)
-                        ? null
-                        : await reader.GetFieldValueAsync<DateTimeOffset>(15, cancellationToken).ConfigureAwait(false),
+                    PendingPayload =
+                        !includePendingPayload
+                        || await reader.IsDBNullAsync(10, cancellationToken).ConfigureAwait(false)
+                            ? null
+                            : await reader.GetFieldValueAsync<byte[]>(10, cancellationToken).ConfigureAwait(false),
+                    ReceivedAt = await _ReadNullableSignalTimestampAsync(reader, 11, isSqlite, cancellationToken)
+                        .ConfigureAwait(false),
+                    EarlyReplyExpiresAt = await _ReadNullableSignalTimestampAsync(
+                            reader,
+                            12,
+                            isSqlite,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false),
+                    ClosedAt = await _ReadNullableSignalTimestampAsync(reader, 13, isSqlite, cancellationToken)
+                        .ConfigureAwait(false),
+                    WorkflowDeletedAt = await _ReadNullableSignalTimestampAsync(reader, 14, isSqlite, cancellationToken)
+                        .ConfigureAwait(false),
+                    TombstoneExpiresAt = await _ReadNullableSignalTimestampAsync(
+                            reader,
+                            15,
+                            isSqlite,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false),
                 }
             );
         }
 
         return rows;
+    }
+
+    private static async Task<DateTimeOffset?> _ReadNullableSignalTimestampAsync(
+        DbDataReader reader,
+        int ordinal,
+        bool isSqlite,
+        CancellationToken cancellationToken
+    )
+    {
+        if (await reader.IsDBNullAsync(ordinal, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        if (isSqlite)
+        {
+            var ticks = reader.GetInt64(ordinal);
+            return new DateTimeOffset(ticks, TimeSpan.Zero);
+        }
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(ordinal, cancellationToken).ConfigureAwait(false);
     }
 
     #endregion
@@ -3428,7 +4463,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 entry.WorkflowId,
                 entry.WaitJobId,
                 entry.SignalName,
-                entry.Occurrence,
                 entry.ExpectedVersion,
                 entry.ActualVersion
             );
@@ -3460,6 +4494,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+            }
+            catch (SignalStateChangedRetryException) when (!commitStarted && retry + 1 < _MaxSignalDeadlockAttempts)
+            {
+                // Narrow-lock Reserved probe saw a concurrent transition to Armed or stranded timeout; retry immediately
+                // in a fresh transaction with full settlement locks.
             }
             catch (Exception ex)
                 when (!commitStarted

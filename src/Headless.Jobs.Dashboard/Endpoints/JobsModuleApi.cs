@@ -231,18 +231,90 @@ internal sealed class JobsModuleApi(
         );
     }
 
-    private async Task<JsonHttpResult<JobsUnmatchedSignalList>> _ListUnmatchedSignalsAsync(
+    private async Task<Results<JsonHttpResult<JobsUnmatchedSignalList>, ValidationProblem>> _ListUnmatchedSignalsAsync(
         int? limit,
+        string? after,
         CancellationToken cancellationToken
     )
     {
+        JobUnmatchedSignalCursor? cursor = null;
+        if (!string.IsNullOrEmpty(after))
+        {
+            if (!_TryDecodeUnmatchedCursor(after, out cursor))
+            {
+                return DashboardValidation.Problem(
+                    "after",
+                    DashboardValidation.InvalidRule,
+                    "after is not a valid unmatched-signal cursor; read the first page again."
+                );
+            }
+        }
+
         var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
-        var replies = await _reader.GetUnmatchedSignalRepliesAsync(take, cancellationToken).ConfigureAwait(false);
+        var replies = await _reader
+            .GetUnmatchedSignalRepliesAsync(take + 1, cursor, cancellationToken)
+            .ConfigureAwait(false);
+
+        string? nextCursor = null;
+        IReadOnlyList<JobUnmatchedSignalReply> page = replies;
+        if (replies.Count > take)
+        {
+            page = [.. replies.Take(take)];
+            var last = page[^1];
+            nextCursor = _EncodeUnmatchedCursor(
+                new JobUnmatchedSignalCursor
+                {
+                    ReceivedAt = last.ReceivedAt,
+                    ScopeKey = JobContract.CanonicalScopeKey(last.TenantId),
+                    SignalName = last.SignalName,
+                    Occurrence = last.Occurrence,
+                }
+            );
+        }
 
         return TypedResults.Json(
-            new JobsUnmatchedSignalList([.. replies.Select(JobsUnmatchedSignalView.From)]),
+            new JobsUnmatchedSignalList(
+                [.. page.Select(JobsUnmatchedSignalView.From)],
+                nextCursor,
+                _timeProvider.GetUtcNow()
+            ),
             JobsDashboardJsonContext.Default.JobsUnmatchedSignalList
         );
+    }
+
+    private static string _EncodeUnmatchedCursor(JobUnmatchedSignalCursor cursor)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            cursor,
+            JobsDashboardJsonContext.Default.JobUnmatchedSignalCursor
+        );
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+    }
+
+    private static bool _TryDecodeUnmatchedCursor(string token, out JobUnmatchedSignalCursor? cursor)
+    {
+        cursor = null;
+        try
+        {
+            var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(token);
+            var parsed = JsonSerializer.Deserialize(bytes, JobsDashboardJsonContext.Default.JobUnmatchedSignalCursor);
+            if (
+                parsed is null
+                || string.IsNullOrEmpty(parsed.ScopeKey)
+                || string.IsNullOrEmpty(parsed.SignalName)
+                || string.IsNullOrEmpty(parsed.Occurrence)
+            )
+            {
+                return false;
+            }
+
+            cursor = parsed;
+            return true;
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException)
+        {
+            return false;
+        }
     }
 
     private async Task<JsonHttpResult<JobsCronJobList>> _ListCronJobsAsync(

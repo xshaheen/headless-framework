@@ -231,6 +231,9 @@ public sealed record JobRunSummary
     /// <summary>Gets the declared signal occurrence when this run is a durable workflow wait, or <see langword="null"/>.</summary>
     public string? SignalOccurrence { get; init; }
 
+    /// <summary>Gets the declared wait timeout in ticks when this run is a durable workflow wait, or <see langword="null"/>.</summary>
+    public long? WaitTimeoutTicks { get; init; }
+
     /// <summary>Gets when this workflow wait was armed on the store clock, or <see langword="null"/>.</summary>
     public DateTimeOffset? WaitArmedAt { get; init; }
 

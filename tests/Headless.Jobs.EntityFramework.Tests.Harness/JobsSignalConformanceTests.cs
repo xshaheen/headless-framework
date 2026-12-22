@@ -22,6 +22,8 @@ namespace Tests;
 public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    protected TFixture Fixture => fixture;
+
     [Fact]
     public virtual async Task outcomes_redelivery_and_post_delete_tombstone()
     {
@@ -560,6 +562,279 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             .Equal(waitId3);
         var claimed = await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct);
         claimed.Select(x => x.Id).Should().Contain(waitId1);
+    }
+
+    [Fact]
+    public virtual async Task database_clock_governs_wait_deadline_despite_skewed_worker_clock()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("sig-skew", ct);
+        var timeProvider = host.Services.GetRequiredService<TimeProvider>();
+
+        async Task<(DateTimeOffset WaitArmedAt, DateTime ExecutionTime, DateTimeOffset DbNow)> armWithSkewedWorkerAsync(
+            TimeSpan workerSkew
+        )
+        {
+            var corr = Guid.NewGuid().ToString("N");
+            var occ = $"skew-{corr}";
+            var builder = JobWorkflow.Named("sig-skew-test").Start(new SignalStepArgs(corr, "start"));
+            builder
+                .Root.Named("start")
+                .WaitFor(JobsSignalScenarios.PaymentKeyV1, occ, TimeSpan.FromSeconds(30))
+                .Named("wait");
+            var wfId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+
+            var claimedRoot = (await host.Persistence.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+            var dbBefore = timeProvider.GetUtcNow();
+            var state = new JobExecutionState
+            {
+                JobId = claimedRoot.Id,
+                WorkflowId = claimedRoot.WorkflowId,
+                FunctionName = claimedRoot.Function,
+                Type = JobType.TimeJob,
+                ClaimOwner = claimedRoot.Lease.Holder,
+                ClaimGeneration = claimedRoot.Lease.Generation,
+                HasDirectWaitChild = claimedRoot.HasDirectWaitChild,
+            };
+            // Deliberately supply a skewed worker ExecutedAt (-60s behind or +60s ahead).
+            state
+                .SetProperty(static x => x.Status, JobStatus.Succeeded)
+                .SetProperty(static x => x.ExecutedAt, dbBefore.Add(workerSkew))
+                .SetProperty(static x => x.ElapsedTime, 1L);
+
+            (await host.Persistence.UpdateTimeJobAsync(state, ct)).Should().Be(1);
+
+            var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(host.Persistence, wfId, ct);
+            var wait = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
+            wait.Status.Should()
+                .Be(JobStatus.Idle, "a 30s wait must not expire immediately under a -60s skewed worker");
+            return (wait.WaitArmedAt!.Value, wait.ExecutionTime!.Value, dbBefore);
+        }
+
+        // Behind worker (-60s): 30s wait must NOT expire immediately and must arm near database clock.
+        var (behindArmedAt, behindExecTime, behindDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(-60));
+        behindArmedAt.Should().BeCloseTo(behindDbNow, TimeSpan.FromSeconds(15));
+        behindExecTime.Should().Be(behindArmedAt.UtcDateTime.AddSeconds(30));
+
+        // Ahead worker (+60s): 30s wait must NOT stretch to 90s; it must arm near database clock.
+        var (aheadArmedAt, aheadExecTime, aheadDbNow) = await armWithSkewedWorkerAsync(TimeSpan.FromSeconds(60));
+        aheadArmedAt.Should().BeCloseTo(aheadDbNow, TimeSpan.FromSeconds(15));
+        aheadExecTime.Should().Be(aheadArmedAt.UtcDateTime.AddSeconds(30));
+    }
+
+    [Fact]
+    public virtual async Task max_width_unicode_signal_keys_succeed_for_enqueue_and_unmatched_send()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "sig-maxwidth",
+            configureServices: static services =>
+                services.Configure<JobsTenancyOptions>(options => options.PropagateTenant = true),
+            configureJobs: static jobs => jobs.AddModule<SignalTestModule>(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+
+        // 200-char tenantId + 200-char signalName + 200-char occurrence = 1,204 UTF-16 bytes (> SQL Server 900-byte clustered PK limit).
+        var maxTenant = new string('t', JobsTenancyOptions.TenantIdMaxLength);
+        var maxSignal = new string('s', JobContract.NameMaxLength);
+        var maxOccUnmatched = "u" + new string('o', JobContract.NameMaxLength - 1);
+        var maxOccEnqueue = "e" + new string('o', JobContract.NameMaxLength - 1);
+        var key = new JobSignalKey<PaymentReceipt>(maxSignal, "v1");
+
+        var currentTenant = host.Services.GetRequiredService<ICurrentTenant>();
+        using (currentTenant.Change(maxTenant))
+        {
+            (await host.Scheduler.SignalAsync(key, maxOccUnmatched, new PaymentReceipt("mw-1", 1m), ct))
+                .Should()
+                .Be(JobSignalOutcome.Stored);
+
+            var builder = JobWorkflow.Named("max-width").Start(new SignalStepArgs("mw", "start"));
+            builder.Root.Named("start").WaitFor(key, maxOccEnqueue, TimeSpan.FromMinutes(5)).Named("wait");
+            var wfId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+            wfId.Should().NotBe(Guid.Empty);
+        }
+    }
+
+    [Fact]
+    public virtual async Task claiming_due_wait_leaves_descendant_leases_untouched()
+    {
+        var ct = AbortToken;
+        await using var host = await _StartStoppedHostAsync("sig-due-claim", ct);
+        var corr = Guid.NewGuid().ToString("N");
+        var occ = $"due-claim-{corr}";
+
+        var builder = JobWorkflow.Named("due-wait-claim").Start(new SignalStepArgs(corr, "start"));
+        var waitNode = builder
+            .Root.Named("start")
+            .WaitFor(JobsSignalScenarios.PaymentKeyV1, occ, TimeSpan.FromMilliseconds(500))
+            .Named("wait");
+        waitNode.Then(new SignalStepArgs(corr, "on-success")).Named("on-success");
+        waitNode.Catch(new SignalStepArgs(corr, "on-timeout")).Named("on-timeout");
+        var wfId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
+
+        var claimedRoot = (await host.Persistence.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+        await JobsSignalScenarios.SettleSucceededAsync(
+            host.Persistence,
+            claimedRoot,
+            host.Services.GetRequiredService<TimeProvider>(),
+            ct
+        );
+
+        var stepsBefore = await JobsSignalScenarios.LoadWorkflowStepsAsync(host.Persistence, wfId, ct);
+        var waitRow = stepsBefore.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
+        waitRow.Status.Should().Be(JobStatus.Idle);
+
+        var claimed = await Eventually.UntilAsync(
+            async probeCt => await host.Persistence.QueueTimeJobsAsync([waitRow], probeCt).ToArrayAsync(probeCt),
+            static rows => rows.Length > 0,
+            timeout: TimeSpan.FromSeconds(5),
+            interval: TimeSpan.FromMilliseconds(25),
+            cancellationToken: ct
+        );
+        claimed.Select(static x => x.Id).Should().Equal(waitRow.Id);
+        claimed[0].Children.Should().BeEmpty();
+
+        var stepsAfter = await JobsSignalScenarios.LoadWorkflowStepsAsync(host.Persistence, wfId, ct);
+        var onSuccess = stepsAfter.Single(s => string.Equals(s.StepName, "on-success", StringComparison.Ordinal));
+        var onTimeout = stepsAfter.Single(s => string.Equals(s.StepName, "on-timeout", StringComparison.Ordinal));
+        onSuccess.Lease.Holder.Should().BeNull("claiming a due wait must not pre-lease OnSuccess descendants");
+        onSuccess.Lease.Generation.Should().Be(0);
+        onTimeout.Lease.Holder.Should().BeNull("claiming a due wait must not pre-lease Catch descendants");
+        onTimeout.Lease.Generation.Should().Be(0);
+    }
+
+    [Fact]
+    public virtual async Task two_enlisted_sends_in_one_unit_and_owned_redelivery_vs_delete_and_backward_clock_tombstone()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "sig-locks",
+            configureJobs: static jobs =>
+            {
+                jobs.AddModule<SignalTestModule>();
+                jobs.SetSignalTombstoneRetention(TimeSpan.FromDays(10));
+                jobs.ConfigureScheduler(scheduler => scheduler.MaxUnmatchedSignalReplies = 20);
+            },
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+
+        var corr = Guid.NewGuid().ToString("N");
+        var occ1 = $"uow-lock-1-{corr}";
+        var occ2 = $"uow-lock-2-{corr}";
+        var receipt = new PaymentReceipt("lock-ok", 5m);
+
+        // 1. Two enlisted sends in one UoW (occ1, occ2 in the same bucket) racing a concurrent send to occ2 must not deadlock.
+        var send1Done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unitTask = fixture.RunCoordinatedTransactionAsync(
+            host.Services,
+            async (_, unitOfWork, _, _, innerCt) =>
+            {
+                (await unitOfWork.Jobs.SignalAsync(JobsSignalScenarios.PaymentKeyV1, occ1, receipt, innerCt))
+                    .Should()
+                    .Be(JobSignalOutcome.Stored);
+                send1Done.TrySetResult();
+                // real-wait: yields briefly so the competing sender races the held bucket lock before Send 2 runs.
+                await Task.Delay(TimeSpan.FromMilliseconds(40), innerCt);
+                (await unitOfWork.Jobs.SignalAsync(JobsSignalScenarios.PaymentKeyV1, occ2, receipt, innerCt))
+                    .Should()
+                    .Be(JobSignalOutcome.Stored);
+            },
+            ct
+        );
+
+        await send1Done.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        var competingOutcome = await host.Scheduler.SignalAsync(JobsSignalScenarios.PaymentKeyV1, occ2, receipt, ct);
+        await unitTask;
+        competingOutcome.Should().Be(JobSignalOutcome.Stored);
+
+        // 2. Owned redelivery vs workflow deletion + physical JobValues removal + backward clock tombstone retention.
+        var delOcc = $"del-race-{corr}";
+        var delBuilder = JobWorkflow.Named("sig-del-race").Start(new SignalStepArgs(corr, "start"));
+        delBuilder
+            .Root.Named("start")
+            .WaitFor(JobsSignalScenarios.PaymentKeyV1, delOcc, TimeSpan.FromMinutes(5))
+            .Named("wait")
+            .Then(new SignalStepArgs(corr, "after"))
+            .Named("after");
+        var delWfId = await host.Scheduler.EnqueueAsync(delBuilder.Build(), ct);
+
+        var claimedRoot = (await host.Persistence.AcquireImmediateTimeJobsAsync([delWfId], ct)).Single();
+        await JobsSignalScenarios.SettleSucceededAsync(
+            host.Persistence,
+            claimedRoot,
+            host.Services.GetRequiredService<TimeProvider>(),
+            ct
+        );
+        (await host.Scheduler.SignalAsync(JobsSignalScenarios.PaymentKeyV1, delOcc, receipt, ct))
+            .Should()
+            .Be(JobSignalOutcome.Delivered);
+
+        var delSteps = await JobsSignalScenarios.LoadWorkflowStepsAsync(host.Persistence, delWfId, ct);
+        var delWaitId = delSteps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal)).Id;
+        var delAfterId = delSteps.Single(s => string.Equals(s.StepName, "after", StringComparison.Ordinal)).Id;
+        var claimedAfter = (await host.Persistence.AcquireImmediateTimeJobsAsync([delAfterId], ct)).Single();
+        await JobsSignalScenarios.SettleSucceededAsync(
+            host.Persistence,
+            claimedAfter,
+            host.Services.GetRequiredService<TimeProvider>(),
+            ct
+        );
+
+        // Finalize workflow instance and set ClosedAt 2 hours ahead to verify max(ClosedAt, WorkflowDeletedAt) + retention.
+        var futureClosedAt = host.Services.GetRequiredService<TimeProvider>().GetUtcNow().AddHours(2);
+        await using (
+            var db = await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct)
+        )
+        {
+            await db.Set<JobWorkflowInstanceEntity>()
+                .Where(x => x.Id == delWfId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, JobWorkflowStatus.Succeeded), ct);
+            await db.Set<JobSignalKeyEntity>()
+                .Where(x => x.OwnerJobId == delWaitId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.ClosedAt, futureClosedAt), ct);
+
+            // Confirm signal payload row physically exists in JobValues before deletion.
+            (
+                await db.Set<JobValueEntity>()
+                    .CountAsync(x => x.OwnerId == delWaitId && x.ValueKind == JobValueKind.Signal, ct)
+            )
+                .Should()
+                .Be(1);
+        }
+
+        // Race workflow deletion against concurrent owned redeliveries.
+        var manager = host.Services.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var deleteTask = manager.DeleteAsync(delWfId, ct);
+        var redeliveryTasks = Enumerable
+            .Range(0, 4)
+            .Select(_ => host.Scheduler.SignalAsync(JobsSignalScenarios.PaymentKeyV1, delOcc, receipt, ct))
+            .ToArray();
+
+        var deleteResult = await deleteTask;
+        deleteResult.IsSucceeded.Should().BeTrue();
+        var redeliveries = await Task.WhenAll(redeliveryTasks);
+        redeliveries.Should().OnlyContain(o => o == JobSignalOutcome.AlreadyDelivered);
+
+        // Verify physical JobValues deletion AND TombstoneExpiresAt >= futureClosedAt + 10 days (backward clock safety).
+        await using (
+            var db = await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct)
+        )
+        {
+            (
+                await db.Set<JobValueEntity>()
+                    .CountAsync(x => x.OwnerId == delWaitId && x.ValueKind == JobValueKind.Signal, ct)
+            )
+                .Should()
+                .Be(0, "workflow deletion must physically delete signal payload rows from JobValues");
+
+            var tombstone = await db.Set<JobSignalKeyEntity>()
+                .AsNoTracking()
+                .SingleAsync(x => x.SignalName == JobsSignalScenarios.PaymentKeyV1.Name && x.Occurrence == delOcc, ct);
+            tombstone.OwnerJobId.Should().BeNull();
+            tombstone.TombstoneExpiresAt.Should().BeOnOrAfter(futureClosedAt.AddDays(10).AddSeconds(-1));
+        }
     }
 
     private Task<StartedJobsHost> _StartLiveHostAsync(string nodeId, CancellationToken ct) =>

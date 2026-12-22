@@ -1255,6 +1255,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             DecisionPath = job.DecisionPath,
             DeclaredDecisionPaths = job.DeclaredDecisionPaths,
             SelectedDecisionPath = job.SelectedDecisionPath,
+            HasDirectWaitChild = job.HasDirectWaitChild,
             ExecutionTime = job.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             RunCondition = job.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,

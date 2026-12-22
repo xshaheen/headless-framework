@@ -87,6 +87,8 @@ export interface Run {
   signalOccurrence?: string
   /** When the workflow wait was armed (its parent's terminal timestamp). */
   waitArmedAt?: string
+  /** Immutable workflow wait deadline derived from WaitArmedAt + WaitTimeoutTicks. */
+  waitDueAt?: string
   /** Current wait lifecycle outcome (Reserved, Armed, Delivered, Timed out, Cancelled, Skipped). */
   waitOutcome?: string
   businessKey?: string
@@ -594,6 +596,8 @@ export function branchSummary(branches: readonly JoinBranch[]) {
 
 /** An unmatched early signal reply awaiting workflow enqueue; payloads stay hidden. */
 export interface UnmatchedSignalReply {
+  /** Deterministic opaque identifier used for selection so business and tenant values stay out of URLs. */
+  id: string
   signalName: string
   occurrence: string
   version: string
@@ -602,14 +606,18 @@ export interface UnmatchedSignalReply {
   expiresAt: string
 }
 
-export async function fetchUnmatchedSignals(api: DashboardApi, limit = 50) {
-  return (
-    await api.request<{ items: UnmatchedSignalReply[] }>({
-      method: 'GET',
-      path: 'jobs/signals/unmatched',
-      query: { limit: String(limit) },
-    })
-  ).items
+export interface UnmatchedSignalPage {
+  items: UnmatchedSignalReply[]
+  nextCursor?: string
+  snapshotAt?: string
+}
+
+export async function fetchUnmatchedSignals(api: DashboardApi, limit = 100, after?: string) {
+  return await api.request<UnmatchedSignalPage>({
+    method: 'GET',
+    path: 'jobs/signals/unmatched',
+    query: after ? { limit: String(limit), after } : { limit: String(limit) },
+  })
 }
 
 export async function fetchAttempts(api: DashboardApi, id: string) {

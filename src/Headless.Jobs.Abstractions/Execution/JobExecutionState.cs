@@ -114,6 +114,13 @@ public class JobExecutionState
     public string? SelectedDecisionPath { get; set; }
 
     /// <summary>
+    /// Hint carried from the frozen workflow graph indicating whether this step has a direct durable wait child.
+    /// <see langword="false"/> lets wait-free steps skip the relational wait-arming probe; <see langword="null"/>
+    /// preserves the fallback probe when a caller constructs state without hydrating the hint.
+    /// </summary>
+    public bool? HasDirectWaitChild { get; set; }
+
+    /// <summary>
     /// Buffered step output produced by this attempt and persisted atomically only on a fresh fenced
     /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition. Never persisted on any other
     /// status or on a replayed settlement.

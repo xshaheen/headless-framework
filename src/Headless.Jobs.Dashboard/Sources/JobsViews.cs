@@ -255,6 +255,7 @@ internal sealed record JobsRunView(
     string? SignalName,
     string? SignalOccurrence,
     DateTimeOffset? WaitArmedAt,
+    DateTimeOffset? WaitDueAt,
     string? WaitOutcome,
     string? BusinessKey,
     bool CancelRequested,
@@ -264,6 +265,12 @@ internal sealed record JobsRunView(
     public static JobsRunView From(JobRunSummary run)
     {
         var (type, message, stack) = JobsViews.ReadException(run.ExceptionMessage);
+        var waitDueUtc = JobContract.AuthoritativeWaitDeadlineUtc(
+            run.WaitArmedAt,
+            run.WaitTimeoutTicks,
+            fallbackExecutionTime: null
+        );
+        DateTimeOffset? waitDueAt = waitDueUtc is { } due ? new DateTimeOffset(due, TimeSpan.Zero) : null;
 
         return new(
             run.Id,
@@ -304,6 +311,7 @@ internal sealed record JobsRunView(
             run.SignalName,
             run.SignalOccurrence,
             run.WaitArmedAt,
+            waitDueAt,
             _WaitOutcomeOf(run),
             run.BusinessKey,
             run.CancelRequested,
@@ -540,6 +548,7 @@ internal sealed record JobsDailyBucket(
 
 /// <summary>An unmatched early signal reply awaiting a workflow enqueue; payloads stay hidden.</summary>
 internal sealed record JobsUnmatchedSignalView(
+    string Id,
     string SignalName,
     string Occurrence,
     string Version,
@@ -549,10 +558,38 @@ internal sealed record JobsUnmatchedSignalView(
 )
 {
     public static JobsUnmatchedSignalView From(JobUnmatchedSignalReply reply) =>
-        new(reply.SignalName, reply.Occurrence, reply.Version, reply.TenantId, reply.ReceivedAt, reply.ExpiresAt);
+        new(
+            ComputeOpaqueId(reply.TenantId, reply.SignalName, reply.Occurrence),
+            reply.SignalName,
+            reply.Occurrence,
+            reply.Version,
+            reply.TenantId,
+            reply.ReceivedAt,
+            reply.ExpiresAt
+        );
+
+    /// <summary>
+    /// Produces a deterministic, URL-safe, opaque row identifier for dashboard selection so raw tenant IDs, signal
+    /// names, and business occurrences never appear in query parameters, browser history, or server logs.
+    /// </summary>
+    internal static string ComputeOpaqueId(string? tenantId, string signalName, string occurrence)
+    {
+        var scopeKey = JobContract.CanonicalScopeKey(tenantId);
+        var canonical = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{scopeKey.Length}:{scopeKey}|{signalName.Length}:{signalName}|{occurrence.Length}:{occurrence}"
+        );
+        return Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(canonical))
+        )[..32];
+    }
 }
 
-internal sealed record JobsUnmatchedSignalList(IReadOnlyList<JobsUnmatchedSignalView> Items);
+internal sealed record JobsUnmatchedSignalList(
+    IReadOnlyList<JobsUnmatchedSignalView> Items,
+    string? NextCursor,
+    DateTimeOffset SnapshotAt
+);
 
 /// <summary>The id a create call returns.</summary>
 internal sealed record JobsCreated(Guid Id);
@@ -574,6 +611,7 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsNodeList))]
 [JsonSerializable(typeof(JobsUnmatchedSignalView))]
 [JsonSerializable(typeof(JobsUnmatchedSignalList))]
+[JsonSerializable(typeof(JobUnmatchedSignalCursor))]
 [JsonSerializable(typeof(JobsPeerSchedulerState))]
 [JsonSerializable(typeof(JobsDailySeries))]
 [JsonSerializable(typeof(JobsCreated))]

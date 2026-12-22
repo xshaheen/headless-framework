@@ -290,6 +290,10 @@ internal static class ChainRunConditionRules
 
         foreach (var node in flattened)
         {
+            node.HasDirectWaitChild =
+                node.Children is { Count: > 0 }
+                && node.Children.Any(static child => JobContract.IsWorkflowWaitFunction(child.Function));
+
             if (!JobContract.IsWorkflowWaitFunction(node.Function))
             {
                 continue;

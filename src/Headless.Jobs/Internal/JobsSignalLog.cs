@@ -9,26 +9,25 @@ internal static partial class JobsSignalLog
     [LoggerMessage(
         EventId = 3245,
         Level = LogLevel.Warning,
-        Message = "Unmatched early workflow signal reply expired without a wait claiming it: signal '{SignalName}', occurrence '{Occurrence}', scope '{Scope}'."
+        Message = "Unmatched early workflow signal reply expired without a wait claiming it: signal '{SignalName}', version '{Version}', scopeKind '{ScopeKind}'."
     )]
     internal static partial void UnmatchedEarlyReplyExpired(
         ILogger logger,
         string signalName,
-        string occurrence,
-        string scope
+        string version,
+        string scopeKind
     );
 
     [LoggerMessage(
         EventId = 3246,
         Level = LogLevel.Warning,
-        Message = "Discarded early signal reply with version '{ActualVersion}' while arming wait {WaitJobId} in workflow {WorkflowId} expecting signal '{SignalName}' version '{ExpectedVersion}' (occurrence '{Occurrence}'); the wait remains armed."
+        Message = "Discarded early signal reply with version '{ActualVersion}' while arming wait {WaitJobId} in workflow {WorkflowId} expecting signal '{SignalName}' version '{ExpectedVersion}'; the wait remains armed."
     )]
     internal static partial void EarlyReplyVersionMismatchDiscarded(
         ILogger logger,
         Guid workflowId,
         Guid waitJobId,
         string signalName,
-        string occurrence,
         string expectedVersion,
         string actualVersion
     );

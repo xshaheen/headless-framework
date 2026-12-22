@@ -159,10 +159,12 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         entity.ColumnName(nameof(JobSignalKeyEntity.SignalName)).Should().Be("signal_name");
         entity.ColumnName(nameof(JobSignalKeyEntity.Occurrence)).Should().Be("occurrence");
         entity.FindPrimaryKey()!.GetName().Should().Be("pk_job_signal_keys");
+        entity.FindPrimaryKey()!.Properties.Select(static p => p.Name).Should().Equal(nameof(JobSignalKeyEntity.Id));
         entity
             .IndexNames()
             .Should()
             .Contain([
+                "ix_job_signal_keys_key",
                 "ix_job_signal_keys_owner_job_id",
                 "ix_job_signal_keys_workflow_id",
                 "ix_job_signal_keys_unmatched",

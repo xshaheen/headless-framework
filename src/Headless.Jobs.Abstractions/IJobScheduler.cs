@@ -253,7 +253,10 @@ public interface IJobScheduler
     /// <remarks>
     /// Every node is validated before any row is written: an unmapped payload or a descriptor/step mismatch fails
     /// before persistence, and a chain deeper than the configured limit is rejected naming that limit. Each call
-    /// materializes fresh entities, so re-enqueueing the same built chain yields independent trees.
+    /// materializes fresh entities, so re-enqueueing a wait-free built chain yields independent trees. Workflows that
+    /// declare <c>WaitFor</c> reserve each <c>(SignalName, Occurrence)</c> uniquely per tenant scope, and those
+    /// reservations survive workflow deletion until signal tombstone retention expires; re-enqueueing the same wait
+    /// occurrence in the same scope before purge throws <see cref="InvalidOperationException"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The chain is deeper than the configured maximum chain depth.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>

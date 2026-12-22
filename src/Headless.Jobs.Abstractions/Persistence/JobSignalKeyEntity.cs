@@ -31,13 +31,18 @@ public enum JobSignalKeyState
 /// one canonical <c>(ScopeKey, SignalName, Occurrence)</c> workflow wait key.
 /// </summary>
 /// <remarks>
-/// Keyed by <c>(ScopeKey, SignalName, Occurrence)</c> with ordinal collation across all stores. Carries no cascading
-/// foreign key to <see cref="TimeJobEntity{TTicker}"/> or <see cref="JobWorkflowInstanceEntity"/> because workflow
-/// deletion detaches keys while retaining tombstones through the redelivery window.
+/// Uniqueness is enforced on <c>(ScopeKey, SignalName, Occurrence)</c> with ordinal collation across all stores,
+/// while <see cref="Id"/> provides a narrow surrogate primary key so maximum-width Unicode keys fit SQL Server's
+/// clustered-key limit. Carries no cascading foreign key to <see cref="TimeJobEntity{TTicker}"/> or
+/// <see cref="JobWorkflowInstanceEntity"/> because workflow deletion detaches keys while retaining tombstones
+/// through the redelivery window.
 /// </remarks>
 [PublicAPI]
 public class JobSignalKeyEntity
 {
+    /// <summary>Surrogate primary key keeping the clustered index narrow on SQL Server.</summary>
+    public virtual Guid Id { get; set; } = Guid.CreateVersion7();
+
     /// <summary>Canonical non-null scope key (<c>S</c> or <c>T:{tenant-id}</c>), compared ordinally.</summary>
     public virtual string ScopeKey { get; set; } = null!;
 

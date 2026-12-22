@@ -59,6 +59,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.SignalVersion),
         nameof(TimeJobEntity.SignalOccurrence),
         nameof(TimeJobEntity.WaitTimeoutTicks),
+        nameof(TimeJobEntity.HasDirectWaitChild),
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),

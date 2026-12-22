@@ -65,6 +65,7 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [headless].[WorkflowInstances];"
         + "DROP TABLE IF EXISTS [headless].[JobValues];"
         + "DROP TABLE IF EXISTS [headless].[JobSignalKeys];"
+        + "DROP TABLE IF EXISTS [headless].[JobSignalQuotaBuckets];"
         + "DROP TABLE IF EXISTS [headless].[TimeJobs];"
         + "DROP TABLE IF EXISTS [headless].[CronJobs];"
         + "DROP TABLE IF EXISTS [headless].[ApplicationProbe];"
@@ -96,6 +97,7 @@ public class SqlServerJobsCoordinationFixture
                 + $"DROP TABLE IF EXISTS [{schema}].[WorkflowInstances];"
                 + $"DROP TABLE IF EXISTS [{schema}].[JobValues];"
                 + $"DROP TABLE IF EXISTS [{schema}].[JobSignalKeys];"
+                + $"DROP TABLE IF EXISTS [{schema}].[JobSignalQuotaBuckets];"
                 + $"DROP TABLE IF EXISTS [{schema}].[TimeJobs];"
                 + $"DROP TABLE IF EXISTS [{schema}].[CronJobs];"
                 + $"IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = '{schema}') DROP SCHEMA [{schema}];";
@@ -113,6 +115,7 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [mapped_jobs].[WorkflowInstances];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[JobValues];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[JobSignalKeys];"
+        + "DROP TABLE IF EXISTS [mapped_jobs].[JobSignalQuotaBuckets];"
         + "DROP TABLE IF EXISTS [mapped_jobs].[CronJobs];"
         + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'mapped_jobs') DROP SCHEMA [mapped_jobs];";
 

@@ -94,6 +94,7 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.SignalOccurrence).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
         builder.Property(x => x.WaitTimeoutTicks).IsRequired(false);
         builder.Property(x => x.WaitArmedAt).IsRequired(false);
+        builder.Property(x => x.HasDirectWaitChild).IsRequired().HasDefaultValue(value: false);
         if (contractCollation is not null)
         {
             builder.Property(x => x.StepName).UseCollation(contractCollation);

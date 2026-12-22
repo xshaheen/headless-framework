@@ -151,36 +151,50 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
     private string? _ResolveSignalTargetTenant(JobSignalOptions? options)
     {
+        // Validate any present ambient tenant before handling explicit targeting or system fallback so a malformed
+        // blank ambient ID never routes to system scope or bypasses strict cross-tenant enforcement.
+        var ambient = _currentTenant?.Id;
+        if (ambient is not null)
+        {
+            JobTenantValidation.ValidateExplicitTenantId(ambient);
+            JobContract.ValidateName(ambient);
+        }
+
         if (options?.TenantId is { } explicitTenant)
         {
             JobTenantValidation.ValidateExplicitTenantId(explicitTenant);
             JobContract.ValidateName(explicitTenant);
-            JobTenantValidation.CheckCrossTenant(explicitTenant, _currentTenant?.Id, _rejectCrossTenant);
+            JobTenantValidation.CheckCrossTenant(explicitTenant, ambient, _rejectCrossTenant);
             return explicitTenant;
         }
 
-        var ambient = _currentTenant?.Id;
-        if (string.IsNullOrWhiteSpace(ambient))
+        return ambient;
+    }
+
+    private void _ReportExpiredUnmatchedReplies(IReadOnlyList<ExpiredUnmatchedSignalReply>? expiredReplies)
+    {
+        if (expiredReplies is not { Count: > 0 })
         {
-            return null;
+            return;
         }
 
-        JobTenantValidation.ValidateExplicitTenantId(ambient);
-        JobContract.ValidateName(ambient);
-        return ambient;
+        _metrics.UnmatchedSignalRepliesExpired(expiredReplies.Count);
+        foreach (var expired in expiredReplies)
+        {
+            JobsSignalLog.UnmatchedEarlyReplyExpired(
+                _logger,
+                expired.SignalName,
+                expired.Version ?? string.Empty,
+                expired.TenantId is null ? "system" : "tenant"
+            );
+        }
     }
 
     private void _ApplySignalSideEffects(JobSignalSendResult result)
     {
         if (result.ReplacedExpiredReply is { } expired)
         {
-            _metrics.UnmatchedSignalRepliesExpired(1);
-            JobsSignalLog.UnmatchedEarlyReplyExpired(
-                _logger,
-                expired.SignalName,
-                expired.Occurrence,
-                expired.TenantId ?? "(system)"
-            );
+            _ReportExpiredUnmatchedReplies([expired]);
         }
 
         foreach (var discarded in result.DiscardedVersionMismatches)
@@ -190,7 +204,6 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 discarded.WorkflowId,
                 discarded.WaitJobId,
                 discarded.SignalName,
-                discarded.Occurrence,
                 discarded.ExpectedVersion,
                 discarded.ActualVersion
             );
@@ -208,6 +221,18 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
         {
             Manager._ApplySignalSideEffects(Result);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed record WorkflowExpiredSignalsCommittedSignal(
+        JobsManager<TTimeJob, TCronJob> Manager,
+        IReadOnlyList<ExpiredUnmatchedSignalReply> ExpiredReplies
+    ) : JobsPostCommitSignal($"workflow-expired-signals:{ExpiredReplies.Count}")
+    {
+        public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            Manager._ReportExpiredUnmatchedReplies(ExpiredReplies);
             return Task.CompletedTask;
         }
     }
@@ -319,7 +344,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             if (coordinated is { } context)
             {
                 _PrepareCoordinatedWrite(context);
-                await context
+                var seedResult = await context
                     .Writer.WriteWorkflowAsync(
                         instance,
                         root,
@@ -341,14 +366,24 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     workflowInstanceId: instance.Id
                 );
 
+                if (seedResult.ReplacedExpiredSignalReplies is { Count: > 0 } expiredOnCoordinated)
+                {
+                    _SignalOnCommit(
+                        context.UnitOfWork,
+                        new WorkflowExpiredSignalsCommittedSignal(this, expiredOnCoordinated)
+                    );
+                }
+
                 return root;
             }
 
-            await persistenceProvider
+            var directSeedResult = await persistenceProvider
                 .AddWorkflowAsync(instance, root, completionJob, seeder, cancellationToken)
                 .ConfigureAwait(false);
 
             persisted = true;
+
+            _ReportExpiredUnmatchedReplies(directSeedResult.ReplacedExpiredSignalReplies);
 
             await _RunTimeJobSideEffectsAsync(_CaptureDue(root, dueTimes), nodeUtcNow: null, cancellationToken)
                 .ConfigureAwait(false);

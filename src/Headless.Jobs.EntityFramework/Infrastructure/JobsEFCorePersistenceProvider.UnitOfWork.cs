@@ -147,13 +147,38 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         _ValidateSignalSendRequest(request);
         await using var context = _CreateCoordinatedContext(relationalResource);
-        return await _WithSavepointAsync(
-                context,
-                "coordinated Jobs write",
-                () => _SendWorkflowSignalCoreAsync(context, request, cancellationToken),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        try
+        {
+            return await _WithSavepointAsync(
+                    context,
+                    "coordinated Jobs write",
+                    () =>
+                        _SendWorkflowSignalCoreAsync(
+                            context,
+                            request,
+                            forceFullSettlementLocks: false,
+                            cancellationToken
+                        ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (SignalStateChangedRetryException)
+        {
+            return await _WithSavepointAsync(
+                    context,
+                    "coordinated Jobs write",
+                    () =>
+                        _SendWorkflowSignalCoreAsync(
+                            context,
+                            request,
+                            forceFullSettlementLocks: true,
+                            cancellationToken
+                        ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
     }
 
     private static async Task<TResult> _WithSavepointAsync<TResult>(

@@ -50,7 +50,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, ct)
                             .ConfigureAwait(false);
 
-                    await _ReserveWorkflowSignalKeysAsync(dbContext, instance.Id, waits, ct).ConfigureAwait(false);
+                    var replacedExpired = await _ReserveWorkflowSignalKeysAsync(dbContext, instance.Id, waits, ct)
+                        .ConfigureAwait(false);
 
                     await dbContext.Set<JobWorkflowInstanceEntity>().AddAsync(instance, ct).ConfigureAwait(false);
                     await dbContext.Set<TTimeJob>().AddRangeAsync([root, completionJob], ct).ConfigureAwait(false);
@@ -65,7 +66,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ConfigureAwait(false);
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 
-                    return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+                    return new TimeJobDueTimeSeedResult
+                    {
+                        StoreUtcNow = storeUtcNow,
+                        AffectedRows = affected,
+                        ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
+                    };
                 },
                 cancellationToken
             )
@@ -97,7 +103,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, cancellationToken)
                     .ConfigureAwait(false);
 
-            await _ReserveWorkflowSignalKeysAsync(dbContext, instance.Id, waits, cancellationToken)
+            var replacedExpired = await _ReserveWorkflowSignalKeysAsync(
+                    dbContext,
+                    instance.Id,
+                    waits,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             await dbContext
@@ -118,7 +129,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
                 .ConfigureAwait(false);
 
-            return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+            return new TimeJobDueTimeSeedResult
+            {
+                StoreUtcNow = storeUtcNow,
+                AffectedRows = affected,
+                ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
+            };
         }
 
         return waits.Count > 0

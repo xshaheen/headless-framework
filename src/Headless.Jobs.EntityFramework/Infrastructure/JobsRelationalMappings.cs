@@ -365,6 +365,47 @@ internal sealed record JobSignalKeyRelationalMapping(
     }
 }
 
+/// <summary>The delimited table and columns of <see cref="JobSignalQuotaBucketEntity"/>.</summary>
+internal sealed record JobSignalQuotaBucketRelationalMapping(
+    string Table,
+    string ScopeKey,
+    string SignalName,
+    string Revision
+)
+{
+    public static JobSignalQuotaBucketRelationalMapping? TryCreate(DbContext dbContext)
+    {
+        var entity = dbContext.Model.FindEntityType(typeof(JobSignalQuotaBucketEntity));
+        if (entity?.GetTableName() is not { } tableName)
+        {
+            return null;
+        }
+
+        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var sql = dbContext.GetService<ISqlGenerationHelper>();
+
+        string Column(string propertyName)
+        {
+            var property = entity.FindProperty(propertyName)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobSignalQuotaBucketEntity)}.{propertyName} is not mapped."
+                );
+            var column = property.GetColumnName(store)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobSignalQuotaBucketEntity)}.{propertyName} has no column mapping."
+                );
+            return sql.DelimitIdentifier(column);
+        }
+
+        return new JobSignalQuotaBucketRelationalMapping(
+            sql.DelimitIdentifier(tableName, entity.GetSchema()),
+            Column(nameof(JobSignalQuotaBucketEntity.ScopeKey)),
+            Column(nameof(JobSignalQuotaBucketEntity.SignalName)),
+            Column(nameof(JobSignalQuotaBucketEntity.Revision))
+        );
+    }
+}
+
 /// <summary>The delimited columns of a job row's lease, for native SQL that reads the lease in a filter.</summary>
 internal sealed record JobsLeaseColumns(
     string Generation,

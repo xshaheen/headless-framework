@@ -251,10 +251,12 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
 
         entity.GetTableName().Should().Be("JobSignalKeys");
         entity.FindPrimaryKey()!.GetName().Should().Be("PK_JobSignalKeys");
+        entity.FindPrimaryKey()!.Properties.Select(static p => p.Name).Should().Equal(nameof(JobSignalKeyEntity.Id));
         entity
             .IndexNames()
             .Should()
             .Contain([
+                "IX_JobSignalKeys_Key",
                 "IX_JobSignalKeys_OwnerJobId",
                 "IX_JobSignalKeys_WorkflowId",
                 "IX_JobSignalKeys_Unmatched",
