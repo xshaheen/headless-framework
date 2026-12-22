@@ -124,6 +124,35 @@ public sealed class DevSmsSenderCaptureTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_create_a_folder_when_the_path_names_no_file()
+    {
+        // given
+        var folder = Path.Combine(Path.GetTempPath(), $"sms-dev-{Guid.NewGuid():N}");
+        using var sender = new DevSmsSender(
+            new DevSmsOptions { FilePath = folder + Path.DirectorySeparatorChar },
+            _store
+        );
+
+        try
+        {
+            // when
+            var response = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+            // then
+            response.Success.Should().BeFalse();
+            _store.Query(new()).Should().ContainSingle().Which.Succeeded.Should().BeFalse();
+            Directory.Exists(folder).Should().BeFalse();
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder);
+            }
+        }
+    }
+
+    [Fact]
     public async Task should_record_the_current_trace_id_and_correlation_id()
     {
         // given

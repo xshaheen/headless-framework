@@ -179,8 +179,9 @@ internal sealed class DevSmsSender(
         {
             var directory = Path.GetDirectoryName(filePath);
 
-            // A bare file name has no folder part, and CreateDirectory rejects an empty path.
-            if (!string.IsNullOrEmpty(directory))
+            // A bare file name has no folder part, and CreateDirectory rejects an empty path. A path that ends in a
+            // separator names no file, so the append fails and must not leave an empty folder behind.
+            if (!string.IsNullOrEmpty(directory) && !Path.EndsInDirectorySeparator(filePath))
             {
                 Directory.CreateDirectory(directory);
             }

@@ -189,6 +189,37 @@ public sealed class DevEmailSenderCaptureTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_create_a_folder_when_the_path_names_no_file()
+    {
+        // given
+        var folder = Path.Combine(Path.GetTempPath(), $"emails-dev-{Guid.NewGuid():N}");
+        using var sender = new DevEmailSender(
+            new DevEmailOptions { FilePath = folder + Path.DirectorySeparatorChar },
+            _store
+        );
+
+        try
+        {
+            // when
+            var act = async () => await sender.SendAsync(_Request(), AbortToken);
+
+            // then
+            // The exception type differs by operating system.
+            var thrown = await act.Should().ThrowAsync<Exception>();
+            thrown.Which.Should().Match(e => e is IOException || e is UnauthorizedAccessException);
+            _store.Query(new()).Should().ContainSingle().Which.Succeeded.Should().BeFalse();
+            Directory.Exists(folder).Should().BeFalse();
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder);
+            }
+        }
+    }
+
+    [Fact]
     public async Task should_record_the_current_trace_id_and_correlation_id()
     {
         // given
