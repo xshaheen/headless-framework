@@ -7,6 +7,7 @@ using Headless.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -84,6 +85,66 @@ public static class SetupAuthenticationAspNetCore
         }
 
         /// <summary>
+        /// Registers a separate <see cref="IRefreshTokenCookie"/> for <paramref name="realm"/>, configured by
+        /// <paramref name="configure"/>, beside the default one and any other realm's. Resolve it with
+        /// <c>[FromKeyedServices(realm)] IRefreshTokenCookie</c>.
+        /// </summary>
+        /// <remarks>
+        /// Give each cookie its own <see cref="RefreshTokenCookieOptions.Name"/>: startup fails when two registered
+        /// cookies share one. A realm's cookie never inherits a value from the default cookie's options.
+        /// </remarks>
+        /// <param name="realm">The realm name, which is also the service key and the options name.</param>
+        /// <param name="configure">Configures the realm's cookie.</param>
+        /// <exception cref="ArgumentException"><paramref name="realm"/> is empty or white space.</exception>
+        public HeadlessAuthenticationSetupBuilder AddRefreshTokenCookie(
+            string realm,
+            Action<RefreshTokenCookieOptions>? configure = null
+        )
+        {
+            Argument.IsNotNullOrWhiteSpace(realm);
+
+            setup.RegisterFeatureExtension(new RefreshTokenCookieExtension(realm, configure: configure));
+            return setup;
+        }
+
+        /// <summary>
+        /// Registers a separate <see cref="IRefreshTokenCookie"/> for <paramref name="realm"/> bound from
+        /// <paramref name="configuration"/>. See
+        /// <see cref="AddRefreshTokenCookie(HeadlessAuthenticationSetupBuilder, string, Action{RefreshTokenCookieOptions})"/>.
+        /// </summary>
+        /// <param name="realm">The realm name, which is also the service key and the options name.</param>
+        /// <param name="configuration">The configuration section to bind to the realm's cookie options.</param>
+        /// <exception cref="ArgumentException"><paramref name="realm"/> is empty or white space.</exception>
+        public HeadlessAuthenticationSetupBuilder AddRefreshTokenCookie(string realm, IConfiguration configuration)
+        {
+            Argument.IsNotNullOrWhiteSpace(realm);
+            Argument.IsNotNull(configuration);
+
+            setup.RegisterFeatureExtension(new RefreshTokenCookieExtension(realm, configuration: configuration));
+            return setup;
+        }
+
+        /// <summary>
+        /// Registers a separate <see cref="IRefreshTokenCookie"/> for <paramref name="realm"/> configured by
+        /// <paramref name="configure"/> with service access. See
+        /// <see cref="AddRefreshTokenCookie(HeadlessAuthenticationSetupBuilder, string, Action{RefreshTokenCookieOptions})"/>.
+        /// </summary>
+        /// <param name="realm">The realm name, which is also the service key and the options name.</param>
+        /// <param name="configure">Configures the realm's cookie with service access.</param>
+        /// <exception cref="ArgumentException"><paramref name="realm"/> is empty or white space.</exception>
+        public HeadlessAuthenticationSetupBuilder AddRefreshTokenCookie(
+            string realm,
+            Action<RefreshTokenCookieOptions, IServiceProvider> configure
+        )
+        {
+            Argument.IsNotNullOrWhiteSpace(realm);
+            Argument.IsNotNull(configure);
+
+            setup.RegisterFeatureExtension(new RefreshTokenCookieExtension(realm, configureWithServices: configure));
+            return setup;
+        }
+
+        /// <summary>
         /// Configures <see cref="SameOriginOptions"/> for <see cref="RequireSameOriginAttribute"/> and
         /// <c>RequireSameOrigin()</c> endpoints.
         /// </summary>
@@ -151,6 +212,7 @@ public static class SetupAuthenticationAspNetCore
     }
 
     private sealed class RefreshTokenCookieExtension(
+        string? realm = null,
         IConfiguration? configuration = null,
         Action<RefreshTokenCookieOptions>? configure = null,
         Action<RefreshTokenCookieOptions, IServiceProvider>? configureWithServices = null
@@ -158,26 +220,49 @@ public static class SetupAuthenticationAspNetCore
     {
         public void AddServices(IServiceCollection services)
         {
-            services.AddOptions<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>();
+            services.AddOptions<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(realm);
 
             if (configuration is not null)
             {
-                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(configuration);
+                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(configuration, realm);
             }
             else if (configure is not null)
             {
-                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(configure);
+                services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(configure, realm);
             }
             else if (configureWithServices is not null)
             {
                 services.Configure<RefreshTokenCookieOptions, RefreshTokenCookieOptionsValidator>(
-                    configureWithServices
+                    configureWithServices,
+                    realm
                 );
             }
 
             services.AddHttpContextAccessor();
-            services.TryAddSingleton<IRefreshTokenCookie, RefreshTokenCookie>();
+
+            var optionsName = realm ?? Options.DefaultName;
+            services.AddSingleton(new RefreshTokenCookieRegistration(optionsName));
+            services.AddStartupValidator<RefreshTokenCookieNamesStartupValidator>();
+
+            if (realm is null)
+            {
+                services.TryAddSingleton<IRefreshTokenCookie>(provider => _CreateCookie(provider, optionsName));
+            }
+            else
+            {
+                services.TryAddKeyedSingleton<IRefreshTokenCookie>(realm, (provider, _) =>
+                    _CreateCookie(provider, optionsName)
+                );
+            }
         }
+
+        private static RefreshTokenCookie _CreateCookie(IServiceProvider provider, string optionsName) =>
+            new(
+                provider.GetRequiredService<IHttpContextAccessor>(),
+                provider.GetRequiredService<IOptionsMonitor<RefreshTokenCookieOptions>>(),
+                provider.GetRequiredService<TimeProvider>(),
+                optionsName
+            );
     }
 
     private sealed class SameOriginExtension(

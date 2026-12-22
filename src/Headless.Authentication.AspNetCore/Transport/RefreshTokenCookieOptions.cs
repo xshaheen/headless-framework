@@ -22,7 +22,7 @@ public sealed class RefreshTokenCookieOptions
     /// <summary>
     /// Cookie name. Defaults to <c>__Host-headless_session</c>, enforcing <see cref="Path"/> <c>"/"</c> and no
     /// <see cref="Domain"/>. Drop the <c>__Host-</c> prefix (or use <c>__Secure-</c>) if narrowing <see cref="Path"/>
-    /// to a dedicated refresh route.
+    /// to a dedicated refresh route. Each registered refresh-token cookie needs its own name, compared without case.
     /// </summary>
     public string Name { get; set; } = HostPrefix + "headless_session";
 

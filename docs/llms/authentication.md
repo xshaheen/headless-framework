@@ -100,6 +100,7 @@ Hosts serving distinct trust domains (e.g., tenant users and platform administra
 
 - Call `auth.AddJwtRealm("admin", j => ...)` alongside `auth.AddJwtTokens(...)`, pass `Realm = "admin"` on `SessionIssueRequest` / `SessionRefreshRequest` / `SessionStepUpRequest` / `ImpersonationStartRequest.TargetRealm`, wire `.AddHeadlessJwtBearer("AdminBearer", realm: "admin")`, and expose `app.MapHeadlessJwks("/admin/.well-known/jwks.json", realm: "admin")`.
 - Call `auth.AddIdentityVerifiers<AdminUser>("admin")` to register keyed `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>`, and `ICredentialVerifier<PasskeyCredential>` resolved via `[FromKeyedServices("admin")]`.
+- Call `auth.AddRefreshTokenCookie("admin", o => o.Name = "__Host-admin_session")` when browsers sign in to both realms from one origin, so signing in to, refreshing, or signing out of one realm leaves the other's cookie alone. See [refresh-token cookies](#refresh-token-cookies).
 
 ## Integration Recipes
 
@@ -519,10 +520,69 @@ public IActionResult Refresh() => Ok();
 public IActionResult CreatePayout() => Ok();
 ```
 
-- **Browser refresh-token cookie (`IRefreshTokenCookie`):** writes, reads, and deletes a hardened cookie (`HttpOnly = true`, `Secure = true`, `IsEssential = true`, `SameSite = Strict` or `Lax`; `SameSiteMode.None` is rejected). Defaults to `__Host-headless_session` with `Path = "/"` and `Domain = null`, and validates `__Host-` invariants at startup.
+- **Browser refresh-token cookie (`IRefreshTokenCookie`):** writes, reads, and deletes a hardened cookie (`HttpOnly = true`, `Secure = true`, `IsEssential = true`, `SameSite = Strict` or `Lax`; `SameSiteMode.None` is rejected). Defaults to `__Host-headless_session` with `Path = "/"` and `Domain = null`, and validates `__Host-` invariants at startup. See [refresh-token cookies](#refresh-token-cookies) for browser-session cookies and one cookie per realm.
 - **Same-origin CSRF guard (`[RequireSameOrigin]` / `.RequireSameOrigin()`):** evaluates `Origin` and `Sec-Fetch-Site` and fails closed with HTTP 403 ProblemDetails (`auth:cross_site_request`, using `IProblemDetailsCreator` when registered). Accepts exact self-origin (`same-origin`) or listed `AllowedOrigins` / `IsOriginAllowed` (`same-site` or absent `Sec-Fetch-Site`), rejects `cross-site`, `none`, repeated headers, and missing `RequiredHeaderName`.
 - **Path-scoped query-string JWT transport (`JwtTransportOptions`):** defaults to `JwtTokenSources.Header`. When `JwtTokenSources.QueryString` is enabled, `QueryPathPrefixes` (such as `["/hubs"]`) is required so tokens in URLs are never accepted on ordinary API routes.
 - `AddAspNetCore()` registers authorization handlers (`StepUpAuthorizationHandler` and `DisallowImpersonationAuthorizationHandler`) and default `SameOriginOptions`, and can be used standalone on OIDC resource servers without `AddJwtTokens()`. `AddHeadlessJwtBearer(...)` wires Headless `JwtBearerOptions` exclusively for schemes registered through it.
 - Step-up and impersonation-guard failures attach a typed `StepUpAuthorizationFailureReason` carrying `ErrorCode` (`auth:step_up_required`, `auth:impersonation_not_allowed`, `auth:session_inactive`, `auth:impersonation_inactive`) and optional `EvaluationResult` so custom `IAuthorizationMiddlewareResultHandler` implementations can emit structured problem details.
 
 **Verify:** send an AAL1 access token to a `[RequiresStepUp]` MVC action and a `.RequireStepUp(...)` Minimal API endpoint and confirm both return 403; after `ISessionManager.StepUpAsync` with TOTP, confirm both return 200; start an impersonation session, confirm `[DisallowImpersonation]` returns 403, stop it via `IImpersonationManager.StopAsync`, and confirm the impersonation token immediately returns 401.
+
+### Refresh-token cookies
+
+Register the default cookie and, on a multi-realm host, one cookie per realm. Give each its own `Name`:
+
+```csharp
+builder.Services.AddHeadlessAuthentication(auth =>
+{
+    auth.AddRefreshTokenCookie();
+    auth.AddRefreshTokenCookie("admin", options => options.Name = "__Host-admin_session");
+});
+```
+
+Inject the default cookie as `IRefreshTokenCookie` and a realm's cookie with `[FromKeyedServices]`. Choose the cookie's lifetime from the session on every write:
+
+```csharp
+app.MapPost(
+        "/admin/auth/refresh",
+        async (
+            [FromKeyedServices("admin")] IRefreshTokenCookie cookie,
+            ISessionManager sessions,
+            CancellationToken ct
+        ) =>
+        {
+            if (cookie.Read() is not { } token)
+            {
+                return Results.Unauthorized();
+            }
+
+            var result = await sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = token, Realm = "admin" },
+                ct
+            );
+
+            if (!result.Succeeded)
+            {
+                return Results.Unauthorized();
+            }
+
+            var session = result.Session!;
+            cookie.Write(
+                result.RefreshToken!,
+                session.LifetimeClass == SessionLifetimeClass.Persistent ? session.IdleExpiresAt : null
+            );
+
+            return Results.Ok(new { accessToken = result.AccessToken!.Token });
+        }
+    )
+    .RequireSameOrigin();
+```
+
+- **Lifetime:** `Write(token, expiresAt)` with a value writes a persistent cookie that expires then, and throws `ArgumentOutOfRangeException` when the value is not in the future. `Write(token, null)` writes a cookie without `Expires` or `Max-Age`, which ends with the browser. Use `null` for a sign-in without "remember me".
+- **Rotation:** each write replaces the cookie's lifetime. Never pass a fixed expiry in the refresh endpoint, because the first rotation then turns a browser-session cookie into a persistent one.
+- **Session restore:** a browser that reopens its previous session on startup can also restore a browser-session cookie. Rely on the session's idle and absolute limits, not on the cookie, to end access on a shared computer.
+- **Names:** startup fails with `InvalidOperationException` when two registered cookies share a `Name`, compared without case. A different `Path` or `Domain` does not separate them, because a request carries only the cookie's name and value.
+- **Realm options:** a realm's cookie starts from the option defaults and never inherits the default cookie's values. Resolving a realm that has no registered cookie fails like any missing keyed service.
+- **Same-origin realms:** separate cookies do not isolate realms from each other's scripts. A `Path = "/"` cookie travels to every endpoint on the host, so read each realm's cookie only in that realm's endpoints and pass the matching `Realm` to `ISessionManager`.
+
+**Verify:** sign in to both realms in one browser and confirm two cookies with different names. Refresh one realm and confirm the response's only `Set-Cookie` header names that realm's cookie. Sign in without "remember me" and confirm the header has neither `expires` nor `max-age`.

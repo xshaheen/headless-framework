@@ -15,9 +15,11 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using SetCookieHeaderValue = Microsoft.Net.Http.Headers.SetCookieHeaderValue;
 
 namespace Tests;
 
@@ -156,8 +158,10 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         (await client.SendAsync(withHeader, AbortToken)).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
-    [Fact]
-    public async Task should_write_read_and_delete_refresh_token_cookie_with_hardened_attributes()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_write_read_and_delete_refresh_token_cookie_with_hardened_attributes(bool persistent)
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
         var builder = WebApplication.CreateBuilder();
@@ -172,7 +176,7 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         await using var app = builder.Build();
         app.MapPost("/cookie/write", (IRefreshTokenCookie cookie, TimeProvider time) =>
         {
-            cookie.Write("refresh-token-value-123", time.GetUtcNow().AddDays(7));
+            cookie.Write("refresh-token-value-123", persistent ? time.GetUtcNow().AddDays(7) : null);
             return Results.Ok();
         });
         app.MapGet("/cookie/read", (IRefreshTokenCookie cookie) => Results.Ok(new { value = cookie.Read() }));
@@ -194,6 +198,16 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         setCookie.Should().Contain("httponly");
         setCookie.Should().Contain("samesite=strict");
         setCookie.Should().NotContain("domain=");
+        setCookie.Should().NotContain("max-age");
+
+        if (persistent)
+        {
+            setCookie.Should().Contain("expires=Sun, 27 Dec 2026 12:00:00 GMT");
+        }
+        else
+        {
+            setCookie.Should().NotContain("expires");
+        }
 
         // 2. Read returns the cookie value when sent, and null when absent.
         var emptyRead = await client.GetStringAsync("https://api.example.com/cookie/read", AbortToken);
@@ -218,6 +232,157 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
         deleteCookie.Should().Contain("expires=Thu, 01 Jan 1970 00:00:00 GMT");
         deleteCookie.Should().Contain("secure");
         deleteCookie.Should().Contain("httponly");
+        deleteCookie.Should().Contain("path=/");
+        deleteCookie.Should().Contain("samesite=strict");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task should_refuse_a_refresh_token_cookie_expiry_that_is_not_in_the_future(int secondsFromNow)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessAuthentication(auth => auth.AddRefreshTokenCookie());
+        await using var provider = services.BuildServiceProvider();
+        var cookie = provider.GetRequiredService<IRefreshTokenCookie>();
+
+        var act = () => cookie.Write("token", clock.GetUtcNow().AddSeconds(secondsFromNow));
+
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("expiresAt");
+    }
+
+    [Fact]
+    public async Task should_keep_each_realm_session_when_the_other_realm_refreshes_or_signs_out()
+    {
+        // given one host with two realms, and one browser signed in to both
+        using var tenantRsa = RSA.Create(2048);
+        using var adminRsa = RSA.Create(2048);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddHeadlessAuthentication(auth =>
+        {
+            auth.UseInMemory();
+            auth.AddSessions(s => s.Pepper = "realm-cookie-session-pepper-at-least-32-chars-001");
+            auth.AddJwtTokens(j =>
+            {
+                j.Issuer = "https://tenant.example.test";
+                j.Audiences = ["tenant-api"];
+                j.AddRsaPemKey("tenant-k1", tenantRsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddJwtRealm("admin", j =>
+            {
+                j.Issuer = "https://admin.example.test";
+                j.Audiences = ["admin-api"];
+                j.AddRsaPemKey("admin-k1", adminRsa.ExportPkcs8PrivateKeyPem(), "RS256", isActive: true);
+            });
+            auth.AddRefreshTokenCookie();
+            auth.AddRefreshTokenCookie("admin", options => options.Name = "__Host-admin_session");
+        });
+
+        await using var app = builder.Build();
+        _MapSessionEndpoints(app, realm: null, prefix: "/tenant");
+        _MapSessionEndpoints(app, realm: "admin", prefix: "/admin");
+        await app.StartAsync(AbortToken);
+        using var client = app.GetTestClient();
+        var browser = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        await _PostAsBrowserAsync(client, browser, "/tenant/sign-in");
+        await _PostAsBrowserAsync(client, browser, "/admin/sign-in");
+        browser.Keys.Should().BeEquivalentTo("__Host-headless_session", "__Host-admin_session");
+        var tenantToken = browser["__Host-headless_session"];
+        var adminToken = browser["__Host-admin_session"];
+
+        // when the admin realm refreshes, then only its own cookie is rewritten
+        (await _PostAsBrowserAsync(client, browser, "/admin/refresh")).Should().Equal("__Host-admin_session");
+        browser["__Host-admin_session"].Should().NotBe(adminToken);
+        browser["__Host-headless_session"].Should().Be(tenantToken);
+
+        // when the admin realm signs out, then the default realm still holds a session it can refresh
+        (await _PostAsBrowserAsync(client, browser, "/admin/sign-out")).Should().Equal("__Host-admin_session");
+        browser.Keys.Should().Equal("__Host-headless_session");
+        (await _PostAsBrowserAsync(client, browser, "/tenant/refresh")).Should().Equal("__Host-headless_session");
+        browser["__Host-headless_session"].Should().NotBe(tenantToken);
+    }
+
+    [Theory]
+    [InlineData("__Host-session", "/", "__Host-session", "/")]
+    [InlineData("__Secure-session", "/", "__Secure-session", "/admin")]
+    [InlineData("__Host-session", "/", "__Host-SESSION", "/")]
+    public async Task should_fail_startup_when_two_refresh_token_cookies_share_a_name(
+        string defaultName,
+        string defaultPath,
+        string adminName,
+        string adminPath
+    )
+    {
+        await using var app = _BuildCookieApp(auth =>
+        {
+            auth.AddRefreshTokenCookie(options =>
+            {
+                options.Name = defaultName;
+                options.Path = defaultPath;
+            });
+            auth.AddRefreshTokenCookie("admin", options =>
+            {
+                options.Name = adminName;
+                options.Path = adminPath;
+            });
+        });
+
+        var act = () => app.StartAsync(AbortToken);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            $"*default refresh-token cookie*realm 'admin'*'{adminName}'*"
+        );
+    }
+
+    [Fact]
+    public async Task should_validate_realm_cookie_options_at_startup()
+    {
+        await using var app = _BuildCookieApp(auth =>
+            auth.AddRefreshTokenCookie("admin", options => options.SameSite = SameSiteMode.None)
+        );
+
+        var act = () => app.StartAsync(AbortToken);
+
+        (await act.Should().ThrowAsync<OptionsValidationException>()).Which.OptionsName.Should().Be("admin");
+    }
+
+    [Fact]
+    public async Task should_register_realm_cookies_through_every_configuration_overload()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection([new("Cookie:Name", "__Host-from_configuration")])
+            .Build();
+        await using var app = _BuildCookieApp(auth =>
+        {
+            // Configuring one realm twice is one cookie, not a clash with itself.
+            auth.AddRefreshTokenCookie("action", options => options.Name = "__Host-replaced");
+            auth.AddRefreshTokenCookie("action", options => options.Name = "__Host-from_action");
+            auth.AddRefreshTokenCookie("configuration", configuration.GetSection("Cookie"));
+            auth.AddRefreshTokenCookie("services", (options, provider) =>
+                options.Name = "__Host-from_" + provider.GetRequiredService<CookieNameSource>().Suffix
+            );
+        });
+        app.MapPost("/write/{realm}", (string realm, HttpContext context, TimeProvider time) =>
+        {
+            var cookie = context.RequestServices.GetRequiredKeyedService<IRefreshTokenCookie>(realm);
+            cookie.Write("token", time.GetUtcNow().AddDays(1));
+        });
+        await app.StartAsync(AbortToken);
+        using var client = app.GetTestClient();
+
+        foreach (var realm in new[] { "action", "configuration", "services" })
+        {
+            var response = await client.PostAsync($"https://api.example.com/write/{realm}", null, AbortToken);
+            response.Headers.GetValues("Set-Cookie").Single().Should().StartWith($"__Host-from_{realm}=token;");
+        }
+
+        app.Services.GetService<IRefreshTokenCookie>().Should().BeNull("only realm cookies were registered");
     }
 
     [Fact]
@@ -482,6 +647,100 @@ public sealed class BrowserTransportAndSameOriginTests : TestBase
             )
             .IsValid.Should()
             .BeTrue();
+    }
+
+    private sealed record CookieNameSource(string Suffix);
+
+    private static WebApplication _BuildCookieApp(Action<HeadlessAuthenticationSetupBuilder> configure)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton(new CookieNameSource("services"));
+        builder.Services.AddHeadlessAuthentication(configure);
+        return builder.Build();
+    }
+
+    private static void _MapSessionEndpoints(WebApplication app, string? realm, string prefix)
+    {
+        IRefreshTokenCookie getCookie(HttpContext context) =>
+            realm is null
+                ? context.RequestServices.GetRequiredService<IRefreshTokenCookie>()
+                : context.RequestServices.GetRequiredKeyedService<IRefreshTokenCookie>(realm);
+
+        app.MapPost(prefix + "/sign-in", async (HttpContext context, ISessionManager sessions, TimeProvider time) =>
+        {
+            var issued = await sessions.IssueAsync(
+                new SessionIssueRequest
+                {
+                    Realm = realm,
+                    Subject = new VerifiedSubject
+                    {
+                        SubjectId = "user-1",
+                        Proofs =
+                        [
+                            new AuthenticationMethodProof
+                            {
+                                Method = AuthenticationMethodNames.Password,
+                                AssuranceLevel = AssuranceLevel.Aal1,
+                                ProvedAt = time.GetUtcNow(),
+                            },
+                        ],
+                    },
+                },
+                context.RequestAborted
+            );
+            getCookie(context).Write(issued.RefreshToken, expiresAt: null);
+        });
+        app.MapPost(prefix + "/refresh", async (HttpContext context, ISessionManager sessions) =>
+        {
+            var cookie = getCookie(context);
+            var result = await sessions.RefreshAsync(
+                new SessionRefreshRequest { RefreshToken = cookie.Read()!, Realm = realm },
+                context.RequestAborted
+            );
+
+            if (!result.Succeeded)
+            {
+                return Results.Unauthorized();
+            }
+
+            cookie.Write(result.RefreshToken!, expiresAt: null);
+            return Results.Ok();
+        });
+        app.MapPost(prefix + "/sign-out", (HttpContext context) => getCookie(context).Delete());
+    }
+
+    /// <summary>Posts with the jar's cookies, applies the response's cookies to the jar, and returns their names.</summary>
+    private static async Task<List<string>> _PostAsBrowserAsync(
+        HttpClient client,
+        Dictionary<string, string> jar,
+        string path
+    )
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.example.com" + path);
+
+        if (jar.Count > 0)
+        {
+            request.Headers.Add("Cookie", string.Join("; ", jar.Select(x => $"{x.Key}={x.Value}")));
+        }
+
+        using var response = await client.SendAsync(request, AbortToken);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var written = SetCookieHeaderValue.ParseList([.. response.Headers.GetValues("Set-Cookie")]);
+
+        foreach (var cookie in written)
+        {
+            if (cookie.Value.Length == 0)
+            {
+                jar.Remove(cookie.Name.ToString());
+            }
+            else
+            {
+                jar[cookie.Name.ToString()] = cookie.Value.ToString();
+            }
+        }
+
+        return [.. written.Select(x => x.Name.ToString())];
     }
 
     private static async Task<WebApplication> _BuildSameOriginAppAsync(

@@ -4,7 +4,7 @@ ASP.NET Core integration for Headless authentication: JWT bearer validation with
 
 ## Why use this package
 
-Wires Headless-issued JWTs into ASP.NET Core authentication and authorization with stateless validation for normal tokens, automatic store liveness checks for `act`-bearing impersonation tokens, hardened `__Host-` refresh-token cookies, fail-closed `[RequireSameOrigin]` / `.RequireSameOrigin()` CSRF guards, and `[RequiresStepUp]` / `.RequireStepUp(...)` gates on both MVC and Minimal API endpoints.
+Wires Headless-issued JWTs into ASP.NET Core authentication and authorization with stateless validation for normal tokens, automatic store liveness checks for `act`-bearing impersonation tokens, hardened `__Host-` refresh-token cookies (one per realm, persistent or ending with the browser), fail-closed `[RequireSameOrigin]` / `.RequireSameOrigin()` CSRF guards, and `[RequiresStepUp]` / `.RequireStepUp(...)` gates on both MVC and Minimal API endpoints.
 
 ## Install
 
