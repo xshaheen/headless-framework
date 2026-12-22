@@ -6,11 +6,11 @@ import { useQuery } from '@headless/dashboard-sdk/query'
 import { Link, useParams } from '@headless/dashboard-sdk/router'
 import { StaleNotice } from '../parts.tsx'
 import { WorkflowPanel } from '../workflow-panel.tsx'
-import { fetchWorkflow } from '../workflows.ts'
+import { fetchWorkflow, normalizeWorkflowId } from '../workflows.ts'
 
 export default function WorkflowPage() {
   const { api } = useDashboard()
-  const workflowId = useParams().workflowId ?? ''
+  const workflowId = normalizeWorkflowId(useParams().workflowId ?? '')
   const workflow = useQuery({
     queryKey: ['jobs', 'workflow', workflowId],
     queryFn: () => fetchWorkflow(api, workflowId),
@@ -50,7 +50,7 @@ export default function WorkflowPage() {
       {() => (
         <>
           <StaleNotice what="this workflow" onRefresh={() => void workflow.refetch()} failed={workflow.isError} />
-          <WorkflowPanel workflowId={workflowId} page />
+          <WorkflowPanel key={workflowId} workflowId={workflowId} page />
         </>
       )}
     </QueryState>

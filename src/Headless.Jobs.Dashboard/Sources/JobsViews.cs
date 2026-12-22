@@ -93,6 +93,18 @@ internal static class JobsViews
             AffectsAttention = true,
         };
 
+    public static DashboardChange Change(string moduleId, JobWorkflowRun workflow) =>
+        new()
+        {
+            Target = Ref(moduleId, WorkflowKind, workflow.Id.ToString("D")),
+            Version = workflow.Revision.ToString(CultureInfo.InvariantCulture),
+            Projection = JsonSerializer.SerializeToElement(
+                JobsWorkflowListItemView.From(workflow),
+                JobsDashboardJsonContext.Default.JobsWorkflowListItemView
+            ),
+            AffectsAttention = true,
+        };
+
     /// <summary>
     /// Reads a changed row back for its projection, or returns <see langword="null"/> when the row is gone.
     /// </summary>
@@ -109,14 +121,7 @@ internal static class JobsViews
         if (kind == JobChangeKind.Workflow)
         {
             var workflow = await reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false);
-            return workflow is null
-                ? null
-                : new DashboardChange
-                {
-                    Target = Ref(moduleId, WorkflowKind, id.ToString("D")),
-                    Version = workflow.Revision.ToString(CultureInfo.InvariantCulture),
-                    AffectsAttention = true,
-                };
+            return workflow is null ? null : Change(moduleId, workflow);
         }
 
         if (kind == JobChangeKind.CronJob)
@@ -652,6 +657,23 @@ internal sealed record JobsWorkflowListItemView(
             item.FailedCompensationCount,
             item.WaivedCompensationCount
         );
+
+    public static JobsWorkflowListItemView From(JobWorkflowRun run) =>
+        new(
+            run.Id,
+            run.Name,
+            run.RootFunction,
+            run.Status,
+            run.EndReason,
+            run.Revision,
+            run.TenantId,
+            run.CorrelationId,
+            run.CreatedAt,
+            run.CompletedAt,
+            CurrentCompensationRound: 0,
+            FailedCompensationCount: run.TotalFailedCompensationCount,
+            WaivedCompensationCount: run.WaivedCompensations.Count
+        );
 }
 
 internal sealed record JobsWorkflowCursor(DateTimeOffset CreatedAt, Guid Id);
@@ -844,11 +866,6 @@ internal sealed record JobsWorkflowEventList(
     DateTimeOffset SnapshotAt
 );
 
-/// <summary>Request body for operator workflow repair actions; Actor is always bound from the signed-in principal.</summary>
-internal sealed record JobsWorkflowRepairBody(long ExpectedRevision, string Reason);
-
-internal sealed record JobsWorkflowRepairResponse(bool Accepted, JobsWorkflowDetailView? Workflow);
-
 /// <summary>The id a create call returns.</summary>
 internal sealed record JobsCreated(Guid Id);
 
@@ -880,8 +897,6 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsWorkflowCompensationList))]
 [JsonSerializable(typeof(JobsWorkflowEventView))]
 [JsonSerializable(typeof(JobsWorkflowEventList))]
-[JsonSerializable(typeof(JobsWorkflowRepairBody))]
-[JsonSerializable(typeof(JobsWorkflowRepairResponse))]
 [JsonSerializable(typeof(JobsPeerSchedulerState))]
 [JsonSerializable(typeof(JobsDailySeries))]
 [JsonSerializable(typeof(JobsCreated))]

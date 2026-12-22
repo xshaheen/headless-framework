@@ -57,6 +57,7 @@ internal sealed class JobsChangeSource(
         var timeJobIds = new List<Guid>();
         var occurrenceIds = new List<Guid>();
         var cronJobIds = new List<Guid>();
+        var workflowIds = new List<Guid>();
 
         foreach (var change in page.Changes)
         {
@@ -72,6 +73,7 @@ internal sealed class JobsChangeSource(
                     cronJobIds.Add(change.Id);
                     break;
                 case JobChangeKind.Workflow:
+                    workflowIds.Add(change.Id);
                     break;
             }
         }
@@ -90,13 +92,25 @@ internal sealed class JobsChangeSource(
             cronJobIds.Count > 0
                 ? await _reader.GetCronJobsByIdsAsync(cronJobIds, cancellationToken).ConfigureAwait(false)
                 : null;
+        Dictionary<Guid, JobWorkflowRun>? workflows = null;
+        if (workflowIds.Count > 0)
+        {
+            workflows = new Dictionary<Guid, JobWorkflowRun>(workflowIds.Count);
+            foreach (var workflowId in workflowIds.Distinct())
+            {
+                if (await _reader.GetWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false) is { } wf)
+                {
+                    workflows[workflowId] = wf;
+                }
+            }
+        }
 
         var nowUtc = cronJobs is { Count: > 0 } ? _timeProvider.GetUtcNow().UtcDateTime : default;
         var changes = new List<DashboardChange>(page.Changes.Count);
 
         foreach (var change in page.Changes)
         {
-            changes.Add(_Project(change, timeJobs, occurrences, cronJobs, nowUtc));
+            changes.Add(_Project(change, timeJobs, occurrences, cronJobs, workflows, nowUtc));
         }
 
         return new DashboardChangeBatch
@@ -115,17 +129,20 @@ internal sealed class JobsChangeSource(
         IReadOnlyDictionary<Guid, JobRunSummary>? timeJobs,
         IReadOnlyDictionary<Guid, JobRunSummary>? occurrences,
         IReadOnlyDictionary<Guid, CronJobEntity>? cronJobs,
+        Dictionary<Guid, JobWorkflowRun>? workflows,
         DateTime nowUtc
     )
     {
         if (change.Kind == JobChangeKind.Workflow)
         {
-            return new DashboardChange
+            if (workflows is not null && workflows.TryGetValue(change.Id, out var workflow))
             {
-                Target = JobsViews.Ref(_moduleId, JobsViews.WorkflowKind, change.Id.ToString("D")),
-                Version = change.Version.ToString(CultureInfo.InvariantCulture),
-                AffectsAttention = true,
-            };
+                // Both polled and local-published workflow changes use the committed monotonic Revision scale so a
+                // polled ChangedAt tick never outranks a subsequent local repair notice.
+                return JobsViews.Change(_moduleId, workflow);
+            }
+
+            return _Gone(JobsViews.WorkflowKind, change.Id, JobsViews.RemovedVersion);
         }
 
         if (change.Kind == JobChangeKind.CronJob)

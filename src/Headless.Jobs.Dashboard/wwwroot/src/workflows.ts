@@ -1,8 +1,23 @@
 import type { DashboardStateRole } from '@headless/dashboard-sdk'
+import type { RowResult } from '@headless/dashboard-sdk/commands'
 import type { DashboardApi } from '@headless/dashboard-sdk/data'
 import type { RunStatus } from './runs.ts'
 
 export const workflowsTopic = 'jobs.workflow'
+
+const dashedGuidPattern = /^\{?([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})\}?$/i
+const undashedGuidPattern = /^\{?([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})\}?$/i
+
+/** Normalizes any accepted GUID route/query representation into canonical lowercase dashed form for SSE matching. */
+export function normalizeWorkflowId(raw: string): string {
+  const trimmed = raw.trim()
+  const match = dashedGuidPattern.exec(trimmed) ?? undashedGuidPattern.exec(trimmed)
+  if (!match) {
+    return trimmed
+  }
+
+  return `${match[1]}-${match[2]}-${match[3]}-${match[4]}-${match[5]}`.toLowerCase()
+}
 
 export const workflowStatuses = [
   'Running',
@@ -139,9 +154,8 @@ export interface WorkflowEventList {
   snapshotAt: string
 }
 
-export interface WorkflowRepairResponse {
-  accepted: boolean
-  workflow?: WorkflowDetail
+export interface WorkflowCommandResponse {
+  rows: RowResult[]
 }
 
 export function workflowStatusLabel(status: WorkflowStatus): string {
@@ -272,10 +286,15 @@ export function fetchWorkflowEvents(
 }
 
 export function resumeCompensation(api: DashboardApi, workflowId: string, expectedRevision: number, reason: string) {
-  return api.request<WorkflowRepairResponse>({
+  return api.request<WorkflowCommandResponse>({
     method: 'POST',
-    path: `jobs/workflows/${encodeURIComponent(workflowId)}/resume-compensation`,
-    body: { expectedRevision, reason },
+    path: 'jobs/commands/jobs.resume-compensation',
+    body: {
+      ids: [workflowId],
+      arguments: { expectedRevision },
+      reason,
+      confirmed: true,
+    },
   })
 }
 
@@ -286,17 +305,27 @@ export function skipCompensation(
   expectedRevision: number,
   reason: string,
 ) {
-  return api.request<WorkflowRepairResponse>({
+  return api.request<WorkflowCommandResponse>({
     method: 'POST',
-    path: `jobs/workflows/${encodeURIComponent(workflowId)}/compensations/${encodeURIComponent(compensationJobId)}/skip`,
-    body: { expectedRevision, reason },
+    path: 'jobs/commands/jobs.skip-compensation',
+    body: {
+      ids: [workflowId],
+      arguments: { expectedRevision, compensationJobId },
+      reason,
+      confirmed: true,
+    },
   })
 }
 
 export function resolveWorkflow(api: DashboardApi, workflowId: string, expectedRevision: number, reason: string) {
-  return api.request<WorkflowRepairResponse>({
+  return api.request<WorkflowCommandResponse>({
     method: 'POST',
-    path: `jobs/workflows/${encodeURIComponent(workflowId)}/resolve`,
-    body: { expectedRevision, reason },
+    path: 'jobs/commands/jobs.resolve-workflow',
+    body: {
+      ids: [workflowId],
+      arguments: { expectedRevision },
+      reason,
+      confirmed: true,
+    },
   })
 }

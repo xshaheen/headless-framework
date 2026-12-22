@@ -62,7 +62,7 @@ internal sealed class JobsModule
         _counts = new JobsCounts(reader);
         _changes = new JobsChangeSource(Id, reader, timeProvider, options.ChangePageSize, options.ChangeOverlapWindow);
         _commands = new JobsCommands(Id, reader, writer, scheduler, publisher, timeProvider, forwarding);
-        _api = new JobsModuleApi(reader, writer, scheduler, publisher, notifier, timeProvider, forwarding);
+        _api = new JobsModuleApi(reader, scheduler, notifier, timeProvider, forwarding);
         _create = new JobsCreateEndpoints(reader, writer, timeProvider);
         _traceLimit = options.TraceLimit;
         GroupIds = [_sources.SameCorrelationGroupId, _sources.ChainGroupId, _sources.CronJobGroupId];

@@ -16,9 +16,7 @@ namespace Headless.Jobs;
 /// </summary>
 internal sealed class JobsModuleApi(
     IJobsDashboardReader reader,
-    IJobsDashboardWriter writer,
     IJobsHostScheduler scheduler,
-    JobsChangePublisher publisher,
     JobsDashboardEventNotifier notifier,
     TimeProvider timeProvider,
     JobsForwarding? forwarding = null
@@ -42,9 +40,7 @@ internal sealed class JobsModuleApi(
     private const int _DefaultFires = 5;
 
     private readonly IJobsDashboardReader _reader = Argument.IsNotNull(reader);
-    private readonly IJobsDashboardWriter _writer = Argument.IsNotNull(writer);
     private readonly IJobsHostScheduler _scheduler = Argument.IsNotNull(scheduler);
-    private readonly JobsChangePublisher _publisher = Argument.IsNotNull(publisher);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly JobsDashboardEventNotifier _notifier = Argument.IsNotNull(notifier);
     private readonly JobsForwarding? _forwarding = forwarding;
@@ -68,13 +64,6 @@ internal sealed class JobsModuleApi(
         routes.MapGet("/workflows/{workflowId}", _GetWorkflowAsync);
         routes.MapGet("/workflows/{workflowId}/compensations", _ListWorkflowCompensationsAsync);
         routes.MapGet("/workflows/{workflowId}/events", _ListWorkflowEventsAsync);
-        endpoints.RequireOperate(
-            routes.MapPost("/workflows/{workflowId}/resume-compensation", _ResumeCompensationAsync)
-        );
-        endpoints.RequireOperate(
-            routes.MapPost("/workflows/{workflowId}/compensations/{compensationJobId}/skip", _SkipCompensationAsync)
-        );
-        endpoints.RequireOperate(routes.MapPost("/workflows/{workflowId}/resolve", _ResolveWorkflowAsync));
         routes.MapGet("/series/daily", _DailySeriesAsync);
         JobsPeerEndpoints.Map(routes, _scheduler);
     }
@@ -491,213 +480,6 @@ internal sealed class JobsModuleApi(
             ),
             JobsDashboardJsonContext.Default.JobsWorkflowEventList
         );
-    }
-
-    private Task<
-        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
-    > _ResumeCompensationAsync(string workflowId, HttpContext context, CancellationToken cancellationToken) =>
-        _HandleWorkflowRepairAsync(
-            workflowId,
-            context,
-            (id, repair, ct) => _writer.ResumeWorkflowCompensationAsync(id, repair, ct),
-            cancellationToken
-        );
-
-    private async Task<
-        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
-    > _SkipCompensationAsync(
-        string workflowId,
-        string compensationJobId,
-        HttpContext context,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!Guid.TryParse(compensationJobId, out var undoId))
-        {
-            return TypedResults.NotFound();
-        }
-
-        return await _HandleWorkflowRepairAsync(
-                workflowId,
-                context,
-                (id, repair, ct) => _writer.SkipWorkflowCompensationAsync(id, undoId, repair, ct),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-    }
-
-    private Task<
-        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
-    > _ResolveWorkflowAsync(string workflowId, HttpContext context, CancellationToken cancellationToken) =>
-        _HandleWorkflowRepairAsync(
-            workflowId,
-            context,
-            (id, repair, ct) => _writer.ResolveWorkflowAsync(id, repair, ct),
-            cancellationToken
-        );
-
-    private async Task<
-        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
-    > _HandleWorkflowRepairAsync(
-        string workflowId,
-        HttpContext context,
-        Func<Guid, JobWorkflowRepair, CancellationToken, Task<bool>> execute,
-        CancellationToken cancellationToken
-    )
-    {
-        if (!Guid.TryParse(workflowId, out var id))
-        {
-            return TypedResults.NotFound();
-        }
-
-        JobsWorkflowRepairBody? body;
-        try
-        {
-            body = await JsonSerializer
-                .DeserializeAsync(
-                    context.Request.Body,
-                    JobsDashboardJsonContext.Default.JobsWorkflowRepairBody,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        catch (JsonException)
-        {
-            body = null;
-        }
-
-        if (body is null)
-        {
-            return DashboardValidation.Problem(
-                DashboardValidation.BodyField,
-                DashboardValidation.JsonRule,
-                "The body must be a JSON object with expectedRevision and reason."
-            );
-        }
-
-        if (body.ExpectedRevision <= 0)
-        {
-            return DashboardValidation.Problem(
-                "expectedRevision",
-                DashboardValidation.InvalidRule,
-                "expectedRevision must be a positive integer."
-            );
-        }
-
-        var trimmedReason = body.Reason?.Trim() ?? string.Empty;
-        if (trimmedReason.Length is 0 or > JobWorkflowRepair.ReasonMaxLength)
-        {
-            return DashboardValidation.Problem(
-                "reason",
-                DashboardValidation.InvalidRule,
-                $"reason is required and must be at most {JobWorkflowRepair.ReasonMaxLength} characters."
-            );
-        }
-
-        if (!_TryResolveSignedInActor(context, out var actor, out var validationError, out var problemError))
-        {
-            return validationError is not null ? validationError : problemError!;
-        }
-
-        JobWorkflowRepair repair;
-        try
-        {
-            repair = new JobWorkflowRepair
-            {
-                ExpectedRevision = body.ExpectedRevision,
-                Actor = actor,
-                Reason = trimmedReason,
-            };
-            repair.Validate();
-        }
-        catch (ArgumentException ex)
-        {
-            return DashboardValidation.Problem("reason", DashboardValidation.InvalidRule, ex.Message);
-        }
-
-        var existing = await _reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false);
-        if (existing is null)
-        {
-            return TypedResults.NotFound();
-        }
-
-        var accepted = await execute(id, repair, cancellationToken).ConfigureAwait(false);
-        var current = await _reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false);
-        var view = current is null ? null : JobsWorkflowDetailView.From(current);
-
-        if (!accepted)
-        {
-            return TypedResults.Json(
-                new JobsWorkflowRepairResponse(Accepted: false, view),
-                JobsDashboardJsonContext.Default.JobsWorkflowRepairResponse,
-                statusCode: StatusCodes.Status409Conflict
-            );
-        }
-
-        if (current is not null)
-        {
-            _publisher.PublishWorkflowChanged(id, current.Revision);
-        }
-
-        return TypedResults.Json(
-            new JobsWorkflowRepairResponse(Accepted: true, view),
-            JobsDashboardJsonContext.Default.JobsWorkflowRepairResponse
-        );
-    }
-
-    private static bool _TryResolveSignedInActor(
-        HttpContext context,
-        out string actor,
-        out ValidationProblem? validationFailure,
-        out ProblemHttpResult? problemFailure
-    )
-    {
-        actor = string.Empty;
-        validationFailure = null;
-        problemFailure = null;
-
-        var user = context.User;
-        if (user.Identity is not { IsAuthenticated: true } identity)
-        {
-            problemFailure = TypedResults.Problem(
-                statusCode: StatusCodes.Status401Unauthorized,
-                title: "Operator identity required",
-                detail: "Workflow repair requires an authenticated operator identity."
-            );
-            return false;
-        }
-
-        var candidate = !string.IsNullOrWhiteSpace(identity.Name)
-            ? identity.Name
-            : user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? user.FindFirst("sub")?.Value;
-
-        var trimmed = candidate?.Trim();
-        if (
-            string.IsNullOrWhiteSpace(trimmed)
-            || string.Equals(trimmed, "anonymous", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(trimmed, "host-user", StringComparison.OrdinalIgnoreCase)
-        )
-        {
-            problemFailure = TypedResults.Problem(
-                statusCode: StatusCodes.Status403Forbidden,
-                title: "Named operator identity required",
-                detail: "Workflow repair cannot run under an unidentified or placeholder principal."
-            );
-            return false;
-        }
-
-        if (trimmed.Length > JobWorkflowRepair.ActorMaxLength)
-        {
-            validationFailure = DashboardValidation.Problem(
-                "actor",
-                DashboardValidation.InvalidRule,
-                $"Signed-in operator identity exceeds {JobWorkflowRepair.ActorMaxLength} characters."
-            );
-            return false;
-        }
-
-        actor = trimmed;
-        return true;
     }
 
     private static string _EncodeWorkflowCursor(JobsWorkflowCursor cursor)

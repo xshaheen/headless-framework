@@ -347,42 +347,209 @@ public sealed class JobsPayloadPolicyTests : TestBase
             text.Should().NotContain(_Secret, "{0} must never carry payloads", path);
         }
 
-        // Viewer is refused operator repair endpoints with 403.
+        // Viewer is refused operator repair shell commands with 403 and zero operator log entries.
         using var viewerRepair = await JobsDashboardHttpHost.PostAsync(
             client,
-            $"{api}/workflows/{workflowId}/resolve",
-            new { expectedRevision = failedRevision, reason = "viewer attempt" },
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = failedRevision },
+                reason = "viewer attempt",
+                confirmed = true,
+            },
             viewer,
             AbortToken
         );
         viewerRepair.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _log.Entries.Should().BeEmpty();
 
-        // Stale revision from operator returns 409 Conflict using the same string-enum JSON contract.
+        // Stale revision from operator returns 409 Conflict and writes zero operator log entries.
         using var staleResolve = await JobsDashboardHttpHost.PostAsync(
             client,
-            $"{api}/workflows/{workflowId}/resolve",
-            new { expectedRevision = 1, reason = "stale revision" },
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = 1 },
+                reason = "stale revision",
+                confirmed = true,
+            },
             ops,
             AbortToken
         );
         staleResolve.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        var staleBody = await staleResolve.Content.ReadAsStringAsync(AbortToken);
-        staleBody.Should().Contain("\"CompensationFailed\"");
+        _log.Entries.Should().BeEmpty();
 
-        // Valid revision from operator binds the signed-in principal as Actor and transitions to Resolved.
+        // Valid revision from operator executes through the shell command, binds the signed-in principal as Actor,
+        // transitions to Resolved, records one operator log entry, and emits the workflow change on the Revision scale.
         using var okResolve = await JobsDashboardHttpHost.PostAsync(
             client,
-            $"{api}/workflows/{workflowId}/resolve",
-            new { expectedRevision = failedRevision, reason = "finance accepted risk" },
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = failedRevision },
+                reason = "finance accepted risk",
+                confirmed = true,
+            },
             ops,
             AbortToken
         );
         var okBody = await _OkBodyAsync(okResolve, "resolve");
-        okBody.Should().Contain("\"Resolved\"");
+        okBody.Should().Contain("\"done\"");
+        okBody.Should().NotContain(_Secret);
+
+        var logEntry = _log.Entries.Should().ContainSingle().Subject;
+        logEntry.Actor.Should().Be("ops");
+        logEntry.CommandId.Should().Be("jobs.resolve-workflow");
+        logEntry.Done.Should().Be(1);
+        logEntry.Reason.Should().Be("finance accepted risk");
 
         var events = await _Store(app).GetWorkflowEventsAsync(workflowId, null, 20, null, false, AbortToken);
         events.Should().NotBeNull();
         events!.Should().Contain(e => e.Kind == JobWorkflowEventKind.WorkflowResolved && e.Actor == "ops");
+    }
+
+    [Fact]
+    public async Task should_preserve_committed_repair_outcome_when_post_commit_readback_throws()
+    {
+        var workflowId = Guid.NewGuid();
+        var reader = Substitute.For<IJobsDashboardReader>();
+        var writer = Substitute.For<IJobsDashboardWriter>();
+        var scheduler = Substitute.For<IJobsHostScheduler>();
+        var eventPublisher = Substitute.For<IDashboardEventPublisher>();
+        var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger<JobsChangePublisher>.Instance;
+        await using var changePublisher = new JobsChangePublisher(reader, eventPublisher, _time, logger);
+
+        var readCalls = 0;
+        reader
+            .GetWorkflowAsync(workflowId, AbortToken)
+            .Returns(_ =>
+            {
+                readCalls++;
+                if (readCalls == 1)
+                {
+                    return Task.FromResult<JobWorkflowRun?>(
+                        new JobWorkflowRun
+                        {
+                            Id = workflowId,
+                            Name = "readback-timeout",
+                            RootFunction = "orders.reserve",
+                            Status = JobWorkflowStatus.CompensationFailed,
+                            Revision = 3,
+                            CreatedAt = _time.GetUtcNow(),
+                            StepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                            CompensationStepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                            FailedCompensationJobIds = [Guid.NewGuid()],
+                            TotalFailedCompensationCount = 1,
+                            AvailableActions = JobWorkflowActions.Resolve,
+                        }
+                    );
+                }
+
+                throw new TimeoutException("Simulated post-commit readback timeout.");
+            });
+
+        writer
+            .ResolveWorkflowAsync(workflowId, Arg.Any<JobWorkflowRepair>(), AbortToken)
+            .Returns(Task.FromResult(true));
+
+        var commands = new JobsCommands("jobs", reader, writer, scheduler, changePublisher, _time);
+        var identity = new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "ops")],
+            authenticationType: "Test"
+        );
+        var request = new DashboardCommandRequest
+        {
+            CommandId = commands.ResolveWorkflowId,
+            Ids = [workflowId.ToString("D")],
+            Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                [JobsCommands.ExpectedRevisionArgument] = JsonDocument.Parse("3").RootElement.Clone(),
+            },
+            Reason = "accepted risk",
+            Channel = DashboardChannels.Ui,
+            User = new System.Security.Claims.ClaimsPrincipal(identity),
+        };
+
+        var result = await commands.ExecuteAsync(request, AbortToken);
+
+        result.Refusal.Should().BeNull();
+        result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        readCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_block_workflow_repair_when_disabled_in_dashboard_command_settings()
+    {
+        await using var app = await JobsDashboardHttpHost.StartAsync(
+            _time,
+            _log,
+            AbortToken,
+            configureDashboard: dashboard => dashboard.Contributions(c => c.Disable("jobs.resolve-workflow"))
+        );
+
+        var now = _time.GetUtcNow();
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var store = _Store(app);
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = workflowId,
+                Name = "disabled-cmd-wf",
+                RootFunction = "orders.reserve",
+                Status = JobWorkflowStatus.CompensationFailed,
+                Revision = 2,
+                CreatedAt = now,
+                ChangedAt = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = workflowId,
+                WorkflowId = workflowId,
+                Function = "orders.reserve",
+                Status = JobStatus.Failed,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = completionId,
+                WorkflowId = workflowId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = now.UtcDateTime,
+            },
+            [],
+            seeder: null,
+            AbortToken
+        );
+
+        using var client = JobsDashboardHttpHost.Client(app);
+        var ops = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        using var disabled = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = 2 },
+                reason = "should be blocked",
+                confirmed = true,
+            },
+            ops,
+            AbortToken
+        );
+
+        disabled.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _log.Entries.Should().BeEmpty();
+        (await store.GetWorkflowStatusAsync(workflowId, AbortToken)).Should().Be(JobWorkflowStatus.CompensationFailed);
     }
 
     [Theory]

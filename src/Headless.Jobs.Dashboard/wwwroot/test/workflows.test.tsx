@@ -185,7 +185,7 @@ describe('jobs workflows view and repair panel', () => {
     expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
   })
 
-  it('submits resume, skip, and resolve actions with expectedRevision and handles 409 revision conflict', async () => {
+  it('submits resume, skip, and resolve via shell commands with expectedRevision and handles 409 revision conflict', async () => {
     const actor = user()
     let currentDetail = makeDetail({ id: 'wf-repair', revision: 4 })
     const calls: { path: string; body: unknown }[] = []
@@ -203,7 +203,7 @@ describe('jobs workflows view and repair panel', () => {
           if (request.method === 'GET' && request.path === 'jobs/workflows/wf-repair/events') {
             return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
           }
-          if (request.method === 'POST' && request.path === 'jobs/workflows/wf-repair/resume-compensation') {
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.resume-compensation') {
             calls.push({ path: request.path, body: request.body })
             if (failResumeWithConflict) {
               failResumeWithConflict = false
@@ -216,14 +216,14 @@ describe('jobs workflows view and repair panel', () => {
               status: 'Compensating',
               availableActions: [],
             })
-            return { accepted: true, workflow: currentDetail }
+            return { rows: [{ id: 'wf-repair', outcome: 'done' }] }
           }
-          if (request.method === 'POST' && request.path === 'jobs/workflows/wf-repair/compensations/undo-1/skip') {
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.skip-compensation') {
             calls.push({ path: request.path, body: request.body })
             currentDetail = makeDetail({ id: 'wf-repair', revision: 6 })
-            return { accepted: true, workflow: currentDetail }
+            return { rows: [{ id: 'wf-repair', outcome: 'done' }] }
           }
-          if (request.method === 'POST' && request.path === 'jobs/workflows/wf-repair/resolve') {
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.resolve-workflow') {
             calls.push({ path: request.path, body: request.body })
             currentDetail = makeDetail({
               id: 'wf-repair',
@@ -231,7 +231,7 @@ describe('jobs workflows view and repair panel', () => {
               status: 'Resolved',
               availableActions: [],
             })
-            return { accepted: true, workflow: currentDetail }
+            return { rows: [{ id: 'wf-repair', outcome: 'done' }] }
           }
           return undefined
         },
@@ -251,11 +251,11 @@ describe('jobs workflows view and repair panel', () => {
       ),
     ).toBeTruthy()
 
-    // Skip uses reloaded revision 5.
-    await actor.click(within(panel).getByRole('button', { name: 'Skip compensation' }))
+    // Skip uses reloaded revision 5 and exposes target undo job ID in accessible name & confirmation.
+    await actor.click(within(panel).getByRole('button', { name: 'Skip compensation orders.refund-payment (undo-1)' }))
     await actor.type(within(panel).getByLabelText('Reason'), 'Refunded manually in portal')
     await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
-    expect(await within(panel).findByText('Waived compensation orders.refund-payment.')).toBeTruthy()
+    expect(await within(panel).findByText('Waived compensation orders.refund-payment (undo-1).')).toBeTruthy()
 
     // Resolve uses revision 6.
     await actor.click(within(panel).getByRole('button', { name: 'Resolve workflow' }))
@@ -265,52 +265,84 @@ describe('jobs workflows view and repair panel', () => {
 
     expect(calls).toEqual([
       {
-        path: 'jobs/workflows/wf-repair/resume-compensation',
-        body: { expectedRevision: 4, reason: 'Gateway recovered' },
+        path: 'jobs/commands/jobs.resume-compensation',
+        body: {
+          ids: ['wf-repair'],
+          arguments: { expectedRevision: 4 },
+          reason: 'Gateway recovered',
+          confirmed: true,
+        },
       },
       {
-        path: 'jobs/workflows/wf-repair/compensations/undo-1/skip',
-        body: { expectedRevision: 5, reason: 'Refunded manually in portal' },
+        path: 'jobs/commands/jobs.skip-compensation',
+        body: {
+          ids: ['wf-repair'],
+          arguments: { expectedRevision: 5, compensationJobId: 'undo-1' },
+          reason: 'Refunded manually in portal',
+          confirmed: true,
+        },
       },
       {
-        path: 'jobs/workflows/wf-repair/resolve',
-        body: { expectedRevision: 6, reason: 'Finance signed off' },
+        path: 'jobs/commands/jobs.resolve-workflow',
+        body: {
+          ids: ['wf-repair'],
+          arguments: { expectedRevision: 6 },
+          reason: 'Finance signed off',
+          confirmed: true,
+        },
       },
     ])
   })
 
-  it('hides repair actions for viewers and refreshes on live workflow SSE events', async () => {
+  it('shows disabled repair controls with operate-permission reason for viewers and matches canonical SSE IDs', async () => {
+    const rawGuid = '11111111222233334444555555555555'
+    const canonicalGuid = '11111111-2222-3333-4444-555555555555'
     let status: WorkflowDetail['status'] = 'CompensationFailed'
     let revision = 4
+    let postCount = 0
 
     const view = open(
       {
         extra: (request) => {
-          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-live') {
-            return makeDetail({ id: 'wf-live', status, revision })
+          if (request.method === 'GET' && request.path === `jobs/workflows/${canonicalGuid}`) {
+            return makeDetail({ id: canonicalGuid, status, revision })
           }
-          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-live/compensations') {
-            return { items: [makeCompensation()], snapshotAt: now.toISOString() }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${canonicalGuid}/compensations`) {
+            return { items: [makeCompensation({ undoJobId: 'undo-1' })], snapshotAt: now.toISOString() }
           }
-          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-live/events') {
+          if (request.method === 'GET' && request.path === `jobs/workflows/${canonicalGuid}/events`) {
             return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'POST') {
+            postCount++
           }
           return undefined
         },
       },
-      { path: 'workflows/wf-live', permissions: { canOperate: false } },
+      { path: `workflows/${rawGuid}`, permissions: { canOperate: false } },
     )
 
-    const panel = await screen.findByRole('region', { name: 'Workflow wf-live' })
-    expect(within(panel).queryByRole('button', { name: 'Resume compensation' })).toBeNull()
-    expect(within(panel).queryByRole('button', { name: 'Skip compensation' })).toBeNull()
-    expect(within(panel).queryByRole('button', { name: 'Resolve workflow' })).toBeNull()
+    const panel = await screen.findByRole('region', { name: `Workflow ${canonicalGuid}` })
+    const resumeBtn = within(panel).getByRole('button', { name: 'Resume compensation' })
+    const resolveBtn = within(panel).getByRole('button', { name: 'Resolve workflow' })
+    const skipBtn = within(panel).getByRole('button', { name: 'Skip compensation orders.refund-payment (undo-1)' })
+    expect(resumeBtn.getAttribute('aria-disabled')).toBe('true')
+    expect(resolveBtn.getAttribute('aria-disabled')).toBe('true')
+    expect(skipBtn.getAttribute('aria-disabled')).toBe('true')
+    expect(within(panel).getAllByText('Needs operate permission').length).toBeGreaterThanOrEqual(3)
+    expect(postCount).toBe(0)
 
-    // Live SSE workflow change refetches the workflow panel while connected.
+    // Canonical dashed SSE workflow change refreshes an undashed/uppercase deep-linked workflow panel.
     expect(view.stream.topics()).toContain('jobs.workflow')
     status = 'Compensated'
     revision = 5
-    view.stream.push('change', { module: 'jobs', kind: 'updated', topic: 'jobs.workflow', id: 'wf-live', version: '5' })
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'updated',
+      topic: 'jobs.workflow',
+      id: canonicalGuid,
+      version: '5',
+    })
 
     await waitFor(() => {
       expect(within(panel).getByText('Compensated')).toBeTruthy()
@@ -320,7 +352,7 @@ describe('jobs workflows view and repair panel', () => {
   it('captures expectedRevision across SSE updates, shows repair form on Timeline tab, and keeps off-page open selection', async () => {
     const actor = user()
     let revision = 4
-    const submitted: Array<{ expectedRevision: number; reason: string }> = []
+    const submitted: Array<unknown> = []
 
     const view = open(
       {
@@ -342,9 +374,9 @@ describe('jobs workflows view and repair panel', () => {
           if (request.method === 'GET' && request.path === 'jobs/workflows/wf-page-2/events') {
             return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
           }
-          if (request.method === 'POST' && request.path === 'jobs/workflows/wf-page-2/resolve') {
-            submitted.push(request.body as { expectedRevision: number; reason: string })
-            return { accepted: true, workflow: makeDetail({ id: 'wf-page-2', status: 'Resolved', revision: 6 }) }
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.resolve-workflow') {
+            submitted.push(request.body)
+            return { rows: [{ id: 'wf-page-2', outcome: 'done' }] }
           }
           return undefined
         },
@@ -375,7 +407,170 @@ describe('jobs workflows view and repair panel', () => {
     await actor.type(reasonBox, 'Confirmed at rev 4')
     await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
     await waitFor(() => {
-      expect(submitted).toEqual([{ expectedRevision: 4, reason: 'Confirmed at rev 4' }])
+      expect(submitted).toEqual([
+        {
+          ids: ['wf-page-2'],
+          arguments: { expectedRevision: 4 },
+          reason: 'Confirmed at rev 4',
+          confirmed: true,
+        },
+      ])
     })
+  })
+
+  it('queues SSE refreshes during cold first GET, ignores unrelated run events, and patches/announces workflows cleanly', async () => {
+    const actor = user()
+    let listRequests = 0
+    let releaseFirstGet: ((value: unknown) => void) | undefined
+    const failedWf = makeWorkflow({ id: 'wf-cold', name: 'cold-failed-wf', revision: 2 })
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            listRequests++
+            if (listRequests === 1) {
+              return new Promise((resolve) => {
+                releaseFirstGet = resolve
+              })
+            }
+            return {
+              items: [failedWf],
+              count: 1,
+              countCapped: false,
+              snapshotAt: now.toISOString(),
+            }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows?status=CompensationFailed' },
+    )
+
+    // Wait until the initial cold GET is in flight.
+    await waitFor(() => expect(releaseFirstGet).toBeDefined())
+
+    // Final failure SSE arrives while initial GET is still pending.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'updated',
+      topic: 'jobs.workflow',
+      id: 'wf-cold',
+      version: '2',
+      projection: { ...failedWf },
+    })
+
+    // First GET resolves with stale empty snapshot -> queued refresh immediately fetches the committed row.
+    releaseFirstGet!({ items: [], count: 0, countCapped: false, snapshotAt: now.toISOString() })
+    expect(await screen.findByRole('row', { name: /cold-failed-wf/ })).toBeTruthy()
+    const requestsAfterColdDrain = listRequests
+
+    // Unrelated standalone run SSE event must trigger ZERO workflow list requests.
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'updated',
+      topic: 'jobs.run',
+      id: 'standalone-run-99',
+      version: '10',
+    })
+    expect(listRequests).toBe(requestsAfterColdDrain)
+
+    // A new matching workflow announces via banner without reloading the loaded table.
+    const arrivedWf = makeWorkflow({ id: 'wf-new-2', name: 'arrived-later-wf', revision: 1 })
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'updated',
+      topic: 'jobs.workflow',
+      id: 'wf-new-2',
+      version: '1',
+      projection: { ...arrivedWf },
+    })
+    expect(await screen.findByText('1 new workflow arrived.')).toBeTruthy()
+    expect(listRequests).toBe(requestsAfterColdDrain)
+
+    // Clicking "Show new workflows" performs the explicit reload.
+    await actor.click(screen.getByRole('button', { name: 'Show new workflows' }))
+    await waitFor(() => expect(listRequests).toBe(requestsAfterColdDrain + 1))
+  })
+
+  it('distinguishes duplicate-function failed undos on Skip, fixes empty failed-only copy, and omits unloaded tab counts', async () => {
+    const actor = user()
+    let releaseEvents: ((value: unknown) => void) | undefined
+    const postedBodies: unknown[] = []
+    const compA = makeCompensation({
+      descriptorId: 'desc-a',
+      undoJobId: 'undo-a',
+      ordinal: 1,
+      function: 'orders.refund-payment',
+      undoStatus: 'Failed',
+    })
+    const compB = makeCompensation({
+      descriptorId: 'desc-b',
+      undoJobId: 'undo-b',
+      ordinal: 2,
+      function: 'orders.refund-payment',
+      undoStatus: 'Failed',
+    })
+
+    open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-dup') {
+            return makeDetail({ id: 'wf-dup', revision: 4, failedCompensationJobIds: ['undo-a', 'undo-b'] })
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-dup/compensations') {
+            if (request.query?.failedOnly === 'true') {
+              return { items: [], snapshotAt: now.toISOString() }
+            }
+            return { items: [compA, compB], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-dup/events') {
+            return new Promise((resolve) => {
+              releaseEvents = resolve
+            })
+          }
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.skip-compensation') {
+            postedBodies.push(request.body)
+            return { rows: [{ id: 'wf-dup', outcome: 'done' }] }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows/wf-dup' },
+    )
+
+    const panel = await screen.findByRole('region', { name: 'Workflow wf-dup' })
+
+    // Timeline tab has no data yet -> must not display "(0)".
+    expect(within(panel).getByRole('tab', { name: 'Timeline' })).toBeTruthy()
+    expect(within(panel).queryByRole('tab', { name: 'Timeline (0)' })).toBeNull()
+
+    // Select the second duplicate-function failed undo and verify confirmation shows undo-b, focuses Reason, and posts undo-b.
+    await actor.click(within(panel).getByRole('button', { name: 'Skip compensation orders.refund-payment (undo-b)' }))
+    const reasonInput = await within(panel).findByLabelText('Reason')
+    expect(document.activeElement).toBe(reasonInput)
+    expect(within(panel).getByText(/Skip compensation orders\.refund-payment \(undo-b\)/)).toBeTruthy()
+    await actor.type(reasonInput, 'Waive second branch refund')
+    await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => {
+      expect(postedBodies).toEqual([
+        {
+          ids: ['wf-dup'],
+          arguments: { expectedRevision: 4, compensationJobId: 'undo-b' },
+          reason: 'Waive second branch refund',
+          confirmed: true,
+        },
+      ])
+    })
+
+    // Empty failedOnly filter must not claim all scheduled undos completed/waived.
+    await actor.click(within(panel).getByRole('button', { name: 'Show failed only' }))
+    expect(
+      await within(panel).findByText(
+        'No failed undo jobs match this filter. Show all to check pending, queued, or running undo jobs.',
+      ),
+    ).toBeTruthy()
+
+    releaseEvents?.({ items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() })
   })
 })

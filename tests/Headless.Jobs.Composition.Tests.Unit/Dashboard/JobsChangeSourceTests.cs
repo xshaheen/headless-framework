@@ -266,6 +266,76 @@ public sealed class JobsChangeSourceTests : TestBase
     }
 
     [Fact]
+    public async Task should_emit_workflow_changes_on_revision_scale_so_local_repairs_are_not_dropped_after_polling()
+    {
+        var now = _time.GetUtcNow();
+        var startCursor = JobChangeCursor.StartAt(now.UtcDateTime.AddSeconds(-10));
+        var workflowId = Guid.NewGuid();
+        var reader = Substitute.For<IJobsDashboardReader>();
+        reader
+            .ReadChangesAsync(startCursor, 50, TimeSpan.FromSeconds(5), AbortToken)
+            .Returns(
+                new JobChangePage
+                {
+                    Changes =
+                    [
+                        new JobChange
+                        {
+                            Kind = JobChangeKind.Workflow,
+                            Id = workflowId,
+                            ChangedAt = now.UtcDateTime,
+                        },
+                    ],
+                    Cursor = startCursor,
+                }
+            );
+        reader
+            .GetWorkflowAsync(workflowId, AbortToken)
+            .Returns(
+                new JobWorkflowRun
+                {
+                    Id = workflowId,
+                    Name = "order-checkout",
+                    RootFunction = "orders.reserve",
+                    Status = JobWorkflowStatus.CompensationFailed,
+                    Revision = 4,
+                    CreatedAt = now,
+                    StepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                    CompensationStepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                    FailedCompensationJobIds = [Guid.NewGuid()],
+                    TotalFailedCompensationCount = 1,
+                }
+            );
+
+        var source = new JobsChangeSource("jobs", reader, _time, pageSize: 50, overlapWindow: TimeSpan.FromSeconds(5));
+        var batch = await source.ReadChangesAsync(startCursor.ToString(), AbortToken);
+
+        var polled = batch.Changes.Should().ContainSingle().Subject;
+        polled.Target.Kind.Should().Be(JobsViews.WorkflowKind);
+        polled.Version.Should().Be("4");
+        polled.Projection.Should().NotBeNull();
+
+        // A local repair at Revision 5 must strictly outrank the polled version ("5" > "4").
+        var local = JobsViews.Change(
+            "jobs",
+            new JobWorkflowRun
+            {
+                Id = workflowId,
+                Name = "order-checkout",
+                RootFunction = "orders.reserve",
+                Status = JobWorkflowStatus.Resolved,
+                Revision = 5,
+                CreatedAt = now,
+                StepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                CompensationStepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+            }
+        );
+        long.Parse(local.Version, CultureInfo.InvariantCulture)
+            .Should()
+            .BeGreaterThan(long.Parse(polled.Version, CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
     public async Task should_batch_and_chunk_cron_jobs_by_ids_through_dashboard_backend()
     {
         var now = _time.GetUtcNow();
