@@ -508,11 +508,11 @@ public sealed class AppFactory : WebApplicationFactory<Program>
 }
 ```
 
-- It works the same from `WithWebHostBuilder`. A repeated call has no further effect, so a factory and a host derived from it can both register it.
-- It covers a rate limiter that a startup filter adds, also when the filter is registered later. A filter inserted ahead of the others (`services.Insert(0, ...)`) after the call is not covered: call `AddRateLimiterRelease()` again after it.
+- It works the same from `WithWebHostBuilder`. A repeated call registers no second release, so a factory and a host derived from it can both register it.
+- It covers a rate limiter that a startup filter adds, also when the filter is registered later. A filter inserted ahead of the others (`services.Insert(0, ...)`) after the call is not covered: call `AddRateLimiterRelease()` again after it, which moves the release back to the front.
 - It leaves `RateLimiterOptions.GlobalLimiter` to you, because hosts may share it. It does not release a rate limiter inside an endpoint's own pipeline (`endpoints.CreateApplicationBuilder()`).
 
-**Verify:** no startup signal. Keep a `WeakReference` to `factory.Services`, dispose the factory, and collect garbage: `IsAlive` becomes `false`. Without the call it stays `true`.
+**Verify:** no startup signal. In a separate `[MethodImpl(MethodImplOptions.NoInlining)]` method, start the factory, send a request, dispose the factory, and return a `WeakReference` to its `Services`. A disposed factory you still reference keeps its host alive. Then collect garbage from the caller in a bounded loop until `IsAlive` is `false`. Without the call it stays `true`.
 
 ### Running a scope as a tenant
 

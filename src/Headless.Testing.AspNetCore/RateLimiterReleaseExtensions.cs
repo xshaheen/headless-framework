@@ -17,10 +17,10 @@ public static class RateLimiterReleaseExtensions
     /// </summary>
     /// <remarks>
     /// ASP.NET Core never disposes that limiter, and its timer keeps the whole host in memory until the process ends.
-    /// A repeated call has no further effect.
+    /// A repeated call registers no second release. It moves the existing one back ahead of every startup filter.
     /// <para>
     /// Call it from <c>ConfigureTestServices</c>. It covers a middleware any startup filter adds, also one registered
-    /// later, unless that filter is inserted ahead of the filters already registered. It leaves
+    /// later. After inserting a filter ahead of the filters already registered, call it again. It leaves
     /// <see cref="Microsoft.AspNetCore.RateLimiting.RateLimiterOptions.GlobalLimiter"/> to the application, and does
     /// not reach a rate limiter inside an endpoint's own pipeline.
     /// </para>
