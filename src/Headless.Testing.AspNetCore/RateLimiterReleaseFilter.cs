@@ -21,6 +21,10 @@ namespace Headless.Testing.AspNetCore;
 /// Neither the middleware nor the limiter is reachable through public API: the application's own pipeline bypasses any
 /// replaced <see cref="IApplicationBuilder" />, so this filter reads the built pipeline by reflection. It leaves
 /// <see cref="RateLimiterOptions.GlobalLimiter" /> alone, because the application owns it and hosts may share it.
+/// <para>
+/// Works around https://github.com/dotnet/aspnetcore/issues/66434. Delete this filter and its field test, but keep the
+/// host release tests, once every supported ASP.NET Core version disposes the limiter itself.
+/// </para>
 /// </remarks>
 internal sealed partial class RateLimiterReleaseFilter(ILogger<RateLimiterReleaseFilter> logger)
     : IStartupFilter,
