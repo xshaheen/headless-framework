@@ -54,6 +54,7 @@ public sealed class JobsDashboardConfigurationSchemaTests
                       "Dashboard": {
                         "ViewPolicy": "JobsView",
                         "OperatePolicy": "JobsOperate",
+                        "PayloadPolicy": "JobsPayloadReaders",
                         "ChangeOverlapWindow": "00:00:10",
                         "ChangePageSize": 100,
                         "TraceLimit": 250
@@ -88,6 +89,7 @@ public sealed class JobsDashboardConfigurationSchemaTests
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
                     ["Headless:Jobs:Dashboard:ViewPolicy"] = "JobsView",
+                    ["Headless:Jobs:Dashboard:PayloadPolicy"] = "JobsPayloadReaders",
                     ["Headless:Jobs:Dashboard:TraceLimit"] = "300",
                 }
             )
@@ -101,6 +103,7 @@ public sealed class JobsDashboardConfigurationSchemaTests
         {
             var options = provider.GetRequiredService<IOptions<JobsDashboardOptions>>().Value;
             options.ViewPolicy.Should().Be("JobsView");
+            options.PayloadPolicy.Should().Be("JobsPayloadReaders");
             options.TraceLimit.Should().Be(300);
         }
 

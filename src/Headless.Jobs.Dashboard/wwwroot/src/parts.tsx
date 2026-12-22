@@ -724,7 +724,8 @@ interface PayloadAnswer {
 
 /**
  * The run's arguments, already redacted by the server's formatter, read once the panel opens so the Arguments tab
- * shows only for a run that stored some: the server answers 404 for one that stored none.
+ * shows only for a run that stored some: the server answers 404 for one that stored none. A user without the payload
+ * permission sends no read, because the server would refuse it.
  */
 function useRunPayload(runId: string) {
   const { api } = useDashboard()
@@ -738,6 +739,7 @@ function useRunPayload(runId: string) {
         path: 'payload',
         query: { module: module.id, kind: 'run', id: runId },
       }),
+    enabled: module.canReadPayload,
     retry: false,
   })
 }
@@ -760,6 +762,18 @@ export function RunPayload({ runId }: { runId: string }) {
         <PayloadView content={payload.data.content} contentType={payload.data.contentType} />
       )}
     </section>
+  )
+}
+
+/**
+ * What the Arguments tab shows a user who may not read payloads. Nothing was read, so the panel does not know whether
+ * the run stored any arguments, and the text does not claim it did.
+ */
+function ArgumentsWithheld() {
+  return (
+    <EmptyState title="Needs payload permission">
+      Your account may view this run but not read its arguments. Ask for the dashboard's payload policy to read them.
+    </EmptyState>
   )
 }
 
@@ -846,11 +860,14 @@ function RunExceptionTab({ run }: { run: Run }) {
 
 export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; page?: boolean }) {
   const { api } = useDashboard()
+  const { canReadPayload } = useModule()
   useTraceKey(run.correlationId)
   // The row carries no chain children and no arguments: both are read once the panel opens, and their tabs show
   // only when the run has them. A step always has its parent, so its Chain tab needs no wait.
   const detail = useDashboardObject({ topic: runsTopic, id: run.id, fetch: () => fetchRun(api, run.id) })
   const payload = useRunPayload(run.id)
+  // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
+  const withheld = !canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403)
   const chain = run.parentId !== undefined || (detail.data?.children.length ?? 0) > 0
 
   return (
@@ -878,7 +895,11 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
           ),
         },
         { id: 'exception', label: 'Exception', content: run.exceptionMessage ? <RunExceptionTab run={run} /> : null },
-        { id: 'arguments', label: 'Arguments', content: payload.isSuccess ? <RunPayload runId={run.id} /> : null },
+        {
+          id: 'arguments',
+          label: 'Arguments',
+          content: withheld ? <ArgumentsWithheld /> : payload.isSuccess ? <RunPayload runId={run.id} /> : null,
+        },
         {
           id: 'chain',
           label: 'Chain',
