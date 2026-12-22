@@ -21,6 +21,37 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private readonly SortedSet<(DateTimeOffset EligibleAt, Guid JobId)> _dispatchGraceByEligibleAt = [];
     private readonly Dictionary<Guid, DateTimeOffset> _dispatchGraceEntries = [];
 
+    // Incremental purge index: (PurgeAfter, WorkflowId) for final workflows with retention configured,
+    // so PurgeExpiredWorkflowsAsync reads only expired workflows in O(batch log N) instead of scanning all instances.
+    private readonly SortedSet<(DateTimeOffset PurgeAfter, Guid WorkflowId)> _purgeByPurgeAfter = [];
+    private readonly Dictionary<Guid, DateTimeOffset> _purgeIndexedAt = [];
+
+    private void _SyncPurgeIndex(JobWorkflowInstanceEntity? instance, Guid workflowId)
+    {
+        var eligible = instance is not null && instance.Status.IsFinal() && instance.PurgeAfter is not null;
+
+        if (eligible)
+        {
+            var target = instance!.PurgeAfter!.Value;
+            if (_purgeIndexedAt.TryGetValue(workflowId, out var existing))
+            {
+                if (existing == target)
+                {
+                    return;
+                }
+
+                _purgeByPurgeAfter.Remove((existing, workflowId));
+            }
+
+            _purgeIndexedAt[workflowId] = target;
+            _purgeByPurgeAfter.Add((target, workflowId));
+        }
+        else if (_purgeIndexedAt.Remove(workflowId, out var existing))
+        {
+            _purgeByPurgeAfter.Remove((existing, workflowId));
+        }
+    }
+
     private void _SyncDispatchGraceIndex(TTimeJob? job, Guid jobId)
     {
         lock (_dispatchGraceIndexLock)
@@ -301,7 +332,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         {
                             Outcome = JobCompensationRegistrationOutcome.Conflict,
                             Message =
-                                $"Conflicting compensation registration for step '{request.StepId:D}', function '{request.Function}', operation key '{request.OperationKey}': payload or frozen policy differs from the existing registration.",
+                                $"Conflicting compensation registration for step '{request.StepId:D}', function '{request.Function}': payload or frozen policy differs from the existing registration.",
                         }
                     );
                 }
@@ -460,45 +491,71 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue;
                 }
 
-                if (member.Status == JobStatus.Idle)
+                while (true)
                 {
-                    unfinishedCount++;
-                    var updated = _CloneTicker(member);
-                    updated.CancelRequested = true;
-                    updated.CancelRequestedAt = member.CancelRequestedAt ?? now;
-                    updated.Status = JobStatus.Cancelled;
-                    updated.ExecutedAt = now;
-                    updated.Lease = _Revoked(member.Lease);
-                    updated.UpdatedAt = now;
-                    updated.ChangedAt = _NextChangeMarker();
-
-                    _timeJobs[memberId] = updated;
-                    _SyncReconcileCandidate(updated);
-                    cancelledIds.Add(memberId);
-                    member = updated;
-                }
-                else if (member.Status is JobStatus.Queued or JobStatus.InProgress)
-                {
-                    unfinishedCount++;
-                    activeRemaining++;
-                    var cancelAt = member.CancelRequestedAt ?? now;
-                    var cancelCutoff = JobContract.SafeAddOffset(cancelAt, _workflowCancellationGrace);
-                    var updated = _CloneTicker(member);
-                    updated.CancelRequested = true;
-                    updated.CancelRequestedAt = cancelAt;
-                    if (
-                        member.Lease.State == RowLeaseState.Active
-                        && (member.Lease.ExpiresAt is null || member.Lease.ExpiresAt > cancelCutoff)
-                    )
+                    if (!_timeJobs.TryGetValue(memberId, out member))
                     {
-                        updated.Lease = member.Lease with { ExpiresAt = cancelCutoff };
+                        break;
                     }
 
-                    updated.UpdatedAt = now;
-                    updated.ChangedAt = _NextChangeMarker();
-                    _timeJobs[memberId] = updated;
-                    _SyncReconcileCandidate(updated);
-                    member = updated;
+                    if (member.Status == JobStatus.Idle)
+                    {
+                        var updated = _CloneTicker(member);
+                        updated.CancelRequested = true;
+                        updated.CancelRequestedAt = member.CancelRequestedAt ?? now;
+                        updated.Status = JobStatus.Cancelled;
+                        updated.ExecutedAt = now;
+                        updated.Lease = _Revoked(member.Lease);
+                        updated.UpdatedAt = now;
+                        updated.ChangedAt = _NextChangeMarker();
+
+                        if (!_TryUpdateTimeJob(memberId, updated, member))
+                        {
+                            continue;
+                        }
+
+                        unfinishedCount++;
+                        _SyncReconcileCandidate(updated);
+                        cancelledIds.Add(memberId);
+                        member = updated;
+                        break;
+                    }
+
+                    if (member.Status is JobStatus.Queued or JobStatus.InProgress)
+                    {
+                        var cancelAt = member.CancelRequestedAt ?? now;
+                        var cancelCutoff = JobContract.SafeAddOffset(cancelAt, _workflowCancellationGrace);
+                        var updated = _CloneTicker(member);
+                        updated.CancelRequested = true;
+                        updated.CancelRequestedAt = cancelAt;
+                        if (
+                            member.Lease.State == RowLeaseState.Active
+                            && (member.Lease.ExpiresAt is null || member.Lease.ExpiresAt > cancelCutoff)
+                        )
+                        {
+                            updated.Lease = member.Lease with { ExpiresAt = cancelCutoff };
+                        }
+
+                        updated.UpdatedAt = now;
+                        updated.ChangedAt = _NextChangeMarker();
+                        if (!_TryUpdateTimeJob(memberId, updated, member))
+                        {
+                            continue;
+                        }
+
+                        unfinishedCount++;
+                        activeRemaining++;
+                        _SyncReconcileCandidate(updated);
+                        member = updated;
+                        break;
+                    }
+
+                    break;
+                }
+
+                if (member is null)
+                {
+                    continue;
                 }
 
                 forwardProjections.Add(
@@ -615,6 +672,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         updatedInstance.PurgeAfter = updatedInstance.RetentionSeconds is { } seconds ? now.AddSeconds(seconds) : null;
         updatedInstance.Revision = instance.Revision + 1;
         _workflowInstances[workflowId] = updatedInstance;
+        _SyncPurgeIndex(updatedInstance, workflowId);
         _SettleCompletionRowDirectLocked(completionJob, now);
 
         _RecordWorkflowEventLocked(
@@ -974,6 +1032,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updated.Revision = instance.Revision + 1;
             updated.ChangedAt = _NextChangeMarker();
             _workflowInstances[workflowId] = updated;
+            _SyncPurgeIndex(updated, workflowId);
 
             _SettleCompletionRowDirectLocked(completionJob, now);
 
@@ -1166,6 +1225,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var now = _timeProvider.GetUtcNow();
             var cutoff = now - dispatchGrace;
             var candidates = new List<Guid>(Math.Min(maxBatchSize, 64));
+            List<Guid>? staleIndexIds = null;
 
             lock (_dispatchGraceIndexLock)
             {
@@ -1176,11 +1236,39 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         break;
                     }
 
+                    if (
+                        !_timeJobs.TryGetValue(jobId, out var peekJob)
+                        || peekJob.WorkflowId is null
+                        || peekJob.EligibleAt is not { } currentEligible
+                        || currentEligible != eligibleAt
+                        || peekJob.Status is not (JobStatus.Idle or JobStatus.Queued)
+                        || JobContract.IsReservedWorkflowFunction(peekJob.Function)
+                    )
+                    {
+                        (staleIndexIds ??= []).Add(jobId);
+                        continue;
+                    }
+
+                    // Skip rows currently protected by a live lease or retry backoff without spending the batch budget,
+                    // so a single live queued row cannot starve overdue unleased rows behind it.
+                    if (_IsLeaseLive(peekJob.Lease, now) || _IsInRetryBackoff(peekJob, now))
+                    {
+                        continue;
+                    }
+
                     candidates.Add(jobId);
                     if (candidates.Count >= maxBatchSize)
                     {
                         break;
                     }
+                }
+            }
+
+            if (staleIndexIds is not null)
+            {
+                foreach (var staleId in staleIndexIds)
+                {
+                    _SyncDispatchGraceIndex(_timeJobs.TryGetValue(staleId, out var cur) ? cur : null, staleId);
                 }
             }
 
@@ -1290,20 +1378,48 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         lock (_keyedOperations)
         {
             var now = _timeProvider.GetUtcNow();
-            var candidates = _workflowInstances
-                .Values.Where(x => x.Status.IsFinal() && x.PurgeAfter is { } purgeAfter && purgeAfter <= now)
-                .OrderBy(static x => x.PurgeAfter)
-                .ThenBy(static x => x.Id)
-                .Take(maxBatchSize)
-                .Select(static x => (x.Id, x.Revision))
-                .ToArray();
+            var candidates = new List<(Guid WorkflowId, long Revision)>(Math.Min(maxBatchSize, 64));
+            List<Guid>? stalePurgeIds = null;
 
-            if (candidates.Length == 0)
+            foreach (var (purgeAfter, workflowId) in _purgeByPurgeAfter)
+            {
+                if (purgeAfter > now)
+                {
+                    break;
+                }
+
+                if (
+                    !_workflowInstances.TryGetValue(workflowId, out var instance)
+                    || !instance.Status.IsFinal()
+                    || instance.PurgeAfter is not { } currentPurgeAfter
+                    || currentPurgeAfter != purgeAfter
+                )
+                {
+                    (stalePurgeIds ??= []).Add(workflowId);
+                    continue;
+                }
+
+                candidates.Add((workflowId, instance.Revision));
+                if (candidates.Count >= maxBatchSize)
+                {
+                    break;
+                }
+            }
+
+            if (stalePurgeIds is not null)
+            {
+                foreach (var staleId in stalePurgeIds)
+                {
+                    _SyncPurgeIndex(_workflowInstances.TryGetValue(staleId, out var cur) ? cur : null, staleId);
+                }
+            }
+
+            if (candidates.Count == 0)
             {
                 return Task.FromResult(default(WorkflowPurgeResult));
             }
 
-            var purged = new List<Guid>(candidates.Length);
+            var purged = new List<Guid>(candidates.Count);
 
             foreach (var (workflowId, expectedRevision) in candidates)
             {
@@ -1320,6 +1436,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 if (_RemoveTimeJobs([workflowId]) > 0)
                 {
+                    _SyncPurgeIndex(instance: null, workflowId);
                     purged.Add(workflowId);
                 }
             }

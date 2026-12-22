@@ -441,17 +441,18 @@ Attach undo actions to workflow steps so an unhandled failure or explicit cancel
 ```csharp
 using Headless.Jobs;
 
-public sealed record ReleaseStockArgs(string OrderId);
+public sealed record ReleaseStockArgs(string OrderId, string ReservationOperationId);
 public sealed record CapturePaymentStepArgs(string OrderId, string ChargeOperationId);
+public sealed record RefundPaymentOperationArgs(string OrderId, string ChargeOperationId);
 
 [Job("orders.capture-payment")]
 public sealed class CapturePaymentStepJob : IJob<CapturePaymentStepArgs>
 {
     public async ValueTask ExecuteAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
     {
-        // Register the undo before or alongside the idempotent external effect under a stable OperationKey.
+        // Register and await the undo BEFORE dispatching the idempotent external effect under the same OperationKey.
         await context.RegisterCompensationAsync(
-            new RefundPayment(context.Request.OrderId),
+            new RefundPaymentOperationArgs(context.Request.OrderId, context.Request.ChargeOperationId),
             new JobCompensationOptions
             {
                 OperationKey = context.Request.ChargeOperationId,
@@ -473,7 +474,10 @@ public static class SagaWorkflowExample
 
         workflow
             .Root.Named("reserve-stock")
-            .CompensateWith(new ReleaseStockArgs(orderId), new JobCompensationOptions { Retries = 2 })
+            .CompensateWith(
+                new ReleaseStockArgs(orderId, $"reserve-{orderId}"),
+                new JobCompensationOptions { Retries = 2 }
+            )
             .Then(new CapturePaymentStepArgs(orderId, $"charge-{orderId}"))
             .Named("capture-payment")
             .Then(new ShipOrder(orderId))
@@ -503,9 +507,9 @@ public static class SagaWorkflowExample
 ```
 
 - **Effect-owner contract (required).** The framework enforces durable arming, lease fencing, and reverse-order scheduling inside the Jobs store, but it cannot enforce atomicity at another service. Every compensated external effect must follow three rules:
-  1. **One stable operation ID per effect.** Key both the forward side effect and its undo with one deterministic identity (for example `JobContext.Id` or a deterministic business operation key) so retries never apply the effect twice.
-  2. **Undos that are harmless when the effect never happened.** A static undo is durably armed immediately before the forward handler runs. If the worker crashes between arming and invoking the remote service, the undo still runs during rollback and must treat "not found / already released" as success.
-  3. **A cancellation record that rejects a late effect.** If a step is cancelled or times out past `WorkflowCancellationGrace` while an outbound call is still in flight, the undo may run before that remote request arrives. The downstream service must record the cancellation/void against the operation ID and reject any late forward request with the same ID.
+  1. **One stable operation ID per effect.** Key both the forward side effect and its undo with one deterministic business operation identity passed in both payloads (never `JobContext.Id`, because the materialized undo job has its own distinct job ID), and await `RegisterCompensationAsync` before invoking the external service so a crash never leaves an uncompensated effect.
+  2. **Undos that are harmless when the effect never happened.** A static undo is durably armed immediately before the forward handler runs, and a dynamic undo is registered before the remote call. If the worker crashes before the remote service sees the request, the undo still runs during rollback and must treat "not found / already released" as success.
+  3. **A cancellation record that rejects a late effect.** If a step is cancelled or times out past `WorkflowCancellationGrace` while an outbound call is still in flight, the undo may run before that remote request arrives. The downstream service must record the cancellation/void against the operation ID and reject any late forward request with the same ID; if a downstream system cannot reject late effects, the effect owner must reconcile asynchronously.
 - **Static vs. dynamic registration.**
   - `CompensateWith(payload, options?)` or `CompensateWith<TJob>(options?)` attaches at most one static undo per non-wait node (rejected on wait nodes at build time). It starts unarmed and is armed durably immediately before handler invocation on every execution path; if the store refuses arming (lease lost or cancellation requested), the handler does not run.
   - `context.RegisterCompensationAsync(...)` requires a forward workflow step (refused on standalone jobs, cron jobs, and undo jobs). Repeating the same `(StepId, Function, OperationKey)` with identical contract version, payload digest, and frozen policy is idempotent (`Replayed`); repeating it with a different payload or policy throws `InvalidOperationException`.

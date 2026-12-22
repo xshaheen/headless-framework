@@ -1166,6 +1166,41 @@ internal sealed class JobsExecutionTaskHandler
                             if (retryCount > 0)
                             {
                                 _lifecycleHook?.OnRetryDelayCompleted(context.JobId);
+
+                                // Each in-process retry of a compensation undo starts a fresh attempt lifetime on the
+                                // store clock so earlier failed retries do not consume the next retry's AttemptTimeout.
+                                if (context.IsCompensationJob)
+                                {
+                                    context.ResetAttemptStartedAt = true;
+                                    int resetAffected;
+                                    try
+                                    {
+                                        resetAffected = await _internalJobsManager
+                                            .UpdateTickerAsync(context, attemptToken)
+                                            .ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        context.ResetAttemptStartedAt = false;
+                                    }
+
+                                    if (resetAffected == 0)
+                                    {
+                                        context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                        _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
+
+                                    var renewal = await _internalJobsManager
+                                        .RenewLeaseAsync(context, attemptToken)
+                                        .ConfigureAwait(false);
+                                    if (!renewal.Renewed)
+                                    {
+                                        context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                        _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
+                                }
                             }
 
                             // Each attempt gets its own JobContext and JobAttemptState so a stale captured context
@@ -1300,6 +1335,15 @@ internal sealed class JobsExecutionTaskHandler
                                         {
                                             if (!await armBeforeInvokeAsync(token).ConfigureAwait(false))
                                             {
+                                                return;
+                                            }
+
+                                            if (
+                                                _lifecycleHook?.TryResolveHandlerOverride(attemptContext) is
+                                                { } handlerOverride
+                                            )
+                                            {
+                                                await handlerOverride(attemptContext, token).ConfigureAwait(false);
                                                 return;
                                             }
 

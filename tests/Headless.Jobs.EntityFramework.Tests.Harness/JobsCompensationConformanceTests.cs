@@ -102,6 +102,7 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
         var ct = AbortToken;
         await using var host = await _StartStoppedHostAsync("comp-uow", ct);
         var uowFactory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
         var scheduler = host.Services.GetRequiredService<IJobScheduler>();
         var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
@@ -116,7 +117,8 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
         );
 
         Guid rolledBackId;
-        await using (var unit = await uowFactory.BeginAsync(ct))
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        await using (var unit = await uowFactory.BeginAsync(db, ct))
         {
             rolledBackId = await unit.Jobs.EnqueueAsync(rolledBackWf.Build(), ct);
             await unit.RollbackAsync();
@@ -136,7 +138,8 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
         );
 
         Guid committedId;
-        await using (var unit = await uowFactory.BeginAsync(ct))
+        await using (var db = await dbFactory.CreateDbContextAsync(ct))
+        await using (var unit = await uowFactory.BeginAsync(db, ct))
         {
             committedId = await unit.Jobs.EnqueueAsync(committedWf.Build(), ct);
             await unit.CompleteAsync(ct);

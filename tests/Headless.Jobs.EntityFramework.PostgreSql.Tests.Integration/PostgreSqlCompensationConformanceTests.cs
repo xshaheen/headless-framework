@@ -36,8 +36,9 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
                 """
                 INSERT INTO headless.time_jobs (
                     id, workflow_id, function, contract_version, status, execution_time, eligible_at,
-                    retries, retry_count, lease_state, lease_generation, on_node_death,
-                    is_compensation_job, created_at, updated_at, changed_at
+                    elapsed_time, retries, retry_count, lease_state, lease_generation, on_node_death,
+                    cancel_requested, has_direct_wait_child, has_static_compensation,
+                    created_at, updated_at, changed_at
                 )
                 SELECT
                     gen_random_uuid(),
@@ -47,8 +48,9 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
                     'Idle',
                     (clock_timestamp() + interval '30 days' + (g || ' seconds')::interval) AT TIME ZONE 'UTC',
                     clock_timestamp() + interval '30 days' + (g || ' seconds')::interval,
-                    0, 0, 0, 0, 'Fail',
-                    false, clock_timestamp(), clock_timestamp(), clock_timestamp() AT TIME ZONE 'UTC'
+                    0, 0, 0, 0, 0, 'Fail',
+                    FALSE, FALSE, FALSE,
+                    clock_timestamp(), clock_timestamp(), clock_timestamp() AT TIME ZONE 'UTC'
                 FROM generate_series(1, 200) AS g;
                 ANALYZE headless.time_jobs;
                 """,
@@ -61,7 +63,7 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
             .FailedCount.Should()
             .Be(0);
 
-        // Verify EXPLAIN uses ix_time_jobs_dispatch_grace and inspects zero rows.
+        // Verify EXPLAIN uses ix_time_jobs_dispatch_grace with an Index Cond on eligible_at.
         await using var conn = new NpgsqlConnection(Fixture.ConnectionString);
         await conn.OpenAsync(ct);
         await using var cmd = new NpgsqlCommand(
@@ -70,11 +72,14 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
             SELECT id
             FROM headless.time_jobs
             WHERE workflow_id IS NOT NULL
-              AND status = 'Idle'
               AND eligible_at IS NOT NULL
+              AND status IN ('Idle', 'Queued')
+              AND signal_name IS NULL
+              AND function <> 'headless.jobs.workflow.complete'
               AND eligible_at <= (statement_timestamp() - interval '10 minutes')
-            ORDER BY eligible_at
+            ORDER BY eligible_at, id
             LIMIT 50
+            FOR UPDATE SKIP LOCKED
             """,
             conn
         );
@@ -87,6 +92,7 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
 
         var plan = string.Join('\n', lines);
         plan.Should().Contain("ix_time_jobs_dispatch_grace");
+        plan.Should().Contain("Index Cond:");
     }
 
     [Fact]

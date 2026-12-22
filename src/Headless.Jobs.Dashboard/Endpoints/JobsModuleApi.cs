@@ -494,12 +494,7 @@ internal sealed class JobsModuleApi(
     }
 
     private Task<
-        Results<
-            JsonHttpResult<JobsWorkflowRepairResponse>,
-            Conflict<JobsWorkflowRepairResponse>,
-            NotFound,
-            ValidationProblem
-        >
+        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
     > _ResumeCompensationAsync(string workflowId, HttpContext context, CancellationToken cancellationToken) =>
         _HandleWorkflowRepairAsync(
             workflowId,
@@ -509,12 +504,7 @@ internal sealed class JobsModuleApi(
         );
 
     private async Task<
-        Results<
-            JsonHttpResult<JobsWorkflowRepairResponse>,
-            Conflict<JobsWorkflowRepairResponse>,
-            NotFound,
-            ValidationProblem
-        >
+        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
     > _SkipCompensationAsync(
         string workflowId,
         string compensationJobId,
@@ -537,12 +527,7 @@ internal sealed class JobsModuleApi(
     }
 
     private Task<
-        Results<
-            JsonHttpResult<JobsWorkflowRepairResponse>,
-            Conflict<JobsWorkflowRepairResponse>,
-            NotFound,
-            ValidationProblem
-        >
+        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
     > _ResolveWorkflowAsync(string workflowId, HttpContext context, CancellationToken cancellationToken) =>
         _HandleWorkflowRepairAsync(
             workflowId,
@@ -552,12 +537,7 @@ internal sealed class JobsModuleApi(
         );
 
     private async Task<
-        Results<
-            JsonHttpResult<JobsWorkflowRepairResponse>,
-            Conflict<JobsWorkflowRepairResponse>,
-            NotFound,
-            ValidationProblem
-        >
+        Results<JsonHttpResult<JobsWorkflowRepairResponse>, NotFound, ValidationProblem, ProblemHttpResult>
     > _HandleWorkflowRepairAsync(
         string workflowId,
         HttpContext context,
@@ -614,10 +594,9 @@ internal sealed class JobsModuleApi(
             );
         }
 
-        var actor = _GetSignedInActor(context);
-        if (actor.Length > JobWorkflowRepair.ActorMaxLength)
+        if (!_TryResolveSignedInActor(context, out var actor, out var validationError, out var problemError))
         {
-            actor = actor[..JobWorkflowRepair.ActorMaxLength];
+            return validationError is not null ? validationError : problemError!;
         }
 
         JobWorkflowRepair repair;
@@ -648,7 +627,11 @@ internal sealed class JobsModuleApi(
 
         if (!accepted)
         {
-            return TypedResults.Conflict(new JobsWorkflowRepairResponse(Accepted: false, view));
+            return TypedResults.Json(
+                new JobsWorkflowRepairResponse(Accepted: false, view),
+                JobsDashboardJsonContext.Default.JobsWorkflowRepairResponse,
+                statusCode: StatusCodes.Status409Conflict
+            );
         }
 
         if (current is not null)
@@ -662,17 +645,59 @@ internal sealed class JobsModuleApi(
         );
     }
 
-    private static string _GetSignedInActor(HttpContext context)
+    private static bool _TryResolveSignedInActor(
+        HttpContext context,
+        out string actor,
+        out ValidationProblem? validationFailure,
+        out ProblemHttpResult? problemFailure
+    )
     {
+        actor = string.Empty;
+        validationFailure = null;
+        problemFailure = null;
+
         var user = context.User;
-        if (!string.IsNullOrWhiteSpace(user.Identity?.Name))
+        if (user.Identity is not { IsAuthenticated: true } identity)
         {
-            return user.Identity.Name;
+            problemFailure = TypedResults.Problem(
+                statusCode: StatusCodes.Status401Unauthorized,
+                title: "Operator identity required",
+                detail: "Workflow repair requires an authenticated operator identity."
+            );
+            return false;
         }
 
-        var claim = user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-            ?? user.FindFirst("sub")?.Value;
-        return !string.IsNullOrWhiteSpace(claim) ? claim : "anonymous";
+        var candidate = !string.IsNullOrWhiteSpace(identity.Name)
+            ? identity.Name
+            : user.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? user.FindFirst("sub")?.Value;
+
+        var trimmed = candidate?.Trim();
+        if (
+            string.IsNullOrWhiteSpace(trimmed)
+            || string.Equals(trimmed, "anonymous", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "host-user", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            problemFailure = TypedResults.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Named operator identity required",
+                detail: "Workflow repair cannot run under an unidentified or placeholder principal."
+            );
+            return false;
+        }
+
+        if (trimmed.Length > JobWorkflowRepair.ActorMaxLength)
+        {
+            validationFailure = DashboardValidation.Problem(
+                "actor",
+                DashboardValidation.InvalidRule,
+                $"Signed-in operator identity exceeds {JobWorkflowRepair.ActorMaxLength} characters."
+            );
+            return false;
+        }
+
+        actor = trimmed;
+        return true;
     }
 
     private static string _EncodeWorkflowCursor(JobsWorkflowCursor cursor)

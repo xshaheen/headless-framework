@@ -98,6 +98,9 @@ internal sealed class JobsDashboardEventNotifier(
 
     public Task CanceledJobNotifyAsync(Guid id) => _Id(JobChangeKind.TimeJob, id, affectsAttention: false);
 
+    public Task WorkflowChangedNotifyAsync(Guid workflowId) =>
+        _Id(JobChangeKind.Workflow, workflowId, affectsAttention: true);
+
     public void UpdateJobProgress(JobExecutionState executionState, JobProgress progress)
     {
         if (JobContract.IsWorkflowCompletionFunction(executionState.FunctionName))

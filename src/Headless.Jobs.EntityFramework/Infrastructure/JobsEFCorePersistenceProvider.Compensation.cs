@@ -72,26 +72,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     }
 
                     var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
-                    var descriptor = await dbContext
+                    var armedCount = await dbContext
                         .Set<JobCompensationDescriptorEntity>()
-                        .FirstOrDefaultAsync(
-                            d => d.WorkflowId == workflowId && d.StepId == stepRow.Key && d.IsStatic,
+                        .Where(d => d.WorkflowId == workflowId && d.StepId == stepRow.Key && d.IsStatic && !d.IsArmed)
+                        .ExecuteUpdateAsync(
+                            setters =>
+                                setters
+                                    .SetProperty(d => d.IsArmed, valueExpression: true)
+                                    .SetProperty(d => d.ArmedAt, now),
                             ct
                         )
                         .ConfigureAwait(false);
 
-                    if (descriptor is null || descriptor.IsArmed)
-                    {
-                        return JobCompensationArmOutcome.AlreadyArmed;
-                    }
-
-                    descriptor.IsArmed = true;
-                    descriptor.ArmedAt = now;
-                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
-
                     markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
-                    return JobCompensationArmOutcome.Armed;
+                    return armedCount > 0 ? JobCompensationArmOutcome.Armed : JobCompensationArmOutcome.AlreadyArmed;
                 },
                 cancellationToken
             )
@@ -240,7 +235,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             {
                                 Outcome = JobCompensationRegistrationOutcome.Conflict,
                                 Message =
-                                    $"Conflicting compensation registration for step '{request.StepId:D}', function '{request.Function}', operation key '{request.OperationKey}': payload or frozen policy differs from the existing registration.",
+                                    $"Conflicting compensation registration for step '{request.StepId:D}', function '{request.Function}': payload or frozen policy differs from the existing registration.",
                             };
                         }
                     }
@@ -464,18 +459,248 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     cancellationToken
                 )
                 .ConfigureAwait(false);
+
+            var nextRev = instance.Revision + 1;
+            await _UpdateWorkflowInstanceStateInTxAsync(
+                    dbContext,
+                    workflowId,
+                    expectedStatus: JobWorkflowStatus.Running,
+                    newStatus: JobWorkflowStatus.Running,
+                    endReason: endReason,
+                    currentRound: instance.CurrentCompensationRound,
+                    nextRevision: nextRev,
+                    finalize: false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            await _AppendWorkflowEventInTxAsync(
+                    dbContext,
+                    workflowId,
+                    nextRev,
+                    JobWorkflowEventKind.CancelRequested,
+                    JobWorkflowStatus.Running,
+                    endReason,
+                    now,
+                    cancellationToken: cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            // Level 3: bring completion row forward so it adjudicates immediately once forward work drains.
+            await BringFutureWorkflowCompletionForwardAsync(dbContext, workflowId, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Level 4: close all open (Reserved/Armed) signal keys owned by this workflow.
+            await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, cancellationToken)
+                .ConfigureAwait(false);
+
+            return new WorkflowCancellationResult { Accepted = true, CancelledIds = idleIds };
         }
 
-        var nextRev = instance.Revision + 1;
+        // No active forward members remain: adjudicate immediately inside the same transaction so cancelling an
+        // idle or already-drained workflow transitions deterministically without waiting for a completion worker.
+        var descriptors = _IsCompensationDescriptorsMapped(dbContext)
+            ? await dbContext
+                .Set<JobCompensationDescriptorEntity>()
+                .AsTracking()
+                .Where(d => d.WorkflowId == workflowId)
+                .OrderBy(d => d.StepId)
+                .ThenBy(d => d.Ordinal)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false)
+            : [];
+
+        var hasArmedPending = descriptors.Exists(static d =>
+            d.IsArmed && d.State == JobCompensationDescriptorState.Pending
+        );
+
+        if (hasArmedPending)
+        {
+            var forwardRows = await jobs.AsNoTracking()
+                .Where(x =>
+                    x.WorkflowId != null
+                    && x.WorkflowId == workflowId
+                    && x.Function != JobContract.WorkflowCompletionFunction
+                    && x.CompensationForStepId == null
+                )
+                .Select(x => new
+                {
+                    x.Id,
+                    x.ParentId,
+                    x.RunCondition,
+                    x.JoinId,
+                    x.JoinPolicy,
+                    x.Status,
+                    x.Function,
+                    x.StepName,
+                    x.FailureFingerprint,
+                })
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var forwardProjections = forwardRows
+                .Select(static m => new WorkflowMemberProjection
+                {
+                    Id = m.Id,
+                    ParentId = m.ParentId,
+                    RunCondition = m.RunCondition,
+                    JoinId = m.JoinId,
+                    JoinPolicy = m.JoinPolicy,
+                    Status = m.Status,
+                })
+                .ToArray();
+            var membersById = forwardRows.ToDictionary(
+                static m => m.Id,
+                static m => (m.Status, m.Function, m.StepName, m.FailureFingerprint)
+            );
+
+            var plan = JobWorkflowCompensationPlanner.PlanNextRound(forwardProjections, descriptors);
+            var nextRev = instance.Revision + 1;
+
+            if (plan.HasInvariantViolation)
+            {
+                await _UpdateWorkflowInstanceStateInTxAsync(
+                        dbContext,
+                        workflowId,
+                        expectedStatus: JobWorkflowStatus.Running,
+                        newStatus: JobWorkflowStatus.CompensationFailed,
+                        endReason: endReason,
+                        currentRound: instance.CurrentCompensationRound,
+                        nextRevision: nextRev,
+                        finalize: false,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                await jobs.Where(x =>
+                        x.WorkflowId != null
+                        && x.WorkflowId == workflowId
+                        && x.Function == JobContract.WorkflowCompletionFunction
+                        && x.Status != JobStatus.Succeeded
+                    )
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, JobStatus.Succeeded)
+                                .SetProperty(x => x.ExecutedAt, now)
+                                .EndLease(RowLeaseState.Revoked)
+                                .SetProperty(x => x.UpdatedAt, now),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                await _AppendWorkflowEventInTxAsync(
+                        dbContext,
+                        workflowId,
+                        nextRev,
+                        JobWorkflowEventKind.CompensationFailed,
+                        JobWorkflowStatus.CompensationFailed,
+                        endReason,
+                        now,
+                        diagnostics: plan.InvariantDiagnostic,
+                        cancellationToken: cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, cancellationToken)
+                    .ConfigureAwait(false);
+
+                return new WorkflowCancellationResult
+                {
+                    Accepted = true,
+                    CancelledIds = idleIds,
+                    InstanceTransitioned = true,
+                };
+            }
+
+            await _UpdateWorkflowInstanceStateInTxAsync(
+                    dbContext,
+                    workflowId,
+                    expectedStatus: JobWorkflowStatus.Running,
+                    newStatus: JobWorkflowStatus.Compensating,
+                    endReason: endReason,
+                    currentRound: 1,
+                    nextRevision: nextRev,
+                    finalize: false,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            await _PublishCompensationRoundJobsInTxAsync(
+                    dbContext,
+                    instance,
+                    plan.ReadyDescriptors,
+                    membersById,
+                    round: 1,
+                    now,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            await _RearmCompletionRowInTxAsync(dbContext, workflowId, now, cancellationToken).ConfigureAwait(false);
+
+            await _AppendWorkflowEventInTxAsync(
+                    dbContext,
+                    workflowId,
+                    nextRev,
+                    JobWorkflowEventKind.CompensationStarted,
+                    JobWorkflowStatus.Compensating,
+                    endReason,
+                    now,
+                    compensationRound: 1,
+                    cancellationToken: cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, cancellationToken)
+                .ConfigureAwait(false);
+
+            return new WorkflowCancellationResult
+            {
+                Accepted = true,
+                CancelledIds = idleIds,
+                InstanceTransitioned = true,
+                PublishedCompensationRound = 1,
+                WakeScheduler = true,
+            };
+        }
+
+        var finalStatus =
+            endReason == JobWorkflowEndReason.Cancellation ? JobWorkflowStatus.Cancelled : JobWorkflowStatus.Failed;
+        var finalRev = instance.Revision + 1;
+
         await _UpdateWorkflowInstanceStateInTxAsync(
                 dbContext,
                 workflowId,
                 expectedStatus: JobWorkflowStatus.Running,
-                newStatus: JobWorkflowStatus.Running,
+                newStatus: finalStatus,
                 endReason: endReason,
                 currentRound: instance.CurrentCompensationRound,
-                nextRevision: nextRev,
-                finalize: false,
+                nextRevision: finalRev,
+                finalize: true,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        await jobs.Where(x =>
+                x.WorkflowId != null
+                && x.WorkflowId == workflowId
+                && x.Function == JobContract.WorkflowCompletionFunction
+                && x.Status != JobStatus.Succeeded
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetChangedAt()
+                        .SetProperty(x => x.Status, JobStatus.Succeeded)
+                        .SetProperty(x => x.ExecutedAt, now)
+                        .EndLease(RowLeaseState.Revoked)
+                        .SetProperty(x => x.UpdatedAt, now),
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -483,9 +708,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         await _AppendWorkflowEventInTxAsync(
                 dbContext,
                 workflowId,
-                nextRev,
-                JobWorkflowEventKind.CancelRequested,
-                JobWorkflowStatus.Running,
+                finalRev,
+                JobWorkflowEventKind.Completed,
+                finalStatus,
                 endReason,
                 now,
                 cancellationToken: cancellationToken
@@ -493,14 +718,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             .ConfigureAwait(false);
 
         await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        // Level 3: bring completion row forward so it adjudicates immediately once forward work drains.
-        await BringFutureWorkflowCompletionForwardAsync(dbContext, workflowId, cancellationToken).ConfigureAwait(false);
-
-        // Level 4: close all open (Reserved/Armed) signal keys owned by this workflow.
         await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, cancellationToken).ConfigureAwait(false);
 
-        return new WorkflowCancellationResult { Accepted = true, CancelledIds = idleIds };
+        return new WorkflowCancellationResult
+        {
+            Accepted = true,
+            CancelledIds = idleIds,
+            InstanceTransitioned = true,
+            FinalStatus = finalStatus,
+            RootFunction = instance.RootFunction,
+        };
     }
 
     private async Task _PublishCompensationRoundJobsInTxAsync(
@@ -1018,6 +1245,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var descriptors = await dbContext
             .Set<JobCompensationDescriptorEntity>()
+            .AsTracking()
             .Where(d => d.WorkflowId == workflowId)
             .OrderBy(d => d.StepId)
             .ThenBy(d => d.Ordinal)
@@ -1222,6 +1450,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return default;
                     }
 
+                    // Acquire locks in global Level 1 -> Level 2 order: lock affected WorkflowInstances ascending, then
+                    // mutate member rows in ascending Id order so this sweep never inverts CancelWorkflowAsync's locks.
+                    if (_IsWorkflowInstanceMapped(dbContext))
+                    {
+                        foreach (var wfId in candidates.Select(static c => c.WorkflowId).Distinct().Order())
+                        {
+                            await _LockWorkflowInstanceAsync(dbContext, wfId, ct).ConfigureAwait(false);
+                        }
+                    }
+
+                    candidates.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+
                     var failedIds = new List<Guid>(candidates.Count);
                     var joinFanOutIds = new HashSet<Guid>();
                     var workflowIds = new HashSet<Guid>();
@@ -1365,16 +1605,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             var nowExpr = isPg ? "clock_timestamp()" : "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)";
             var nowUtcExpr = isPg ? "(clock_timestamp() AT TIME ZONE 'UTC')" : "SYSUTCDATETIME()";
             var topClause = isPg ? string.Empty : $"TOP ({maxBatchSize.ToString(CultureInfo.InvariantCulture)}) ";
-            var hintClause = isPg ? string.Empty : "WITH (UPDLOCK, ROWLOCK, READPAST) ";
-            var limitClause = isPg
-                ? $"LIMIT {maxBatchSize.ToString(CultureInfo.InvariantCulture)} FOR UPDATE SKIP LOCKED"
-                : string.Empty;
+            var limitClause = isPg ? $"LIMIT {maxBatchSize.ToString(CultureInfo.InvariantCulture)}" : string.Empty;
 
-            // Predicate matches IX_TimeJobs_DispatchGrace exactly (inlined literals) so the planner seeks the
-            // filtered index in (EligibleAt, Id) order and stops after maxBatchSize rows.
+            // Predicate matches IX_TimeJobs_DispatchGrace (inlined literals) so the planner seeks the filtered index
+            // in (EligibleAt, Id) order and stops after maxBatchSize rows without holding row locks in eligibility
+            // order (Level 1 WorkflowInstances and Level 2 TimeJobs locks are acquired in ascending order below).
             var sql = $"""
                 SELECT {topClause}{mapping.Id}, {mapping.WorkflowId}, {mapping.Function}, {mapping.JoinId}, {mapping.ParentId}, {mapping.Lease.Holder}
-                FROM {mapping.Table} {hintClause}
+                FROM {mapping.Table}
                 WHERE {mapping.WorkflowId} IS NOT NULL
                   AND {mapping.EligibleAt} IS NOT NULL
                   AND {mapping.Status} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')

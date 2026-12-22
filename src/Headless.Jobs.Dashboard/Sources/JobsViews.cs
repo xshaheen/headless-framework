@@ -106,6 +106,19 @@ internal static class JobsViews
         CancellationToken cancellationToken
     )
     {
+        if (kind == JobChangeKind.Workflow)
+        {
+            var workflow = await reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false);
+            return workflow is null
+                ? null
+                : new DashboardChange
+                {
+                    Target = Ref(moduleId, WorkflowKind, id.ToString("D")),
+                    Version = workflow.Revision.ToString(CultureInfo.InvariantCulture),
+                    AffectsAttention = true,
+                };
+        }
+
         if (kind == JobChangeKind.CronJob)
         {
             var cronJob = await reader.GetCronJobAsync(id, cancellationToken).ConfigureAwait(false);
@@ -155,7 +168,13 @@ internal static class JobsViews
         };
 
     /// <summary>The object kind a change of the given row kind targets.</summary>
-    public static string KindOf(JobChangeKind kind) => kind == JobChangeKind.CronJob ? CronJobKind : RunKind;
+    public static string KindOf(JobChangeKind kind) =>
+        kind switch
+        {
+            JobChangeKind.CronJob => CronJobKind,
+            JobChangeKind.Workflow => WorkflowKind,
+            _ => RunKind,
+        };
 
     /// <summary>A change that makes views refetch an object that is gone, so they show it no longer exists.</summary>
     public static DashboardChange Removed(string moduleId, string kind, Guid id) =>

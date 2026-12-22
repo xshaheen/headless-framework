@@ -101,6 +101,7 @@ public static class HeadlessJobsQueryExtensions
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
+                && !(e.WorkflowId != null && e.CancelRequested)
                 && (
                     (e.Lease.State == RowLeaseState.Active && e.Lease.Holder == ownerId)
                     || !JobsLeaseExpressions.IsLive(e.Lease)
@@ -138,7 +139,9 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
-                (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued) && !JobsLeaseExpressions.IsLive(e.Lease)
+                (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
+                && !JobsLeaseExpressions.IsLive(e.Lease)
+                && !(e.WorkflowId != null && e.CancelRequested)
             )
         );
     }
@@ -169,7 +172,8 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
-                e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease))
+                (e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease)))
+                && !(e.WorkflowId != null && e.CancelRequested)
             )
         );
     }

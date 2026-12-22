@@ -21,6 +21,7 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
     private readonly List<Task> _activeTasks = [];
     private readonly List<CrashScript> _crashScripts = [];
     private Action<JobContext>? _crashCallback;
+    private HarnessStubRegistry? _stubRegistry;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     internal void AttachCrashCallback(Action<JobContext> crashCallback)
@@ -29,6 +30,25 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
         {
             _crashCallback = crashCallback;
         }
+    }
+
+    internal void AttachStubRegistry(HarnessStubRegistry stubRegistry)
+    {
+        lock (_gate)
+        {
+            _stubRegistry = stubRegistry;
+        }
+    }
+
+    public Func<JobContext, CancellationToken, ValueTask>? TryResolveHandlerOverride(JobContext context)
+    {
+        HarnessStubRegistry? registry;
+        lock (_gate)
+        {
+            registry = _stubRegistry;
+        }
+
+        return registry is not null && registry.TryResolve(context, out var stub) ? stub : null;
     }
 
     internal void AddCrashScript(
@@ -78,7 +98,11 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
 
                 var matched =
                     (script.JobId is { } id && id == context.Id)
-                    || (script.Label is { } lbl && string.Equals(lbl, context.StepName, StringComparison.Ordinal))
+                    || (
+                        script.Label is { } lbl
+                        && !context.IsCompensationJob
+                        && string.Equals(lbl, context.StepName, StringComparison.Ordinal)
+                    )
                     || (
                         script.FunctionName is { } fn
                         && string.Equals(fn, context.FunctionName, StringComparison.Ordinal)

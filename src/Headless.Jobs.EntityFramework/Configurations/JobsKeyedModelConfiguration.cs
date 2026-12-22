@@ -235,15 +235,14 @@ internal static class JobsKeyedModelConfiguration
             .HasDatabaseName(
                 JobsStorageNaming.Name(style, "UX", tableName, "CompensationForStepId", "CompensationOrdinal")
             );
-        // Bounded dispatch-grace sweep index covering runnable workflow members (forward and undo; excluding waits and
-        // completion rows) ordered by (EligibleAt, Id) so the sweep never scans outside its expired batch.
+        // Bounded dispatch-grace sweep index covering runnable workflow members (forward and undo; waits and completion
+        // rows never carry EligibleAt) ordered by (EligibleAt, Id) so the sweep never scans outside its expired batch.
+        // Kept free of `<>` predicates so PostgreSQL's partial-index planner always proves index implication.
         var eligibleAt = column(nameof(TimeJobEntity.EligibleAt));
-        var signalName = column(nameof(TimeJobEntity.SignalName));
-        var function = column(nameof(TimeJobEntity.Function));
         builder
             .HasIndex([nameof(TimeJobEntity.EligibleAt), nameof(TimeJobEntity.Id)], "IX_TimeJobs_DispatchGrace")
             .HasFilter(
-                $"{workflow} IS NOT NULL AND {eligibleAt} IS NOT NULL AND {column(nameof(TimeJobEntity.Status))} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}') AND {signalName} IS NULL AND {function} <> '{JobContract.WorkflowCompletionFunction}'"
+                $"{workflow} IS NOT NULL AND {eligibleAt} IS NOT NULL AND {column(nameof(TimeJobEntity.Status))} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')"
             )
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "DispatchGrace"));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";

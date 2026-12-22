@@ -62,6 +62,18 @@ internal static class AcquirePredicateSql
     }
 
     /// <summary>
+    /// A clause that prevents any claim or fallback re-claim from taking a workflow member whose durable cancellation
+    /// was already requested, so an expired queued lease cannot reopen the cancellation grace window.
+    /// </summary>
+    public static string NotWorkflowCancelRequested(string workflowId, string cancelRequested, string? providerName)
+    {
+        var trueLiteral = string.Equals(providerName, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            ? "TRUE"
+            : "1";
+        return $"NOT ({workflowId} IS NOT NULL AND {cancelRequested} = {trueLiteral})";
+    }
+
+    /// <summary>
     /// Returns a lease-expiry SQL expression that caps an undo job's claimed lease at
     /// <c>NOW + CompensationAttemptTimeoutTicks</c> so even a hung worker that never renews is reclaimed at the
     /// configured attempt timeout.

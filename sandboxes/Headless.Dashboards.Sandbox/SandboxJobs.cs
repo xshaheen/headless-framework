@@ -342,12 +342,7 @@ public sealed class WorkflowRefundPaymentJob : IJob<WorkflowRefundPaymentArgs>
     {
         if (context.Request.ShouldFail)
         {
-            throw new InvalidOperationException(
-                string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Refund gateway returned 503 for order {context.Request.OrderId}."
-                )
-            );
+            throw new InvalidOperationException("Refund gateway returned 503.");
         }
 
         return ValueTask.CompletedTask;
@@ -364,12 +359,7 @@ public sealed class WorkflowShipOrderFailsJob : IJob<WorkflowShipOrderFailsArgs>
 {
     public ValueTask ExecuteAsync(JobContext<WorkflowShipOrderFailsArgs> context, CancellationToken cancellationToken)
     {
-        context.Fail(
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"Carrier rejected shipment for order {context.Request.OrderId}."
-            )
-        );
+        context.Fail("Carrier rejected shipment.");
         return ValueTask.CompletedTask;
     }
 }

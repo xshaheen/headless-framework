@@ -3077,14 +3077,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // staleness-filtered main peek claims them promptly instead of the slow fallback. Future-dated matching
         // children keep their scheduled time (the gate already makes them claimable then). Armed waits keep their
         // exact due time (parentTerminalAt + timeout) without re-stamping.
-        // A fan-out row is released only by the reconcile of its own fan-out node, and a join only once its group is
-        // complete; the all-parents pass leaves fan-out rows to the fallback claim, as it never knows which group a
-        // sweep just finished.
+        // A fan-out branch row is released only by the reconcile of its own fan-out node, whereas a completed join is
+        // also reconciled on the all-parents pass so a crash between the last branch commit and ReleaseCompletedJoinAsync
+        // cannot strand the join with null EligibleAt. Existing EligibleAt values are always preserved so fallback
+        // reconciles never reset a workflow member's dispatch-grace clock.
         var releasable = candidates.Where(x =>
             ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime != null
         );
         releasable = parentId is null
-            ? releasable.Where(x => x.JoinId == null && x.JoinPolicy == null)
+            ? releasable.Where(x => x.JoinId == null).WhereJoinGroupComplete(jobs)
             : releasable.WhereJoinGroupComplete(jobs);
 
         var releaseNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
@@ -3098,7 +3099,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .SetProperty(
                             x => x.EligibleAt,
                             x =>
-                                x.WorkflowId != null && x.Function != JobContract.WorkflowCompletionFunction
+                                x.WorkflowId != null
+                                && x.EligibleAt == null
+                                && x.Function != JobContract.WorkflowCompletionFunction
                                     ? (DateTimeOffset?)releaseNow
                                     : x.EligibleAt
                         )
@@ -3895,7 +3898,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     var cancelled = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
                             dbContext,
                             set.WhereLeaseExpiredUsingDatabaseClock()
-                                .Where(x => x.Status == JobStatus.InProgress)
+                                .Where(x => x.Status == JobStatus.InProgress || x.Status == JobStatus.Queued)
                                 .WhereCancelledWorkflowOrGroupMember(),
                             setter =>
                                 setter
@@ -4003,7 +4006,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     cancelled += await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
                             dbContext,
                             set.WhereLeaseExpiredUsingDatabaseClock()
-                                .Where(x => x.Status == JobStatus.InProgress)
+                                .Where(x => x.Status == JobStatus.InProgress || x.Status == JobStatus.Queued)
                                 .WhereCancelledWorkflowOrGroupMember(),
                             setter =>
                                 setter
@@ -4073,11 +4076,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             query = query.WhereOwnedBy(ownerFilter);
         }
 
+        const int maxTimedOutUndoBatchSize = 200;
+
         var candidates = await query
+            .OrderBy(x => x.AttemptStartedAt)
+            .ThenBy(x => x.Id)
+            .Take(maxTimedOutUndoBatchSize)
             .Select(x => new
             {
                 x.Id,
                 x.Lease.Holder,
+                LeaseGeneration = x.Lease.Generation,
                 x.RetryCount,
                 x.Retries,
                 x.RetryIntervals,
@@ -4108,7 +4117,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             }
 
             var nextRetryCount = candidate.RetryCount + 1;
-            var targetQuery = jobs.Where(x => x.Id == candidate.Id && x.Status == JobStatus.InProgress)
+            var targetQuery = jobs.Where(x =>
+                    x.Id == candidate.Id
+                    && x.Status == JobStatus.InProgress
+                    && x.Lease.Generation == candidate.LeaseGeneration
+                    && x.RetryCount == candidate.RetryCount
+                )
                 .WhereLeaseExpiredUsingDatabaseClock()
                 .WhereNotCancelledWorkflowOrGroupMember();
             if (ownerFilter is not null)

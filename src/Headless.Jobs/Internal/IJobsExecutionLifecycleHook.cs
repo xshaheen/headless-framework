@@ -24,4 +24,6 @@ internal interface IJobsExecutionLifecycleHook
     void OnBeforeStaticCompensationArm(JobContext context) { }
 
     void OnAfterStaticCompensationArm(JobContext context) { }
+
+    Func<JobContext, CancellationToken, ValueTask>? TryResolveHandlerOverride(JobContext context) => null;
 }

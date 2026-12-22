@@ -75,6 +75,13 @@ public class JobExecutionState
     public bool RequireNotCancelRequested { get; set; }
 
     /// <summary>
+    /// When <see langword="true"/>, the store refreshes <see cref="TimeJobEntity{TTicker}.AttemptStartedAt"/> to the
+    /// store clock on an already-<see cref="JobStatus.InProgress"/> row so an in-process retry starts a fresh undo
+    /// attempt timeout window without re-entering the initial start guard.
+    /// </summary>
+    public bool ResetAttemptStartedAt { get; set; }
+
+    /// <summary>
     /// Identifier of the join this row is a fan-out branch of, or <see langword="null"/> when it is not a branch. A
     /// branch's terminal write is followed by a release of its join.
     /// </summary>

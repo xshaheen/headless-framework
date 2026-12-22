@@ -267,7 +267,13 @@ public static class JobsCompensationScenarios
             var run = await scheduler.GetWorkflowAsync(wfId, ct);
             run!.Status.Should().Be(JobWorkflowStatus.Compensating);
             var comps = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: ct);
-            comps.Should().ContainSingle().Which.UndoJobId.Should().NotBeNull();
+            var undoId = comps.Should().ContainSingle().Which.UndoJobId.Should().NotBeNull().And.Subject!.Value;
+
+            // Complete 2b's undo so 2b leaves no earlier Idle row in the table before 2c runs.
+            var undo2b = (await store.AcquireImmediateTimeJobsAsync([undoId], ct)).Single();
+            await _SetStatusAsync(store, undo2b, JobStatus.Succeeded, ct);
+            await _RunCompletionStepAsync(store, wfId, ct);
+            (await scheduler.GetWorkflowAsync(wfId, ct))!.Status.Should().Be(JobWorkflowStatus.Compensated);
         }
 
         // 2c. Crash AFTER effect + dynamic registration, AND idempotent re-run of round publication.
@@ -574,10 +580,11 @@ public static class JobsCompensationScenarios
             var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Failed, ct);
             failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
 
-            // Standalone job remains Idle (exempt from workflow dispatch grace).
+            // Standalone job is never failed by workflow dispatch grace (it may be momentarily claimed & released by the live worker).
             var standaloneRow = await store.GetTimeJobByIdAsync(standaloneId, ct);
             standaloneRow.Should().NotBeNull();
-            standaloneRow!.Status.Should().Be(JobStatus.Idle);
+            standaloneRow!.Status.Should().NotBe(JobStatus.Failed);
+            standaloneRow.FailureFingerprint.Should().BeNull();
         }
     }
 

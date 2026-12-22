@@ -17,7 +17,7 @@ import { useInfiniteQuery } from '@headless/dashboard-sdk/query'
 import { useSearchParams } from '@headless/dashboard-sdk/router'
 import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
 import { DataTable } from '@headless/dashboard-sdk/table'
-import { useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { CellText, JobsStats, StaleNotice } from '../parts.tsx'
 import { runsTopic } from '../runs.ts'
 import { WorkflowPanel } from '../workflow-panel.tsx'
@@ -46,6 +46,7 @@ export default function WorkflowsView() {
   const format = useFormat()
   const [params, setParams] = useSearchParams()
   const statusFilter = parseStatus(params.get('status'))
+  const pendingRefresh = useRef(false)
 
   const workflows = useInfiniteQuery({
     queryKey: ['jobs', 'workflows', statusFilter ?? 'all'],
@@ -61,13 +62,26 @@ export default function WorkflowsView() {
     refetchOnMount: 'always',
   })
 
+  const requestRefresh = useCallback(() => {
+    if (workflows.isFetchingNextPage) {
+      pendingRefresh.current = true
+    } else {
+      void workflows.refetch()
+    }
+  }, [workflows])
+
+  useEffect(() => {
+    if (!workflows.isFetchingNextPage && pendingRefresh.current) {
+      pendingRefresh.current = false
+      void workflows.refetch()
+    }
+  }, [workflows])
+
   useTopics([workflowsTopic, runsTopic])
-  useStreamEvent('subscribed', () => {
-    void workflows.refetch()
-  })
+  useStreamEvent('subscribed', requestRefresh)
   useStreamEvent('change', (change) => {
     if (change.topic === workflowsTopic || change.topic === runsTopic) {
-      void workflows.refetch()
+      requestRefresh()
     }
   })
 
@@ -94,13 +108,8 @@ export default function WorkflowsView() {
   }, [pages])
 
   const frame = usePageFrame({ viewId: 'jobs.workflows', rows })
-  const open = rows.find((row) => row.id === frame.openId)
 
-  useEffect(() => {
-    if (!workflows.isSuccess || workflows.isFetching || !frame.openId || open) {
-      return
-    }
-
+  const clearOpenParam = useCallback(() => {
     setParams(
       (current) => {
         if (!current.has('open')) {
@@ -113,7 +122,7 @@ export default function WorkflowsView() {
       },
       { replace: true },
     )
-  }, [workflows.isSuccess, workflows.isFetching, frame.openId, open, setParams])
+  }, [setParams])
 
   const setStatus = (nextStatus: string) => {
     setParams(
@@ -165,7 +174,16 @@ export default function WorkflowsView() {
           }
         />
       }
-      panel={open ? <WorkflowPanel workflowId={open.id} onMutated={() => void workflows.refetch()} /> : undefined}
+      panel={
+        frame.openId ? (
+          <WorkflowPanel
+            key={frame.openId}
+            workflowId={frame.openId}
+            onMutated={requestRefresh}
+            onNotFound={clearOpenParam}
+          />
+        ) : undefined
+      }
     >
       <FilterToolbar label="Filter workflows">
         <FilterSelect

@@ -77,6 +77,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             return false;
         }
 
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
         if (result.WakeScheduler)
         {
             _jobsHostScheduler.Restart();
@@ -108,6 +110,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             return false;
         }
 
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
         if (result.WakeScheduler)
         {
             _jobsHostScheduler.Restart();
@@ -131,6 +135,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             return false;
         }
 
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
         if (result.FinalStatus is { } finalStatus && result.RootFunction is { } rootFunction)
         {
             _metrics.WorkflowCompleted(_functionTags, rootFunction, finalStatus);
@@ -149,6 +155,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         {
             return false;
         }
+
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
 
         if (
             result.InstanceTransitioned
@@ -532,6 +540,20 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             {
                 _RestoreTreeTenants(tenantSnapshot);
             }
+        }
+    }
+
+    private async Task _TryNotifyWorkflowChangedAsync(Guid workflowId)
+    {
+        try
+        {
+            await notificationHubSender.WorkflowChangedNotifyAsync(workflowId).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Notification failure must never abort a committed workflow change; change readers recover.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            _logger.LogRemovalNotificationFailed(exception, "Workflow change", workflowId);
         }
     }
 

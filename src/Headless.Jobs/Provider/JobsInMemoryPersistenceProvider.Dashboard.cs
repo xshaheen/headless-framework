@@ -503,11 +503,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.CreatedAt <= scope.ConfirmedAt
                 && run.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress
                 && !run.CancelRequested
+                && !(_timeJobs.TryGetValue(run.Id, out var rawCancel) && rawCancel.IsCompensationJob)
             ),
             (JobRunKind.TimeJob, JobOperationKind.Delete) => runs.Where(run =>
                 run.ChangedAt <= scope.HighWaterMark
                 && run.Status != JobStatus.InProgress
                 && run.BusinessKey is null
+                && !(_timeJobs.TryGetValue(run.Id, out var rawDelete) && rawDelete.IsCompensationJob)
                 && (
                     run.WorkflowId is null
                     || (

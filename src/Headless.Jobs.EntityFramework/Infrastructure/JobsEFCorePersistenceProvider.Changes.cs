@@ -119,6 +119,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     cancellationToken
                 )
                 .ConfigureAwait(false),
+            JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)
+                ? await _PageAsync(
+                        _WorkflowRange(
+                                dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking(),
+                                lower,
+                                upper,
+                                hasPosition,
+                                positionAt,
+                                positionId
+                            )
+                            .Select(x => new JobChange
+                            {
+                                Kind = JobChangeKind.Workflow,
+                                Id = x.Id,
+                                ChangedAt = x.ChangedAt,
+                            }),
+                        maxCount,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+                : [],
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
     }
@@ -147,6 +168,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static IQueryable<CronJobOccurrenceEntity<TCronJob>> _OccurrenceRange(
         IQueryable<CronJobOccurrenceEntity<TCronJob>> rows,
+        DateTime lower,
+        DateTime upper,
+        bool hasPosition,
+        DateTime positionAt,
+        Guid positionId
+    )
+    {
+        var query = rows.Where(x => x.ChangedAt > lower && x.ChangedAt <= upper);
+
+        if (hasPosition)
+        {
+            query = query.Where(x =>
+                x.ChangedAt > positionAt || (x.ChangedAt == positionAt && x.Id.CompareTo(positionId) > 0)
+            );
+        }
+
+        return query.OrderBy(x => x.ChangedAt).ThenBy(x => x.Id);
+    }
+
+    private static IQueryable<JobWorkflowInstanceEntity> _WorkflowRange(
+        IQueryable<JobWorkflowInstanceEntity> rows,
         DateTime lower,
         DateTime upper,
         bool hasPosition,
@@ -210,6 +252,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .Where(x => ids.Contains(x.Id))
                 .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                 .ConfigureAwait(false),
+            JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)
+                ? await dbContext
+                    .Set<JobWorkflowInstanceEntity>()
+                    .Where(x => ids.Contains(x.Id))
+                    .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
+                    .ConfigureAwait(false)
+                : 0,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
     }

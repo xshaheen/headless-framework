@@ -316,4 +316,66 @@ describe('jobs workflows view and repair panel', () => {
       expect(within(panel).getByText('Compensated')).toBeTruthy()
     })
   })
+
+  it('captures expectedRevision across SSE updates, shows repair form on Timeline tab, and keeps off-page open selection', async () => {
+    const actor = user()
+    let revision = 4
+    const submitted: Array<{ expectedRevision: number; reason: string }> = []
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return {
+              items: [makeWorkflow({ id: 'wf-page-1', name: 'page-one' })],
+              count: 2,
+              nextCursor: 'cursor-2',
+              snapshotAt: now.toISOString(),
+            }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-page-2') {
+            return makeDetail({ id: 'wf-page-2', name: 'page-two-workflow', revision })
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-page-2/compensations') {
+            return { items: [makeCompensation()], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === 'jobs/workflows/wf-page-2/events') {
+            return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'POST' && request.path === 'jobs/workflows/wf-page-2/resolve') {
+            submitted.push(request.body as { expectedRevision: number; reason: string })
+            return { accepted: true, workflow: makeDetail({ id: 'wf-page-2', status: 'Resolved', revision: 6 }) }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows?open=wf-page-2' },
+    )
+
+    // Panel stays open for a workflow beyond page 1.
+    const panel = await screen.findByRole('region', { name: 'Workflow wf-page-2' })
+
+    // Switch to Timeline tab and open Resolve — form must render on the Timeline tab.
+    await actor.click(within(panel).getByRole('tab', { name: /^Timeline/ }))
+    await actor.click(within(panel).getByRole('button', { name: 'Resolve workflow' }))
+    const reasonBox = await within(panel).findByLabelText('Reason')
+
+    // SSE advances workflow to revision 5 while the form is open.
+    revision = 5
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'updated',
+      topic: 'jobs.workflow',
+      id: 'wf-page-2',
+      version: '5',
+    })
+    await within(panel).findByText(/moved to revision 5 while this form was open/i)
+
+    // Confirming still submits the captured revision 4 (not silently upgraded to 5).
+    await actor.type(reasonBox, 'Confirmed at rev 4')
+    await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => {
+      expect(submitted).toEqual([{ expectedRevision: 4, reason: 'Confirmed at rev 4' }])
+    })
+  })
 })

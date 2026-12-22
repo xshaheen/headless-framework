@@ -321,7 +321,9 @@ public sealed class JobWorkflowCompensationTests : TestBase
                     jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
                     jobs.UseEntityFramework(ef =>
                         ef.UsePortableClaims(SqliteDialect.Instance)
-                            .UseJobsDbContext<JobsDbContext>(db => db.UseSqlite(connection))
+                            .UseJobsDbContext<JobsDbContext>(db =>
+                                db.UseSqlite(connection).UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+                            )
                     );
                 });
                 services.AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-node"));
@@ -428,6 +430,7 @@ public sealed class JobWorkflowCompensationTests : TestBase
         var halted = await scheduler.GetWorkflowAsync(wfId, AbortToken);
         halted!.Status.Should().Be(JobWorkflowStatus.CompensationFailed);
 
+        var startCursor = await store.GetChangeStartCursorAsync(AbortToken);
         var listPage = await store.GetWorkflowsAsync(
             JobWorkflowStatus.CompensationFailed,
             limit: 10,
@@ -451,6 +454,9 @@ public sealed class JobWorkflowCompensationTests : TestBase
         )
             .Should()
             .BeTrue();
+
+        var changePage = await store.ReadChangesAsync(startCursor, pageSize: 50, TimeSpan.FromSeconds(5), AbortToken);
+        changePage.Changes.Should().Contain(c => c.Kind == JobChangeKind.Workflow && c.Id == wfId);
 
         var events = await scheduler.GetWorkflowEventsAsync(wfId, null, 20, AbortToken);
         events!.Should().Contain(e => e.Kind == JobWorkflowEventKind.WorkflowResolved);

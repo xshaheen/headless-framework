@@ -98,7 +98,11 @@ internal sealed class HarnessStubRegistry
     {
         lock (_gate)
         {
-            if (context.StepName is { } label && _byLabelAndId.TryGetValue((label, context.Id), out handler!))
+            if (
+                !context.IsCompensationJob
+                && context.StepName is { } label
+                && _byLabelAndId.TryGetValue((label, context.Id), out handler!)
+            )
             {
                 return true;
             }
@@ -109,7 +113,8 @@ internal sealed class HarnessStubRegistry
             }
 
             if (
-                context.ResultName is { } resultName
+                !context.IsCompensationJob
+                && context.ResultName is { } resultName
                 && context.ResultVersion is { } resultVersion
                 && _byKey.TryGetValue((resultName, resultVersion), out handler!)
             )
@@ -117,7 +122,11 @@ internal sealed class HarnessStubRegistry
                 return true;
             }
 
-            if (context.StepName is { } stepLabel && _byLabel.TryGetValue(stepLabel, out handler!))
+            if (
+                !context.IsCompensationJob
+                && context.StepName is { } stepLabel
+                && _byLabel.TryGetValue(stepLabel, out handler!)
+            )
             {
                 return true;
             }
@@ -169,7 +178,10 @@ internal sealed class HarnessStubRegistry
             var count = 0;
             foreach (var invocation in _invocations)
             {
-                if (string.Equals(invocation.StepName, label, StringComparison.Ordinal))
+                if (
+                    invocation.CompensationForStepId is null
+                    && string.Equals(invocation.StepName, label, StringComparison.Ordinal)
+                )
                 {
                     count++;
                 }
@@ -186,7 +198,11 @@ internal sealed class HarnessStubRegistry
             var count = 0;
             foreach (var invocation in _invocations)
             {
-                if (invocation.JobId == branchId && string.Equals(invocation.StepName, label, StringComparison.Ordinal))
+                if (
+                    invocation.CompensationForStepId is null
+                    && invocation.JobId == branchId
+                    && string.Equals(invocation.StepName, label, StringComparison.Ordinal)
+                )
                 {
                     count++;
                 }

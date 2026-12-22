@@ -452,7 +452,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     ];
                 }
 
-                var availableActions = _ComputeAvailableActions(instance.Status, totalFailedCompensations);
+                var availableActions = _ComputeAvailableActions(
+                    instance.Status,
+                    instance.EndReason,
+                    totalFailedCompensations
+                );
 
                 return new JobWorkflowRun
                 {
@@ -482,11 +486,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static JobWorkflowActions _ComputeAvailableActions(
         JobWorkflowStatus status,
+        JobWorkflowEndReason? endReason,
         int totalFailedCompensations
     ) =>
         status switch
         {
-            JobWorkflowStatus.Running => JobWorkflowActions.Cancel,
+            JobWorkflowStatus.Running when endReason is null => JobWorkflowActions.Cancel,
             JobWorkflowStatus.CompensationFailed => totalFailedCompensations > 0
                 ? JobWorkflowActions.ResumeCompensation
                     | JobWorkflowActions.SkipCompensation
@@ -695,6 +700,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var descriptors = _IsCompensationDescriptorsMapped(dbContext)
                         ? await dbContext
                             .Set<JobCompensationDescriptorEntity>()
+                            .AsTracking()
                             .Where(d => d.WorkflowId == workflowId)
                             .OrderBy(d => d.StepId)
                             .ThenBy(d => d.Ordinal)

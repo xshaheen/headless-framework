@@ -2680,7 +2680,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken
     )
     {
-        JobChangeKind[] kinds = [JobChangeKind.TimeJob, JobChangeKind.CronJob, JobChangeKind.CronJobOccurrence];
+        JobChangeKind[] kinds =
+        [
+            JobChangeKind.TimeJob,
+            JobChangeKind.CronJob,
+            JobChangeKind.CronJobOccurrence,
+            JobChangeKind.Workflow,
+        ];
         var read = new List<JobChange>();
         var exhausted = true;
 

@@ -139,19 +139,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
-        if (job.WorkflowId is not null && job.CancelRequested && job.CancelRequestedAt is { } cancelAt)
+        // A workflow member with durable cancellation requested must never be newly claimed or re-claimed; if its
+        // prior queued lease expired before starting, the stalled-reclaim sweep transitions it directly to Cancelled.
+        if (job.WorkflowId is not null && job.CancelRequested)
         {
-            var remaining = JobContract.SafeAddOffset(cancelAt, _workflowCancellationGrace) - now;
-            if (remaining <= TimeSpan.Zero)
-            {
-                granted = default;
-                return false;
-            }
-
-            if (remaining < duration)
-            {
-                duration = remaining;
-            }
+            granted = default;
+            return false;
         }
 
         var transition = RowLeaseRules.Grant(job.Lease, now, duration, new LeaseGrantOptions { Holder = _ownerId });
@@ -1182,6 +1175,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     return Task.FromResult(0);
                 }
             }
+            else if (functionContext.ResetAttemptStartedAt && updatedTicker.Status == JobStatus.InProgress)
+            {
+                updatedTicker.AttemptStartedAt = now;
+            }
             else if (!_IsNonTerminal(updatedTicker.Status))
             {
                 updatedTicker.AttemptStartedAt = null;
@@ -1190,14 +1187,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             updatedTicker.Lease = lease;
 
             var isSuccessTransition = updatedTicker.Status is JobStatus.Succeeded or JobStatus.DueDone;
+            var requiresKeyedLock = isSuccessTransition || updatedTicker.WorkflowId is not null;
             bool swapped;
             List<DiscardedWaitEarlyReply>? discardedEarlyReplies = null;
-            if (isSuccessTransition)
+            if (requiresKeyedLock)
             {
                 lock (_keyedOperations)
                 {
                     swapped = _TryUpdateTimeJob(row.Key, updatedTicker, job);
-                    if (swapped)
+                    if (swapped && isSuccessTransition)
                     {
                         var pendingResult = functionContext.PropertiesToUpdate.Contains(
                             nameof(JobExecutionState.PendingStepResult)
@@ -1661,7 +1659,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     released.ExecutionTime = now.UtcDateTime;
                     if (released.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(released.Function))
                     {
-                        released.EligibleAt = _ComputeEligibleAt(released, now);
+                        released.EligibleAt ??= _ComputeEligibleAt(released, now);
                     }
 
                     released.Lease = _Abandoned(child.Lease, now);
@@ -2238,12 +2236,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue; // the safety net never makes a child eligible early
                 }
 
-                // A fan-out row is released only by the reconcile of its own fan-out node, and a join only once its
-                // group is complete; the all-parents pass leaves fan-out rows to the fallback claim.
-                if (
-                    (parentId is null && (child.JoinId is not null || child.JoinPolicy is not null))
-                    || !_JoinGroupComplete(child)
-                )
+                // A fan-out branch row is released only by the reconcile of its own fan-out node, whereas a completed
+                // join is also reconciled on the all-parents pass so a crash between the last branch commit and
+                // ReleaseCompletedJoinAsync cannot strand the join with null EligibleAt.
+                if ((parentId is null && child.JoinId is not null) || !_JoinGroupComplete(child))
                 {
                     continue;
                 }
@@ -2393,7 +2389,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             released.ExecutionTime = now.UtcDateTime;
             if (released.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(released.Function))
             {
-                released.EligibleAt = _ComputeEligibleAt(released, now);
+                released.EligibleAt ??= _ComputeEligibleAt(released, now);
             }
 
             released.Lease = _Revoked(child.Lease);
@@ -2838,7 +2834,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         var stalled = _timeJobs
-            .Values.Where(x => x.Status == JobStatus.InProgress && _IsLeaseLapsed(x.Lease, now))
+            .Values.Where(x =>
+                (
+                    x.Status == JobStatus.InProgress
+                    || (x.Status == JobStatus.Queued && _IsCancelledWorkflowOrGroupMember(x))
+                ) && _IsLeaseLapsed(x.Lease, now)
+            )
             .ToArray();
 
         foreach (var job in stalled)
@@ -3858,6 +3859,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 foreach (var workflowId in workflowsToDelete)
                 {
                     _workflowInstances.TryRemove(workflowId, out _);
+                    _SyncPurgeIndex(instance: null, workflowId);
                     _workflowMembers.TryRemove(workflowId, out _);
                     _workflowCompensations.Remove(workflowId);
                     _workflowEvents.Remove(workflowId);

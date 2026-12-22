@@ -566,6 +566,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 finished.Revision = instance.Revision + 1;
                 finished.ChangedAt = _NextChangeMarker();
                 _workflowInstances[workflowId] = finished;
+                _SyncPurgeIndex(finished, workflowId);
 
                 // Close any remaining Reserved/Armed keys when the workflow ends in a status retry cannot reopen
                 // (Succeeded or Cancelled). Failed workflows keep Reserved keys so future retry can reopen them.
@@ -596,7 +597,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (instance.Status == JobWorkflowStatus.Compensating)
             {
+                // Verify the completion row's fence BEFORE mutating any descriptor state so a stale completion attempt
+                // never leaks Completed mutations into live store reads.
+                if (RowLeaseRules.Judge(completionJob.Lease, completionRow.Generation, now) != LeaseFenceStatus.Current)
+                {
+                    return Task.FromResult(WorkflowCompletionResult.Lost);
+                }
+
                 var descriptors = _workflowCompensations.GetValueOrDefault(workflowId) ?? [];
+                var newlyCompleted = new List<JobCompensationDescriptorEntity>();
                 Guid? firstFailedUndoId = null;
                 string? firstFailedDiagnostic = null;
 
@@ -617,7 +626,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     if (undoJob.Status is JobStatus.Succeeded or JobStatus.DueDone)
                     {
-                        d.State = JobCompensationDescriptorState.Completed;
+                        newlyCompleted.Add(d);
                     }
                     else
                     {
@@ -633,6 +642,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     if (!settled.Wrote)
                     {
                         return Task.FromResult(WorkflowCompletionResult.Lost);
+                    }
+
+                    foreach (var completedDescriptor in newlyCompleted)
+                    {
+                        completedDescriptor.State = JobCompensationDescriptorState.Completed;
                     }
 
                     _WriteSettledCompletionRowLocked(completionJob, settled.Next, now);
@@ -658,7 +672,35 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     return Task.FromResult(new WorkflowCompletionResult { Settled = true });
                 }
 
-                var nextPlan = JobWorkflowCompensationPlanner.PlanNextRound(forwardProjections, descriptors);
+                // Plan using a read-only view where newly completed descriptors are treated as Completed,
+                // committing the in-place state change only once the lease fence confirms the transition.
+                var newlyCompletedIds = newlyCompleted.Select(static d => d.Id).ToHashSet();
+                List<JobCompensationDescriptorEntity> planningDescriptors =
+                    newlyCompletedIds.Count == 0
+                        ? descriptors
+                        :
+                        [
+                            .. descriptors.Select(d =>
+                                newlyCompletedIds.Contains(d.Id)
+                                    ? new JobCompensationDescriptorEntity
+                                    {
+                                        Id = d.Id,
+                                        WorkflowId = d.WorkflowId,
+                                        StepId = d.StepId,
+                                        Ordinal = d.Ordinal,
+                                        IsStatic = d.IsStatic,
+                                        IsArmed = d.IsArmed,
+                                        State = JobCompensationDescriptorState.Completed,
+                                        Function = d.Function,
+                                        ContractVersion = d.ContractVersion,
+                                        OperationKey = d.OperationKey,
+                                        RequestDigest = d.RequestDigest,
+                                    }
+                                    : d
+                            ),
+                        ];
+
+                var nextPlan = JobWorkflowCompensationPlanner.PlanNextRound(forwardProjections, planningDescriptors);
 
                 if (nextPlan.IsComplete)
                 {
@@ -666,6 +708,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     if (!settled.Wrote)
                     {
                         return Task.FromResult(WorkflowCompletionResult.Lost);
+                    }
+
+                    foreach (var completedDescriptor in newlyCompleted)
+                    {
+                        completedDescriptor.State = JobCompensationDescriptorState.Completed;
                     }
 
                     _WriteSettledCompletionRowLocked(completionJob, settled.Next, now);
@@ -679,6 +726,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     compensated.Revision = instance.Revision + 1;
                     compensated.ChangedAt = _NextChangeMarker();
                     _workflowInstances[workflowId] = compensated;
+                    _SyncPurgeIndex(compensated, workflowId);
 
                     _RecordWorkflowEventLocked(
                         workflowId,
@@ -709,6 +757,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         return Task.FromResult(WorkflowCompletionResult.Lost);
                     }
 
+                    foreach (var completedDescriptor in newlyCompleted)
+                    {
+                        completedDescriptor.State = JobCompensationDescriptorState.Completed;
+                    }
+
                     _WriteSettledCompletionRowLocked(completionJob, settled.Next, now);
 
                     var incident = _CloneWorkflowInstance(instance);
@@ -737,6 +790,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     return Task.FromResult(WorkflowCompletionResult.Lost);
                 }
 
+                foreach (var completedDescriptor in newlyCompleted)
+                {
+                    completedDescriptor.State = JobCompensationDescriptorState.Completed;
+                }
+
                 var nextRound = instance.CurrentCompensationRound + 1;
                 var updatedComp = _CloneWorkflowInstance(instance);
                 updatedComp.CurrentCompensationRound = nextRound;
@@ -744,7 +802,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 updatedComp.ChangedAt = _NextChangeMarker();
                 _workflowInstances[workflowId] = updatedComp;
 
-                _PublishCompensationRoundJobsLocked(updatedComp, nextPlan.ReadyDescriptors, nextRound, now);
+                var readyIds = nextPlan.ReadyDescriptors.Select(static d => d.Id).ToHashSet();
+                var realReadyDescriptors = descriptors.Where(d => readyIds.Contains(d.Id)).ToList();
+                _PublishCompensationRoundJobsLocked(updatedComp, realReadyDescriptors, nextRound, now);
 
                 var rearmed = _CloneTicker(completionJob);
                 rearmed.Lease = releasedNext.Next;

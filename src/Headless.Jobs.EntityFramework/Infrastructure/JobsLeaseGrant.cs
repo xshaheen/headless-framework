@@ -129,6 +129,16 @@ internal static class JobsLeaseGrant
         }
 
         var where = $"{inIds} AND ({fence})" + (condition is null ? string.Empty : $" AND ({condition})");
+        if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            where +=
+                " AND "
+                + AcquirePredicateSql.NotWorkflowCancelRequested(
+                    set.Column(nameof(TimeJobEntity.WorkflowId)),
+                    set.Column(nameof(TimeJobEntity.CancelRequested)),
+                    context.Database.ProviderName
+                );
+        }
 
         var dialect = table.Dialect;
         var sql = JobsSqlDialects.UsesReturning(context)

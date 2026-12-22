@@ -71,6 +71,8 @@ internal sealed class JobsChangeSource(
                 case JobChangeKind.CronJob:
                     cronJobIds.Add(change.Id);
                     break;
+                case JobChangeKind.Workflow:
+                    break;
             }
         }
 
@@ -116,6 +118,16 @@ internal sealed class JobsChangeSource(
         DateTime nowUtc
     )
     {
+        if (change.Kind == JobChangeKind.Workflow)
+        {
+            return new DashboardChange
+            {
+                Target = JobsViews.Ref(_moduleId, JobsViews.WorkflowKind, change.Id.ToString("D")),
+                Version = change.Version.ToString(CultureInfo.InvariantCulture),
+                AffectsAttention = true,
+            };
+        }
+
         if (change.Kind == JobChangeKind.CronJob)
         {
             if (cronJobs is not null && cronJobs.TryGetValue(change.Id, out var cronJob))

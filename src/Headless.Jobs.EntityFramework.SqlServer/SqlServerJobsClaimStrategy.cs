@@ -160,6 +160,11 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                           AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
                           AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
+                          AND {AcquirePredicateSql.NotWorkflowCancelRequested(
+                            mapping.WorkflowId,
+                            mapping.CancelRequested,
+                            "Microsoft.EntityFrameworkCore.SqlServer"
+                        )}
                           {TimedChildGateSql.Build(mapping)}
                           {JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))}
                           {WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping))}
@@ -781,6 +786,12 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
             + " AND "
             + AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)
+            + " AND "
+            + AcquirePredicateSql.NotWorkflowCancelRequested(
+                mapping.WorkflowId,
+                mapping.CancelRequested,
+                "Microsoft.EntityFrameworkCore.SqlServer"
+            )
             + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
             + " "
             + TimedChildGateSql.Build(mapping)

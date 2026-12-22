@@ -1172,5 +1172,26 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         events
             .Should()
             .Contain(e => e.Kind == JobWorkflowEventKind.Completed && e.Status == JobWorkflowStatus.Compensated);
+
+        // 4. StubFail on a step with static CompensateWith still durably arms the undo before invoking the stub,
+        // and an unconsumed CrashAfterEffect("reserve") left after the forward step threw never crashes its undo.
+        harness.ClearStubs();
+        harness.ClearCrashScripts();
+        harness.ClearInvocations();
+        harness.StubFail("reserve", "stubbed failure after arming");
+        harness.CrashAfterEffect("reserve");
+
+        var wfStubArm = JobWorkflow
+            .Named("stub-arms-static")
+            .Start(new ReserveArgs("ord-sa"), new JobOptions { Retries = 0 });
+        wfStubArm
+            .Root.Named("reserve")
+            .CompensateWith(new UndoReserveArgs("ord-sa"), new JobCompensationOptions { Retries = 0 });
+
+        var wf4 = await harness.Scheduler.EnqueueAsync(wfStubArm.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(wf4, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Compensated);
+        harness.GetCompensationOrder(wf4).Should().Equal("orders.release-stock");
     }
 }

@@ -25,19 +25,14 @@ internal sealed class HarnessExecuteMiddleware(
 
         var jobContext = context.FunctionContext;
         var startedAt = timeProvider.GetUtcNow();
-        var wasStubbed = registry.TryResolve(jobContext, out var stub);
+        var wasStubbed = registry.TryResolve(jobContext, out _);
         Exception? thrown = null;
 
         try
         {
-            if (wasStubbed)
-            {
-                await stub(jobContext, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await next(cancellationToken).ConfigureAwait(false);
-            }
+            // Always flow into next(cancellationToken) so durable static compensation arming (and BeforeArming /
+            // AfterArming crash scripts) runs inside JobsExecutionTaskHandler before invoking the stub or handler.
+            await next(cancellationToken).ConfigureAwait(false);
 
             lifecycleHook.CheckCrashAfterEffect(jobContext);
         }

@@ -2546,6 +2546,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             .CompleteWorkflowAsync(row, workflowId, cancellationToken)
             .ConfigureAwait(false);
 
+        if (result.Settled || result.InstanceTransitioned || result.PublishedCompensationRound is > 0)
+        {
+            try
+            {
+                await notificationHubSender.WorkflowChangedNotifyAsync(workflowId).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Notification failure must never abort workflow completion; change readers recover.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                // Swallowed intentionally: the workflow transition already committed and change readers deliver it.
+                _ = exception;
+            }
+        }
+
         if (result.WakeScheduler)
         {
             _WakeSchedulerFor(timeProvider.GetUtcNow().UtcDateTime);
@@ -2950,7 +2965,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             JobCompensationRegistrationOutcome.FenceLost => false,
             JobCompensationRegistrationOutcome.Conflict => throw new InvalidOperationException(
                 result.Message
-                    ?? $"Conflicting compensation registration for function '{undoDescriptor.FunctionName}' with operation key '{request.OperationKey}'."
+                    ?? $"Conflicting compensation registration for function '{undoDescriptor.FunctionName}': payload or frozen policy differs from the existing registration."
             ),
             JobCompensationRegistrationOutcome.LimitExceeded => throw new InvalidOperationException(
                 result.Message ?? "Workflow compensation descriptor limit exceeded."

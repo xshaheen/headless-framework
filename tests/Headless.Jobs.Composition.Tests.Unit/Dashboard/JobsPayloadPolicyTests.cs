@@ -357,7 +357,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
         );
         viewerRepair.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
-        // Stale revision from operator returns 409 Conflict.
+        // Stale revision from operator returns 409 Conflict using the same string-enum JSON contract.
         using var staleResolve = await JobsDashboardHttpHost.PostAsync(
             client,
             $"{api}/workflows/{workflowId}/resolve",
@@ -366,6 +366,8 @@ public sealed class JobsPayloadPolicyTests : TestBase
             AbortToken
         );
         staleResolve.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var staleBody = await staleResolve.Content.ReadAsStringAsync(AbortToken);
+        staleBody.Should().Contain("\"CompensationFailed\"");
 
         // Valid revision from operator binds the signed-in principal as Actor and transitions to Resolved.
         using var okResolve = await JobsDashboardHttpHost.PostAsync(

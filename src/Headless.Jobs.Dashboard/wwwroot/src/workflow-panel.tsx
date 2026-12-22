@@ -22,7 +22,7 @@ import { useFormat } from '@headless/dashboard-sdk/locale'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@headless/dashboard-sdk/query'
 import { Link } from '@headless/dashboard-sdk/router'
 import { useStreamEvent, useTopics } from '@headless/dashboard-sdk/stream'
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { runsTopic, statusLabel } from './runs.ts'
 import {
   eventKindLabel,
@@ -43,7 +43,10 @@ import {
 const compensationsPageSize = 50
 const eventsPageSize = 50
 
-type PendingRepair = { kind: 'resume' } | { kind: 'resolve' } | { kind: 'skip'; compensationJobId: string; fn: string }
+type PendingRepair =
+  | { kind: 'resume'; workflowId: string; expectedRevision: number }
+  | { kind: 'resolve'; workflowId: string; expectedRevision: number }
+  | { kind: 'skip'; workflowId: string; expectedRevision: number; compensationJobId: string; fn: string }
 
 function formatCounts(counts: Record<string, number> | undefined, formatNumber: (value: number) => string) {
   if (!counts) {
@@ -62,10 +65,12 @@ export function WorkflowPanel({
   workflowId,
   page,
   onMutated,
+  onNotFound,
 }: {
   workflowId: string
   page?: boolean
   onMutated?: () => void
+  onNotFound?: () => void
 }) {
   const { api } = useDashboard()
   const { canOperate } = useModule()
@@ -75,6 +80,17 @@ export function WorkflowPanel({
   const [pendingRepair, setPendingRepair] = useState<PendingRepair | null>(null)
   const [reason, setReason] = useState('')
   const [repairFeedback, setRepairFeedback] = useState<{ tone: 'error' | 'ok'; message: string } | null>(null)
+  const pendingCompRefresh = useRef(false)
+  const pendingEventsRefresh = useRef(false)
+
+  useEffect(() => {
+    setPendingRepair(null)
+    setReason('')
+    setRepairFeedback(null)
+    setFailedOnly(false)
+    pendingCompRefresh.current = false
+    pendingEventsRefresh.current = false
+  }, [workflowId])
 
   const detail = useQuery({
     queryKey: ['jobs', 'workflow', workflowId],
@@ -82,6 +98,12 @@ export function WorkflowPanel({
     staleTime: 0,
     refetchOnMount: 'always',
   })
+
+  useEffect(() => {
+    if (detail.error instanceof DashboardApiError && detail.error.status === 404) {
+      onNotFound?.()
+    }
+  }, [detail.error, onNotFound])
 
   const compensations = useInfiniteQuery({
     queryKey: ['jobs', 'workflow-compensations', workflowId, failedOnly],
@@ -110,11 +132,34 @@ export function WorkflowPanel({
     refetchOnMount: 'always',
   })
 
-  const refreshAll = () => {
+  const refreshAll = useCallback(() => {
     void detail.refetch()
-    void compensations.refetch()
-    void events.refetch()
-  }
+    if (compensations.isFetchingNextPage) {
+      pendingCompRefresh.current = true
+    } else {
+      void compensations.refetch()
+    }
+
+    if (events.isFetchingNextPage) {
+      pendingEventsRefresh.current = true
+    } else {
+      void events.refetch()
+    }
+  }, [detail, compensations, events])
+
+  useEffect(() => {
+    if (!compensations.isFetchingNextPage && pendingCompRefresh.current) {
+      pendingCompRefresh.current = false
+      void compensations.refetch()
+    }
+  }, [compensations])
+
+  useEffect(() => {
+    if (!events.isFetchingNextPage && pendingEventsRefresh.current) {
+      pendingEventsRefresh.current = false
+      void events.refetch()
+    }
+  }, [events])
 
   // Stay fresh while connected: refresh whenever a workflow or run change arrives or the stream reconnects.
   useTopics([workflowsTopic, runsTopic])
@@ -131,14 +176,20 @@ export function WorkflowPanel({
   })
 
   const repairMutation = useMutation({
-    mutationFn: async (input: { action: PendingRepair; expectedRevision: number; text: string }) => {
+    mutationFn: async (input: { action: PendingRepair; text: string }) => {
       switch (input.action.kind) {
         case 'resume':
-          return resumeCompensation(api, workflowId, input.expectedRevision, input.text)
+          return resumeCompensation(api, input.action.workflowId, input.action.expectedRevision, input.text)
         case 'skip':
-          return skipCompensation(api, workflowId, input.action.compensationJobId, input.expectedRevision, input.text)
+          return skipCompensation(
+            api,
+            input.action.workflowId,
+            input.action.compensationJobId,
+            input.action.expectedRevision,
+            input.text,
+          )
         case 'resolve':
-          return resolveWorkflow(api, workflowId, input.expectedRevision, input.text)
+          return resolveWorkflow(api, input.action.workflowId, input.action.expectedRevision, input.text)
       }
     },
     onSuccess: (response, vars) => {
@@ -152,7 +203,7 @@ export function WorkflowPanel({
             : 'Workflow marked Resolved.'
       setRepairFeedback({ tone: 'ok', message: label })
       if (response.workflow) {
-        client.setQueryData(['jobs', 'workflow', workflowId], response.workflow)
+        client.setQueryData(['jobs', 'workflow', vars.action.workflowId], response.workflow)
       }
       refreshAll()
       void client.invalidateQueries({ queryKey: ['jobs', 'workflows'] })
@@ -230,20 +281,42 @@ export function WorkflowPanel({
         const canResume = canOperate && workflow.availableActions.includes('resume')
         const canSkip = canOperate && workflow.availableActions.includes('skip')
         const canResolve = canOperate && workflow.availableActions.includes('resolve')
+        const activePendingRepair = pendingRepair?.workflowId === workflow.id ? pendingRepair : null
 
         const submitRepair = () => {
           const trimmed = reason.trim()
-          if (!pendingRepair || trimmed.length === 0) {
+          if (!activePendingRepair || trimmed.length === 0) {
             return
           }
 
           setRepairFeedback(null)
           repairMutation.mutate({
-            action: pendingRepair,
-            expectedRevision: workflow.revision,
+            action: activePendingRepair,
             text: trimmed,
           })
         }
+
+        const cancelRepair = () => {
+          setPendingRepair(null)
+          setReason('')
+        }
+
+        const repairControls = (
+          <>
+            {repairFeedback ? <Banner>{repairFeedback.message}</Banner> : null}
+            {activePendingRepair ? (
+              <RepairReasonForm
+                pendingRepair={activePendingRepair}
+                currentRevision={workflow.revision}
+                reason={reason}
+                setReason={setReason}
+                onCancel={cancelRepair}
+                onSubmit={submitRepair}
+                isSubmitting={repairMutation.isPending}
+              />
+            ) : null}
+          </>
+        )
 
         return (
           <DetailPanel
@@ -259,7 +332,11 @@ export function WorkflowPanel({
                     onPress={() => {
                       setRepairFeedback(null)
                       setReason('')
-                      setPendingRepair({ kind: 'resume' })
+                      setPendingRepair({
+                        kind: 'resume',
+                        workflowId: workflow.id,
+                        expectedRevision: workflow.revision,
+                      })
                     }}
                     isDisabled={repairMutation.isPending}
                   >
@@ -271,7 +348,11 @@ export function WorkflowPanel({
                     onPress={() => {
                       setRepairFeedback(null)
                       setReason('')
-                      setPendingRepair({ kind: 'resolve' })
+                      setPendingRepair({
+                        kind: 'resolve',
+                        workflowId: workflow.id,
+                        expectedRevision: workflow.revision,
+                      })
                     }}
                     isDisabled={repairMutation.isPending}
                   >
@@ -292,16 +373,7 @@ export function WorkflowPanel({
                   <WorkflowOverviewTab
                     workflow={workflow}
                     formatNumber={format.number}
-                    repairFeedback={repairFeedback}
-                    pendingRepair={pendingRepair}
-                    reason={reason}
-                    setReason={setReason}
-                    onCancelRepair={() => {
-                      setPendingRepair(null)
-                      setReason('')
-                    }}
-                    onSubmitRepair={submitRepair}
-                    isSubmitting={repairMutation.isPending}
+                    repairControls={repairControls}
                   />
                 ),
               },
@@ -310,21 +382,7 @@ export function WorkflowPanel({
                 label: `Compensations (${format.number(compensationRows.length)}${compensations.hasNextPage ? '+' : ''})`,
                 content: (
                   <FieldGroup>
-                    {repairFeedback ? <Banner>{repairFeedback.message}</Banner> : null}
-                    {pendingRepair ? (
-                      <RepairReasonForm
-                        pendingRepair={pendingRepair}
-                        revision={workflow.revision}
-                        reason={reason}
-                        setReason={setReason}
-                        onCancel={() => {
-                          setPendingRepair(null)
-                          setReason('')
-                        }}
-                        onSubmit={submitRepair}
-                        isSubmitting={repairMutation.isPending}
-                      />
-                    ) : null}
+                    {repairControls}
                     <Actions>
                       <Button onPress={() => setFailedOnly((current) => !current)}>
                         {failedOnly ? 'Showing failed only — show all' : 'Show failed only'}
@@ -409,6 +467,8 @@ export function WorkflowPanel({
                                           setReason('')
                                           setPendingRepair({
                                             kind: 'skip',
+                                            workflowId: workflow.id,
+                                            expectedRevision: workflow.revision,
                                             compensationJobId: item.undoJobId!,
                                             fn: item.function,
                                           })
@@ -442,6 +502,7 @@ export function WorkflowPanel({
                 label: `Timeline (${format.number(eventRows.length)}${events.hasNextPage ? '+' : ''})`,
                 content: (
                   <FieldGroup>
+                    {repairControls}
                     <QueryState query={events} label="Loading workflow timeline" rows={3}>
                       {() =>
                         eventRows.length === 0 ? (
@@ -494,36 +555,40 @@ export function WorkflowPanel({
               {
                 id: 'waivers',
                 label: `Waivers (${format.number(workflow.waivedCompensations.length)})`,
-                content:
-                  workflow.waivedCompensations.length === 0 ? (
-                    <EmptyState title="No waived compensations">
-                      Compensations skipped by an operator appear here with actor, reason, and timestamp.
-                    </EmptyState>
-                  ) : (
-                    <FieldGroup>
-                      {workflow.waivedCompensations.map((w: WaivedCompensation) => (
-                        <FieldGrid key={w.compensationJobId} columns={2}>
-                          <GridField label="Undo function">
-                            <Mono>{w.function}</Mono> (ordinal {w.ordinal})
-                          </GridField>
-                          <GridField label="Actor">
-                            <Mono>{w.actor}</Mono>
-                          </GridField>
-                          <GridField label="Waived at">
-                            <Timestamp value={w.waivedAt} />
-                          </GridField>
-                          <GridField label="Undo job">
-                            <Link to={`/jobs/runs/${encodeURIComponent(w.compensationJobId)}`}>
-                              <Mono>{w.compensationJobId}</Mono>
-                            </Link>
-                          </GridField>
-                          <GridField label="Reason" span={2}>
-                            {w.reason}
-                          </GridField>
-                        </FieldGrid>
-                      ))}
-                    </FieldGroup>
-                  ),
+                content: (
+                  <FieldGroup>
+                    {repairControls}
+                    {workflow.waivedCompensations.length === 0 ? (
+                      <EmptyState title="No waived compensations">
+                        Compensations skipped by an operator appear here with actor, reason, and timestamp.
+                      </EmptyState>
+                    ) : (
+                      <FieldGroup>
+                        {workflow.waivedCompensations.map((w: WaivedCompensation) => (
+                          <FieldGrid key={w.compensationJobId} columns={2}>
+                            <GridField label="Undo function">
+                              <Mono>{w.function}</Mono> (ordinal {w.ordinal})
+                            </GridField>
+                            <GridField label="Actor">
+                              <Mono>{w.actor}</Mono>
+                            </GridField>
+                            <GridField label="Waived at">
+                              <Timestamp value={w.waivedAt} />
+                            </GridField>
+                            <GridField label="Undo job">
+                              <Link to={`/jobs/runs/${encodeURIComponent(w.compensationJobId)}`}>
+                                <Mono>{w.compensationJobId}</Mono>
+                              </Link>
+                            </GridField>
+                            <GridField label="Reason" span={2}>
+                              {w.reason}
+                            </GridField>
+                          </FieldGrid>
+                        ))}
+                      </FieldGroup>
+                    )}
+                  </FieldGroup>
+                ),
               },
             ]}
           />
@@ -536,38 +601,15 @@ export function WorkflowPanel({
 function WorkflowOverviewTab({
   workflow,
   formatNumber,
-  repairFeedback,
-  pendingRepair,
-  reason,
-  setReason,
-  onCancelRepair,
-  onSubmitRepair,
-  isSubmitting,
+  repairControls,
 }: {
   workflow: WorkflowDetail
   formatNumber: (value: number) => string
-  repairFeedback: { tone: 'error' | 'ok'; message: string } | null
-  pendingRepair: PendingRepair | null
-  reason: string
-  setReason: (value: string) => void
-  onCancelRepair: () => void
-  onSubmitRepair: () => void
-  isSubmitting: boolean
+  repairControls: React.ReactNode
 }) {
   return (
     <FieldGroup>
-      {repairFeedback ? <Banner>{repairFeedback.message}</Banner> : null}
-      {pendingRepair ? (
-        <RepairReasonForm
-          pendingRepair={pendingRepair}
-          revision={workflow.revision}
-          reason={reason}
-          setReason={setReason}
-          onCancel={onCancelRepair}
-          onSubmit={onSubmitRepair}
-          isSubmitting={isSubmitting}
-        />
-      ) : null}
+      {repairControls}
       <FieldGrid label="Workflow" columns={2}>
         <GridField label="Root function">
           <Mono>{workflow.rootFunction}</Mono>
@@ -605,7 +647,7 @@ function WorkflowOverviewTab({
 
 function RepairReasonForm({
   pendingRepair,
-  revision,
+  currentRevision,
   reason,
   setReason,
   onCancel,
@@ -613,7 +655,7 @@ function RepairReasonForm({
   isSubmitting,
 }: {
   pendingRepair: PendingRepair
-  revision: number
+  currentRevision: number
   reason: string
   setReason: (value: string) => void
   onCancel: () => void
@@ -627,12 +669,19 @@ function RepairReasonForm({
         ? `Skip compensation ${pendingRepair.fn}`
         : 'Resolve workflow (accept outstanding rollback risk)'
 
+  const staleNotice =
+    currentRevision !== pendingRepair.expectedRevision
+      ? `Workflow moved to revision ${currentRevision} while this form was open; confirming submits against revision ${pendingRepair.expectedRevision} and will be rejected if state changed.`
+      : null
+
   return (
     <section aria-label={title}>
       <FieldGroup>
         <Text tone="hint">
-          {title} — recorded with your signed-in operator identity at revision {revision}. A reason is required.
+          {title} — recorded with your signed-in operator identity at revision {pendingRepair.expectedRevision}. A
+          reason is required.
         </Text>
+        {staleNotice ? <Banner>{staleNotice}</Banner> : null}
         <TextInputField
           label="Reason"
           value={reason}

@@ -473,6 +473,10 @@ internal static class MappingExtensions
                 set.Value(nameof(TimeJobEntity.SelectedDecisionPath), functionContext.SelectedDecisionPath);
             }
         }
+        else if (functionContext.ResetAttemptStartedAt)
+        {
+            set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
+        }
 
         _RenderCommon(set, functionContext);
 
