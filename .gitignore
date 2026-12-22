@@ -13,6 +13,7 @@
 # Local worktrees and agent/tool artifacts
 .worktrees/
 artifacts/
+.local/
 
 # Build results
 [Dd]ebug/

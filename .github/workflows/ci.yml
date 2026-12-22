@@ -143,6 +143,8 @@ jobs:
             tests/scripts/test-proof-reruns.sh
             tests/scripts/test-proof-reuse.sh
             tests/scripts/test-prove.sh
+            tests/scripts/test-find-project.sh
+            tests/scripts/test-static-gates.sh
             tests/scripts/test-test-discipline.sh
           )
           log_dir=$(mktemp -d)

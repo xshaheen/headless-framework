@@ -13,11 +13,16 @@ Commands:
             transitively affected set, or nothing. Prints key=value lines for $GITHUB_OUTPUT.
   layering  Check package dependency direction and public namespace names under src/, and exit 3
             on a violation.
+  find-project
+            Print the project a bare name means, or the test project that holds the tests a filter
+            selects, so a make target never needs the .csproj path spelled out.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
+import fnmatch
 import functools
 import hashlib
 import json
@@ -1210,13 +1215,17 @@ def digest_test_settings(digest: "hashlib._Hash") -> None:
         digest.update(f"env\0{name}\0{os.environ[name]}\n".encode())
 
 
-def input_key(out_dir: Path, projects: dict[str, Project], salt: str) -> str:
+LOCK_INPUTS = ("*.csproj", "*.props", "*.targets", "*packages.lock.json", "global.json", "*[nN]u[gG]et.[cC]onfig")
+
+
+def input_key(out_dir: Path, projects: dict[str, Project], salt: str, lock_files: bool = False) -> str:
     """Hash what a proof of the selection in OUT_DIR depends on, so an equal key proves the same thing.
 
     The key covers the content of every file in the build closure (each selected project, its ProjectReference
     closure, and the files they link), the scoped build files above them, the repository-wide inputs, the branch's
     patch against the merge base (the changed-line coverage gate reads it), and the selection itself. A rebase onto a
-    main that touched none of those, or an amend that changed only the message, yields the same key.
+    main that touched none of those, or an amend that changed only the message, yields the same key. LOCK_FILES adds
+    every project and lock file of the repository when the branch changes one, because the lock check restores them all.
     """
     affected = json.loads((out_dir / "affected.json").read_text(encoding="utf-8"))
     starts = [
@@ -1241,6 +1250,10 @@ def input_key(out_dir: Path, projects: dict[str, Project], salt: str) -> str:
         capture_output=True,
     ).stdout
     digest.update(patch)
+    if lock_files:
+        untracked = git_lines("ls-files", "--others", "--exclude-standard", "--", *LOCK_INPUTS)
+        if untracked or git_lines("diff", "--name-only", merge_base, "--", *LOCK_INPUTS):
+            digest_files(digest, file_blobs({*untracked, *git_lines("ls-files", "--", *LOCK_INPUTS)}))
     return digest.hexdigest()
 
 
@@ -1303,6 +1316,155 @@ def module_keys(out_dir: Path, projects: dict[str, Project], salt: str) -> dict[
     return keys
 
 
+RUNNABLE_TEST_SUFFIXES = (".Tests.Unit", ".Tests.Integration", ".Tests.Chaos")
+MAX_CANDIDATES = 15
+
+
+def _fail_lookup(message: str, candidates: list[str]) -> int:
+    print(f"ERROR: {message}", file=sys.stderr)
+    for candidate in candidates[:MAX_CANDIDATES]:
+        print(f"         {candidate}", file=sys.stderr)
+    if len(candidates) > MAX_CANDIDATES:
+        print(f"         ... and {len(candidates) - MAX_CANDIDATES} more", file=sys.stderr)
+    return 2
+
+
+def find_project_by_name(name: str) -> int:
+    """Print the .csproj a bare project name or project folder means; exit 2 with the closest names when none does."""
+    stem = PurePosixPath(name.rstrip("/")).name.removesuffix(".csproj")
+    paths = [
+        path
+        for path in git_lines("ls-files", "--cached", "--others", "--exclude-standard", "--", "*.csproj")
+        if (REPO_ROOT / path).is_file()
+    ]
+    by_stem: dict[str, list[str]] = {}
+    for path in paths:
+        by_stem.setdefault(PurePosixPath(path).stem.lower(), []).append(path)
+    matches = by_stem.get(stem.lower()) or by_stem.get(f"headless.{stem}".lower()) or []
+    if len(matches) == 1:
+        print(matches[0])
+        return 0
+    if matches:
+        return _fail_lookup(f"'{name}' names {len(matches)} projects; pass one path:", matches)
+    # A short name is compared with its Headless. prefix, as the exact match above is.
+    full = stem.lower() if stem.lower().startswith("headless.") else f"headless.{stem.lower()}"
+    close = difflib.get_close_matches(full, by_stem, n=5, cutoff=0.6)
+    return _fail_lookup(f"no project is named '{name}'." + (" Close names:" if close else ""), [by_stem[key][0] for key in close])
+
+
+# A type or method declared at the start of a line, so a comment or a string that says "class X" is no match. `file` and
+# `private` declarations are left out: a test runner never sees them.
+TYPE_DECLARATION = re.compile(
+    r"^\s*(?:\[[^\]]*\]\s*)?(?:(?:public|internal|protected|sealed|abstract|static|partial|unsafe|new)\s+)*(?:class|record(?:\s+class)?)\s+(\w+)",
+    re.MULTILINE,
+)
+METHOD_DECLARATION = re.compile(
+    r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|internal|protected|static|virtual|override|sealed|abstract|async|unsafe|new)\s+)*"
+    r"(?:void|Task|ValueTask)\s+(\w+)\s*(?:<[^>]*>)?\("
+)
+NAMESPACE_DECLARATION = re.compile(r"^\s*namespace\s+([\w.]+)", re.MULTILINE)
+
+
+def _grep_tests(expression: str) -> list[tuple[str, str]]:
+    result = subprocess.run(
+        ["git", "grep", "--untracked", "-HE", "--full-name", "--null", "-e", expression, "--", "tests/*.cs"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode > 1:
+        raise SystemExit(f"git grep failed: {result.stderr.strip()}")
+    return [(file, text) for file, _, text in (line.partition("\0") for line in result.stdout.splitlines())]
+
+
+def _files_declaring(kind: str, pattern: str) -> set[str]:
+    """The test sources that declare what PATTERN names, its namespace and class qualifiers included."""
+    if kind == "namespace":
+        matches = ((file, NAMESPACE_DECLARATION.search(text)) for file, text in _grep_tests(r"^[[:space:]]*namespace[[:space:]]"))
+        return {file for file, match in matches if match and fnmatch.fnmatchcase(match.group(1), pattern)}
+    # Runners write a nested class as Outer+Inner and a generic one as Name`1; the source declares only Inner and Name.
+    pattern = re.sub(r"`\d+", "", pattern).replace("+", ".")
+    qualifier, _, name = pattern.rpartition(".")
+    literal = max(re.split(r"[*?]", name), key=len)
+    if not literal:
+        if not re.search(r"\w", qualifier):
+            return set()
+        if kind == "method":
+            return _files_declaring("class", qualifier)
+        # `Name.*` is every class of a namespace; `Outer+*` is every class nested in one.
+        found = _files_declaring("namespace", qualifier) | _files_declaring("namespace", f"{qualifier}.*")
+        return found or _files_declaring("class", qualifier)
+    declaration, keyword = (TYPE_DECLARATION, "class|record") if kind == "class" else (METHOD_DECLARATION, "void|Task")
+    files: set[str] = set()
+    for file, text in _grep_tests(rf"({keyword})[[:space:]]+[[:alnum:]_]*{literal}"):
+        match = declaration.search(text)
+        if not match or not fnmatch.fnmatchcase(match.group(1), name):
+            continue
+        if re.search(r"\w", qualifier):
+            source = (REPO_ROOT / file).read_text(encoding="utf-8", errors="replace")
+            namespaces = NAMESPACE_DECLARATION.findall(source) or [""]
+            types = TYPE_DECLARATION.findall(source)
+            owners = [*types, *(f"{outer}.{inner}" for outer in types for inner in types if outer != inner)]
+            if kind == "class":
+                owners.append("")
+            scopes = [f".{namespace}.{owner}".rstrip(".") for namespace in namespaces for owner in owners]
+            if not any(fnmatch.fnmatchcase(scope, f"*.{qualifier}") for scope in scopes):
+                continue
+        files.add(file)
+    return files
+
+
+def _test_projects_of(files: set[str]) -> tuple[list[str], list[str]]:
+    """The runnable test projects that hold FILES, and the shared ones."""
+    folders = {PurePosixPath(file).parts[1] for file in files}
+    projects = sorted(f"tests/{name}/{name}.csproj" for name in folders if (REPO_ROOT / f"tests/{name}/{name}.csproj").is_file())
+    runnable = [path for path in projects if PurePosixPath(path).stem.endswith(RUNNABLE_TEST_SUFFIXES)]
+    return runnable, [path for path in projects if path not in runnable]
+
+
+def find_test_project(kind: str, pattern: str) -> int:
+    """Print the one test project whose tests PATTERN selects; exit 2 naming the candidates when it is not one."""
+    unknown = f"cannot tell the test project from {kind} filter '{pattern}'; add TEST_PROJECT=<name>."
+    assembly = "*"
+    if kind == "query":
+        # /<assembly>/<namespace>/<class>/<method>[<property>=<value>]. A query that combines segments with |, &, or !,
+        # or spans them with **, can select several projects, so it needs the project named.
+        path = re.sub(r"\[[^\]]*\]", "", pattern)
+        if re.search(r"[^\w./*?+`]|\*\*", path):
+            return _fail_lookup(unknown, [])
+        assembly, namespace, type_name, method = [segment or "*" for segment in [*path.strip("/").split("/"), "", "", "", ""][:4]]
+        wanted = [(k, v) for k, v in (("namespace", namespace), ("class", type_name), ("method", method)) if re.search(r"\w", v)]
+        if re.fullmatch(r"[\w.]+", assembly):
+            project = f"tests/{assembly}/{assembly}.csproj"
+            if not assembly.endswith(RUNNABLE_TEST_SUFFIXES) or not (REPO_ROOT / project).is_file():
+                return _fail_lookup(f"'{assembly}' in the query names no runnable test project.", [])
+            print(project)
+            return 0
+        if not wanted:
+            return _fail_lookup(unknown, [])
+        # A class can inherit the method from shared test code, so the method narrows only a query without a class.
+        if any(k == "class" for k, _ in wanted):
+            wanted = [(k, v) for k, v in wanted if k != "method"]
+        files = set.intersection(*(_files_declaring(k, v) for k, v in wanted))
+    elif kind == "trait" or not re.search(r"\w", pattern) or re.search(r"[^\w.*?+`]", pattern):
+        return _fail_lookup(unknown, [])
+    else:
+        files = _files_declaring(kind, pattern)
+    runnable, shared = _test_projects_of({file for file in files if fnmatch.fnmatchcase(PurePosixPath(file).parts[1], assembly)})
+    if len(runnable) == 1:
+        print(f"[test] {kind} '{pattern}' is in {PurePosixPath(runnable[0]).stem}", file=sys.stderr)
+        print(runnable[0])
+        return 0
+    if runnable:
+        names = [f"TEST_PROJECT={PurePosixPath(path).stem}" for path in runnable]
+        return _fail_lookup(f"{kind} filter '{pattern}' matches tests in {len(runnable)} projects; add one of:", names)
+    if shared:
+        names = [PurePosixPath(path).stem for path in shared]
+        return _fail_lookup(f"{kind} '{pattern}' is declared only in shared test code; add TEST_PROJECT=<a project that runs it>:", names)
+    return _fail_lookup(f"no test {kind} under tests/ matches '{pattern}'; check the name, or add TEST_PROJECT=<name>.", [])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1317,6 +1479,9 @@ def main() -> int:
     )
     key_parser.add_argument("--dir", required=True, type=Path, help="a directory `affected --out-dir` wrote")
     key_parser.add_argument("--salt", default="", help="settings that change what the proof checks, such as the gate and its options")
+    key_parser.add_argument(
+        "--lock-files", action="store_true", help="the proof checks the lock files: hash every one when the branch changes a project or lock file"
+    )
 
     module_keys_parser = commands.add_parser(
         "module-keys",
@@ -1364,6 +1529,12 @@ def main() -> int:
 
     commands.add_parser("layering", help="check package dependency direction and public namespace names under src/")
 
+    find = commands.add_parser("find-project", help="print the project a name or a test filter means; exit 2 when it is not exactly one")
+    find_by = find.add_mutually_exclusive_group(required=True)
+    find_by.add_argument("--name", help="a project name, with or without the Headless. prefix, or its folder")
+    for kind in ("class", "method", "namespace", "query", "trait"):
+        find_by.add_argument(f"--{kind}", dest=f"test_{kind}", metavar="PATTERN", help=f"an MTP --filter-{kind} pattern")
+
     solution_filter = commands.add_parser(
         "solution-filter",
         help="write a solution filter of solution projects filtered by prefix or suffix",
@@ -1379,6 +1550,7 @@ def main() -> int:
     solution_filter.add_argument(
         "--exclude-suffix", action="append", default=[], metavar="SUFFIX", help="leave out projects named *SUFFIX; repeatable"
     )
+    solution_filter.add_argument("--project", action="append", default=[], metavar="PATH", help="keep only this project; repeatable")
     solution_filter.add_argument("--solution", default="headless-framework.slnx", help="solution the filter points at")
 
     pack_batches = commands.add_parser(
@@ -1390,14 +1562,27 @@ def main() -> int:
 
     args = parser.parse_args()
 
+    if args.command == "find-project":
+        if args.name is not None:
+            return find_project_by_name(args.name)
+        for kind in ("class", "method", "namespace", "query", "trait"):
+            pattern = getattr(args, f"test_{kind}")
+            if pattern is not None:
+                return find_test_project(kind, pattern)
+
     if args.command == "solution-filter":
         solution = REPO_ROOT / args.solution
         include_prefixes = tuple(args.include_prefix)
         exclude_suffixes = tuple(args.exclude_suffix)
+        # An absent project would leave an empty or smaller filter, and a run over it would pass without its tests.
+        absent = sorted(set(args.project) - set(solution_projects(solution)))
+        if absent:
+            raise SystemExit(f"not in {args.solution}: {', '.join(absent)}")
         kept = sorted(
             project
             for project in solution_projects(solution)
             if (not include_prefixes or project.startswith(include_prefixes))
+            and (not args.project or project in args.project)
             and not PurePosixPath(project).stem.endswith(exclude_suffixes)
         )
         write_solution_filter(Path(args.out), solution, kept)
@@ -1446,7 +1631,7 @@ def main() -> int:
         return 0
 
     if args.command == "input-key":
-        print(input_key(args.dir, projects, args.salt))
+        print(input_key(args.dir, projects, args.salt, args.lock_files))
         return 0
 
     if args.command == "module-keys":
