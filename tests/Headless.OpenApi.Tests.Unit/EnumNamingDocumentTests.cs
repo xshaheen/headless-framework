@@ -2,6 +2,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Headless.Api;
 using Headless.OpenApi;
 using Headless.Serializer;
@@ -14,8 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>
-/// Pins that the document lists the enum names the host's naming binds and writes, for a body and for every parameter,
-/// with no schema transformer.
+/// Pins that the document lists the enum names the host's naming binds and writes, for a body and for every parameter.
 /// </summary>
 public sealed class EnumNamingDocumentTests : TestBase
 {
@@ -114,6 +114,38 @@ public sealed class EnumNamingDocumentTests : TestBase
             .ShouldBeJson("""{ "type": "string", "enum": ["not_started", "in_progress"] }""");
     }
 
+    [Fact]
+    public async Task should_describe_every_enum_shape_as_the_platform_converter_does()
+    {
+        var named = await _ShapesAsync(services =>
+            services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy)
+        );
+        var platform = await _ShapesAsync(services =>
+            services.ConfigureHttpJsonOptions(options =>
+                options.SerializerOptions.Converters.Insert(
+                    0,
+                    new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false)
+                )
+            )
+        );
+
+        named["components"]!["schemas"]!.ToJsonString().Should().Contain("in_progress");
+        named["components"]!["schemas"]!.ToJsonString().Should().Be(platform["components"]!["schemas"]!.ToJsonString());
+
+        static Task<JsonNode> _ShapesAsync(Action<IServiceCollection> configure) =>
+            OpenApiTestHost.GetDocumentAsync(
+                builder =>
+                {
+                    builder.Services.AddHeadlessOpenApi();
+                    builder.Services.ConfigureHeadlessMinimalApi();
+                    configure(builder.Services);
+                },
+                app => app.MapPost("/shapes", (TaskShapes body) => TypedResults.Ok(body)),
+                "v1",
+                AbortToken
+            );
+    }
+
     private static string[] _Names(JsonNode document, JsonNode schema)
     {
         var target = schema["items"] ?? schema;
@@ -127,6 +159,25 @@ public sealed class EnumNamingDocumentTests : TestBase
         NotStarted = 0,
         InProgress = 1,
     }
+
+    [Flags]
+    public enum TaskAccess
+    {
+        None = 0,
+        CanRead = 1,
+        CanWrite = 2,
+    }
+
+    public sealed record TaskShapes(
+        TaskState State,
+        TaskState? Optional,
+        TaskState[] Many,
+        List<TaskState?> ManyOptional,
+        Dictionary<string, TaskState> ByName,
+        Dictionary<TaskState, int> Counts,
+        TaskAccess Access,
+        TaskAccess? OptionalAccess
+    );
 
     public sealed record TaskBody(TaskState State);
 

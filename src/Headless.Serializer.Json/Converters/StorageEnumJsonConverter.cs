@@ -7,9 +7,9 @@ namespace Headless.Serializer.Converters;
 /// so a stored record that carries a framework enum reads back on a host with another policy.
 /// </summary>
 [RequiresDynamicCode("JsonStringEnumConverter creates a converter per enum type at run time.")]
-internal sealed class StorageEnumJsonConverter(JsonNamingPolicy policy) : JsonConverterFactory
+internal sealed class StorageEnumJsonConverter(EnumNaming naming) : JsonConverterFactory
 {
-    private readonly JsonStringEnumConverter _application = new(policy, allowIntegerValues: false);
+    private readonly JsonConverterFactory _application = naming.CreateJsonConverter();
     private readonly JsonStringEnumConverter _framework = new(JsonNamingPolicy.CamelCase, allowIntegerValues: false);
 
     public override bool CanConvert(Type typeToConvert) => typeToConvert.IsEnum;

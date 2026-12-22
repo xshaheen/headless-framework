@@ -14,8 +14,16 @@ namespace Headless.Api;
 /// collection sees the member name. The raw query string keeps the client's text, because an application builds paging
 /// and self links from it. An empty value is left alone: ASP.NET Core decides whether it means "absent".
 /// </remarks>
-internal sealed class EnumNamingRequestRewriter(EnumNaming naming, List<RequestEnumValue> values, RequestDelegate next)
+internal sealed class EnumNamingRequestRewriter(
+    EnumNaming naming,
+    List<RequestEnumValue> values,
+    List<RequestEnumFormLoop> formLoops,
+    RequestDelegate next
+)
 {
+    // ASP.NET Core's form mapper refuses a form nested deeper than this.
+    private const int _MaxFormDepth = 64;
+
     private readonly RequestEnumValue[] _route = [.. values.Where(x => x.Source == RequestEnumSource.Route)];
     private readonly RequestEnumValue[] _query = [.. values.Where(x => x.Source == RequestEnumSource.Query)];
     private readonly RequestEnumValue[] _headers = [.. values.Where(x => x.Source == RequestEnumSource.Header)];
@@ -83,7 +91,7 @@ internal sealed class EnumNamingRequestRewriter(EnumNaming naming, List<RequestE
 
     private string? _RewriteQuery(HttpRequest request)
     {
-        Dictionary<string, StringValues>? changed = null;
+        RewrittenQueryFeature? changed = null;
 
         foreach (var value in _query)
         {
@@ -94,15 +102,15 @@ internal sealed class EnumNamingRequestRewriter(EnumNaming naming, List<RequestE
                     return value.Name;
                 }
 
-                changed ??= new(request.Query, StringComparer.OrdinalIgnoreCase);
-                changed[value.Name] = rewritten;
+                if (raw != rewritten)
+                {
+                    changed ??= new(request);
+                    changed.Replace(value.Name, rewritten);
+                }
             }
         }
 
-        if (changed is not null)
-        {
-            RewrittenQueryFeature.Install(request.HttpContext, new QueryCollection(changed));
-        }
+        changed?.Install();
 
         return null;
     }
@@ -137,10 +145,7 @@ internal sealed class EnumNamingRequestRewriter(EnumNaming naming, List<RequestE
 
         foreach (var (key, raw) in form)
         {
-            var name = _WithoutIndexes(key);
-            var value = Array.Find(_form, x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
-
-            if (value is null)
+            if (_FindForm(_WithoutIndexes(key)) is not { } value)
             {
                 continue;
             }
@@ -162,8 +167,42 @@ internal sealed class EnumNamingRequestRewriter(EnumNaming naming, List<RequestE
         return null;
     }
 
+    private RequestEnumValue? _FindForm(string name)
+    {
+        for (var depth = 0; depth <= _MaxFormDepth; depth++)
+        {
+            if (Array.Find(_form, x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)) is { } value)
+            {
+                return value;
+            }
+
+            if (formLoops.Select(x => x.Unwind(name)).FirstOrDefault(x => x is not null) is not { } outer)
+            {
+                return null;
+            }
+
+            name = outer;
+        }
+
+        return null;
+    }
+
     private bool _TryRewrite(RequestEnumValue value, StringValues raw, out StringValues rewritten)
     {
+        if (raw.Count == 1)
+        {
+            var text = raw[0];
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                rewritten = raw;
+                return true;
+            }
+
+            var valid = naming.TryGetMemberNames(value.EnumType, text, out var member);
+            rewritten = member;
+            return valid;
+        }
+
         // ASP.NET Core joins the repeated values of a single parameter with commas, and Enum.TryParse would combine them
         // into a value the client never sent.
         if (raw.Count > 1 && !value.IsCollection && !value.EnumType.IsDefined(typeof(FlagsAttribute), inherit: false))

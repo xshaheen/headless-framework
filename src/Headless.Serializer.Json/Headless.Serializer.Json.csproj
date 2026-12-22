@@ -9,6 +9,7 @@
     <InternalsVisibleTo Include="Headless.EntityFramework.Primitives" />
     <InternalsVisibleTo Include="Headless.Jobs" />
     <InternalsVisibleTo Include="Headless.Messaging" />
+    <InternalsVisibleTo Include="Headless.OpenApi" />
     <InternalsVisibleTo Include="Headless.Serializer.Composition.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>

@@ -91,24 +91,22 @@ public sealed class EnumNaming
     public bool TryParse<TEnum>(ReadOnlySpan<char> text, out TEnum value)
         where TEnum : struct, Enum
     {
-        if (_For(typeof(TEnum)).TryGetMemberNames(text, out var memberNames))
-        {
-            return Enum.TryParse(memberNames, ignoreCase: false, out value);
-        }
-
-        value = default;
-
-        return false;
+        return _For(typeof(TEnum)).TryParse(text, out value);
     }
+
+    internal EnumNames For<TEnum>()
+        where TEnum : struct, Enum => _For(typeof(TEnum));
+
+    internal EnumNames For(Type type) => _For(type);
 
     /// <summary>
     /// Creates a converter that reads and writes every enum with this naming and refuses a number, for a
     /// <see cref="JsonSerializerOptions"/> the framework does not configure.
     /// </summary>
-    [RequiresDynamicCode("JsonStringEnumConverter creates a converter per enum type at run time.")]
+    [RequiresDynamicCode("Creates a converter per enum type at run time.")]
     public JsonConverterFactory CreateJsonConverter()
     {
-        return new JsonStringEnumConverter(Policy, allowIntegerValues: false);
+        return new NamedEnumJsonFactory(this);
     }
 
     /// <summary>
@@ -134,7 +132,7 @@ public sealed class EnumNaming
         {
             if (options.Converters[index] is PresetEnumJsonConverter)
             {
-                options.Converters[index] = new StorageEnumJsonConverter(Policy);
+                options.Converters[index] = new StorageEnumJsonConverter(this);
             }
         }
     }

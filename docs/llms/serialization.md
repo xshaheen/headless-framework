@@ -237,14 +237,13 @@ The place of the call among the registrations does not matter. A second call wit
 | --- | --- |
 | HTTP JSON bodies, MVC and Minimal API | `in_progress` |
 | Route, query, header, and form values, MVC and Minimal API | `in_progress`. An unknown name or a number answers 400 |
-| OpenAPI document | The enum list holds `in_progress`, for bodies and parameters, with no transformer |
+| OpenAPI document | The enum list holds `in_progress`, for bodies and parameters, in a document from `AddHeadlessOpenApi(...)`. A native `AddOpenApi(...)` document lists them only with `AddHeadlessTransformers()` |
 | Application JSON the framework stores or sends: message payloads, job requests, cache entries, JSON blobs and blob metadata, typed settings and features, notification parameters, EF Core JSON value converters | `in_progress` |
 | EF Core enum columns, enum collections, and enums inside `ToJson()` types | `in_progress` under `EnumStorageNaming.SamePolicy`, unchanged under `EnumStorageNaming.MemberName`: `InProgress`, or numbers in an enum collection |
 | Enums a Headless package declares, in stored data | Unchanged, because the framework's own tables and queries name them |
 
-- **Reading.** A parameter accepts the names a JSON body accepts: the exact name, or the C# member name in any casing when the policy renamed that member. `[JsonStringEnumMemberName]` wins over the policy, and then only that name reads. A `[Flags]` combination is a comma-separated list. For an enum without `[Flags]`, a parameter refuses a comma-separated list, which System.Text.Json combines into one value in a body.
+- **Reading.** A parameter accepts the names a JSON body accepts: the exact name, or the C# member name in any casing when the policy renamed that member. `[JsonStringEnumMemberName]` wins over the policy, and then only that name reads. A `[Flags]` combination is a comma-separated list. An enum without `[Flags]` refuses a list, in a parameter and in a body.
 - **Request values the handler sees.** In a Minimal API handler, `request.Query`, `Headers`, `RouteValues`, and `Form` hold the C# member name of a bound enum. `request.QueryString` keeps the client's text. Pass `naming.GetName(value)` as the route value when you generate a link, because an ambient route value holds the member name too.
-- **Recursive form types.** In a Minimal API form type that contains itself, the enums of the inner levels still read the C# member name.
 - **Stored data.** Choose `SamePolicy` for a new database. For a database that already holds rows, choose `MemberName`, or rewrite the rows first, together with every filter, default, and check constraint that names a value: `UPDATE orders SET status = 'in_progress' WHERE status = 'InProgress'`. A column under `SamePolicy` holding any other spelling throws when it is read.
 - **Rolling out on a live host.** A host with the naming still reads the messages, cache entries, and JSON rows written before it. An instance or service without the naming cannot read the new ones, so give every consumer the naming before a producer writes with it. A database query that compares text inside a JSON column misses the old rows until you rewrite them.
 - **Values without a name.** An undeclared value, such as an unset enum with no zero member, throws when a `SamePolicy` column is saved.

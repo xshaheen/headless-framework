@@ -175,6 +175,7 @@ public sealed class RequestValueBindingTests : TestBase
     [InlineData("query", "none")]
     [InlineData("query?status=", "none")]
     [InlineData("access?access=read,WRITE", "Read, Write")]
+    [InlineData("access?access=read&access=WRITE", "Read, Write")]
     [InlineData("list?status=ACTIVE&status=on-hold", "Active|OnHold")]
     [InlineData("route/on-hold", "OnHold")]
     // An explicit [ModelBinder] wins over the naming too.
@@ -189,6 +190,8 @@ public sealed class RequestValueBindingTests : TestBase
     [Theory]
     [InlineData("query?status=1", "status")]
     [InlineData("query?status=bogus", "status")]
+    [InlineData("query?status=ACTIVE&status=2", "status")]
+    [InlineData("access?access=read&access=2", "access")]
     // The naming spells this member on-hold.
     [InlineData("query?status=OnHold", "status")]
     [InlineData("access?access=read,2", "access")]

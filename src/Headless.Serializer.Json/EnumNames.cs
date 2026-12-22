@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace Headless.Serializer;
 
@@ -12,6 +13,7 @@ internal sealed class EnumNames
 {
     private readonly bool _isFlags;
     private readonly Member[] _members;
+    private readonly Dictionary<ulong, Member> _byValue = [];
     private readonly Dictionary<string, Member>.AlternateLookup<ReadOnlySpan<char>> _names;
 
     // System.Text.Json keeps reading the C# name, in any casing, of a member the policy renamed, so this does too.
@@ -29,7 +31,8 @@ internal sealed class EnumNames
 
         _isFlags = enumType.IsDefined(typeof(FlagsAttribute), inherit: false);
         // In the order of Enum.GetNames, which decides the name of a value two members share in System.Text.Json too.
-        _members = Array.ConvertAll(Enum.GetNames(enumType), _Create);
+        var members = Array.ConvertAll(Enum.GetNames(enumType), _Create);
+        _members = _isFlags ? [.. members.OrderByDescending(x => ulong.PopCount(x.Bits))] : [];
         _names = names.GetAlternateLookup<ReadOnlySpan<char>>();
         _memberNames = memberNames.GetAlternateLookup<ReadOnlySpan<char>>();
 
@@ -40,8 +43,22 @@ internal sealed class EnumNames
             var member = new Member(
                 memberName,
                 declaredName ?? policy.ConvertName(memberName),
-                _Bits(field.GetRawConstantValue()!)
+                _RawBits(field.GetRawConstantValue()!),
+                field.GetValue(null)!
             );
+            _byValue.TryAdd(member.Bits, member);
+
+            if (
+                string.IsNullOrWhiteSpace(member.Name)
+                || member.Name.AsSpan().Trim().Length != member.Name.Length
+                || (_isFlags && member.Name.Contains(',', StringComparison.Ordinal))
+                || _IsInteger(member.Name)
+            )
+            {
+                throw new InvalidOperationException(
+                    $"Invalid enum name for {enumType.Name}.{memberName}. Choose a non-numeric name without surrounding spaces."
+                );
+            }
 
             if (!names.TryAdd(member.Name, member))
             {
@@ -60,19 +77,44 @@ internal sealed class EnumNames
         }
     }
 
-    /// <summary>The name of a declared value or combination of declared flags; <see langword="null"/> for any other.</summary>
-    public string? GetName(Enum value)
+    /// <summary>The name written for each declared value, once for a value two members share.</summary>
+    public IEnumerable<string> CanonicalNames => _byValue.Values.Select(x => x.Name);
+
+    private static bool _IsInteger(ReadOnlySpan<char> name)
     {
-        var bits = _Bits(value);
+        var digits = name[0] is '+' or '-' ? name[1..] : name;
+        return !digits.IsEmpty && !digits.ContainsAnyExceptInRange('0', '9');
+    }
 
-        foreach (var member in _members)
+    public bool TryBind(Type type, ReadOnlySpan<char> text, out object? value)
+    {
+        value = _Find(text.Trim())?.Value;
+        return value is not null
+            || (
+                _isFlags
+                && TryGetMemberNames(text, out var names)
+                && Enum.TryParse(type, names, ignoreCase: false, out value)
+            );
+    }
+
+    /// <summary>The name of a declared value or combination of declared flags; <see langword="null"/> for any other.</summary>
+    public string? GetName<TEnum>(TEnum value)
+        where TEnum : struct, Enum
+    {
+        // Use the underlying width to avoid boxing on every format.
+        var bits = Unsafe.SizeOf<TEnum>() switch
         {
-            if (member.Bits == bits)
-            {
-                return member.Name;
-            }
-        }
+            1 => Unsafe.BitCast<TEnum, byte>(value),
+            2 => Unsafe.BitCast<TEnum, ushort>(value),
+            4 => Unsafe.BitCast<TEnum, uint>(value),
+            _ => Unsafe.BitCast<TEnum, ulong>(value),
+        };
 
+        return _byValue.TryGetValue(bits, out var member) ? member.Name : _FormatFlags(bits);
+    }
+
+    private string? _FormatFlags(ulong bits)
+    {
         if (!_isFlags || bits == 0)
         {
             return null;
@@ -82,7 +124,7 @@ internal sealed class EnumNames
         var names = new List<string>();
         var rest = bits;
 
-        foreach (var member in _members.OrderByDescending(x => ulong.PopCount(x.Bits)))
+        foreach (var member in _members)
         {
             if (member.Bits != 0 && (rest & member.Bits) == member.Bits)
             {
@@ -91,7 +133,52 @@ internal sealed class EnumNames
             }
         }
 
+        return rest == 0 ? string.Join(", ", names) : _FormatOverlappingFlags(bits);
+    }
+
+    // Masks that share bits, such as 3 and 6 for 7, cover a value no set of disjoint ones does.
+    private string? _FormatOverlappingFlags(ulong bits)
+    {
+        var names = new List<string>();
+        var rest = bits;
+
+        foreach (var member in _members)
+        {
+            if ((bits & member.Bits) == member.Bits && (rest & member.Bits) != 0)
+            {
+                names.Add(member.Name);
+                rest &= ~member.Bits;
+            }
+        }
+
         return rest == 0 ? string.Join(", ", names) : null;
+    }
+
+    public bool TryParse<TEnum>(ReadOnlySpan<char> text, out TEnum value)
+        where TEnum : struct, Enum
+    {
+        if (_Find(text.Trim()) is { } match)
+        {
+            value = (TEnum)match.Value;
+            return true;
+        }
+
+        value = default;
+        return _isFlags && TryGetMemberNames(text, out var names) && Enum.TryParse(names, ignoreCase: false, out value);
+    }
+
+    public bool TryReadColumn<TEnum>(ReadOnlySpan<char> text, out TEnum value)
+        where TEnum : struct, Enum
+    {
+        text = text.TrimEnd();
+        if (_names.TryGetValue(text, out var match) && ReferenceEquals(match, _byValue[match.Bits]))
+        {
+            value = (TEnum)match.Value;
+            return true;
+        }
+
+        value = default;
+        return _isFlags && TryParse(text, out value) && text.SequenceEqual(GetName(value));
     }
 
     /// <summary>The C# member names, comma-separated, that <paramref name="text"/> spells.</summary>
@@ -136,13 +223,16 @@ internal sealed class EnumNames
         return _names.TryGetValue(name, out var named) || _memberNames.TryGetValue(name, out named) ? named : null;
     }
 
-    // The value's bits, sign-extended, so members and values of any underlying type compare as one.
-    private static ulong _Bits(object value)
-    {
-        return Convert.GetTypeCode(value) == TypeCode.UInt64
-            ? Convert.ToUInt64(value, CultureInfo.InvariantCulture)
-            : unchecked((ulong)Convert.ToInt64(value, CultureInfo.InvariantCulture));
-    }
+    // Match the unsigned load above without sign-extending narrow constants.
+    private static ulong _RawBits(object value) =>
+        value switch
+        {
+            sbyte n => unchecked((byte)n),
+            short n => unchecked((ushort)n),
+            int n => unchecked((uint)n),
+            long n => unchecked((ulong)n),
+            _ => Convert.ToUInt64(value, CultureInfo.InvariantCulture),
+        };
 
-    private sealed record Member(string MemberName, string Name, ulong Bits);
+    private sealed record Member(string MemberName, string Name, ulong Bits, object Value);
 }

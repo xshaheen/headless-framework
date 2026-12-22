@@ -26,10 +26,12 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
     /// <param name="method">The endpoint's handler.</param>
     /// <param name="pattern">The endpoint's route.</param>
     /// <param name="httpMethods">The endpoint's HTTP methods; <see langword="null"/> for any.</param>
+    /// <param name="formLoops">Receives where a form type contains itself.</param>
     public static List<RequestEnumValue> Collect(
         MethodInfo method,
         RoutePattern? pattern,
-        IReadOnlyList<string>? httpMethods
+        IReadOnlyList<string>? httpMethods,
+        List<RequestEnumFormLoop>? formLoops = null
     )
     {
         // ASP.NET Core reads an array without an attribute from the body unless a method of the endpoint has none.
@@ -37,6 +39,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
         var routeNames = pattern?.Parameters.Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
             ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var values = new List<RequestEnumValue>();
+        formLoops ??= [];
 
         foreach (var parameter in method.GetParameters())
         {
@@ -46,7 +49,8 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
                 parameter.Name,
                 routeNames,
                 infersArrayFromBody,
-                values
+                values,
+                formLoops
             );
         }
 
@@ -60,7 +64,8 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
         string? name,
         HashSet<string> routeNames,
         bool infersArrayFromBody,
-        List<RequestEnumValue> values
+        List<RequestEnumValue> values,
+        List<RequestEnumFormLoop> formLoops
     )
     {
         if (name is null)
@@ -74,7 +79,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
         {
             foreach (var (member, memberType, memberName) in _ParameterMembers(type))
             {
-                _CollectParameter(member, memberType, memberName, routeNames, infersArrayFromBody, values);
+                _CollectParameter(member, memberType, memberName, routeNames, infersArrayFromBody, values, formLoops);
             }
 
             return;
@@ -102,7 +107,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
             // A simple form value binds under its own name; the form mapper reads any other type without a prefix.
             if (!_AddEnum(RequestEnumSource.Form, fromForm.Name ?? name, type, values) && !_IsSimple(type))
             {
-                _CollectForm(type, name: "", [], values);
+                _CollectForm(type, name: "", [], values, formLoops);
             }
         }
         else if (routeNames.Contains(name))
@@ -148,7 +153,13 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
 
     // Form names as ASP.NET Core's form mapper builds them: Customer.Status, Items[0].Status, Statuses[0], Prices[key].
     // The index is written empty here because the client chooses it. The kinds are tried in the mapper's order.
-    private static void _CollectForm(Type type, string name, HashSet<Type> path, List<RequestEnumValue> values)
+    private static void _CollectForm(
+        Type type,
+        string name,
+        Dictionary<Type, string> path,
+        List<RequestEnumValue> values,
+        List<RequestEnumFormLoop> formLoops
+    )
     {
         if (_EnumType(type) is { } enumType)
         {
@@ -162,9 +173,29 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
             return;
         }
 
+        // A type that contains itself has no finite list of names, so its inner levels are read as the outer one.
+        if (!path.TryAdd(type, name))
+        {
+            formLoops.Add(new RequestEnumFormLoop(name, path[type]));
+
+            return;
+        }
+
+        _CollectFormMembers(type, name, path, values, formLoops);
+        path.Remove(type);
+    }
+
+    private static void _CollectFormMembers(
+        Type type,
+        string name,
+        Dictionary<Type, string> path,
+        List<RequestEnumValue> values,
+        List<RequestEnumFormLoop> formLoops
+    )
+    {
         if ((_Arguments(type, typeof(IDictionary<,>)) ?? _Arguments(type, typeof(IReadOnlyDictionary<,>))) is { } entry)
         {
-            _CollectForm(entry[1], $"{name}[]", path, values);
+            _CollectForm(entry[1], $"{name}[]", path, values, formLoops);
 
             return;
         }
@@ -177,23 +208,15 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
                 values.Add(new RequestEnumValue(RequestEnumSource.Form, name, itemType, IsCollection: true));
             }
 
-            _CollectForm(item[0], $"{name}[]", path, values);
+            _CollectForm(item[0], $"{name}[]", path, values, formLoops);
 
-            return;
-        }
-
-        // A type that contains itself has no finite list of names; its inner levels are left to ASP.NET Core.
-        if (!path.Add(type))
-        {
             return;
         }
 
         foreach (var (memberType, memberName) in _FormMembers(type))
         {
-            _CollectForm(memberType, name.Length == 0 ? memberName : $"{name}.{memberName}", path, values);
+            _CollectForm(memberType, name.Length == 0 ? memberName : $"{name}.{memberName}", path, values, formLoops);
         }
-
-        path.Remove(type);
     }
 
     private static bool _IsFile(Type type) =>

@@ -82,6 +82,23 @@ public sealed class EnumNamingTests
     }
 
     [Fact]
+    public void should_spell_a_value_only_overlapping_masks_cover()
+    {
+        const MaskOnlyFlags value = MaskOnlyFlags.LowPair | MaskOnlyFlags.HighPair;
+
+        var name = _SnakeCase.GetName(value);
+
+        name.Should().NotBeNull();
+        name.Split(", ").Should().BeEquivalentTo("low_pair", "high_pair");
+        _SnakeCase.TryParse<MaskOnlyFlags>(name, out var read).Should().BeTrue();
+        read.Should().Be(value);
+        var json = JsonSerializer.Serialize(value, _JsonOptions());
+        JsonSerializer.Deserialize<MaskOnlyFlags>(json, _JsonOptions()).Should().Be(value);
+        var undeclared = () => _SnakeCase.GetName(value | (MaskOnlyFlags)8);
+        undeclared.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
     public void should_read_a_declared_name_that_contains_a_comma()
     {
         _ShouldReadAsJson<CommaName>("first,class");
@@ -94,6 +111,29 @@ public sealed class EnumNamingTests
     {
         // Enum.TryParse would OR the two members into a third one.
         _SnakeCase.TryParse<WorkState>("in_progress,done", out _).Should().BeFalse();
+        var read = () => JsonSerializer.Deserialize<WorkState>("\"in_progress,done\"", _JsonOptions());
+        read.Should().Throw<JsonException>();
+    }
+
+    [Fact]
+    public void should_round_trip_an_enum_key_with_a_negative_value()
+    {
+        var options = _JsonOptions();
+        var text = JsonSerializer.Serialize(
+            new Dictionary<SignedState, int> { [SignedState.PreviousDay] = 1 },
+            options
+        );
+        text.Should().Be("""{"previous_day":1}""");
+        JsonSerializer
+            .Deserialize<Dictionary<SignedState, int>>(text, options)
+            .Should()
+            .ContainKey(SignedState.PreviousDay);
+    }
+
+    private enum SignedState
+    {
+        Today = 0,
+        PreviousDay = -1,
     }
 
     [Fact]
@@ -280,6 +320,16 @@ public enum OverlappingFlags
     ReadWrite = CanRead | CanWrite,
     WriteRun = CanWrite | CanRun,
 }
+
+#pragma warning disable CA2217 // Deliberate: the case under test is two masks that share a bit no member names alone.
+[Flags]
+public enum MaskOnlyFlags
+{
+    None = 0,
+    LowPair = 3,
+    HighPair = 6,
+}
+#pragma warning restore CA2217
 
 public enum CommaName
 {

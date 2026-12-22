@@ -16,21 +16,24 @@ namespace Headless.Api;
 /// </summary>
 internal sealed class EnumNamingModelBinder(EnumNaming naming, Type enumType, IModelBinder inner) : IModelBinder
 {
+    private readonly EnumNames _names = naming.For(enumType);
+    private readonly bool _flags = enumType.IsDefined(typeof(FlagsAttribute), inherit: false);
+
     public Task BindModelAsync(ModelBindingContext bindingContext)
     {
         var result = bindingContext.ValueProvider.GetValue(bindingContext.ModelName);
 
         // MVC's own binder knows what an absent or empty value means for a required, optional, or nullable one.
-        if (result == ValueProviderResult.None || string.IsNullOrWhiteSpace(result.FirstValue))
+        if (result == ValueProviderResult.None || (result.Length == 1 && string.IsNullOrWhiteSpace(result.FirstValue)))
         {
             return inner.BindModelAsync(bindingContext);
         }
 
         bindingContext.ModelState.SetModelValue(bindingContext.ModelName, result);
 
-        if (naming.TryGetMemberNames(enumType, result.FirstValue, out var memberNames))
+        if ((result.Length == 1 || _flags) && _names.TryBind(enumType, result.Values.ToString(), out var value))
         {
-            bindingContext.Result = ModelBindingResult.Success(Enum.Parse(enumType, memberNames, ignoreCase: false));
+            bindingContext.Result = ModelBindingResult.Success(value);
         }
         else
         {

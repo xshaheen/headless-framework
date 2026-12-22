@@ -10,6 +10,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Matching;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -24,6 +26,7 @@ public sealed class EnumNamingBindingTests : TestBase
 {
     [Theory]
     [InlineData("/query?status=in_active", "InActive")]
+    [InlineData("/dynamic?status=in_active", "InActive")]
     // The JSON body keeps reading the C# name of a renamed member, so a parameter does too.
     [InlineData("/query?status=inactive", "InActive")]
     [InlineData("/query?STATUS=in_active", "InActive")]
@@ -37,6 +40,7 @@ public sealed class EnumNamingBindingTests : TestBase
     [InlineData("/access?access=can_read&access=can_write", "CanRead, CanWrite")]
     [InlineData("/several-constructors?status=in_active", "InActive")]
     [InlineData("/twice?status=on-hold", "OnHold,OnHold")]
+    [InlineData("/view?STATUS=in_active&q=keep&other=on-hold", "InActive|OnHold|STATUS=InActive,q=keep,other=OnHold")]
     public async Task should_bind_the_spelling_of_the_naming(string url, string expected)
     {
         await using var app = await _StartAsync();
@@ -46,6 +50,7 @@ public sealed class EnumNamingBindingTests : TestBase
 
     [Theory]
     [InlineData("/query?status=2", "status")]
+    [InlineData("/dynamic?status=2", "status")]
     [InlineData("/query?status=IN_ACTIVE", "status")]
     // An attribute replaces the C# name.
     [InlineData("/query?status=OnHold", "status")]
@@ -206,6 +211,67 @@ public sealed class EnumNamingBindingTests : TestBase
         await _ShouldBeInvalidParameterAsync(refused, "Lines[1].Status");
     }
 
+    [Theory]
+    [InlineData("/tree-form", "Status=active&Children[0].Children[0].Status=in_active")]
+    [InlineData("/tree-list-form", "[0].Status=active&[0].Children[0].Children[0].Status=in_active")]
+    [InlineData("/owned-tree-form", "Status=active&Owner.Tree.Owner.Tree.Status=in_active")]
+    public async Task should_bind_the_enums_of_every_level_of_a_recursive_form(string url, string form)
+    {
+        await using var app = await _StartAsync();
+        using var content = new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded");
+
+        using var response = await app.GetTestClient().PostAsync(url, content, AbortToken);
+
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("Active,InActive");
+    }
+
+    [Theory]
+    [InlineData("/tree-form", "Children[0].Children[1].Status")]
+    [InlineData("/owned-tree-form", "Owner.Tree.Owner.Tree.Status")]
+    public async Task should_refuse_a_number_at_an_inner_level_of_a_recursive_form(string url, string name)
+    {
+        await using var app = await _StartAsync();
+        using var content = new FormUrlEncodedContent([new(name, "2")]);
+
+        using var response = await app.GetTestClient().PostAsync(url, content, AbortToken);
+
+        await _ShouldBeInvalidParameterAsync(response, name);
+    }
+
+    [Fact]
+    public async Task should_not_read_a_longer_member_name_as_a_recursive_level()
+    {
+        await using var app = await _StartAsync();
+        using var content = new FormUrlEncodedContent([new("Status", "active"), new("ChildrenStatus", "2")]);
+
+        using var response = await app.GetTestClient().PostAsync("/tree-form", content, AbortToken);
+
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("Active");
+    }
+
+    [Fact]
+    public async Task should_serve_the_other_endpoints_beside_a_form_list_of_itself()
+    {
+        await using var app = await _StartAsync();
+
+        (await app.GetTestClient().GetStringAsync("/query?status=in_active", AbortToken)).Should().Be("InActive");
+        app.Services.GetRequiredService<EndpointDataSource>()
+            .Endpoints.OfType<RouteEndpoint>()
+            .Should()
+            .Contain(x => x.RoutePattern.RawText == "/self-list-form");
+    }
+
+    [Fact]
+    public async Task should_bind_the_endpoint_another_policy_puts_in_place_of_a_dynamic_one()
+    {
+        await using var app = await _StartAsync();
+        var client = app.GetTestClient();
+
+        (await client.GetStringAsync("/replaced?status=in_active", AbortToken)).Should().Be("replacement:InActive");
+        using var number = await client.GetAsync("/replaced?status=2", AbortToken);
+        await _ShouldBeInvalidParameterAsync(number, "status");
+    }
+
     [Fact]
     public async Task should_keep_the_files_of_a_multipart_form()
     {
@@ -241,7 +307,7 @@ public sealed class EnumNamingBindingTests : TestBase
         using var valid = await client.PostAsJsonAsync("/body", new { status = "in_active" }, AbortToken);
         (await valid.Content.ReadAsStringAsync(AbortToken)).Should().Be("""{"status":"in_active"}""");
 
-        foreach (var value in (object[])["OnHold", "bogus", 2])
+        foreach (var value in (object[])["OnHold", "bogus", 2, "2", "active,in_active"])
         {
             using var invalid = await client.PostAsJsonAsync("/body", new { status = value }, AbortToken);
             invalid.StatusCode.Should().Be(HttpStatusCode.BadRequest, $"{value}");
@@ -326,6 +392,8 @@ public sealed class EnumNamingBindingTests : TestBase
             builder.Services.AddHeadlessEnumNaming(naming, EnumStorageNaming.MemberName);
         }
 
+        builder.Services.AddSingleton<MatcherPolicy, ReplacingPolicy>();
+
         var app = builder.Build();
         app.UseAntiforgery();
         _Map(app);
@@ -334,9 +402,58 @@ public sealed class EnumNamingBindingTests : TestBase
         return app;
     }
 
+    private sealed class DynamicRoute : IDynamicEndpointMetadata
+    {
+        public bool IsDynamic => true;
+    }
+
+    private sealed class ReplacedRoute : IDynamicEndpointMetadata
+    {
+        public bool IsDynamic => true;
+    }
+
+    /// <summary>Picks the endpoint for each request, the way a dynamic page or a proxy route does.</summary>
+    private sealed class ReplacingPolicy(EndpointDataSource endpoints) : MatcherPolicy, IEndpointSelectorPolicy
+    {
+        public override int Order => 0;
+
+        public bool AppliesToEndpoints(IReadOnlyList<Endpoint> candidates) =>
+            candidates.Any(x => x.Metadata.GetMetadata<ReplacedRoute>() is not null);
+
+        public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates)
+        {
+            var replacement = endpoints
+                .Endpoints.OfType<RouteEndpoint>()
+                .Single(x => string.Equals(x.RoutePattern.RawText, "/replacement", StringComparison.Ordinal));
+
+            for (var index = 0; index < candidates.Count; index++)
+            {
+                if (candidates[index].Endpoint.Metadata.GetMetadata<ReplacedRoute>() is not null)
+                {
+                    candidates.ReplaceEndpoint(index, replacement, candidates[index].Values);
+                }
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
     private static void _Map(WebApplication app)
     {
+        app.MapGet("/replaced", () => "original").WithMetadata(new ReplacedRoute());
+        app.MapGet("/replacement", (NamedStatus status) => $"replacement:{status}");
+        app.MapPost("/tree-form", ([FromForm] NamedTree tree) => string.Join(',', tree.All())).DisableAntiforgery();
+        app.MapPost("/tree-list-form", ([FromForm] List<NamedTree> trees) =>
+                string.Join(',', trees.SelectMany(x => x.All()))
+            )
+            .DisableAntiforgery();
+        app.MapPost("/owned-tree-form", ([FromForm] NamedOwnedTree tree) =>
+                $"{tree.Status},{tree.Owner?.Tree?.Owner?.Tree?.Status}"
+            )
+            .DisableAntiforgery();
+        app.MapPost("/self-list-form", ([FromForm] NamedSelfList list) => list.Count).DisableAntiforgery();
         app.MapGet("/query", (NamedStatus? status) => status?.ToString() ?? "none");
+        app.MapGet("/dynamic", (NamedStatus status) => status.ToString()).WithMetadata(new DynamicRoute());
         app.MapGet("/default", (NamedStatus status = NamedStatus.OnHold) => status.ToString());
         app.MapGet("/list", ([FromQuery] NamedStatus[] status) => string.Join('|', status));
         app.MapGet("/access", (NamedAccess access) => access.ToString());
@@ -350,6 +467,9 @@ public sealed class EnumNamingBindingTests : TestBase
             $"{status},{again}"
         );
         app.MapGet("/link", (NamedStatus status, HttpRequest request) => $"{status} {request.QueryString}");
+        app.MapGet("/view", (NamedStatus status, NamedStatus other, HttpRequest request) =>
+            $"{status}|{other}|{string.Join(',', request.Query.Select(x => $"{x.Key}={x.Value}"))}"
+        );
         app.MapGet("/replaced-query", (NamedStatus status, HttpRequest request) =>
         {
             request.QueryString = new QueryString("?code=404");
@@ -442,6 +562,34 @@ public sealed class NamedSearch
 
     public NamedStatus? Status { get; set; }
 }
+
+public sealed class NamedTree
+{
+    public NamedStatus? Status { get; set; }
+
+    public string? ChildrenStatus { get; set; }
+
+    public List<NamedTree>? Children { get; set; }
+
+    /// <summary>The statuses that are set, outer levels first.</summary>
+    public IEnumerable<NamedStatus> All() =>
+        [.. Status is { } status ? (NamedStatus[])[status] : [], .. (Children ?? []).SelectMany(x => x.All())];
+}
+
+/// <summary>Contains itself through another type.</summary>
+public sealed class NamedOwnedTree
+{
+    public NamedStatus? Status { get; set; }
+
+    public NamedTreeOwner? Owner { get; set; }
+}
+
+public sealed class NamedTreeOwner
+{
+    public NamedOwnedTree? Tree { get; set; }
+}
+
+public sealed class NamedSelfList : List<NamedSelfList>;
 
 public sealed class NamedLine
 {

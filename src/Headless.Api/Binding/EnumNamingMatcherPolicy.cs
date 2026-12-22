@@ -17,14 +17,18 @@ namespace Headless.Api;
 /// <remarks>
 /// <para>
 /// ASP.NET Core parses such an enum with <c>Enum.TryParse</c> and offers no way to change that, and no endpoint filter
-/// runs before binding. Routing sees every endpoint, so the policy swaps the matched one for an endpoint that first
-/// rewrites the enum values to the member names <c>Enum.TryParse</c> reads. The swap keeps the metadata, so
-/// authorization, CORS, and the OpenAPI document see the same endpoint. An MVC action binds through
-/// <see cref="EnumNamingModelBinder"/> instead.
+/// runs before binding. Routing sees every endpoint, so while it builds its graph the policy swaps each one that binds
+/// an enum for an endpoint that first rewrites the enum values to the member names <c>Enum.TryParse</c> reads. The swap
+/// keeps the metadata, so authorization, CORS, and the OpenAPI document see the same endpoint. An endpoint marked with
+/// <see cref="IDynamicEndpointMetadata"/> may be replaced for each request, so it is swapped then. An MVC action binds
+/// through <see cref="EnumNamingModelBinder"/> instead.
 /// </para>
 /// <para>Without a naming the policy applies to no endpoint and routing skips it.</para>
 /// </remarks>
-internal sealed class EnumNamingMatcherPolicy(EnumNaming? naming = null) : MatcherPolicy, IEndpointSelectorPolicy
+internal sealed class EnumNamingMatcherPolicy(EnumNaming? naming = null)
+    : MatcherPolicy,
+        INodeBuilderPolicy,
+        IEndpointSelectorPolicy
 {
     // One endpoint per routed endpoint, itself when it binds no enum; weak, so a rebuilt data source frees the old ones.
     private readonly ConditionalWeakTable<Endpoint, Endpoint> _endpoints = [];
@@ -32,9 +36,13 @@ internal sealed class EnumNamingMatcherPolicy(EnumNaming? naming = null) : Match
     // After every policy that chooses between endpoints; this one only wraps the endpoint they leave.
     public override int Order => 10_001;
 
-    public bool AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints)
+    // An earlier selector may replace a dynamic candidate, so the graph cannot hold the endpoint to swap.
+    bool IEndpointSelectorPolicy.AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints) =>
+        naming is not null && ContainsDynamicEndpoints(endpoints);
+
+    bool INodeBuilderPolicy.AppliesToEndpoints(IReadOnlyList<Endpoint> endpoints)
     {
-        if (naming is null)
+        if (naming is null || ContainsDynamicEndpoints(endpoints))
         {
             return false;
         }
@@ -49,6 +57,13 @@ internal sealed class EnumNamingMatcherPolicy(EnumNaming? naming = null) : Match
 
         return false;
     }
+
+    // One unconditional edge with every candidate in order; without a selector policy routing keeps its fast path.
+    public IReadOnlyList<PolicyNodeEdge> GetEdges(IReadOnlyList<Endpoint> endpoints) =>
+        [new PolicyNodeEdge("Enum naming", endpoints.Select(_Get).ToArray())];
+
+    public PolicyJumpTable BuildJumpTable(int exitDestination, IReadOnlyList<PolicyJumpTableEdge> edges) =>
+        new StaticDestination(edges[0].Destination);
 
     public Task ApplyAsync(HttpContext httpContext, CandidateSet candidates)
     {
@@ -84,20 +99,27 @@ internal sealed class EnumNamingMatcherPolicy(EnumNaming? naming = null) : Match
             return endpoint;
         }
 
+        var formLoops = new List<RequestEnumFormLoop>();
         var values = RequestEnumValue.Collect(
             method,
             route.RoutePattern,
-            route.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods
+            route.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods,
+            formLoops
         );
 
         return values.Count == 0
             ? endpoint
             : new RouteEndpoint(
-                new EnumNamingRequestRewriter(naming!, values, next).InvokeAsync,
+                new EnumNamingRequestRewriter(naming!, values, formLoops, next).InvokeAsync,
                 route.RoutePattern,
                 route.Order,
                 route.Metadata,
                 route.DisplayName
             );
+    }
+
+    private sealed class StaticDestination(int destination) : PolicyJumpTable
+    {
+        public override int GetDestination(HttpContext httpContext) => destination;
     }
 }

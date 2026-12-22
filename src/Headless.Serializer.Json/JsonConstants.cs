@@ -188,9 +188,7 @@ public static class JsonConstants
         // String dictionary keys are data (identifiers, role names, user input), not member names, so they go out as
         // written; a response that wants camelCase keys, such as validation errors, names them itself.
         options.DictionaryKeyPolicy = null;
-        // Enums go out under their member names, so a route, query, or header value a client copies from a response or
-        // the OpenAPI document is the text Enum.TryParse already reads, and binding it needs no rewrite or allocation.
-        _AddDefaultConverters(options, enumNaming?.Policy, isChosen: enumNaming is not null);
+        _AddDefaultConverters(options, enumNamingPolicy: null, isChosen: false, enumNaming);
 
         return options;
     }
@@ -269,10 +267,13 @@ public static class JsonConstants
     private static void _AddDefaultConverters(
         JsonSerializerOptions options,
         JsonNamingPolicy? enumNamingPolicy,
-        bool isChosen
+        bool isChosen,
+        EnumNaming? naming = null
     )
     {
-        var enumConverter = options.Converters.FirstOrDefault(x => x is JsonStringEnumConverter);
+        var enumConverter = options.Converters.FirstOrDefault(x =>
+            x is JsonStringEnumConverter or NamedEnumJsonFactory
+        );
 
         if (enumConverter is not null)
         {
@@ -280,9 +281,9 @@ public static class JsonConstants
         }
 
         options.Converters.Add(
-            isChosen
-                ? new JsonStringEnumConverter(enumNamingPolicy, allowIntegerValues: false)
-                : new PresetEnumJsonConverter(enumNamingPolicy)
+            naming is not null ? naming.CreateJsonConverter()
+            : isChosen ? new JsonStringEnumConverter(enumNamingPolicy, allowIntegerValues: false)
+            : new PresetEnumJsonConverter(enumNamingPolicy)
         );
         options.Converters.Add(new IpAddressJsonConverter());
     }
