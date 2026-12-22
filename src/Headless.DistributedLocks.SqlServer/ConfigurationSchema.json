@@ -14,13 +14,13 @@
               "properties": {
                 "CommandTimeout": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "ADO.NET command timeout applied to lock acquisition, release, and liveness-probe commands. Must be greater than TimeSpan.Zero and no greater than 10 minutes; validated on startup. Defaults to 30 seconds.",
                   "default": "00:00:30"
                 },
                 "ConnectionProbeInterval": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How often a monitored lock runs its liveness probe on the holding connection. The probe is the only signal for a silently-dead connection (a dropped network path, or a session killed on the server), which never raises StateChange, so this bounds how long such a loss goes unreported through LostToken. Must be greater than TimeSpan.Zero and no greater than 10 minutes; validated on startup. Defaults to 30 seconds.",
                   "default": "00:00:30"
                 },

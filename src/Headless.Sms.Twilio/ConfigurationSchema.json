@@ -115,7 +115,7 @@
             "string",
             "null"
           ],
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Optional maximum duration a message may remain queued in Twilio before being dropped (whole seconds between 1 second and 10 hours / 36,000 seconds). Useful for time-sensitive messages such as one-time codes."
         }
       },
@@ -244,7 +244,7 @@
                     "string",
                     "null"
                   ],
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Optional maximum duration a message may remain queued in Twilio before being dropped (whole seconds between 1 second and 10 hours / 36,000 seconds). Useful for time-sensitive messages such as one-time codes."
                 }
               },

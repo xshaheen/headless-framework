@@ -11,13 +11,13 @@
           "properties": {
             "MaximumLeaseDuration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the longest duration a grant or renewal accepts. It bounds how long a crashed holder blocks the resource before a takeover or sweep can recover it. Default: 1 day.",
               "default": "1.00:00:00"
             },
             "MinimumLeaseDuration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the shortest duration a grant or renewal accepts. A lease shorter than a database round trip expires before its holder can use it. Default: 1 second.",
               "default": "00:00:01"
             },

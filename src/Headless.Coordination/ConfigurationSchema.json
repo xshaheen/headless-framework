@@ -16,13 +16,13 @@
             },
             "DeadRetentionWindow": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the minimum duration dead node records are retained in the backing store before becoming eligible for removal. Must be at least twice HeartbeatInterval, so a reader is guaranteed to see the dead record at least once before it disappears. This value is a floor, not a ceiling: a provider may retain dead records longer. The relational providers prune shortly after DeadThreshold, while the Redis store keeps records for its RedisKnownNodeRetention (7 days by default). Consumers must classify by NodeLivenessState rather than assume dead records are removed immediately after this window.",
               "default": "00:00:30"
             },
             "DeadThreshold": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the elapsed time since the last heartbeat before a node is permanently classified as NodeLivenessState.Dead. Once dead, the incarnation is ineligible for recovery.",
               "default": "00:00:30"
             },
@@ -35,7 +35,7 @@
             },
             "HeartbeatInterval": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how often the heartbeat background service calls HeartbeatAsync. Must be positive and less than SuspicionThreshold.",
               "default": "00:00:05"
             },
@@ -72,7 +72,7 @@
                 "string",
                 "null"
               ],
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long before DeadThreshold the local node fences itself. The node measures its fence from the instant just before its registration write and from the start of each accepted heartbeat, and stops treating itself as a member at that anchor plus DeadThreshold minus this margin, so it stops stamping work before any peer can classify it NodeLivenessState.Dead and reclaim that work. A timer enforces the deadline even when no heartbeat completes, and Identity reads null from that instant. The fence runs only on a host that runs the membership heartbeat."
             },
             "Storage": {
@@ -89,7 +89,7 @@
             },
             "SuspicionThreshold": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the elapsed time since the last heartbeat before a node transitions to NodeLivenessState.Suspected. Must be less than DeadThreshold.",
               "default": "00:00:15"
             }

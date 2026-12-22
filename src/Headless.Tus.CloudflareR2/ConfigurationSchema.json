@@ -64,7 +64,7 @@
                     "string",
                     "null"
                   ],
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long R2 keeps an incomplete multipart upload before aborting it, when a custom bucket lifecycle rule overrides R2's 7-day default. null uses R2's 7-day window."
                 },
                 "PartClaimWindow": {
@@ -79,7 +79,7 @@
                 },
                 "PersistTimeout": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long the store keeps trying to persist bytes it already received after the client disconnects. Defaults to 30 seconds; must be positive.",
                   "default": "00:00:30"
                 },

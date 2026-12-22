@@ -11,19 +11,19 @@
           "properties": {
             "ApplicationSaveLockAcquireTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Maximum time to wait when acquiring the per-application save lock. Default: 5 minutes.",
               "default": "00:05:00"
             },
             "ApplicationSaveLockExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the per-application save lock is held, preventing concurrent saves from the same app. Default: 10 minutes.",
               "default": "00:10:00"
             },
             "CommonPermissionsUpdatedStampCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the cross-application update stamp is kept in the distributed cache before it must be regenerated. Default: 30 days.",
               "default": "30.00:00:00"
             },
@@ -34,13 +34,13 @@
             },
             "CrossApplicationsCommonLockAcquireTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Maximum time to wait when acquiring CrossApplicationsCommonLockKey. Default: 5 minutes.",
               "default": "00:05:00"
             },
             "CrossApplicationsCommonLockExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the CrossApplicationsCommonLockKey distributed lock is held. Default: 10 minutes.",
               "default": "00:10:00"
             },
@@ -51,13 +51,13 @@
             },
             "DynamicDefinitionsMemoryCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long an application instance may serve definitions from its in-memory cache before re-checking the distributed stamp. Lower values reduce staleness at the cost of more distributed-cache reads. Default: 30 seconds.",
               "default": "00:00:30"
             },
             "GrantCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long a resolved grant status stays in the distributed grant cache before the next check reloads it from the store. Writes through IPermissionManager and the grant repository evict the affected entries immediately, so this bounds staleness only for writes that bypass both; a long-lived consumer that must observe those calls RefreshAsync. Default: 5 hours.",
               "default": "05:00:00"
             },
@@ -68,7 +68,7 @@
             },
             "PermissionsHashCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the SHA-256 hash of the last successfully saved permission set is cached in the distributed cache. The hash is used to skip no-op saves. Default: 30 days.",
               "default": "30.00:00:00"
             },

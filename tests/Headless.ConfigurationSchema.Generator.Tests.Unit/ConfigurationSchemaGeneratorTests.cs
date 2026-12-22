@@ -725,6 +725,41 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
             .NotBeEmpty();
     }
 
+    [Theory]
+    [InlineData("10675199.02:48:05.4775807", true)] // TimeSpan.MaxValue
+    [InlineData("-10675199.02:48:05.4775808", true)] // TimeSpan.MinValue
+    [InlineData("10675199", true)]
+    [InlineData("00:00:30", true)]
+    [InlineData("106751990.02:48:05", false)]
+    [InlineData("106751990", false)]
+    [InlineData("1.24:00:00", false)]
+    [InlineData("00:00:05.47758070", false)]
+    [InlineData("not-a-timespan", false)]
+    public async Task should_accept_the_full_time_span_range_and_reject_malformed_values(string value, bool isValid)
+    {
+        const string source = """
+            using System;
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Sample", typeof(Sample.SampleOptions))]
+
+            namespace Sample;
+
+            public sealed class SampleOptions
+            {
+                public TimeSpan Timeout { get; set; } = TimeSpan.MaxValue;
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("TimeSpanRangeProvider", source);
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+        var schema = await JsonSchema.FromJsonAsync(schemaJson!, TestContext.Current.CancellationToken);
+
+        var errors = schema.Validate($$"""{ "Sample": { "Timeout": "{{value}}" } }""");
+
+        (errors.Count == 0).Should().Be(isValid);
+    }
+
     private (string DllPath, string[] ReferencePaths) _CompileAssembly(string assemblyName, string source)
     {
         var attributePath = Path.Combine(
