@@ -164,7 +164,13 @@ internal sealed record TimeJobRelationalMapping(
     string? JoinIdIndex,
     string WorkflowId,
     string? WorkflowIdIndex,
-    string CancelRequested
+    string CancelRequested,
+    string CancelRequestedAt,
+    string EligibleAt,
+    string IncompatibleBackoffUntil,
+    string AttemptStartedAt,
+    string CompensationForStepId,
+    string CompensationAttemptTimeoutTicks
 )
 {
     public static TimeJobRelationalMapping Create<TDbContext, TTimeJob>(TDbContext dbContext)
@@ -207,7 +213,13 @@ internal sealed record TimeJobRelationalMapping(
             _SingleColumnIndex(entity, nameof(TimeJobEntity.JoinId), store, sql),
             Column(nameof(TimeJobEntity.WorkflowId)),
             _SingleColumnIndex(entity, nameof(TimeJobEntity.WorkflowId), store, sql),
-            Column(nameof(TimeJobEntity.CancelRequested))
+            Column(nameof(TimeJobEntity.CancelRequested)),
+            Column(nameof(TimeJobEntity.CancelRequestedAt)),
+            Column(nameof(TimeJobEntity.EligibleAt)),
+            Column(nameof(TimeJobEntity.IncompatibleBackoffUntil)),
+            Column(nameof(TimeJobEntity.AttemptStartedAt)),
+            Column(nameof(TimeJobEntity.CompensationForStepId)),
+            Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks))
         );
     }
 
@@ -246,7 +258,9 @@ internal sealed record WorkflowInstanceRelationalMapping(
     string Status,
     string TenantId,
     string CorrelationId,
-    string CancelRequested,
+    string Revision,
+    string EndReason,
+    string CurrentCompensationRound,
     string RetentionSeconds,
     string PurgeAfter,
     string CreatedAt,
@@ -288,7 +302,9 @@ internal sealed record WorkflowInstanceRelationalMapping(
             Column(nameof(JobWorkflowInstanceEntity.Status)),
             Column(nameof(JobWorkflowInstanceEntity.TenantId)),
             Column(nameof(JobWorkflowInstanceEntity.CorrelationId)),
-            Column(nameof(JobWorkflowInstanceEntity.CancelRequested)),
+            Column(nameof(JobWorkflowInstanceEntity.Revision)),
+            Column(nameof(JobWorkflowInstanceEntity.EndReason)),
+            Column(nameof(JobWorkflowInstanceEntity.CurrentCompensationRound)),
             Column(nameof(JobWorkflowInstanceEntity.RetentionSeconds)),
             Column(nameof(JobWorkflowInstanceEntity.PurgeAfter)),
             Column(nameof(JobWorkflowInstanceEntity.CreatedAt)),

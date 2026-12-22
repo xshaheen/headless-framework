@@ -1,0 +1,1910 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data;
+using System.Globalization;
+using Headless.Checks;
+using Headless.Fencing;
+using Headless.Jobs.Internal;
+using Headless.Sql;
+using Microsoft.EntityFrameworkCore;
+
+#pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock.
+namespace Headless.Jobs.Infrastructure;
+
+internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob, TCronJob>
+    where TDbContext : DbContext
+    where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    where TCronJob : CronJobEntity, new()
+{
+    public async Task<JobCompensationArmOutcome> ArmStaticCompensationAsync(
+        FencedRow<Guid> stepRow,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(stepRow);
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    if (!_IsWorkflowInstanceMapped(dbContext) || !_IsCompensationDescriptorsMapped(dbContext))
+                    {
+                        return JobCompensationArmOutcome.AlreadyArmed;
+                    }
+
+                    // Level 1: lock workflow instance first so arming serializes with workflow cancel/drain/completion.
+                    var instance = await _LockWorkflowInstanceAsync(dbContext, workflowId, ct).ConfigureAwait(false);
+                    if (
+                        instance is null
+                        || instance.Status != JobWorkflowStatus.Running
+                        || instance.EndReason is not null
+                    )
+                    {
+                        return JobCompensationArmOutcome.FenceLost;
+                    }
+
+                    // Level 2: fence on the running step's live lease generation, not cancel-requested, and not an undo row.
+                    var set = JobsRowSet.For<TTimeJob>(dbContext).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                    var statusCol = set.Column(nameof(TimeJobEntity.Status));
+                    var runningParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.InProgress);
+                    var wfCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+                    var wfParam = set.Parameter(nameof(TimeJobEntity.WorkflowId), workflowId);
+                    var compCol = set.Column(nameof(TimeJobEntity.CompensationForStepId));
+                    var condition =
+                        $"{statusCol} = {runningParam} AND {wfCol} = {wfParam} AND {compCol} IS NULL AND {JobsClaimedWrite.NotCancelRequestedCondition(set)}";
+
+                    var written = await FencedRows
+                        .WriteAsync<Guid, bool>(
+                            JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
+                            JobsLeaseRows.Connection(dbContext),
+                            JobsLeaseRows.Transaction(dbContext),
+                            JobsLeaseRows.On(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext), stepRow),
+                            set.ToWrite(condition),
+                            static (_, _) => ValueTask.FromResult(true),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (!written.IsAccepted)
+                    {
+                        return JobCompensationArmOutcome.FenceLost;
+                    }
+
+                    var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                    var descriptor = await dbContext
+                        .Set<JobCompensationDescriptorEntity>()
+                        .FirstOrDefaultAsync(
+                            d => d.WorkflowId == workflowId && d.StepId == stepRow.Key && d.IsStatic,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (descriptor is null || descriptor.IsArmed)
+                    {
+                        return JobCompensationArmOutcome.AlreadyArmed;
+                    }
+
+                    descriptor.IsArmed = true;
+                    descriptor.ArmedAt = now;
+                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+                    return JobCompensationArmOutcome.Armed;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<JobCompensationRegistrationResult> RegisterWorkflowCompensationAsync(
+        JobCompensationRegistrationRequest request,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(request);
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    if (!_IsWorkflowInstanceMapped(dbContext) || !_IsCompensationDescriptorsMapped(dbContext))
+                    {
+                        throw new InvalidOperationException(
+                            "Workflow compensation requires JobCompensationDescriptors and WorkflowInstances to be mapped."
+                        );
+                    }
+
+                    // Level 1: lock workflow instance and stamp ChangedAt so concurrent registrations across sibling
+                    // steps serialize cleanly even under PostgreSQL REPEATABLE READ and SQL Server SNAPSHOT isolation.
+                    var instance = await _LockWorkflowInstanceAsync(dbContext, request.WorkflowId, ct)
+                        .ConfigureAwait(false);
+                    if (
+                        instance is null
+                        || instance.Status != JobWorkflowStatus.Running
+                        || instance.EndReason is not null
+                    )
+                    {
+                        return new JobCompensationRegistrationResult
+                        {
+                            Outcome = JobCompensationRegistrationOutcome.FenceLost,
+                        };
+                    }
+
+                    // Level 2: fence on the running step's live lease generation, holder (when supplied), not cancelled,
+                    // and not an undo row.
+                    var stepRow = new FencedRow<Guid>(
+                        JobsLeaseTables.For(JobType.TimeJob),
+                        request.StepId,
+                        request.ClaimGeneration
+                    );
+                    var set = JobsRowSet.For<TTimeJob>(dbContext).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                    var statusCol = set.Column(nameof(TimeJobEntity.Status));
+                    var runningParam = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.InProgress);
+                    var wfCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+                    var wfParam = set.Parameter(nameof(TimeJobEntity.WorkflowId), request.WorkflowId);
+                    var compCol = set.Column(nameof(TimeJobEntity.CompensationForStepId));
+                    var condition =
+                        $"{statusCol} = {runningParam} AND {wfCol} = {wfParam} AND {compCol} IS NULL AND {JobsClaimedWrite.NotCancelRequestedCondition(set)}";
+
+                    if (request.ClaimOwner is { Length: > 0 } owner)
+                    {
+                        var holderCol = JobsLeaseGrant.Columns<TTimeJob>(dbContext).Holder;
+                        var holderParam = set.LeaseParameter(nameof(RowLeaseSnapshot.Holder), owner);
+                        condition += $" AND {holderCol} = {holderParam}";
+                    }
+
+                    var written = await FencedRows
+                        .WriteAsync<Guid, bool>(
+                            JobsLeaseRows.TimeJobs<TTimeJob>(dbContext),
+                            JobsLeaseRows.Connection(dbContext),
+                            JobsLeaseRows.Transaction(dbContext),
+                            JobsLeaseRows.On(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext), stepRow),
+                            set.ToWrite(condition),
+                            static (_, _) => ValueTask.FromResult(true),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (!written.IsAccepted)
+                    {
+                        return new JobCompensationRegistrationResult
+                        {
+                            Outcome = JobCompensationRegistrationOutcome.FenceLost,
+                        };
+                    }
+
+                    // Touch WorkflowInstances.ChangedAt to force write-conflict detection under REPEATABLE READ /
+                    // SNAPSHOT isolation if another transaction concurrently registered descriptors on this workflow.
+                    await dbContext
+                        .Set<JobWorkflowInstanceEntity>()
+                        .Where(x => x.Id == request.WorkflowId)
+                        .ExecuteUpdateAsync(s => s.SetChangedAt(), ct)
+                        .ConfigureAwait(false);
+
+                    var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+
+                    var descriptors = await dbContext
+                        .Set<JobCompensationDescriptorEntity>()
+                        .Where(d => d.WorkflowId == request.WorkflowId)
+                        .OrderBy(d => d.StepId)
+                        .ThenBy(d => d.Ordinal)
+                        .ToListAsync(ct)
+                        .ConfigureAwait(false);
+
+                    var stepCount = 0;
+                    var maxOrdinal = -1;
+                    long totalWorkflowBytes = 0;
+
+                    for (var i = 0; i < descriptors.Count; i++)
+                    {
+                        var existing = descriptors[i];
+                        totalWorkflowBytes += existing.RequestPayloadBytes;
+
+                        if (existing.StepId != request.StepId)
+                        {
+                            continue;
+                        }
+
+                        stepCount++;
+                        if (existing.Ordinal > maxOrdinal)
+                        {
+                            maxOrdinal = existing.Ordinal;
+                        }
+
+                        if (
+                            string.Equals(existing.Function, request.Function, StringComparison.Ordinal)
+                            && existing.HasExplicitOperationKey == request.HasExplicitOperationKey
+                            && string.Equals(existing.OperationKey, request.OperationKey, StringComparison.Ordinal)
+                        )
+                        {
+                            if (_MatchesCompensationRegistration(existing, request))
+                            {
+                                if (!existing.IsArmed)
+                                {
+                                    existing.IsArmed = true;
+                                    existing.ArmedAt = now;
+                                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+                                    markCommitStarted();
+                                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+                                }
+
+                                return new JobCompensationRegistrationResult
+                                {
+                                    Outcome = JobCompensationRegistrationOutcome.Replayed,
+                                };
+                            }
+
+                            return new JobCompensationRegistrationResult
+                            {
+                                Outcome = JobCompensationRegistrationOutcome.Conflict,
+                                Message =
+                                    $"Conflicting compensation registration for step '{request.StepId:D}', function '{request.Function}', operation key '{request.OperationKey}': payload or frozen policy differs from the existing registration.",
+                            };
+                        }
+                    }
+
+                    if (stepCount >= request.MaxCompensationsPerStep)
+                    {
+                        return new JobCompensationRegistrationResult
+                        {
+                            Outcome = JobCompensationRegistrationOutcome.LimitExceeded,
+                            Message = string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"Step '{request.StepId:D}' already has the maximum of {request.MaxCompensationsPerStep} compensation descriptors."
+                            ),
+                        };
+                    }
+
+                    if (descriptors.Count >= request.MaxCompensationsPerWorkflow)
+                    {
+                        return new JobCompensationRegistrationResult
+                        {
+                            Outcome = JobCompensationRegistrationOutcome.LimitExceeded,
+                            Message = string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"Workflow '{request.WorkflowId:D}' already has the maximum of {request.MaxCompensationsPerWorkflow} compensation descriptors."
+                            ),
+                        };
+                    }
+
+                    if (totalWorkflowBytes + request.RequestPayloadBytes > request.MaxWorkflowCompensationBytes)
+                    {
+                        return new JobCompensationRegistrationResult
+                        {
+                            Outcome = JobCompensationRegistrationOutcome.LimitExceeded,
+                            Message = string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"Workflow '{request.WorkflowId:D}' compensation descriptors would exceed the maximum of {request.MaxWorkflowCompensationBytes} bytes."
+                            ),
+                        };
+                    }
+
+                    await dbContext
+                        .Set<JobCompensationDescriptorEntity>()
+                        .AddAsync(
+                            new JobCompensationDescriptorEntity
+                            {
+                                Id = GuidGenerator.Create(),
+                                WorkflowId = request.WorkflowId,
+                                StepId = request.StepId,
+                                Ordinal = maxOrdinal + 1,
+                                IsStatic = false,
+                                IsArmed = true,
+                                ArmedAt = now,
+                                Function = request.Function,
+                                ContractVersion = request.ContractVersion,
+                                HasExplicitOperationKey = request.HasExplicitOperationKey,
+                                OperationKey = request.OperationKey,
+                                Request = request.Request?.ToArray(),
+                                RequestDigest = request.RequestDigest,
+                                RequestPayloadBytes = request.RequestPayloadBytes,
+                                Description = request.Description,
+                                Retries = request.Retries,
+                                RetryIntervals = request.RetryIntervals?.ToArray(),
+                                Culture = request.Culture,
+                                UICulture = request.UICulture,
+                                AttemptTimeoutTicks = request.AttemptTimeoutTicks,
+                                State = JobCompensationDescriptorState.Pending,
+                                CreatedAt = now,
+                            },
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return new JobCompensationRegistrationResult
+                    {
+                        Outcome = JobCompensationRegistrationOutcome.Registered,
+                    };
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private static bool _MatchesCompensationRegistration(
+        JobCompensationDescriptorEntity existing,
+        JobCompensationRegistrationRequest request
+    )
+    {
+        if (
+            !string.Equals(existing.ContractVersion, request.ContractVersion, StringComparison.Ordinal)
+            || !string.Equals(existing.RequestDigest, request.RequestDigest, StringComparison.Ordinal)
+            || existing.Retries != request.Retries
+            || existing.AttemptTimeoutTicks != request.AttemptTimeoutTicks
+            || !string.Equals(existing.Description, request.Description, StringComparison.Ordinal)
+            || !string.Equals(existing.Culture, request.Culture, StringComparison.Ordinal)
+            || !string.Equals(existing.UICulture, request.UICulture, StringComparison.Ordinal)
+        )
+        {
+            return false;
+        }
+
+        if (existing.RetryIntervals is null && request.RetryIntervals is null)
+        {
+            return true;
+        }
+
+        if (existing.RetryIntervals is null || request.RetryIntervals is null)
+        {
+            return false;
+        }
+
+        return existing.RetryIntervals.AsSpan().SequenceEqual(request.RetryIntervals);
+    }
+
+    /// <summary>
+    /// Shared drain routine for workflow termination (cancellation today, deadlines in the next slice).
+    /// Acquires locks in global order: Level 1 WorkflowInstances -> Level 2 TimeJobs ordered by Id -> Level 3
+    /// completion row -> Level 4 signal keys and workflow events.
+    /// </summary>
+    private async Task<WorkflowCancellationResult> _DrainWorkflowForTerminationInTxAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        JobWorkflowEndReason endReason,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        int retryAttempt,
+        CancellationToken cancellationToken
+    )
+    {
+        var instance = await _LockWorkflowInstanceAsync(dbContext, workflowId, cancellationToken).ConfigureAwait(false);
+        if (instance is null)
+        {
+            return WorkflowCancellationResult.Refused;
+        }
+
+        if (!JobContract.IsWorkflowTenantAllowed(instance.TenantId, callerTenantId, rejectCrossTenant))
+        {
+            return WorkflowCancellationResult.Refused;
+        }
+
+        if (instance.Status != JobWorkflowStatus.Running || instance.EndReason is not null)
+        {
+            return WorkflowCancellationResult.Refused;
+        }
+
+        if (OnCancelWorkflowBeforeMemberLock is { } hook)
+        {
+            await hook(retryAttempt).ConfigureAwait(false);
+        }
+
+        var lockedMembers = await _LockUnfinishedWorkflowMembersAsync(dbContext, workflowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (lockedMembers.Count == 0)
+        {
+            return WorkflowCancellationResult.Refused;
+        }
+
+        var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        var idleIds = lockedMembers.Where(static x => x.Status == JobStatus.Idle).Select(static x => x.Id).ToArray();
+        var activeIds = lockedMembers
+            .Where(static x => x.Status is JobStatus.Queued or JobStatus.InProgress && !x.CancelRequested)
+            .Select(static x => x.Id)
+            .ToArray();
+        var allActiveIds = lockedMembers
+            .Where(static x => x.Status is JobStatus.Queued or JobStatus.InProgress)
+            .Select(static x => x.Id)
+            .ToArray();
+
+        var jobs = dbContext.Set<TTimeJob>();
+
+        if (idleIds.Length > 0)
+        {
+            foreach (var chunk in idleIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+            {
+                await jobs.Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.CancelRequested, valueExpression: true)
+                                .SetProperty(x => x.CancelRequestedAt, now)
+                                .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                .EndLease(RowLeaseState.Revoked)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        if (activeIds.Length > 0)
+        {
+            foreach (var chunk in activeIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+            {
+                await jobs.Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.CancelRequested, valueExpression: true)
+                                .SetProperty(x => x.CancelRequestedAt, now)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+
+        if (allActiveIds.Length > 0)
+        {
+            await CapWorkflowMemberLeasesForCancellationAsync(
+                    dbContext,
+                    allActiveIds,
+                    WorkflowCancellationGrace,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+
+        var nextRev = instance.Revision + 1;
+        await _UpdateWorkflowInstanceStateInTxAsync(
+                dbContext,
+                workflowId,
+                expectedStatus: JobWorkflowStatus.Running,
+                newStatus: JobWorkflowStatus.Running,
+                endReason: endReason,
+                currentRound: instance.CurrentCompensationRound,
+                nextRevision: nextRev,
+                finalize: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        await _AppendWorkflowEventInTxAsync(
+                dbContext,
+                workflowId,
+                nextRev,
+                JobWorkflowEventKind.CancelRequested,
+                JobWorkflowStatus.Running,
+                endReason,
+                now,
+                cancellationToken: cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // Level 3: bring completion row forward so it adjudicates immediately once forward work drains.
+        await BringFutureWorkflowCompletionForwardAsync(dbContext, workflowId, cancellationToken).ConfigureAwait(false);
+
+        // Level 4: close all open (Reserved/Armed) signal keys owned by this workflow.
+        await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, cancellationToken).ConfigureAwait(false);
+
+        return new WorkflowCancellationResult { Accepted = true, CancelledIds = idleIds };
+    }
+
+    private async Task _PublishCompensationRoundJobsInTxAsync(
+        TDbContext dbContext,
+        LockedWorkflowInstance instance,
+        IReadOnlyList<JobCompensationDescriptorEntity> readyDescriptors,
+        Dictionary<Guid, (JobStatus Status, string Function, string? StepName, string? Fingerprint)> membersById,
+        int round,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        var newUndoJobs = new List<TTimeJob>(readyDescriptors.Count);
+
+        for (var i = 0; i < readyDescriptors.Count; i++)
+        {
+            var descriptor = readyDescriptors[i];
+            var stepName = membersById.TryGetValue(descriptor.StepId, out var stepInfo) ? stepInfo.StepName : null;
+            var undoJobId = GuidGenerator.Create();
+
+            newUndoJobs.Add(
+                new TTimeJob
+                {
+                    Id = undoJobId,
+                    Function = descriptor.Function,
+                    ContractVersion = descriptor.ContractVersion,
+                    Request = descriptor.Request?.ToArray(),
+                    Description = descriptor.Description,
+                    Retries = descriptor.Retries,
+                    RetryIntervals = descriptor.RetryIntervals?.ToArray(),
+                    OnNodeDeath = NodeDeathPolicy.Retry,
+                    TenantId = instance.TenantId,
+                    CorrelationId = instance.CorrelationId,
+                    CausationId = descriptor.StepId.ToString("D"),
+                    Culture = descriptor.Culture,
+                    UICulture = descriptor.UICulture,
+                    WorkflowId = instance.Id,
+                    ParentId = null,
+                    StepName = stepName,
+                    CompensationForStepId = descriptor.StepId,
+                    CompensationOrdinal = descriptor.Ordinal,
+                    CompensationRound = round,
+                    CompensationAttemptTimeoutTicks = descriptor.AttemptTimeoutTicks,
+                    Status = JobStatus.Idle,
+                    ExecutionTime = now.UtcDateTime,
+                    EligibleAt = now,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                }
+            );
+
+            descriptor.State = JobCompensationDescriptorState.Scheduled;
+            descriptor.UndoJobId = undoJobId;
+        }
+
+        await dbContext.Set<TTimeJob>().AddRangeAsync(newUndoJobs, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task _AppendWorkflowEventInTxAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        long revision,
+        JobWorkflowEventKind kind,
+        JobWorkflowStatus status,
+        JobWorkflowEndReason? endReason,
+        DateTimeOffset occurredAt,
+        int? compensationRound = null,
+        Guid? targetJobId = null,
+        string? actor = null,
+        string? reason = null,
+        string? diagnostics = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!_IsWorkflowEventsMapped(dbContext))
+        {
+            return;
+        }
+
+        var boundedDiagnostics = diagnostics is { Length: > JobWorkflowEventEntity.DiagnosticsMaxLength }
+            ? diagnostics[..JobWorkflowEventEntity.DiagnosticsMaxLength]
+            : diagnostics;
+
+        await dbContext
+            .Set<JobWorkflowEventEntity>()
+            .AddAsync(
+                new JobWorkflowEventEntity
+                {
+                    WorkflowId = workflowId,
+                    Revision = revision,
+                    Kind = kind,
+                    Status = status,
+                    EndReason = endReason,
+                    CompensationRound = compensationRound,
+                    TargetJobId = targetJobId,
+                    Actor = actor,
+                    Reason = reason,
+                    Diagnostics = boundedDiagnostics,
+                    OccurredAt = occurredAt,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<WorkflowRepairResult> ResumeWorkflowCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    if (!_IsWorkflowInstanceMapped(dbContext) || !_IsCompensationDescriptorsMapped(dbContext))
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var validation = await _ValidateRepairPreconditionsInTxAsync(
+                            dbContext,
+                            workflowId,
+                            repair,
+                            callerTenantId,
+                            rejectCrossTenant,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (validation is null)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var (instance, now, descriptors, failedUndos) = validation.Value;
+                    if (failedUndos.Count == 0)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    failedUndos.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+                    var failedIds = failedUndos.Select(static u => u.Id).ToArray();
+                    var diagnosticParts = failedUndos
+                        .Select(static u => $"{u.Id:D} ({u.Function}): {u.FailureFingerprint ?? u.Status.ToString()}")
+                        .ToArray();
+
+                    var jobs = dbContext.Set<TTimeJob>();
+                    foreach (var chunk in failedIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+                    {
+                        await jobs.Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                            .ExecuteUpdateAsync(
+                                setters =>
+                                    setters
+                                        .SetChangedAt()
+                                        .SetProperty(x => x.Status, JobStatus.Idle)
+                                        .SetProperty(x => x.RetryCount, 0)
+                                        .SetProperty(x => x.ExceptionMessage, (string?)null)
+                                        .SetProperty(x => x.FailureFingerprint, (string?)null)
+                                        .SetProperty(x => x.SkippedReason, (string?)null)
+                                        .SetProperty(x => x.ExecutedAt, (DateTimeOffset?)null)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                        .SetProperty(x => x.CancelRequested, valueExpression: false)
+                                        .SetProperty(x => x.CancelRequestedAt, (DateTimeOffset?)null)
+                                        .SetProperty(x => x.IncompatibleBackoffUntil, (DateTimeOffset?)null)
+                                        .EndLease(RowLeaseState.Revoked)
+                                        .SetProperty(x => x.ExecutionTime, now.UtcDateTime)
+                                        .SetProperty(x => x.EligibleAt, now)
+                                        .SetProperty(x => x.UpdatedAt, now),
+                                ct
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    var nextRev = instance.Revision + 1;
+                    var updated = await _UpdateWorkflowInstanceStateInTxAsync(
+                            dbContext,
+                            workflowId,
+                            expectedStatus: JobWorkflowStatus.CompensationFailed,
+                            newStatus: JobWorkflowStatus.Compensating,
+                            endReason: instance.EndReason,
+                            currentRound: instance.CurrentCompensationRound,
+                            nextRevision: nextRev,
+                            finalize: false,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                    if (!updated)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    await _RearmCompletionRowInTxAsync(dbContext, workflowId, now, ct).ConfigureAwait(false);
+
+                    await _AppendWorkflowEventInTxAsync(
+                            dbContext,
+                            workflowId,
+                            nextRev,
+                            JobWorkflowEventKind.CompensationResumed,
+                            JobWorkflowStatus.Compensating,
+                            instance.EndReason,
+                            now,
+                            compensationRound: instance.CurrentCompensationRound,
+                            actor: repair.Actor,
+                            reason: repair.Reason,
+                            diagnostics: "Archived failures: " + string.Join("; ", diagnosticParts),
+                            cancellationToken: ct
+                        )
+                        .ConfigureAwait(false);
+
+                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return new WorkflowRepairResult { Accepted = true, WakeScheduler = true };
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<WorkflowRepairResult> SkipWorkflowCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    if (!_IsWorkflowInstanceMapped(dbContext) || !_IsCompensationDescriptorsMapped(dbContext))
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var validation = await _ValidateRepairPreconditionsInTxAsync(
+                            dbContext,
+                            workflowId,
+                            repair,
+                            callerTenantId,
+                            rejectCrossTenant,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (validation is null)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var (instance, now, descriptors, failedUndos) = validation.Value;
+                    var failedIds = failedUndos.Select(static u => u.Id).ToHashSet();
+                    if (!failedIds.Contains(compensationJobId))
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var targetDescriptor = descriptors.FirstOrDefault(d =>
+                        d.State == JobCompensationDescriptorState.Scheduled && d.UndoJobId == compensationJobId
+                    );
+                    if (targetDescriptor is null)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    targetDescriptor.State = JobCompensationDescriptorState.Skipped;
+                    targetDescriptor.WaivedBy = repair.Actor;
+                    targetDescriptor.WaivedReason = repair.Reason;
+                    targetDescriptor.WaivedAt = now;
+
+                    var remainingOtherFailures = failedIds.Count - 1;
+                    var nextRev = instance.Revision + 1;
+                    var nextStatus =
+                        remainingOtherFailures == 0
+                            ? JobWorkflowStatus.Compensating
+                            : JobWorkflowStatus.CompensationFailed;
+
+                    var updated = await _UpdateWorkflowInstanceStateInTxAsync(
+                            dbContext,
+                            workflowId,
+                            expectedStatus: JobWorkflowStatus.CompensationFailed,
+                            newStatus: nextStatus,
+                            endReason: instance.EndReason,
+                            currentRound: instance.CurrentCompensationRound,
+                            nextRevision: nextRev,
+                            finalize: false,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                    if (!updated)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var wake = false;
+                    if (remainingOtherFailures == 0)
+                    {
+                        await _RearmCompletionRowInTxAsync(dbContext, workflowId, now, ct).ConfigureAwait(false);
+                        wake = true;
+                    }
+
+                    await _AppendWorkflowEventInTxAsync(
+                            dbContext,
+                            workflowId,
+                            nextRev,
+                            JobWorkflowEventKind.CompensationSkipped,
+                            nextStatus,
+                            instance.EndReason,
+                            now,
+                            compensationRound: instance.CurrentCompensationRound,
+                            targetJobId: compensationJobId,
+                            actor: repair.Actor,
+                            reason: repair.Reason,
+                            cancellationToken: ct
+                        )
+                        .ConfigureAwait(false);
+
+                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return new WorkflowRepairResult { Accepted = true, WakeScheduler = wake };
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<WorkflowRepairResult> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    if (!_IsWorkflowInstanceMapped(dbContext) || !_IsCompensationDescriptorsMapped(dbContext))
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var validation = await _ValidateRepairPreconditionsInTxAsync(
+                            dbContext,
+                            workflowId,
+                            repair,
+                            callerTenantId,
+                            rejectCrossTenant,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (validation is null)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var (instance, now, descriptors, _) = validation.Value;
+                    foreach (var descriptor in descriptors)
+                    {
+                        if (
+                            descriptor.State
+                            is JobCompensationDescriptorState.Pending
+                                or JobCompensationDescriptorState.Scheduled
+                        )
+                        {
+                            descriptor.State = JobCompensationDescriptorState.Resolved;
+                        }
+                    }
+
+                    var nextRev = instance.Revision + 1;
+                    var updated = await _UpdateWorkflowInstanceStateInTxAsync(
+                            dbContext,
+                            workflowId,
+                            expectedStatus: JobWorkflowStatus.CompensationFailed,
+                            newStatus: JobWorkflowStatus.Resolved,
+                            endReason: instance.EndReason,
+                            currentRound: instance.CurrentCompensationRound,
+                            nextRevision: nextRev,
+                            finalize: true,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                    if (!updated)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    // Ensure completion row is settled so it can never fire again.
+                    await dbContext
+                        .Set<TTimeJob>()
+                        .Where(x =>
+                            x.WorkflowId != null
+                            && x.WorkflowId == workflowId
+                            && x.Function == JobContract.WorkflowCompletionFunction
+                            && x.Status != JobStatus.Succeeded
+                        )
+                        .ExecuteUpdateAsync(
+                            setters =>
+                                setters
+                                    .SetChangedAt()
+                                    .SetProperty(x => x.Status, JobStatus.Succeeded)
+                                    .SetProperty(x => x.ExecutedAt, now)
+                                    .EndLease(RowLeaseState.Revoked)
+                                    .SetProperty(x => x.UpdatedAt, now),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    await _AppendWorkflowEventInTxAsync(
+                            dbContext,
+                            workflowId,
+                            nextRev,
+                            JobWorkflowEventKind.WorkflowResolved,
+                            JobWorkflowStatus.Resolved,
+                            instance.EndReason,
+                            now,
+                            compensationRound: instance.CurrentCompensationRound,
+                            actor: repair.Actor,
+                            reason: repair.Reason,
+                            cancellationToken: ct
+                        )
+                        .ConfigureAwait(false);
+
+                    await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return new WorkflowRepairResult
+                    {
+                        Accepted = true,
+                        FinalStatus = JobWorkflowStatus.Resolved,
+                        RootFunction = instance.RootFunction,
+                    };
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<(
+        LockedWorkflowInstance Instance,
+        DateTimeOffset Now,
+        List<JobCompensationDescriptorEntity> Descriptors,
+        List<(Guid Id, string Function, JobStatus Status, string? FailureFingerprint)> FailedUndos
+    )?> _ValidateRepairPreconditionsInTxAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken
+    )
+    {
+        var instance = await _LockWorkflowInstanceAsync(dbContext, workflowId, cancellationToken).ConfigureAwait(false);
+        if (instance is null)
+        {
+            return null;
+        }
+
+        if (!JobContract.IsWorkflowTenantAllowed(instance.TenantId, callerTenantId, rejectCrossTenant))
+        {
+            return null;
+        }
+
+        if (instance.Status != JobWorkflowStatus.CompensationFailed || instance.Revision != repair.ExpectedRevision)
+        {
+            return null;
+        }
+
+        var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+
+        var undoRows = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.WorkflowId != null && x.WorkflowId == workflowId && x.CompensationForStepId != null)
+            .Select(x => new
+            {
+                x.Id,
+                x.Function,
+                x.Status,
+                x.FailureFingerprint,
+                LeaseState = x.Lease.State,
+                LeaseExpiresAt = x.Lease.ExpiresAt,
+            })
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var row in undoRows)
+        {
+            var leaseLive = row.LeaseState == RowLeaseState.Active && row.LeaseExpiresAt > now;
+            if (!ChainRunConditionRules.IsTerminal(row.Status) || leaseLive)
+            {
+                return null;
+            }
+        }
+
+        var descriptors = await dbContext
+            .Set<JobCompensationDescriptorEntity>()
+            .Where(d => d.WorkflowId == workflowId)
+            .OrderBy(d => d.StepId)
+            .ThenBy(d => d.Ordinal)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var undoById = undoRows.ToDictionary(static r => r.Id);
+        var failedUndos = new List<(Guid Id, string Function, JobStatus Status, string? FailureFingerprint)>();
+
+        foreach (var d in descriptors)
+        {
+            if (
+                d.State == JobCompensationDescriptorState.Scheduled
+                && d.UndoJobId is { } undoId
+                && undoById.TryGetValue(undoId, out var undo)
+                && undo.Status is not (JobStatus.Succeeded or JobStatus.DueDone)
+            )
+            {
+                failedUndos.Add((undo.Id, undo.Function, undo.Status, undo.FailureFingerprint));
+            }
+        }
+
+        return (instance, now, descriptors, failedUndos);
+    }
+
+    private static Task<int> _RearmCompletionRowInTxAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken
+    )
+    {
+        return dbContext
+            .Set<TTimeJob>()
+            .Where(x =>
+                x.WorkflowId != null
+                && x.WorkflowId == workflowId
+                && x.Function == JobContract.WorkflowCompletionFunction
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetChangedAt()
+                        .SetProperty(x => x.Status, JobStatus.Idle)
+                        .SetProperty(x => x.ExecutionTime, now.UtcDateTime)
+                        .SetProperty(x => x.RetryCount, 0)
+                        .SetProperty(x => x.ExecutedAt, (DateTimeOffset?)null)
+                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                        .SetProperty(x => x.ExceptionMessage, (string?)null)
+                        .SetProperty(x => x.FailureFingerprint, (string?)null)
+                        .EndLease(RowLeaseState.Revoked)
+                        .SetProperty(x => x.UpdatedAt, now),
+                cancellationToken
+            );
+    }
+
+    public Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(limit);
+
+        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowEvent>?>(
+            async (dbContext, ct) =>
+            {
+                if (!_IsWorkflowInstanceMapped(dbContext))
+                {
+                    return null;
+                }
+
+                var instance = await dbContext
+                    .Set<JobWorkflowInstanceEntity>()
+                    .AsNoTracking()
+                    .Where(x => x.Id == workflowId)
+                    .Select(x => new { x.TenantId })
+                    .FirstOrDefaultAsync(ct)
+                    .ConfigureAwait(false);
+
+                if (
+                    instance is null
+                    || !JobContract.IsWorkflowTenantAllowed(instance.TenantId, callerTenantId, rejectCrossTenant)
+                )
+                {
+                    return null;
+                }
+
+                if (!_IsWorkflowEventsMapped(dbContext))
+                {
+                    return [];
+                }
+
+                var cursor = afterRevision ?? 0L;
+                var rows = await dbContext
+                    .Set<JobWorkflowEventEntity>()
+                    .AsNoTracking()
+                    .Where(e => e.WorkflowId == workflowId && e.Revision > cursor)
+                    .OrderBy(e => e.Revision)
+                    .Take(limit)
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+
+                var events = new JobWorkflowEvent[rows.Length];
+                for (var i = 0; i < rows.Length; i++)
+                {
+                    events[i] = rows[i].ToEvent();
+                }
+
+                return events;
+            },
+            cancellationToken
+        );
+    }
+
+    public async Task<bool> BackoffIncompatibleWorkflowMemberAsync(
+        FencedRow<Guid> row,
+        TimeSpan backoff,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(row);
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    var table = JobsLeaseRows.TimeJobs<TTimeJob>(dbContext);
+                    var set = JobsRowSet.For<TTimeJob>(dbContext);
+
+                    var wfCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+                    var execCol = set.Column(nameof(TimeJobEntity.ExecutionTime));
+                    var eligibleCol = set.Column(nameof(TimeJobEntity.EligibleAt));
+                    var execNow = set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime));
+                    var eligibleNow = set.DatabaseNowSql(nameof(TimeJobEntity.EligibleAt));
+
+                    set.Value(nameof(TimeJobEntity.Status), JobStatus.Idle)
+                        .Value(nameof(TimeJobEntity.AttemptStartedAt), value: null)
+                        .DatabaseNowPlus(nameof(TimeJobEntity.IncompatibleBackoffUntil), backoff)
+                        .Expression(nameof(TimeJobEntity.ExecutionTime), $"COALESCE({execCol}, {execNow})")
+                        .Expression(nameof(TimeJobEntity.EligibleAt), $"COALESCE({eligibleCol}, {eligibleNow})")
+                        .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+
+                    var condition = $"{wfCol} IS NOT NULL AND {JobsClaimedWrite.NotCancelRequestedCondition(set)}";
+
+                    var released = await FencedRows
+                        .ReleaseAsync<Guid, bool>(
+                            table,
+                            JobsLeaseRows.Connection(dbContext),
+                            JobsLeaseRows.Transaction(dbContext),
+                            JobsLeaseRows.On(table, row),
+                            set.ToWrite(condition),
+                            static (_, _) => ValueTask.FromResult(true),
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (!released.IsAccepted)
+                    {
+                        return false;
+                    }
+
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+                    return true;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<WorkflowDispatchGraceSweepResult> SweepExpiredWorkflowDispatchGraceAsync(
+        TimeSpan dispatchGrace,
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(maxBatchSize);
+
+        return await _ExecuteWorkflowTxWithRetryAsync(
+                async (attempt, markCommitStarted, _, ct) =>
+                {
+                    var dbContext = attempt.DbContext;
+                    var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                    var cutoff = now - dispatchGrace;
+                    var nowUtc = now.UtcDateTime;
+
+                    var candidates = await _SelectExpiredDispatchGraceCandidatesAsync(
+                            dbContext,
+                            cutoff,
+                            nowUtc,
+                            maxBatchSize,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+
+                    if (candidates.Count == 0)
+                    {
+                        return default;
+                    }
+
+                    var failedIds = new List<Guid>(candidates.Count);
+                    var joinFanOutIds = new HashSet<Guid>();
+                    var workflowIds = new HashSet<Guid>();
+                    var closedAttempts = new List<(Guid Id, string? Holder, JobAttemptEnd End)>();
+                    var jobs = dbContext.Set<TTimeJob>();
+
+                    foreach (var candidate in candidates)
+                    {
+                        var message =
+                            $"Workflow member '{candidate.Function}' was not claimed within the configured dispatch grace ({dispatchGrace}).";
+
+                        var updated = await jobs.Where(x =>
+                                x.Id == candidate.Id
+                                && x.WorkflowId != null
+                                && x.EligibleAt != null
+                                && x.EligibleAt <= cutoff
+                                && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+                                && x.SignalName == null
+                                && x.Function != JobContract.WorkflowCompletionFunction
+                                && !(x.RetryCount > 0 && x.ExecutionTime != null && x.ExecutionTime > nowUtc)
+                            )
+                            .Where(JobsLeaseExpressions.Expand<TTimeJob>(x => !JobsLeaseExpressions.IsLive(x.Lease)))
+                            .ExecuteUpdateAsync(
+                                setters =>
+                                    setters
+                                        .SetChangedAt()
+                                        .SetProperty(x => x.Status, JobStatus.Failed)
+                                        .SetProperty(x => x.ExecutedAt, now)
+                                        .SetProperty(x => x.ExceptionMessage, message)
+                                        .SetProperty(
+                                            x => x.FailureFingerprint,
+                                            JobFailureFingerprints.DispatchGraceExpired
+                                        )
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                        .SetProperty(x => x.IncompatibleBackoffUntil, (DateTimeOffset?)null)
+                                        .EndLease(RowLeaseState.Revoked)
+                                        .SetProperty(x => x.UpdatedAt, now),
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        if (updated != 1)
+                        {
+                            continue;
+                        }
+
+                        failedIds.Add(candidate.Id);
+                        workflowIds.Add(candidate.WorkflowId);
+                        if (candidate is { JoinId: not null, ParentId: { } fanOutId })
+                        {
+                            joinFanOutIds.Add(fanOutId);
+                        }
+
+                        if (AttemptsMapped<TimeJobAttemptEntity>())
+                        {
+                            closedAttempts.Add(
+                                (
+                                    candidate.Id,
+                                    candidate.LeaseHolder,
+                                    new JobAttemptEnd
+                                    {
+                                        Outcome = JobAttemptOutcome.Failed,
+                                        EndedAt = now.UtcDateTime,
+                                        ExceptionMessage = message,
+                                        FailureFingerprint = JobFailureFingerprints.DispatchGraceExpired,
+                                    }
+                                )
+                            );
+                        }
+                    }
+
+                    if (failedIds.Count == 0)
+                    {
+                        return default;
+                    }
+
+                    foreach (var (jobId, holder, end) in closedAttempts)
+                    {
+                        await JobsAttemptLedger
+                            .CloseAsync<TimeJobAttemptEntity>(
+                                dbContext,
+                                [(jobId, holder)],
+                                end,
+                                insertWhenMissing: true,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+                    }
+
+                    var deferredSkipped = new List<Guid>();
+                    await SettleUntimedChildrenOfEndedRowsAsync(dbContext, failedIds, deferredSkipped)
+                        .ConfigureAwait(false);
+
+                    foreach (var wfId in workflowIds)
+                    {
+                        await BringFutureWorkflowCompletionForwardAsync(dbContext, wfId, ct).ConfigureAwait(false);
+                    }
+
+                    if (deferredSkipped.Count > 0)
+                    {
+                        await OnPrunedRowsSkippedAsync(dbContext, deferredSkipped, ct).ConfigureAwait(false);
+                    }
+
+                    markCommitStarted();
+                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                    return new WorkflowDispatchGraceSweepResult
+                    {
+                        FailedCount = failedIds.Count,
+                        FailedMemberIds = failedIds,
+                        AffectedJoinFanOutIds = [.. joinFanOutIds],
+                        AffectedWorkflowIds = [.. workflowIds],
+                    };
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private static async Task<List<DispatchGraceCandidate>> _SelectExpiredDispatchGraceCandidatesAsync(
+        TDbContext dbContext,
+        DateTimeOffset cutoff,
+        DateTime nowUtc,
+        int maxBatchSize,
+        CancellationToken cancellationToken
+    )
+    {
+        var provider = dbContext.Database.ProviderName;
+        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var set = JobsRowSet.For<TTimeJob>(dbContext);
+        var signalCol = set.Column(nameof(TimeJobEntity.SignalName));
+        var retryCountCol = set.Column(nameof(TimeJobEntity.RetryCount));
+        var activeLiteral = ((short)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
+
+        if (
+            string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
+        )
+        {
+            var isPg = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
+            var nowExpr = isPg ? "clock_timestamp()" : "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)";
+            var nowUtcExpr = isPg ? "(clock_timestamp() AT TIME ZONE 'UTC')" : "SYSUTCDATETIME()";
+            var topClause = isPg ? string.Empty : $"TOP ({maxBatchSize.ToString(CultureInfo.InvariantCulture)}) ";
+            var hintClause = isPg ? string.Empty : "WITH (UPDLOCK, ROWLOCK, READPAST) ";
+            var limitClause = isPg
+                ? $"LIMIT {maxBatchSize.ToString(CultureInfo.InvariantCulture)} FOR UPDATE SKIP LOCKED"
+                : string.Empty;
+
+            // Predicate matches IX_TimeJobs_DispatchGrace exactly (inlined literals) so the planner seeks the
+            // filtered index in (EligibleAt, Id) order and stops after maxBatchSize rows.
+            var sql = $"""
+                SELECT {topClause}{mapping.Id}, {mapping.WorkflowId}, {mapping.Function}, {mapping.JoinId}, {mapping.ParentId}, {mapping.Lease.Holder}
+                FROM {mapping.Table} {hintClause}
+                WHERE {mapping.WorkflowId} IS NOT NULL
+                  AND {mapping.EligibleAt} IS NOT NULL
+                  AND {mapping.Status} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')
+                  AND {signalCol} IS NULL
+                  AND {mapping.Function} <> '{JobContract.WorkflowCompletionFunction}'
+                  AND {mapping.EligibleAt} <= @cutoff
+                  AND NOT ({mapping.Lease.State} = {activeLiteral} AND {mapping.Lease.ExpiresAt} > {nowExpr})
+                  AND NOT ({retryCountCol} > 0 AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} > {nowUtcExpr})
+                ORDER BY {mapping.EligibleAt}, {mapping.Id}
+                {limitClause}
+                """;
+
+            await using var command = JobsLeaseRows.Connection(dbContext).CreateCommand();
+            command.Transaction = JobsLeaseRows.Transaction(dbContext);
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+            command.CommandText = sql;
+#pragma warning restore CA2100
+            _AddParameter(command, "cutoff", cutoff, DbType.DateTimeOffset);
+
+            var results = new List<DispatchGraceCandidate>(Math.Min(maxBatchSize, 64));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                results.Add(
+                    new DispatchGraceCandidate(
+                        reader.GetGuid(0),
+                        reader.GetGuid(1),
+                        reader.GetString(2),
+                        await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false)
+                            ? null
+                            : reader.GetGuid(3),
+                        await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
+                            ? null
+                            : reader.GetGuid(4),
+                        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false)
+                            ? null
+                            : reader.GetString(5)
+                    )
+                );
+            }
+
+            return results;
+        }
+
+        // Portable path (SQLite): uses the UTC-ticks converter on EligibleAt.
+        var portable = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x =>
+                x.WorkflowId != null
+                && x.EligibleAt != null
+                && x.EligibleAt <= cutoff
+                && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued)
+                && x.SignalName == null
+                && x.Function != JobContract.WorkflowCompletionFunction
+                && !(x.RetryCount > 0 && x.ExecutionTime != null && x.ExecutionTime > nowUtc)
+            )
+            .Where(JobsLeaseExpressions.Expand<TTimeJob>(x => !JobsLeaseExpressions.IsLive(x.Lease)))
+            .OrderBy(x => x.EligibleAt)
+            .ThenBy(x => x.Id)
+            .Take(maxBatchSize)
+            .Select(x => new DispatchGraceCandidate(
+                x.Id,
+                x.WorkflowId!.Value,
+                x.Function,
+                x.JoinId,
+                x.ParentId,
+                x.Lease.Holder
+            ))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return portable;
+    }
+
+    public async Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(maxBatchSize);
+
+        await using var probeContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (!_IsWorkflowInstanceMapped(probeContext))
+        {
+            return default;
+        }
+
+        var now = await GetStoreUtcNowAsync(probeContext, cancellationToken).ConfigureAwait(false);
+        var candidates = await probeContext
+            .Set<JobWorkflowInstanceEntity>()
+            .AsNoTracking()
+            .Where(x =>
+                x.PurgeAfter != null
+                && x.PurgeAfter <= now
+                && (
+                    x.Status == JobWorkflowStatus.Succeeded
+                    || x.Status == JobWorkflowStatus.Failed
+                    || x.Status == JobWorkflowStatus.Cancelled
+                    || x.Status == JobWorkflowStatus.Compensated
+                    || x.Status == JobWorkflowStatus.Resolved
+                )
+            )
+            .OrderBy(x => x.PurgeAfter)
+            .ThenBy(x => x.Id)
+            .Take(maxBatchSize)
+            .Select(x => new { x.Id, x.Revision })
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (candidates.Length == 0)
+        {
+            return default;
+        }
+
+        var purgedIds = new List<Guid>(candidates.Length);
+
+        foreach (var candidate in candidates)
+        {
+            var purged = await _ExecuteWorkflowTxWithRetryAsync(
+                    async (attempt, markCommitStarted, _, ct) =>
+                    {
+                        var dbContext = attempt.DbContext;
+                        var locked = await _LockWorkflowInstanceAsync(dbContext, candidate.Id, ct)
+                            .ConfigureAwait(false);
+                        if (locked is null || !locked.Status.IsFinal() || locked.Revision != candidate.Revision)
+                        {
+                            return false;
+                        }
+
+                        var txNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                        var stillDue = await dbContext
+                            .Set<JobWorkflowInstanceEntity>()
+                            .AsNoTracking()
+                            .AnyAsync(x => x.Id == candidate.Id && x.PurgeAfter != null && x.PurgeAfter <= txNow, ct)
+                            .ConfigureAwait(false);
+                        if (!stillDue)
+                        {
+                            return false;
+                        }
+
+                        var allRows = await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .Where(x => x.WorkflowId != null && x.WorkflowId == candidate.Id)
+                            .Select(x => new { x.Id, x.ParentId })
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+
+                        if (allRows.Length > 0)
+                        {
+                            // Delete deepest children first (ParentId FK is NoAction).
+                            var parentById = allRows.ToDictionary(static r => r.Id, static r => r.ParentId);
+                            var depthById = new Dictionary<Guid, int>(allRows.Length);
+                            foreach (var row in allRows)
+                            {
+                                var depth = 0;
+                                var cur = row.ParentId;
+                                while (cur is { } pid && parentById.TryGetValue(pid, out cur) && depth < 1024)
+                                {
+                                    depth++;
+                                }
+
+                                depthById[row.Id] = depth;
+                            }
+
+                            var byDepth = depthById.GroupBy(static kv => kv.Value).OrderByDescending(static g => g.Key);
+
+                            foreach (var level in byDepth)
+                            {
+                                var ids = level.Select(static kv => kv.Key).ToArray();
+                                foreach (var chunk in ids.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+                                {
+                                    await dbContext
+                                        .Set<TTimeJob>()
+                                        .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                                        .ExecuteDeleteAsync(ct)
+                                        .ConfigureAwait(false);
+                                }
+                            }
+
+                            await DeleteOwnerValuesAsync(
+                                    dbContext,
+                                    JobValueOwnerKind.TimeJob,
+                                    allRows.Select(static r => r.Id).ToArray(),
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        }
+
+                        await _DetachSignalKeysForDeletedWorkflowsInTxAsync(dbContext, [candidate.Id], ct)
+                            .ConfigureAwait(false);
+
+                        if (_IsCompensationDescriptorsMapped(dbContext))
+                        {
+                            await dbContext
+                                .Set<JobCompensationDescriptorEntity>()
+                                .Where(x => x.WorkflowId == candidate.Id)
+                                .ExecuteDeleteAsync(ct)
+                                .ConfigureAwait(false);
+                        }
+
+                        if (_IsWorkflowEventsMapped(dbContext))
+                        {
+                            await dbContext
+                                .Set<JobWorkflowEventEntity>()
+                                .Where(x => x.WorkflowId == candidate.Id)
+                                .ExecuteDeleteAsync(ct)
+                                .ConfigureAwait(false);
+                        }
+
+                        await dbContext
+                            .Set<JobWorkflowInstanceEntity>()
+                            .Where(x => x.Id == candidate.Id)
+                            .ExecuteDeleteAsync(ct)
+                            .ConfigureAwait(false);
+
+                        markCommitStarted();
+                        await attempt.CommitAsync(ct).ConfigureAwait(false);
+                        return true;
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
+            if (purged)
+            {
+                purgedIds.Add(candidate.Id);
+            }
+        }
+
+        return new WorkflowPurgeResult { PurgedCount = purgedIds.Count, PurgedWorkflowIds = purgedIds };
+    }
+
+    public Task<IReadOnlyList<JobWorkflowListItem>> GetWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt = null,
+        Guid? afterId = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(limit);
+
+        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowListItem>>(
+            async (dbContext, ct) =>
+            {
+                if (!_IsWorkflowInstanceMapped(dbContext))
+                {
+                    return [];
+                }
+
+                var query = dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking();
+                if (status is { } filter)
+                {
+                    query = query.Where(x => x.Status == filter);
+                }
+
+                if (afterCreatedAt is { } cursorCreated && afterId is { } cursorId)
+                {
+                    query = query.Where(x =>
+                        x.CreatedAt < cursorCreated || (x.CreatedAt == cursorCreated && x.Id.CompareTo(cursorId) < 0)
+                    );
+                }
+
+                var instances = await query
+                    .OrderByDescending(x => x.CreatedAt)
+                    .ThenByDescending(x => x.Id)
+                    .Take(limit)
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+
+                if (instances.Length == 0)
+                {
+                    return [];
+                }
+
+                var ids = instances.Select(static x => x.Id).ToArray();
+                var failedCounts = new Dictionary<Guid, int>();
+                var waivedCounts = new Dictionary<Guid, int>();
+
+                if (_IsCompensationDescriptorsMapped(dbContext))
+                {
+                    var descriptors = await dbContext
+                        .Set<JobCompensationDescriptorEntity>()
+                        .AsNoTracking()
+                        .Where(d => ((IEnumerable<Guid>)ids).Contains(d.WorkflowId))
+                        .Select(d => new
+                        {
+                            d.WorkflowId,
+                            d.State,
+                            d.UndoJobId,
+                        })
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+
+                    foreach (var d in descriptors)
+                    {
+                        if (d.State == JobCompensationDescriptorState.Skipped)
+                        {
+                            waivedCounts[d.WorkflowId] = waivedCounts.GetValueOrDefault(d.WorkflowId) + 1;
+                        }
+                    }
+
+                    var scheduledUndoIds = descriptors
+                        .Where(static d =>
+                            d.State == JobCompensationDescriptorState.Scheduled && d.UndoJobId is not null
+                        )
+                        .Select(static d => d.UndoJobId!.Value)
+                        .ToArray();
+
+                    if (scheduledUndoIds.Length > 0)
+                    {
+                        var failedByWorkflow = await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .Where(x =>
+                                ((IEnumerable<Guid>)scheduledUndoIds).Contains(x.Id)
+                                && x.WorkflowId != null
+                                && (
+                                    x.Status == JobStatus.Failed
+                                    || x.Status == JobStatus.Cancelled
+                                    || x.Status == JobStatus.Skipped
+                                )
+                            )
+                            .GroupBy(x => x.WorkflowId!.Value)
+                            .Select(g => new { WorkflowId = g.Key, Count = g.Count() })
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+
+                        foreach (var entry in failedByWorkflow)
+                        {
+                            failedCounts[entry.WorkflowId] = entry.Count;
+                        }
+                    }
+                }
+
+                var items = new JobWorkflowListItem[instances.Length];
+                for (var i = 0; i < instances.Length; i++)
+                {
+                    var inst = instances[i];
+                    items[i] = new JobWorkflowListItem
+                    {
+                        Id = inst.Id,
+                        Name = inst.Name,
+                        RootFunction = inst.RootFunction,
+                        Status = inst.Status,
+                        EndReason = inst.EndReason,
+                        Revision = inst.Revision,
+                        TenantId = inst.TenantId,
+                        CorrelationId = inst.CorrelationId,
+                        CreatedAt = inst.CreatedAt,
+                        CompletedAt = inst.CompletedAt,
+                        ChangedAt = inst.ChangedAt,
+                        CurrentCompensationRound = inst.CurrentCompensationRound,
+                        FailedCompensationCount = failedCounts.GetValueOrDefault(inst.Id),
+                        WaivedCompensationCount = waivedCounts.GetValueOrDefault(inst.Id),
+                    };
+                }
+
+                return items;
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap = JobRunCount.DefaultCap,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(cap);
+
+        return _ExecuteReadWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
+            {
+                if (!_IsWorkflowInstanceMapped(dbContext))
+                {
+                    return JobRunCount.Of(0, cap);
+                }
+
+                var count = await dbContext
+                    .Set<JobWorkflowInstanceEntity>()
+                    .AsNoTracking()
+                    .Where(x => x.Status == status)
+                    .Take(cap + 1)
+                    .LongCountAsync(ct)
+                    .ConfigureAwait(false);
+
+                return JobRunCount.Of(count, cap);
+            },
+            cancellationToken
+        );
+    }
+
+    public Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId = null,
+        int? afterOrdinal = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsPositive(limit);
+
+        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowCompensationItem>>(
+            async (dbContext, ct) =>
+            {
+                if (!_IsCompensationDescriptorsMapped(dbContext))
+                {
+                    return [];
+                }
+
+                var query = dbContext
+                    .Set<JobCompensationDescriptorEntity>()
+                    .AsNoTracking()
+                    .Where(d => d.WorkflowId == workflowId);
+
+                if (failedOnly)
+                {
+                    var jobs = dbContext.Set<TTimeJob>().AsNoTracking();
+                    query = query.Where(d =>
+                        d.State == JobCompensationDescriptorState.Scheduled
+                        && d.UndoJobId != null
+                        && jobs.Any(j =>
+                            j.Id == d.UndoJobId.Value
+                            && (
+                                j.Status == JobStatus.Failed
+                                || j.Status == JobStatus.Cancelled
+                                || j.Status == JobStatus.Skipped
+                            )
+                        )
+                    );
+                }
+
+                if (afterStepId is { } cursorStep && afterOrdinal is { } cursorOrdinal)
+                {
+                    query = query.Where(d =>
+                        d.StepId.CompareTo(cursorStep) > 0 || (d.StepId == cursorStep && d.Ordinal > cursorOrdinal)
+                    );
+                }
+
+                var descriptors = await query
+                    .OrderBy(d => d.StepId)
+                    .ThenBy(d => d.Ordinal)
+                    .Take(limit)
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+
+                if (descriptors.Length == 0)
+                {
+                    return [];
+                }
+
+                var stepIds = descriptors.Select(static d => d.StepId).Distinct().ToArray();
+                var undoIds = descriptors
+                    .Where(static d => d.UndoJobId is not null)
+                    .Select(static d => d.UndoJobId!.Value)
+                    .Distinct()
+                    .ToArray();
+
+                var allNeededIds = undoIds.Length == 0 ? stepIds : [.. stepIds, .. undoIds];
+                var jobInfoById = await dbContext
+                    .Set<TTimeJob>()
+                    .AsNoTracking()
+                    .Where(x => ((IEnumerable<Guid>)allNeededIds).Contains(x.Id))
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.StepName,
+                        x.Status,
+                        x.RetryCount,
+                        x.CompensationRound,
+                        x.FailureFingerprint,
+                        x.ExceptionMessage,
+                        x.ExecutedAt,
+                    })
+                    .ToDictionaryAsync(static x => x.Id, ct)
+                    .ConfigureAwait(false);
+
+                var items = new JobWorkflowCompensationItem[descriptors.Length];
+                for (var i = 0; i < descriptors.Length; i++)
+                {
+                    var d = descriptors[i];
+                    jobInfoById.TryGetValue(d.StepId, out var stepInfo);
+                    var undoInfo = d.UndoJobId is { } uid && jobInfoById.TryGetValue(uid, out var u) ? u : null;
+
+                    items[i] = new JobWorkflowCompensationItem
+                    {
+                        DescriptorId = d.Id,
+                        WorkflowId = d.WorkflowId,
+                        StepId = d.StepId,
+                        StepName = stepInfo?.StepName,
+                        UndoJobId = d.UndoJobId,
+                        Ordinal = d.Ordinal,
+                        Round = undoInfo?.CompensationRound,
+                        IsStatic = d.IsStatic,
+                        IsArmed = d.IsArmed,
+                        Function = d.Function,
+                        ContractVersion = d.ContractVersion,
+                        State = d.State,
+                        UndoStatus = undoInfo?.Status,
+                        Retries = d.Retries,
+                        RetryCount = undoInfo?.RetryCount ?? 0,
+                        FailureFingerprint = undoInfo?.FailureFingerprint,
+                        ExceptionMessage = undoInfo?.ExceptionMessage,
+                        WaivedBy = d.WaivedBy,
+                        WaivedReason = d.WaivedReason,
+                        WaivedAt = d.WaivedAt,
+                        CreatedAt = d.CreatedAt,
+                        ExecutedAt = undoInfo?.ExecutedAt,
+                    };
+                }
+
+                return items;
+            },
+            cancellationToken
+        );
+    }
+
+    private readonly record struct DispatchGraceCandidate(
+        Guid Id,
+        Guid WorkflowId,
+        string Function,
+        Guid? JoinId,
+        Guid? ParentId,
+        string? LeaseHolder
+    );
+}

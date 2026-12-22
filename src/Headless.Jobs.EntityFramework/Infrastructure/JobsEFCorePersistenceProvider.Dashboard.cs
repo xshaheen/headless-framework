@@ -980,6 +980,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             SignalOccurrence = x.SignalOccurrence,
             WaitTimeoutTicks = x.WaitTimeoutTicks,
             WaitArmedAt = x.WaitArmedAt,
+            CompensationForStepId = x.CompensationForStepId,
+            CompensationOrdinal = x.CompensationOrdinal,
+            CompensationRound = x.CompensationRound,
             BusinessKey = x.BusinessKey,
             CancelRequested = x.CancelRequested,
         });

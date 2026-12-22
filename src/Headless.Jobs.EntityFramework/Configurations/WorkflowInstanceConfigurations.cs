@@ -3,25 +3,39 @@
 using Headless.Context;
 using Headless.EntityFramework;
 using Headless.Hosting;
+using Headless.Jobs.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Jobs;
 
 /// <summary>EF Core mapping of the Jobs workflow-instance table.</summary>
 internal static class WorkflowInstanceConfigurations
 {
+    private static readonly ValueConverter<DateTimeOffset, long> _SqliteUtcTicksConverter = new(
+        static value => value.UtcTicks,
+        static ticks => new DateTimeOffset(ticks, TimeSpan.Zero)
+    );
+
+    private static readonly ValueConverter<DateTimeOffset?, long?> _SqliteNullableUtcTicksConverter = new(
+        static value => value.HasValue ? value.Value.UtcTicks : null,
+        static ticks => ticks.HasValue ? new DateTimeOffset(ticks.Value, TimeSpan.Zero) : null
+    );
+
     internal static void Configure(
         ModelBuilder builder,
         string schema,
         StorageNamingStyle style,
-        string? contractCollation
+        string? contractCollation,
+        string? providerName = null
     )
     {
         var entity = builder.Entity<JobWorkflowInstanceEntity>();
         entity.ExcludeFromAudit();
 
         var table = JobsStorageNaming.Table(style, JobsStorageNaming.WorkflowInstances);
+        var isSqlite = string.Equals(providerName, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
 
         entity.HasKey(x => x.Id).HasName(HeadlessStorageNaming.PrimaryKeyName(style, table));
         entity.Property(x => x.Id).ValueGeneratedNever();
@@ -39,11 +53,22 @@ internal static class WorkflowInstanceConfigurations
         entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(32).IsRequired();
         entity.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
         entity.Property(x => x.CorrelationId).IsRequired(false).HasMaxLength(CausalScope.IdMaxLength);
-        entity.Property(x => x.CancelRequested).IsRequired().HasDefaultValue(value: false);
+        entity.Property(x => x.Revision).IsRequired().HasDefaultValue(1L);
+        entity.Property(x => x.EndReason).HasConversion<string>().HasMaxLength(32).IsRequired(false);
+        entity.Property(x => x.CurrentCompensationRound).IsRequired().HasDefaultValue(0);
+        entity.Ignore(x => x.CancelRequested);
         entity.Property(x => x.RetentionSeconds).IsRequired(false);
-        entity.Property(x => x.PurgeAfter).IsRequired(false);
-        entity.Property(x => x.CreatedAt).IsRequired();
-        entity.Property(x => x.CompletedAt).IsRequired(false);
+
+        var purgeAfter = entity.Property(x => x.PurgeAfter).IsRequired(false);
+        var createdAt = entity.Property(x => x.CreatedAt).IsRequired();
+        var completedAt = entity.Property(x => x.CompletedAt).IsRequired(false);
+
+        if (isSqlite)
+        {
+            purgeAfter.HasConversion(_SqliteNullableUtcTicksConverter);
+            createdAt.HasConversion(_SqliteUtcTicksConverter);
+            completedAt.HasConversion(_SqliteNullableUtcTicksConverter);
+        }
 
         if (contractCollation is not null)
         {

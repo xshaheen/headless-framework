@@ -96,7 +96,19 @@ internal static class JobsLeaseGrant
         // The scope returns key, generation and expiry; the takeover count the grant wrote rides along so the claimed
         // entity matches the stored lease.
         string[] returning = [.. scope.Returning, columns.TakeoverCount];
-        var assignments = scope.Assignments(deadline);
+        var effectiveDeadline = deadline;
+        if (effectiveDeadline is null && typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            var baseDeadline = table.Dialect.ShiftByDuration(SqlDialectTokens.Now, $"{scope.Prefix}Duration");
+            effectiveDeadline = AcquirePredicateSql.ClampedUndoDeadline(
+                set.Column(nameof(TimeJobEntity.CompensationForStepId)),
+                set.Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks)),
+                baseDeadline,
+                context.Database.ProviderName
+            );
+        }
+
+        var assignments = scope.Assignments(effectiveDeadline);
 
         if (extra.Set is { } more)
         {
