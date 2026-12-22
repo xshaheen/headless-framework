@@ -309,4 +309,35 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Throw<InvalidOperationException>()
             .WithMessage("*Latin1_General_100_BIN2*SignalOccurrence*");
     }
+
+    [Fact]
+    public void compensation_and_workflow_event_tables_use_pascal_case_names_and_ordinal_collations()
+    {
+        var comp = _Model.FindEntityType(typeof(JobCompensationDescriptorEntity))!;
+        comp.GetTableName().Should().Be("JobCompensationDescriptors");
+        comp.FindPrimaryKey()!.GetName().Should().Be("PK_JobCompensationDescriptors");
+        comp.FindProperty(nameof(JobCompensationDescriptorEntity.OperationKey))!
+            .GetCollation()
+            .Should()
+            .Be("Latin1_General_100_BIN2");
+        comp.FindProperty(nameof(JobCompensationDescriptorEntity.Function))!
+            .GetCollation()
+            .Should()
+            .Be("Latin1_General_100_BIN2");
+
+        var events = _Model.FindEntityType(typeof(JobWorkflowEventEntity))!;
+        events.GetTableName().Should().Be("JobWorkflowEvents");
+        events.FindPrimaryKey()!.GetName().Should().Be("PK_JobWorkflowEvents");
+
+        var timeJob = _Model.FindEntityType(typeof(TimeJobEntity))!;
+        timeJob.IndexNames().Should().Contain("IX_TimeJobs_DispatchGrace");
+        timeJob
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_TimeJobs_DispatchGrace", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Contain("[WorkflowId] IS NOT NULL");
+    }
 }

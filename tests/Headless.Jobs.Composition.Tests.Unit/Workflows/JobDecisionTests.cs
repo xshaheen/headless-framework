@@ -553,6 +553,7 @@ public sealed class JobDecisionTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -669,7 +670,13 @@ public sealed class JobDecisionTests : TestBase
             JoinIdIndex: null,
             WorkflowId: "\"workflow_id\"",
             WorkflowIdIndex: null,
-            CancelRequested: "\"cancel_requested\""
+            CancelRequested: "\"cancel_requested\"",
+            CancelRequestedAt: "\"cancel_requested_at\"",
+            EligibleAt: "\"eligible_at\"",
+            IncompatibleBackoffUntil: "\"incompatible_backoff_until\"",
+            AttemptStartedAt: "\"attempt_started_at\"",
+            CompensationForStepId: "\"compensation_for_step_id\"",
+            CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\""
         );
 
         var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping);

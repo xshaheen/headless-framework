@@ -71,6 +71,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
                     Arg.Is<TimeJobEntity>(completion =>
                         completion.WorkflowId == id && JobContract.IsWorkflowCompletionFunction(completion.Function)
                     ),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
                     Arg.Any<TimeJobDueTimeSeeder?>(),
                     Arg.Any<IRelationalUnitOfWorkResource>(),
                     Arg.Any<CancellationToken>()
@@ -81,6 +82,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
                     Arg.Any<JobWorkflowInstanceEntity>(),
                     Arg.Any<TimeJobEntity>(),
                     Arg.Any<TimeJobEntity>(),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
                     Arg.Any<TimeJobDueTimeSeeder?>(),
                     Arg.Any<CancellationToken>()
                 );
@@ -95,6 +97,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
                     Arg.Is<TimeJobEntity>(completion =>
                         completion.WorkflowId == id && JobContract.IsWorkflowCompletionFunction(completion.Function)
                     ),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
                     Arg.Any<TimeJobDueTimeSeeder?>(),
                     Arg.Any<CancellationToken>()
                 );
@@ -104,6 +107,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests
                     Arg.Any<JobWorkflowInstanceEntity>(),
                     Arg.Any<TimeJobEntity>(),
                     Arg.Any<TimeJobEntity>(),
+                    Arg.Any<IReadOnlyList<JobCompensationDescriptorEntity>>(),
                     Arg.Any<TimeJobDueTimeSeeder?>(),
                     Arg.Any<IRelationalUnitOfWorkResource>(),
                     Arg.Any<CancellationToken>()

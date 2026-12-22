@@ -268,6 +268,31 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
         consumer.GetIndexes().Should().BeEmpty("Jobs lease configuration must only index Jobs tables");
     }
 
+    [Fact]
+    public void compensation_and_workflow_event_tables_use_snake_case_names_and_ordinal_collations()
+    {
+        var comp = _Model.FindEntityType(typeof(JobCompensationDescriptorEntity))!;
+        comp.GetTableName().Should().Be("job_compensation_descriptors");
+        comp.FindPrimaryKey()!.GetName().Should().Be("pk_job_compensation_descriptors");
+        comp.FindProperty(nameof(JobCompensationDescriptorEntity.OperationKey))!.GetCollation().Should().Be("C");
+        comp.FindProperty(nameof(JobCompensationDescriptorEntity.Function))!.GetCollation().Should().Be("C");
+
+        var events = _Model.FindEntityType(typeof(JobWorkflowEventEntity))!;
+        events.GetTableName().Should().Be("job_workflow_events");
+        events.FindPrimaryKey()!.GetName().Should().Be("pk_job_workflow_events");
+
+        var timeJob = _Model.FindEntityType(typeof(TimeJobEntity))!;
+        timeJob.IndexNames().Should().Contain("ix_time_jobs_dispatch_grace");
+        timeJob
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "ix_time_jobs_dispatch_grace", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Contain("workflow_id IS NOT NULL");
+    }
+
     private sealed class _ConsumerEntityWithLease
     {
         public Guid Id { get; set; }
