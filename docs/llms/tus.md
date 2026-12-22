@@ -93,7 +93,7 @@ Any tus 1.0.0 client works (`tus-js-client`, Uppy's `@uppy/tus`, tuspy). [demo/H
 - Delete a finished upload with `TusUpload.DeleteAsync` when you are done with it. Its client cannot delete it (`403`), and by default it never expires. To have the cleanup remove the finished uploads no request ever takes, set `FinishedUploadRetention` on the endpoint and call `TusUpload.KeepAsync` on each upload you keep in the store ([Finished-upload retention](#finished-upload-retention)).
 - Drop what the application recorded about an upload it did not delete itself, such as a pending row or a reserved quota, in an `ITusUploadObserver` named with `ObserveWith<TObserver>()`, not in a wrapper around the endpoint. Make it idempotent: it is called at least once per removal, before the delete ([Removal observers](#removal-observers)).
 - Keep proxy logs and any custom request logging free of upload ids. `MapHeadlessTus` masks ids in hosting request paths and server traces ([File ids in logs](#file-ids-in-logs)).
-- Use `ITusUploads.TryConsumeAsync` to process a finished upload under its file lock and remove it on return. Make external writes idempotent by `FileId` in case a delete fails. `FindAsync` reserves nothing.
+- Use `ITusUploads.TryConsumeAsync` to process a finished upload under its file lock and remove it on return. To hand the caller a value, or keep the upload for a retry, return `TusConsumeDecision.Remove(value)` or `TusConsumeDecision.Keep(value)` from the callback instead of throwing a private exception. Make external writes idempotent by `FileId` in case a delete fails. `FindAsync` reserves nothing.
 - To link a finished upload to its record in the request that finished it, or to hand the client a header such as the new record's id, use an `ITusUploadFinishHandler` named with `OnFinishWith<THandler>()`, not a wrapper around the endpoint. Keep the client's call to your own API with `ITusUploads.FindAsync` as the fallback: a handler that throws answers `500` and is not called again ([Finish handlers](#finish-handlers)).
 - Do not rely on the first-bytes check for Office files: an allowed docx, xlsx, or pptx accepts any ZIP archive, and an allowed doc, xls, or ppt accepts any compound file ([Validation](#validation)).
 - In a tenant-aware host, add `tenancy.Tus(t => t.ScopeByTenant())`. It makes a tenant mandatory and keeps each tenant's uploads under `.tenants/{tenant}/` in the `UseCloudflareR2`, `UseS3`, `UseAzure`, and `UseFileSystem` stores ([Tenant scoping](#tenant-scoping)). When the same host also serves uploads that belong to no tenant, such as an admin console's, call `AllowTenantless()` on those endpoints instead of leaving scoping off.
@@ -456,6 +456,7 @@ An upload is finished once every byte of its declared length is stored. The clie
 | Member | Returns |
 | --- | --- |
 | `TryConsumeAsync(fileId, consume, [options,] ct)` | `true` after the callback and removal. `false` for an unavailable upload, including one held by a competing request. |
+| `TryConsumeAsync<T>(fileId, consume, [options,] ct)` | A `TusConsumeResult<T>`: the callback's `Value`, and an `Outcome` of `Removed`, `Kept`, or `Unavailable`. The callback returns a `TusConsumeDecision<T>`. |
 | `FindAsync(fileId)` | The default endpoint's finished upload that belongs to the current request's caller, or `null`. |
 | `FindAsync(fileId, endpointName)` | The same for a named endpoint. `""` names the default endpoint, as `TusUpload.EndpointName` reports it. |
 | `FindUncheckedAsync(fileId)` | The finished upload with that id, whoever owns it, or `null`. For trusted code outside a request. |
@@ -520,9 +521,31 @@ return consumed ? Results.NoContent() : Results.NotFound();
 
 Omit the options for the default endpoint and direct streaming. `RequireSeekable` buffers only forward-only streams, up to the declared length, spilling to a temporary file above 64 KiB. The callback borrows the stream until it returns.
 
-Return normally after acceptance or final validation refusal. The helper closes the stream and deletes the upload even if the client disconnected. Throw for a retryable failure. The helper clears any retention deadline before processing so cleanup cannot claim the upload, then restores the deadline on failure. A crash can interrupt cleanup. Keep external effects idempotent and use `UseDistributedLocks` across hosts.
+Return normally after acceptance or final validation refusal. The helper closes the stream and deletes the upload even if the client disconnected. Throw for a retryable failure, or return `TusConsumeDecision.Keep`. The helper clears any retention deadline before processing so cleanup cannot claim the upload, then restores the deadline when the upload stays. A crash can interrupt cleanup. Keep external effects idempotent and use `UseDistributedLocks` across hosts.
 
-**Verify:** hold the callback open and submit the same id again. The second call returns `false`. After the first call returns `true`, a lookup returns `null`.
+**Returning a value, or keeping the upload without an exception.** When the callback refuses content for a reason that can clear, such as a quota or a busy record, return a decision with its value:
+
+```csharp
+var result = await uploads.TryConsumeAsync(
+    fileId,
+    async (upload, content, ct) =>
+    {
+        var import = await orders.ImportOnceAsync(upload.FileId, content, ct);
+
+        return import.CanRetry ? TusConsumeDecision.Keep(import) : TusConsumeDecision.Remove(import);
+    },
+    cancellationToken);
+
+return result.Outcome is TusConsumeOutcome.Unavailable ? Results.NotFound() : Results.Ok(result.Value);
+```
+
+- **`Keep` leaves the upload as a thrown exception does**, with the retention deadline it had, so the same id can be consumed again. The deadline is not extended.
+- **Check `Outcome`, not the value.** The callback's value may be `null`. `Value` throws `InvalidOperationException` when the outcome is `Unavailable`.
+- **An exception still keeps the upload and propagates.** A `null` decision keeps it too, and throws `InvalidOperationException`. When the store cannot restore a kept upload's deadline, its exception propagates instead of the value, and the upload stays with no deadline.
+
+**Verify:** return `Keep` and call again with the same id. The first call reports `Kept`, `FindAsync` between the two returns the original `ExpiresAt`, and the second call runs the callback.
+
+**Verify exclusivity:** hold the callback open and submit the same id again. The second call returns `false`. After the first call returns `true`, a lookup returns `null`.
 
 - **The client sees no deadline.** `Upload-Expires` and a status request stay as for any finished upload until the cleanup removes it. Then every request gets `404`.
 - **Removal is the cleanup's.** The upload goes on the first pass after its deadline, so it can stay up to one `Interval` longer. On a deployment with the cleanup turned off on every host, nothing removes it. An [observer](#removal-observers) is told first, with `RetentionExpired`.

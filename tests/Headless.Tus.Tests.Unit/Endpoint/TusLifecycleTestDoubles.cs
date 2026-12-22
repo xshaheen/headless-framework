@@ -28,6 +28,9 @@ internal sealed class RetainingDiskStore(string directory, TimeProvider clock)
         CancellationToken cancellationToken
     )
     {
+        // A real store refuses a cancelled call, and the disk store's own calls do not all look at the token.
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (FailSet is { } failure)
         {
             throw failure;
