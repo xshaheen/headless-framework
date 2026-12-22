@@ -354,8 +354,11 @@ internal sealed class JobsFallbackBackgroundService(
         {
             var sweep = await internalJobsManager.SweepExpiredSignalKeysAsync(cancellationToken).ConfigureAwait(false);
             if (
-                sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
-                && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
+                sweep is null
+                || (
+                    sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
+                    && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
+                )
             )
             {
                 break;

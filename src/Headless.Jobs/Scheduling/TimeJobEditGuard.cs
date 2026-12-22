@@ -138,13 +138,12 @@ internal static class TimeJobEditGuard
         || job.SignalVersion is not null
         || job.SignalOccurrence is not null
         || job.WaitTimeoutTicks is not null
-        || job.WaitArmedAt is not null
         || job.RunCondition == RunCondition.OnDecision
         || JobContract.IsWorkflowWaitFunction(job.Function);
 
     internal static bool HasCallerSuppliedWorkflowMetadataOnCreate<TTimeJob>(TTimeJob job)
         where TTimeJob : TimeJobEntity<TTimeJob> =>
-        HasCallerSuppliedWorkflowMetadata(job) || job.SelectedDecisionPath is not null;
+        HasCallerSuppliedWorkflowMetadata(job) || job.SelectedDecisionPath is not null || job.WaitArmedAt is not null;
 
     internal static InvalidOperationException Refused() =>
         new(
