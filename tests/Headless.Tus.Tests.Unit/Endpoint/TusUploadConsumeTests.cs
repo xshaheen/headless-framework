@@ -132,6 +132,7 @@ public sealed class TusUploadConsumeTests : TestBase
         // given
         await using var host = await _StartAsync();
         var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var deadline = _clock.GetUtcNow() + _Retention;
 
         // when
         var act = () =>
@@ -141,6 +142,65 @@ public sealed class TusUploadConsumeTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*no decision*");
+        (await _ExistsAsync(host, location)).Should().BeTrue();
+        (await _DeadlineAsync(host, TusEndpointTestHost.FileIdOf(location), AbortToken)).Should().Be(deadline);
+    }
+
+    [Fact]
+    public async Task should_restore_the_deadline_of_a_kept_upload_when_the_caller_cancels_during_the_callback()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var deadline = _clock.GetUtcNow() + _Retention;
+        using var cancellation = new CancellationTokenSource();
+
+        // when - the client goes away after the callback has decided
+        var kept = await _RunAsync(host, location, (uploads, fileId, _) =>
+            uploads.TryConsumeAsync(
+                fileId,
+                async (_, _, _) =>
+                {
+                    await cancellation.CancelAsync();
+
+                    return TusConsumeDecision.Keep(1);
+                },
+                cancellation.Token
+            )
+        );
+
+        // then
+        kept.Outcome.Should().Be(TusConsumeOutcome.Kept);
+        (await _DeadlineAsync(host, TusEndpointTestHost.FileIdOf(location), AbortToken)).Should().Be(deadline);
+    }
+
+    [Fact]
+    public async Task should_report_both_failures_when_the_callback_throws_and_the_deadline_cannot_be_restored()
+    {
+        // given
+        await using var host = await _StartAsync();
+        var location = await _UploadAsync(host, Faker.Random.Bytes(300));
+        var refused = new InvalidDataException("transient");
+        var storageDown = new IOException("storage is down");
+
+        // when
+        var act = () =>
+            _RunAsync(host, location, (uploads, fileId, token) =>
+                uploads.TryConsumeAsync(
+                    fileId,
+                    (_, _, _) =>
+                    {
+                        ((RetainingDiskStore)host.Store).FailSet = storageDown;
+
+                        return Task.FromException<TusConsumeDecision<int>>(refused);
+                    },
+                    token
+                )
+            );
+
+        // then
+        var thrown = (await act.Should().ThrowAsync<AggregateException>()).Which;
+        thrown.InnerExceptions.Should().Equal(refused, storageDown);
         (await _ExistsAsync(host, location)).Should().BeTrue();
     }
 
