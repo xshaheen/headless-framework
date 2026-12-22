@@ -1,6 +1,6 @@
 ---
 domain: SMS
-packages: Sms.Abstractions, Sms, Sms.Aws, Sms.Cequens, Sms.Connekio, Sms.Dev, Sms.Infobip, Sms.Twilio, Sms.VictoryLink, Sms.Vodafone
+packages: Sms.Abstractions, Sms, Sms.Aws, Sms.Cequens, Sms.Connekio, Sms.Dev, Sms.Infobip, Sms.Testing, Sms.Twilio, Sms.VictoryLink, Sms.Vodafone
 ---
 
 # SMS
@@ -39,7 +39,7 @@ builder.Services.AddHeadlessSms(setup =>
 - The `Use*` calls are `UseTwilio`, `UseAwsSns`, `UseInfobip`, `UseCequens`, `UseConnekio`, `UseVictoryLink`, `UseVodafone`, `UseDevelopment`, and `UseNoop`. Each one is available on the setup builder (default) and on each named instance.
 - Give each named sender a non-blank name that is unique in the call (ordinal comparison), and exactly one provider. A blank name throws `ArgumentException`. A duplicate name, or zero or several providers in one named instance, throws `InvalidOperationException`.
 - Resolve a named sender with `ISmsSenderProvider.GetSender(name)`, which throws `InvalidOperationException` for an unregistered name, or `GetSenderOrNull(name)`, which returns `null`. Both throw `ArgumentException` for a blank name. To validate a name from outside input, check `ISmsSenderProvider.RegisteredNames` first. `ISmsSenderProvider` never returns the default sender, and `RegisteredNames` does not list it.
-- Use `UseDevelopment` or `UseNoop` in development and in tests, so no real SMS leaves the machine.
+- Use `UseDevelopment` for an inbox and `UseNoop` to discard SMS. To test refusals and retries, inject [RecordingSmsSender](#headlesssmstesting) directly.
 - Read development captures through `ISmsCaptureStore`. Use `WaitForSmsAsync` for one matching message and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
 - Address one recipient with `SendSingleSmsRequest.Destination` and the body with `Text`. The request has no `To` or `Message` property. `SmsRequestDestination` takes the country calling code (`Code`) and the local number (`Number`) as separate values.
 - Check `response.Success` after every send. A provider or transport failure returns a failed `SendSingleSmsResponse`. Only cancellation and argument validation (a null request, a null destination, empty text) throw. The response has `Success` and `FailureError`, not `IsSuccess` or `ErrorMessage`.
@@ -546,6 +546,31 @@ builder.Services.AddHeadlessSms(setup =>
 
 - **Failure kinds.** A message whose status group is undeliverable, expired, or rejected returns `InvalidRecipient`.
 - **Success.** A single send's `ProviderMessageId` is the Infobip bulk id. A bulk send reports each recipient's message id separately.
+
+---
+
+## Headless.Sms.Testing
+
+Install `Headless.Sms.Testing` in the test project. Pass one recorder to the code under test or register that instance for both interfaces in the test host. It never delivers SMS.
+
+```csharp
+using Headless.Sms;
+using Headless.Sms.Testing;
+using Microsoft.Extensions.DependencyInjection;
+
+var sender = new RecordingSmsSender();
+var recipient = new SmsRequestDestination(20, "1001");
+sender.EnqueueResponse(recipient, SendSingleSmsResponse.Failed("Busy", SmsFailureKind.Transient));
+sender.EnqueueResponse(recipient, SendSingleSmsResponse.Succeeded("retry"));
+services.AddSingleton<ISmsSender>(sender);
+services.AddSingleton<IBulkSmsSender>(sender);
+```
+
+**Verify:** Send twice to `recipient`. Expect two entries in `sender.Attempts` and one in `sender.Accepted` with `Response.ProviderMessageId` equal to `"retry"`.
+
+Single and bulk sends share a queue per dial code and local number. Each bulk destination consumes one response in request order, including repeated destinations. Unscripted and exhausted queues yield success and every send still counts. Each `RecordedSmsAttempt` pairs a single-recipient `Request` with its `Response`. The recorder copies the properties dictionary but retains references to its values.
+
+`await sender.WaitForAttemptAsync(a => a.Response.Success, cancellationToken)` returns the first matching past or future attempt without polling. A throwing predicate fails only that wait. Use a fresh recorder per test or call `Reset()` to cancel pending waits and clear records and scripts. Previously read snapshots stay unchanged.
 
 ---
 

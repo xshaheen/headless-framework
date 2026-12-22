@@ -739,6 +739,13 @@
           "Microsoft.Extensions.Http.Resilience": "[10.11.1, )"
         }
       },
+      "headless.emails.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Emails.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.extensions": {
         "type": "Project",
         "dependencies": {

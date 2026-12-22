@@ -1,0 +1,14 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Record SMS attempts and script per-recipient responses in tests without sending messages.</Description>
+    <PackageTags>headless;sms;testing;dotnet</PackageTags>
+    <RootNamespace>Headless.Sms.Testing</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.Sms.Abstractions\Headless.Sms.Abstractions.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Headless.Testing.Shared\SendRecorder.cs" Link="Internal\SendRecorder.cs" />
+  </ItemGroup>
+</Project>
