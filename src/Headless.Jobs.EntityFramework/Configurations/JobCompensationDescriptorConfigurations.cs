@@ -129,6 +129,10 @@ internal static class JobCompensationDescriptorConfigurations
 
         entity.ToTable(table, schema);
         entity.ApplyJobsColumnNaming(style);
+        // Keep PostgreSQL 18's auto-generated <table>_<column>_not_null constraint name under the 63-byte identifier limit.
+        entity
+            .Property(row => row.HasExplicitOperationKey)
+            .HasColumnName(style == StorageNamingStyle.SnakeCase ? "has_explicit_key" : "HasExplicitKey");
     }
 
     internal static void ValidateOrdinalScope(DbContext context)
