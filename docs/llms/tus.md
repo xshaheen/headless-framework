@@ -362,7 +362,7 @@ No list may hold a blank entry. The options are read on every request and are no
 
 #### File ids in logs
 
-When you declare an upload endpoint, `AddHeadlessTus` registers an `ILogPathRedactor` and enables [request log redaction](logging.md#headlessloggingredactionaspnetcore). It replaces the last segment of mapped file paths with `***` in hosting request logs and server span path tags. Route groups and parameters before the id are preserved.
+When you declare an upload endpoint, `AddHeadlessTus` registers an `ILogPathRedactor` and enables [request log redaction](logging.md#headlessloggingredactionaspnetcore). It replaces the last segment of mapped file paths with `***` in hosting request logs and server span path tags. Route groups and parameters before the id are preserved. The redactor follows the endpoint list, so it also recognizes upload routes mapped after it has already checked other paths.
 
 Hosting logs a request before `UsePathBase` runs. For routes with a literal segment immediately before the id, the redactor matches the end of the path. Mapping `/files` therefore masks both `/files/abc` and `/app/files/abc`, even if another endpoint serves the second path. Use a literal final segment when a proxy forwards the prefix.
 

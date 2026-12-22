@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -7,6 +8,7 @@ using Headless.Logging;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.Tus;
+using Headless.Tus.Internal;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -17,6 +19,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using tusdotnet.Interfaces;
 using tusdotnet.Stores;
 
@@ -522,6 +525,186 @@ public sealed class MapHeadlessTusTests : TestBase
                 .Metadata.GetRequiredMetadata<HttpLoggingAttribute>()
                 .LoggingFields.Should()
                 .Be(HttpLoggingFields.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_read_the_routes_again_when_the_first_read_fails()
+    {
+        // given
+        var failing = new FailsOnceEndpointDataSource();
+        var setup = new TusEndpointTestHostSetup
+        {
+            Map = endpoints =>
+            {
+                endpoints.DataSources.Add(failing);
+                endpoints.MapHeadlessTus("/files");
+            },
+        };
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        ILogPathRedactor[] redactors = [.. host.Services.GetServices<ILogPathRedactor>()];
+        failing.HasFailed.Should().BeFalse("the redactor must be the first to read the endpoints");
+
+        // when
+        var first = ILogPathRedactor.RedactAny(redactors, "/files/abc");
+        var second = ILogPathRedactor.RedactAny(redactors, "/files/abc");
+
+        // then
+        failing.HasFailed.Should().BeTrue();
+        first.Should().Be("/files/abc");
+        second.Should().Be("/files/***");
+    }
+
+    [Fact]
+    public async Task should_follow_routes_mapped_after_the_first_read()
+    {
+        // given
+        string? beforeMapping = null;
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureMiddleware = app =>
+                beforeMapping = ILogPathRedactor.RedactAny(
+                    [.. app.ApplicationServices.GetServices<ILogPathRedactor>()],
+                    "/files/abc"
+                ),
+        };
+
+        // when
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+        ILogPathRedactor[] redactors = [.. host.Services.GetServices<ILogPathRedactor>()];
+
+        // then
+        beforeMapping.Should().Be("/files/abc");
+        ILogPathRedactor.RedactAny(redactors, "/files/abc").Should().Be("/files/***");
+    }
+
+    [Fact]
+    public async Task should_follow_routes_mapped_while_another_read_is_in_progress()
+    {
+        // given - a source that redacts a path each time routing rebuilds its endpoint list, as a traced call on
+        // another thread can, so the redactor reads after the change is announced and before the new list is visible
+        ILogPathRedactor[] redactors = [];
+        var reads = new List<string>();
+        var setup = new TusEndpointTestHostSetup
+        {
+            ConfigureMiddleware = app =>
+            {
+                redactors = [.. app.ApplicationServices.GetServices<ILogPathRedactor>()];
+                reads.Add(ILogPathRedactor.RedactAny(redactors, "/files/abc"));
+            },
+            Map = endpoints =>
+            {
+                endpoints.DataSources.Add(
+                    new CallbackEndpointDataSource(() => reads.Add(ILogPathRedactor.RedactAny(redactors, "/files/abc")))
+                );
+                endpoints.MapHeadlessTus("/files");
+            },
+        };
+
+        // when
+        await using var host = await TusEndpointTestHost.StartAsync(setup, AbortToken);
+
+        // then
+        // The third read is the one between the last change token and its list; fewer reads never reach the race.
+        reads.Should().HaveCountGreaterThanOrEqualTo(3).And.OnlyContain(path => path == "/files/abc");
+        ILogPathRedactor.RedactAny(redactors, "/files/abc").Should().Be("/files/***");
+    }
+
+    [Fact]
+    public async Task should_enumerate_an_unchanged_endpoint_list_once()
+    {
+        // given
+        await using var host = await TusEndpointTestHost.StartAsync(setup: null, AbortToken);
+        var endpoints = new CountingEndpointList(host.Services.GetRequiredService<EndpointDataSource>().Endpoints);
+        await using var services = new ServiceCollection()
+            .AddSingleton<EndpointDataSource>(new FixedEndpointDataSource(endpoints))
+            .BuildServiceProvider();
+        ILogPathRedactor[] redactors = [new TusLogPathRedactor(services)];
+
+        // when
+        var first = ILogPathRedactor.RedactAny(redactors, "/files/abc");
+        var second = ILogPathRedactor.RedactAny(redactors, "/files/def");
+
+        // then
+        first.Should().Be("/files/***");
+        second.Should().Be("/files/***");
+        endpoints.Enumerations.Should().Be(1);
+    }
+
+    private sealed class CallbackEndpointDataSource(Action onRead) : EndpointDataSource
+    {
+        public override IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints
+        {
+            get
+            {
+                onRead();
+
+                return [];
+            }
+        }
+
+        public override IChangeToken GetChangeToken()
+        {
+            return new CancellationChangeToken(CancellationToken.None);
+        }
+    }
+
+    private sealed class FixedEndpointDataSource(IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> endpoints)
+        : EndpointDataSource
+    {
+        public override IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints => endpoints;
+
+        public override IChangeToken GetChangeToken()
+        {
+            return new CancellationChangeToken(CancellationToken.None);
+        }
+    }
+
+    private sealed class CountingEndpointList(IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> endpoints)
+        : IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => endpoints.Count;
+
+        public Microsoft.AspNetCore.Http.Endpoint this[int index] => endpoints[index];
+
+        public IEnumerator<Microsoft.AspNetCore.Http.Endpoint> GetEnumerator()
+        {
+            Enumerations++;
+
+            return endpoints.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator()
+        {
+            return GetEnumerator();
+        }
+    }
+
+    /// <summary>Stands in for a read that races endpoint registration: the first read throws, later reads succeed.</summary>
+    private sealed class FailsOnceEndpointDataSource : EndpointDataSource
+    {
+        public bool HasFailed { get; private set; }
+
+        public override IReadOnlyList<Microsoft.AspNetCore.Http.Endpoint> Endpoints
+        {
+            get
+            {
+                if (HasFailed)
+                {
+                    return [];
+                }
+
+                HasFailed = true;
+
+                throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
+            }
+        }
+
+        public override IChangeToken GetChangeToken()
+        {
+            return new CancellationChangeToken(CancellationToken.None);
         }
     }
 
