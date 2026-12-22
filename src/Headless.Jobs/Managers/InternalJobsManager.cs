@@ -2929,7 +2929,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         var explicitKey = options?.OperationKey;
         var attemptTimeout = options?.AttemptTimeout ?? schedulerOptions.DefaultCompensationAttemptTimeout;
         var culture = resolvedOptions.Culture ?? stepCulture;
-        var uiCulture = resolvedOptions.UICulture ?? resolvedOptions.Culture ?? stepUICulture;
+        var uiCulture = resolvedOptions.UICulture ?? stepUICulture;
 
         var request = new JobCompensationRegistrationRequest
         {

@@ -473,6 +473,439 @@ public sealed class JobWorkflowCompensationTests : TestBase
         (await scheduler.GetWorkflowAsync(wfId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
+    public async Task sqlite_clamps_initial_undo_lease_grant_handles_max_cap_and_avoids_loading_request_blobs()
+    {
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        var sqlCommands = new List<string>();
+        var interceptor = new _SqlCaptureInterceptor(sqlCommands);
+
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Substitute.For<INodeMembership>())
+            .AddHeadlessJobs(jobs =>
+            {
+                jobs.UseEntityFramework(ef =>
+                    ef.UsePortableClaims(SqliteDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(options =>
+                            options.UseSqlite(connection).AddInterceptors(interceptor)
+                        )
+                );
+                jobs.AddModule<CompensationTestModule>();
+                jobs.DisableBackgroundServices();
+                jobs.ConfigureScheduler(s =>
+                {
+                    s.LeaseDuration = TimeSpan.FromMinutes(5);
+                    s.DefaultCompensationAttemptTimeout = TimeSpan.FromSeconds(1);
+                });
+            })
+            .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("sqlite-clamp-node"))
+            .BuildServiceProvider();
+
+        await using (
+            var db = await services
+                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
+                .CreateDbContextAsync(AbortToken)
+        )
+        {
+            await db.Database.EnsureCreatedAsync(AbortToken);
+        }
+
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var correlation = Guid.NewGuid().ToString("N");
+
+        // 1. SQLite initial undo lease grant is clamped to AttemptTimeout (1s) even with a 5-min LeaseDuration before any renewal.
+        var wfBuilder = JobWorkflow
+            .Named("sqlite-undo-clamp")
+            .Start(new CompStepArgs(correlation, "s1", "ok"), new JobOptions { Retries = 0 });
+        wfBuilder
+            .Root.Named("s1")
+            .CompensateWith(
+                new CompUndoArgs(correlation, "u-short"),
+                new JobCompensationOptions { Retries = 0, AttemptTimeout = TimeSpan.FromSeconds(1) }
+            );
+        var wfId = await scheduler.EnqueueAsync(wfBuilder.Build(), AbortToken);
+
+        var step = (await store.AcquireImmediateTimeJobsAsync([wfId], AbortToken)).Single();
+        (
+            await store.ArmStaticCompensationAsync(
+                JobsLeaseTables.TimeJob(step.Id, step.Lease.Generation),
+                wfId,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(JobCompensationArmOutcome.Armed);
+
+        // Register a dynamic undo and verify Request column is not selected while checking limits/replay.
+        sqlCommands.Clear();
+        var reg = await store.RegisterWorkflowCompensationAsync(
+            JobsCompensationScenarios.MakeRegistrationRequest(
+                wfId,
+                step,
+                new CompUndoArgs(correlation, "u-dyn"),
+                "op-clamp"
+            ),
+            AbortToken
+        );
+        reg.Outcome.Should().Be(JobCompensationRegistrationOutcome.Registered);
+        sqlCommands
+            .Where(static s =>
+                s.Contains("JobCompensationDescriptors", StringComparison.OrdinalIgnoreCase)
+                && s.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
+            )
+            .Should()
+            .AllSatisfy(sql =>
+                sql.Should().NotContain("\"Request\"", "limit and replay checks must not load Request blobs")
+            );
+
+        // Fail step -> publish round 1 undo (u-dyn at ordinal 1, then u-short at ordinal 0).
+        (
+            await store.UpdateTimeJobAsync(
+                new JobExecutionState
+                {
+                    JobId = step.Id,
+                    FunctionName = step.Function,
+                    ClaimOwner = step.Lease.Holder!,
+                    ClaimGeneration = step.Lease.Generation,
+                    Type = JobType.TimeJob,
+                }.SetProperty(x => x.Status, JobStatus.Failed),
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+
+        Guid completionId;
+        await using (
+            var db = await services
+                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
+                .CreateDbContextAsync(AbortToken)
+        )
+        {
+            completionId = await db.Set<TimeJobEntity>()
+                .AsNoTracking()
+                .Where(x => x.WorkflowId == wfId && x.Function == JobContract.WorkflowCompletionFunction)
+                .Select(x => x.Id)
+                .SingleAsync(AbortToken);
+        }
+
+        await store.ReleaseWorkflowCompletionAsync(wfId, AbortToken);
+        var compClaim = (await store.AcquireImmediateTimeJobsAsync([completionId], AbortToken)).Single();
+        await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(compClaim.Id, compClaim.Lease.Generation),
+            wfId,
+            AbortToken
+        );
+
+        // Complete ordinal 1 so round 2 publishes u-short (1s timeout).
+        var comps = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: AbortToken);
+        var dynComp = comps.Single(c => c.Ordinal == 1);
+        var dynUndo = (await store.AcquireImmediateTimeJobsAsync([dynComp.UndoJobId!.Value], AbortToken)).Single();
+        (
+            await store.UpdateTimeJobAsync(
+                new JobExecutionState
+                {
+                    JobId = dynUndo.Id,
+                    FunctionName = dynUndo.Function,
+                    ClaimOwner = dynUndo.Lease.Holder!,
+                    ClaimGeneration = dynUndo.Lease.Generation,
+                    Type = JobType.TimeJob,
+                }.SetProperty(x => x.Status, JobStatus.Succeeded),
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        await store.ReleaseWorkflowCompletionAsync(wfId, AbortToken);
+        var compClaim2 = (await store.AcquireImmediateTimeJobsAsync([completionId], AbortToken)).Single();
+        await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(compClaim2.Id, compClaim2.Lease.Generation),
+            wfId,
+            AbortToken
+        );
+
+        var comps2 = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: AbortToken);
+        var shortUndoId = comps2.Single(c => c.Ordinal == 0).UndoJobId!.Value;
+        // wall-clock: compares initial lease expiry against SQLite's built-in 'now' clock.
+        var beforeClaim = DateTimeOffset.UtcNow;
+        var shortUndo = (await store.AcquireImmediateTimeJobsAsync([shortUndoId], AbortToken)).Single();
+        shortUndo.Lease.ExpiresAt.Should().NotBeNull();
+        // With a 5-min LeaseDuration and 1-sec AttemptTimeout, initial SQLite grant must be capped well below 5 min.
+        (shortUndo.Lease.ExpiresAt!.Value - beforeClaim).Should().BeLessThan(TimeSpan.FromSeconds(15));
+
+        // 2. CountWorkflowsByStatusAsync with cap == int.MaxValue must not overflow.
+        var maxCapCount = await store.CountWorkflowsByStatusAsync(
+            JobWorkflowStatus.Compensating,
+            int.MaxValue,
+            AbortToken
+        );
+        maxCapCount.Count.Should().Be(1);
+        maxCapCount.Capped.Should().BeFalse();
+
+        // 3. Successful workflow completion must issue zero JobCompensationDescriptors queries.
+        var okWf = JobWorkflow
+            .Named("sqlite-ok-no-desc-read")
+            .Start(new CompStepArgs(correlation, "ok-only", "ok"), new JobOptions { Retries = 0 });
+        var okWfId = await scheduler.EnqueueAsync(okWf.Build(), AbortToken);
+        var okRoot = (await store.AcquireImmediateTimeJobsAsync([okWfId], AbortToken)).Single();
+        (
+            await store.UpdateTimeJobAsync(
+                new JobExecutionState
+                {
+                    JobId = okRoot.Id,
+                    FunctionName = okRoot.Function,
+                    ClaimOwner = okRoot.Lease.Holder!,
+                    ClaimGeneration = okRoot.Lease.Generation,
+                    Type = JobType.TimeJob,
+                }.SetProperty(x => x.Status, JobStatus.Succeeded),
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        Guid okCompId;
+        await using (
+            var db = await services
+                .GetRequiredService<IDbContextFactory<JobsDbContext>>()
+                .CreateDbContextAsync(AbortToken)
+        )
+        {
+            okCompId = await db.Set<TimeJobEntity>()
+                .AsNoTracking()
+                .Where(x => x.WorkflowId == okWfId && x.Function == JobContract.WorkflowCompletionFunction)
+                .Select(x => x.Id)
+                .SingleAsync(AbortToken);
+        }
+
+        await store.ReleaseWorkflowCompletionAsync(okWfId, AbortToken);
+        var okCompClaim = (await store.AcquireImmediateTimeJobsAsync([okCompId], AbortToken)).Single();
+
+        sqlCommands.Clear();
+        var okComplete = await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(okCompClaim.Id, okCompClaim.Lease.Generation),
+            okWfId,
+            AbortToken
+        );
+        okComplete.FinalStatus.Should().Be(JobWorkflowStatus.Succeeded);
+        sqlCommands
+            .Should()
+            .NotContain(s => s.Contains("JobCompensationDescriptors", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task static_undo_with_only_culture_set_normalizes_ui_culture_and_matches_dynamic_replay()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero));
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton<TimeProvider>(time)
+            .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("culture-node"))
+            .AddHeadlessJobs(jobs =>
+            {
+                jobs.AddModule<CompensationTestModule>();
+                jobs.DisableBackgroundServices();
+            })
+            .BuildServiceProvider();
+
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var correlation = Guid.NewGuid().ToString("N");
+
+        var builder = JobWorkflow
+            .Named("culture-parity")
+            .Start(
+                new CompStepArgs(correlation, "s1", "ok"),
+                new JobOptions
+                {
+                    Retries = 0,
+                    Culture = "en-US",
+                    UICulture = "en-US",
+                }
+            );
+        builder
+            .Root.Named("s1")
+            .CompensateWith(
+                new CompUndoArgs(correlation, "u-fr"),
+                new JobCompensationOptions
+                {
+                    Retries = 0,
+                    Culture = "fr-FR",
+                    OperationKey = "op-culture",
+                }
+            );
+
+        var wfId = await scheduler.EnqueueAsync(builder.Build(), AbortToken);
+        var step = (await store.AcquireImmediateTimeJobsAsync([wfId], AbortToken)).Single();
+
+        // Replaying the identical undo dynamically with Culture="fr-FR" must match (Replayed), not Conflict.
+        var request = JobsCompensationScenarios.MakeRegistrationRequest(
+            wfId,
+            step,
+            new CompUndoArgs(correlation, "u-fr"),
+            operationKey: "op-culture"
+        );
+        var replay = await store.RegisterWorkflowCompensationAsync(
+            request with
+            {
+                Culture = "fr-FR",
+                UICulture = "fr-FR",
+            },
+            AbortToken
+        );
+        replay.Outcome.Should().Be(JobCompensationRegistrationOutcome.Replayed);
+
+        // Also verify int.MaxValue cap on InMemory CountWorkflowsByStatusAsync.
+        var count = await store.CountWorkflowsByStatusAsync(JobWorkflowStatus.Running, int.MaxValue, AbortToken);
+        count.Count.Should().Be(1);
+        count.Capped.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task relational_undo_timeout_overflow_beyond_200_preserves_frozen_retry_delay()
+    {
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(AbortToken);
+
+        await using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(Substitute.For<INodeMembership>())
+            .AddHeadlessJobs(jobs =>
+            {
+                jobs.UseEntityFramework(ef =>
+                    ef.UsePortableClaims(SqliteDialect.Instance)
+                        .UseJobsDbContext<JobsDbContext>(options => options.UseSqlite(connection))
+                );
+                jobs.AddModule<CompensationTestModule>();
+                jobs.DisableBackgroundServices();
+            })
+            .AddSingleton<IJobsOwnerIdentity>(new _FixedOwnerIdentity("overflow-node"))
+            .BuildServiceProvider();
+
+        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
+        {
+            await db.Database.EnsureCreatedAsync(AbortToken);
+
+            // wall-clock: seeds expired rows relative to SQLite's built-in 'now' clock.
+            var old = DateTimeOffset.UtcNow.AddMinutes(-10);
+
+            var rows = new List<TimeJobEntity>(201);
+            for (var i = 0; i < 201; i++)
+            {
+                var wfId = Guid.NewGuid();
+                rows.Add(
+                    new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        WorkflowId = wfId,
+                        Function = CompensationTestModule.UndoFunction,
+                        ContractVersion = JobContract.InitialVersion,
+                        Status = JobStatus.InProgress,
+                        OnNodeDeath = NodeDeathPolicy.Retry,
+                        Retries = 1,
+                        RetryCount = 0,
+                        RetryIntervals = [3600],
+                        CompensationForStepId = Guid.NewGuid(),
+                        CompensationOrdinal = 1,
+                        CompensationRound = 1,
+                        CompensationAttemptTimeoutTicks = TimeSpan.FromSeconds(1).Ticks,
+                        AttemptStartedAt = old,
+                        ExecutionTime = old.UtcDateTime,
+                        EligibleAt = old,
+                        Lease = new()
+                        {
+                            State = RowLeaseState.Active,
+                            Holder = "dead-worker",
+                            Generation = 1,
+                            ExpiresAt = old.AddMinutes(1),
+                        },
+                        CreatedAt = old,
+                        UpdatedAt = old,
+                    }
+                );
+            }
+
+            await db.Set<TimeJobEntity>().AddRangeAsync(rows, AbortToken);
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        // wall-clock: asserts frozen retry backoff computed from SQLite's built-in 'now' clock.
+        var nowBeforeFirstPass = DateTimeOffset.UtcNow;
+        var pass1 = await store.ReclaimStalledTimeJobsAsync(AbortToken);
+        pass1.Released.Should().Be(200);
+
+        // The 201st timed-out undo must NOT have been swept to Idle with its old ExecutionTime by the generic Retry arm.
+        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
+        {
+            var idleRows = await db.Set<TimeJobEntity>()
+                .AsNoTracking()
+                .Where(x => x.Status == JobStatus.Idle)
+                .ToListAsync(AbortToken);
+            idleRows.Should().HaveCount(200);
+            idleRows
+                .Should()
+                .AllSatisfy(r =>
+                {
+                    r.RetryCount.Should().Be(1);
+                    r.ExecutionTime.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                });
+
+            var stillInProgress = await db.Set<TimeJobEntity>()
+                .AsNoTracking()
+                .Where(x => x.Status == JobStatus.InProgress)
+                .ToListAsync(AbortToken);
+            stillInProgress.Should().ContainSingle();
+        }
+
+        // Second pass processes the 201st undo with its 3600s frozen retry delay intact.
+        var pass2 = await store.ReclaimStalledTimeJobsAsync(AbortToken);
+        pass2.Released.Should().Be(1);
+
+        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
+        {
+            var allRows = await db.Set<TimeJobEntity>().AsNoTracking().ToListAsync(AbortToken);
+            allRows.Should().HaveCount(201);
+            allRows
+                .Should()
+                .AllSatisfy(r =>
+                {
+                    r.Status.Should().Be(JobStatus.Idle);
+                    r.RetryCount.Should().Be(1);
+                    r.ExecutionTime.Should().BeAfter(nowBeforeFirstPass.UtcDateTime.AddMinutes(30));
+                });
+        }
+    }
+
+    private sealed class _SqlCaptureInterceptor(List<string> commands)
+        : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public override Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> ReaderExecuting(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result
+        )
+        {
+            commands.Add(command.CommandText);
+            return result;
+        }
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            commands.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
+    }
+
     private static JobCompensationDescriptorEntity _Desc(
         Guid stepId,
         int ordinal,

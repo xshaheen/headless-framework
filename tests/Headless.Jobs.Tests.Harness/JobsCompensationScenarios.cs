@@ -215,23 +215,23 @@ public static class JobsCompensationScenarios
     {
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var scheduler = services.GetRequiredService<IJobScheduler>();
-        var clock = services.GetRequiredService<TimeProvider>();
+        var markFailedNoRetries = new JobOptions { Retries = 0, OnNodeDeath = NodeDeathPolicy.MarkFailed };
 
-        // 2a. Crash BEFORE static arming: step claimed, lease expires & reclaimed with Retries=0 -> Failed -> NO undo runs.
+        // 2a. Crash BEFORE static arming: step claimed, lease expires & reclaimed -> Failed -> NO undo runs.
         {
             var correlation = Guid.NewGuid().ToString("N");
             var builder = JobWorkflow
                 .Named("crash-before-arm")
-                .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
+                .Start(new CompStepArgs(correlation, "s1", "ok"), markFailedNoRetries);
             builder
                 .Root.Named("s1")
                 .CompensateWith(new CompUndoArgs(correlation, "u1"), new JobCompensationOptions { Retries = 0 });
 
             var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
-            var claimed = await store.AcquireImmediateTimeJobsAsync([wfId], ct);
-            var step = claimed.Single();
-            // Do NOT arm static compensation; simulate crash -> fail directly.
-            await _SetStatusAsync(store, step, JobStatus.Failed, ct);
+            var step = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+
+            // Do NOT arm static compensation; let the claimed lease expire and recover through ReclaimStalledTimeJobsAsync.
+            await _WaitForReclaimToFailAsync(store, step.Id, ct);
 
             await _RunCompletionStepAsync(store, wfId, ct);
             var run = await scheduler.GetWorkflowAsync(wfId, ct);
@@ -241,12 +241,12 @@ public static class JobsCompensationScenarios
             comps.Single().UndoJobId.Should().BeNull();
         }
 
-        // 2b. Crash BETWEEN arming and invocation: arm succeeds, step crashes before handler -> armed undo IS published.
+        // 2b. Crash BETWEEN arming and invocation: arm succeeds, lease expires & reclaimed -> armed undo IS published.
         {
             var correlation = Guid.NewGuid().ToString("N");
             var builder = JobWorkflow
                 .Named("crash-after-arm")
-                .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
+                .Start(new CompStepArgs(correlation, "s1", "ok"), markFailedNoRetries);
             builder
                 .Root.Named("s1")
                 .CompensateWith(new CompUndoArgs(correlation, "u1"), new JobCompensationOptions { Retries = 0 });
@@ -260,8 +260,8 @@ public static class JobsCompensationScenarios
             );
             arm.Should().Be(JobCompensationArmOutcome.Armed);
 
-            // Simulate crash before handler runs -> step fails.
-            await _SetStatusAsync(store, step, JobStatus.Failed, ct);
+            // Simulate crash before handler runs -> recover via lease expiry and reclaim.
+            await _WaitForReclaimToFailAsync(store, step.Id, ct);
             await _RunCompletionStepAsync(store, wfId, ct);
 
             var run = await scheduler.GetWorkflowAsync(wfId, ct);
@@ -276,12 +276,13 @@ public static class JobsCompensationScenarios
             (await scheduler.GetWorkflowAsync(wfId, ct))!.Status.Should().Be(JobWorkflowStatus.Compensated);
         }
 
-        // 2c. Crash AFTER effect + dynamic registration, AND idempotent re-run of round publication.
+        // 2c. Crash AFTER effect + dynamic registration (ordinal starts at 1 for dynamic-only steps),
+        //     reclaim recovery, AND idempotent replay of the original completion token after round publication.
         {
             var correlation = Guid.NewGuid().ToString("N");
             var builder = JobWorkflow
                 .Named("crash-after-effect-and-round")
-                .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
+                .Start(new CompStepArgs(correlation, "s1", "ok"), markFailedNoRetries);
             builder.Root.Named("s1");
 
             var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
@@ -293,23 +294,31 @@ public static class JobsCompensationScenarios
             );
             reg.Outcome.Should().Be(JobCompensationRegistrationOutcome.Registered);
 
-            // Step crashes after registering its undo -> fails.
-            await _SetStatusAsync(store, step, JobStatus.Failed, ct);
+            // Step crashes after registering its undo -> lease expires and reclaim settles Failed.
+            await _WaitForReclaimToFailAsync(store, step.Id, ct);
 
             // CompleteWorkflowAsync publishes round 1 atomically with releasing the completion row.
-            await _RunCompletionStepAsync(store, wfId, ct);
+            var completionToken = await _RunCompletionStepReturningTokenAsync(store, wfId, ct);
             var compsAfter1 = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: ct);
-            compsAfter1.Should().ContainSingle();
-            var undoId1 = compsAfter1.Single().UndoJobId!.Value;
+            var compItem = compsAfter1.Should().ContainSingle().Subject;
+            compItem.Ordinal.Should().Be(1, "ordinal 0 is reserved for static compensations");
+            var undoId1 = compItem.UndoJobId!.Value;
+
+            // Replaying the original completion token must be fenced (Lost) and leave exactly 1 undo and 1 CompensationStarted event.
+            var replayResult = await store.CompleteWorkflowAsync(completionToken, wfId, ct);
+            replayResult.Settled.Should().BeFalse();
+            replayResult.PublishedCompensationRound.Should().BeNull();
 
             // While the round-1 undo is still unfinished (Idle), the completion gate must NOT expose
-            // the completion row to normal claims, and no duplicate undo rows exist.
+            // the completion row to normal claims, and no duplicate undo rows or events exist.
             var peekWhileUndoing = await store.GetEarliestTimeJobsAsync(ct);
             peekWhileUndoing
                 .Jobs.Should()
                 .NotContain(x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function));
             var compsAfter2 = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: ct);
             compsAfter2.Should().ContainSingle().Which.UndoJobId.Should().Be(undoId1);
+            var eventsAfterReplay = await scheduler.GetWorkflowEventsAsync(wfId, null, 20, ct);
+            eventsAfterReplay!.Count(e => e.Kind == JobWorkflowEventKind.CompensationStarted).Should().Be(1);
 
             // Complete the undo -> workflow ends Compensated.
             var undoClaim = (await store.AcquireImmediateTimeJobsAsync([undoId1], ct)).Single();
@@ -318,7 +327,92 @@ public static class JobsCompensationScenarios
             (await scheduler.GetWorkflowAsync(wfId, ct))!.Status.Should().Be(JobWorkflowStatus.Compensated);
         }
 
-        _ = clock;
+        // 2d. Fan-out parent commits Succeeded without its release callback -> all-parent reconciliation recovers
+        //     missing EligibleAt on timed JoinId branches without resetting existing stamps.
+        {
+            var correlation = Guid.NewGuid().ToString("N");
+            var builder = JobWorkflow
+                .Named("fanout-branch-recovery")
+                .Start(new CompStepArgs(correlation, "root", "ok"), _NoRetries);
+            builder
+                .Root.Named("root")
+                .FanOut(branches =>
+                {
+                    branches.Add(new CompStepArgs(correlation, "b1", "ok"), _NoRetries);
+                    branches.Add(new CompStepArgs(correlation, "b2", "ok"), _NoRetries);
+                })
+                .Join(new CompStepArgs(correlation, "join", "ok"), JoinPolicy.AllSucceeded, _NoRetries);
+
+            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var rootClaim = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+            // Commit parent Succeeded directly without invoking child-release callback for root.
+            await _SetStatusAsync(store, rootClaim, JobStatus.Succeeded, ct);
+
+            var stepsBefore = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, ct);
+            var branchesBefore = stepsBefore.Where(s => s.ParentId == wfId && s.JoinId is not null).ToArray();
+            branchesBefore.Should().HaveCount(2);
+            branchesBefore.Should().AllSatisfy(b => b.EligibleAt.Should().BeNull());
+
+            // All-parent reconciliation must stamp missing EligibleAt on both timed JoinId branches.
+            await store.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+
+            var stepsAfterFirst = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, ct);
+            var branchesAfterFirst = stepsAfterFirst.Where(s => s.ParentId == wfId && s.JoinId is not null).ToArray();
+            branchesAfterFirst.Should().AllSatisfy(b => b.EligibleAt.Should().NotBeNull());
+            var originalStamps = branchesAfterFirst.ToDictionary(b => b.Id, b => b.EligibleAt!.Value);
+
+            // A second all-parent reconciliation must preserve existing EligibleAt stamps unchanged.
+            await store.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+            var stepsAfterSecond = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, ct);
+            foreach (var b in stepsAfterSecond.Where(s => s.ParentId == wfId && s.JoinId is not null))
+            {
+                b.EligibleAt.Should().Be(originalStamps[b.Id]);
+            }
+        }
+
+        // 2e. Cancelled Queued step whose lease expires past dispatch grace must NOT be failed by dispatch sweep;
+        //     reclaim settles it Cancelled instead of Failed (never triggering a failure Catch).
+        {
+            var correlation = Guid.NewGuid().ToString("N");
+            var builder = JobWorkflow
+                .Named("cancel-queued-before-dispatch")
+                .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
+            builder
+                .Root.Named("s1")
+                .Catch(new CompStepArgs(correlation, "catch-step", "ok"), _NoRetries)
+                .Named("catch-step");
+
+            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var rootRow = (await store.GetTimeJobByIdAsync(wfId, ct))!;
+            var claimed = (await store.QueueTimeJobsAsync([rootRow], ct).ToArrayAsync(ct)).Single();
+            claimed.Status.Should().Be(JobStatus.Queued);
+
+            (await scheduler.CancelWorkflowAsync(wfId, ct)).Should().BeTrue();
+
+            // Wait until the queued lease expires, then run dispatch sweep BEFORE reclaim with a tiny grace.
+            var cancelledStep = await Eventually.UntilAsync(
+                async probeCt => await store.GetTimeJobByIdAsync(wfId, probeCt),
+                // wall-clock: compares against the database store's persisted lease expiry timestamp.
+                row => row is not null && row.Lease.ExpiresAt is { } exp && exp <= DateTimeOffset.UtcNow,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(50),
+                cancellationToken: ct
+            );
+            cancelledStep.Should().NotBeNull();
+
+            var sweep = await store.SweepExpiredWorkflowDispatchGraceAsync(
+                TimeSpan.FromMilliseconds(1),
+                maxBatchSize: 50,
+                ct
+            );
+            sweep.FailedMemberIds.Should().NotContain(wfId);
+
+            // Reclaim settles the cancelled queued step as Cancelled (not Failed).
+            var reclaimed = await store.ReclaimStalledTimeJobsAsync(ct);
+            reclaimed.Cancelled.Should().BeGreaterThanOrEqualTo(1);
+            var settledStep = await store.GetTimeJobByIdAsync(wfId, ct);
+            settledStep!.Status.Should().Be(JobStatus.Cancelled);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -466,7 +560,17 @@ public static class JobsCompensationScenarios
             await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
 
             (await scheduler.CancelWorkflowAsync(wfId, ct)).Should().BeTrue();
-            // Do NOT release gate — cancellation grace (configured short in test host) must force-terminate s2 and run u-s1.
+            // Assert the store capped s2's active lease expiry against the recorded CancelRequestedAt + grace
+            // (well below the host's 30-second LeaseDuration), proving immediate cutoff enforcement.
+            var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, ct);
+            var s2 = steps.Single(s => string.Equals(s.StepName, "s2", StringComparison.Ordinal));
+            s2.CancelRequestedAt.Should().NotBeNull();
+            if (s2.Lease.ExpiresAt is { } cappedExpiry && s2.Status is JobStatus.InProgress or JobStatus.Queued)
+            {
+                (cappedExpiry - s2.CancelRequestedAt!.Value).Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(2));
+            }
+
+            // Do NOT release gate — cancellation grace (1s, vs 30s lease) must force-terminate s2 and run u-s1.
             try
             {
                 var run = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Compensated, ct);
@@ -513,9 +617,40 @@ public static class JobsCompensationScenarios
             await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
             try
             {
+                // Verify the undo's stored lease expiry was capped at AttemptStartedAt + 1s AttemptTimeout (well below 30s lease).
+                var compItems = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: ct);
+                var undoId = compItems.Should().ContainSingle().Subject.UndoJobId!.Value;
+                var undoRow = await store.GetTimeJobByIdAsync(undoId, ct);
+                undoRow.Should().NotBeNull();
+                if (undoRow!.AttemptStartedAt is { } startedAt && undoRow.Lease.ExpiresAt is { } undoExp)
+                {
+                    (undoExp - startedAt).Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(2));
+                }
+
                 var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.CompensationFailed, ct);
                 failed.TotalFailedCompensationCount.Should().Be(1);
                 failed.FailedCompensationJobIds.Should().ContainSingle();
+
+                // Verify all three required dashboard workflow reads reflect the failed undo accurately.
+                var listed = await store.GetWorkflowsAsync(
+                    JobWorkflowStatus.CompensationFailed,
+                    limit: 50,
+                    cancellationToken: ct
+                );
+                listed.Should().Contain(w => w.Id == wfId && w.FailedCompensationCount == 1);
+                var count = await store.CountWorkflowsByStatusAsync(
+                    JobWorkflowStatus.CompensationFailed,
+                    cap: 100,
+                    cancellationToken: ct
+                );
+                count.Count.Should().BeGreaterThanOrEqualTo(1);
+                var failedComps = await store.GetWorkflowCompensationsAsync(
+                    wfId,
+                    failedOnly: true,
+                    limit: 10,
+                    cancellationToken: ct
+                );
+                failedComps.Should().ContainSingle(c => c.UndoJobId == undoId);
             }
             finally
             {
@@ -1112,7 +1247,37 @@ public static class JobsCompensationScenarios
         (await store.UpdateTimeJobAsync(state, ct)).Should().Be(1);
     }
 
+    private static async Task _WaitForReclaimToFailAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Guid jobId,
+        CancellationToken ct
+    )
+    {
+        var settled = await Eventually.UntilAsync(
+            async probeCt =>
+            {
+                await store.ReclaimStalledTimeJobsAsync(probeCt);
+                return await store.GetTimeJobByIdAsync(jobId, probeCt);
+            },
+            row => row is not null && row.Status == JobStatus.Failed,
+            timeout: _WaitBudget,
+            interval: TimeSpan.FromMilliseconds(50),
+            cancellationToken: ct
+        );
+        settled.Should().NotBeNull();
+        settled!.Status.Should().Be(JobStatus.Failed);
+    }
+
     private static async Task _RunCompletionStepAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Guid workflowId,
+        CancellationToken ct
+    )
+    {
+        _ = await _RunCompletionStepReturningTokenAsync(store, workflowId, ct);
+    }
+
+    private static async Task<FencedRow<Guid>> _RunCompletionStepReturningTokenAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid workflowId,
         CancellationToken ct
@@ -1124,11 +1289,9 @@ public static class JobsCompensationScenarios
             x.WorkflowId == workflowId && JobContract.IsWorkflowCompletionFunction(x.Function)
         );
         var claimed = (await store.QueueTimeJobsAsync([candidate], ct).ToArrayAsync(ct)).Single();
-        await store.CompleteWorkflowAsync(
-            JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation),
-            workflowId,
-            ct
-        );
+        var token = JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation);
+        await store.CompleteWorkflowAsync(token, workflowId, ct);
+        return token;
     }
 }
 

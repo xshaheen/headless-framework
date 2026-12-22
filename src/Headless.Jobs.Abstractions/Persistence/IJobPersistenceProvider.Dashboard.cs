@@ -1075,7 +1075,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         DateTimeOffset? afterCreatedAt = null,
         Guid? afterId = null,
         CancellationToken cancellationToken = default
-    ) => Task.FromResult<IReadOnlyList<JobWorkflowListItem>>([]);
+    );
 
     /// <summary>
     /// Counts persisted workflow instances currently in <paramref name="status"/>, capped at <paramref name="cap"/>.
@@ -1084,7 +1084,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         JobWorkflowStatus status,
         int cap = JobRunCount.DefaultCap,
         CancellationToken cancellationToken = default
-    ) => Task.FromResult(JobRunCount.Of(0, cap));
+    );
 
     /// <summary>
     /// Lists compensation descriptors (and their materialized undo jobs, if any) for <paramref name="workflowId"/>,
@@ -1098,7 +1098,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         Guid? afterStepId = null,
         int? afterOrdinal = null,
         CancellationToken cancellationToken = default
-    ) => Task.FromResult<IReadOnlyList<JobWorkflowCompensationItem>>([]);
+    );
 
     #endregion
 }

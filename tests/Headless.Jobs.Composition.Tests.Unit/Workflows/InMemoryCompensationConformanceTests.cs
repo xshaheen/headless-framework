@@ -17,7 +17,10 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
 
     [Fact]
     public Task crash_points_around_arming_invocation_effect_and_round_publication() =>
-        _RunStoppedAsync(JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync);
+        _RunStoppedAsync(
+            JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync,
+            leaseDuration: TimeSpan.FromSeconds(1)
+        );
 
     [Fact]
     public Task undo_read_visibility_and_write_refusal() =>
@@ -28,7 +31,7 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         _RunLiveAsync(
             JobsCompensationScenarios.CancellationDrainWaitClosingAndGraceEnforcementAsync,
             cancellationGrace: TimeSpan.FromSeconds(1),
-            leaseDuration: TimeSpan.FromSeconds(2)
+            leaseDuration: TimeSpan.FromSeconds(30)
         );
 
     [Fact]
@@ -36,7 +39,7 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         _RunLiveAsync(
             JobsCompensationScenarios.UndoFailureAttemptTimeoutAndDispatchGraceAsync,
             dispatchGrace: TimeSpan.FromSeconds(1),
-            leaseDuration: TimeSpan.FromSeconds(2)
+            leaseDuration: TimeSpan.FromSeconds(30)
         );
 
     [Fact]
@@ -114,7 +117,10 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         }
     }
 
-    private async Task _RunStoppedAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
+    private async Task _RunStoppedAsync(
+        Func<IServiceProvider, CancellationToken, Task> scenario,
+        TimeSpan? leaseDuration = null
+    )
     {
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
@@ -124,6 +130,12 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
                 {
                     jobs.AddModule<CompensationTestModule>();
                     jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
+                    jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(1));
+                    if (leaseDuration is { } ld)
+                    {
+                        jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = ld);
+                    }
+
                     jobs.DisableBackgroundServices();
                 });
             })

@@ -89,6 +89,12 @@ internal sealed class JobSchedulingPolicies
             );
         }
 
+        var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(
+            call?.Culture,
+            call?.UICulture,
+            captureAmbient: false
+        );
+
         return Resolve(
             descriptor,
             new JobOptions
@@ -96,8 +102,8 @@ internal sealed class JobSchedulingPolicies
                 Description = call?.Description,
                 Retries = call?.Retries,
                 RetryIntervals = call?.RetryIntervals,
-                Culture = call?.Culture,
-                UICulture = call?.UICulture,
+                Culture = culture,
+                UICulture = uiCulture,
                 OnNodeDeath = NodeDeathPolicy.Retry,
             }
         );

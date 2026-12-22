@@ -24,6 +24,7 @@ internal sealed class HarnessExecuteMiddleware(
         Argument.IsNotNull(next);
 
         var jobContext = context.FunctionContext;
+        var sequence = registry.NextSequence();
         var startedAt = timeProvider.GetUtcNow();
         var wasStubbed = registry.TryResolve(jobContext, out _);
         Exception? thrown = null;
@@ -36,6 +37,24 @@ internal sealed class HarnessExecuteMiddleware(
 
             lifecycleHook.CheckCrashAfterEffect(jobContext);
         }
+        catch (TerminateExecutionException terminate)
+            when (terminate.Status is JobStatus.Succeeded or JobStatus.DueDone)
+        {
+            // Explicit successful termination still represents a completed effect; run CrashAfterEffect before
+            // allowing settlement so tests can simulate crashes after explicit Succeeded/DueDone exits too.
+            try
+            {
+                lifecycleHook.CheckCrashAfterEffect(jobContext);
+            }
+            catch (Exception crashException)
+            {
+                thrown = crashException;
+                throw;
+            }
+
+            thrown = terminate;
+            throw;
+        }
         catch (Exception exception)
         {
             thrown = exception;
@@ -44,6 +63,7 @@ internal sealed class HarnessExecuteMiddleware(
         finally
         {
             registry.Record(
+                sequence,
                 new JobWorkflowInvocation
                 {
                     JobId = jobContext.Id,

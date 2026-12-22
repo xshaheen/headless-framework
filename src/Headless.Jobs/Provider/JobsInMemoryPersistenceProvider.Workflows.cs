@@ -283,8 +283,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 ? allFailedUndoIds.GetRange(0, JobValueLimits.DefaultMaxFailedCompensationsInSummary)
                 : allFailedUndoIds;
 
+            var hasUnfinishedForwardMember =
+                stepCounts.GetValueOrDefault(JobStatus.Idle)
+                    + stepCounts.GetValueOrDefault(JobStatus.Queued)
+                    + stepCounts.GetValueOrDefault(JobStatus.InProgress)
+                > 0;
+
             var actions = JobWorkflowActions.None;
-            if (instance.Status == JobWorkflowStatus.Running && instance.EndReason is null)
+            if (
+                instance.Status == JobWorkflowStatus.Running
+                && instance.EndReason is null
+                && hasUnfinishedForwardMember
+            )
             {
                 actions |= JobWorkflowActions.Cancel;
             }

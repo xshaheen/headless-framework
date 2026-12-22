@@ -309,176 +309,216 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return null;
                 }
 
-                var instance = await dbContext
-                    .Set<JobWorkflowInstanceEntity>()
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(x => x.Id == workflowId, ct)
-                    .ConfigureAwait(false);
+                // Re-verify the workflow revision after the multi-query projection so a concurrent repair or state
+                // transition never yields a mixed-revision summary (e.g., old CompensationFailed with zero failed undos).
+                const int maxSnapshotAttempts = 5;
+                JobWorkflowRun? lastRun = null;
 
-                if (instance is null)
+                for (var snapshotAttempt = 0; snapshotAttempt < maxSnapshotAttempts; snapshotAttempt++)
                 {
-                    return null;
-                }
-
-                var forwardCounts = await dbContext
-                    .Set<TTimeJob>()
-                    .AsNoTracking()
-                    .Where(x =>
-                        x.WorkflowId != null
-                        && x.WorkflowId == workflowId
-                        && x.Function != JobContract.WorkflowCompletionFunction
-                        && x.CompensationForStepId == null
-                    )
-                    .GroupBy(x => x.Status)
-                    .Select(group => new { Status = group.Key, Count = group.Count() })
-                    .ToArrayAsync(ct)
-                    .ConfigureAwait(false);
-
-                var stepCounts = new Dictionary<JobStatus, int>(forwardCounts.Length);
-                foreach (var entry in forwardCounts)
-                {
-                    stepCounts[entry.Status] = entry.Count;
-                }
-
-                var undoCounts = await dbContext
-                    .Set<TTimeJob>()
-                    .AsNoTracking()
-                    .Where(x => x.WorkflowId != null && x.WorkflowId == workflowId && x.CompensationForStepId != null)
-                    .GroupBy(x => x.Status)
-                    .Select(group => new { Status = group.Key, Count = group.Count() })
-                    .ToArrayAsync(ct)
-                    .ConfigureAwait(false);
-
-                var compensationStepCounts = new Dictionary<JobStatus, int>(undoCounts.Length);
-                foreach (var entry in undoCounts)
-                {
-                    compensationStepCounts[entry.Status] = entry.Count;
-                }
-
-                Guid[] failedCompensationJobIds = [];
-                var totalFailedCompensations = 0;
-                JobWorkflowWaivedCompensation[] waivedCompensations = [];
-
-                if (_IsCompensationDescriptorsMapped(dbContext))
-                {
-                    var descriptors = await dbContext
-                        .Set<JobCompensationDescriptorEntity>()
+                    var instance = await dbContext
+                        .Set<JobWorkflowInstanceEntity>()
                         .AsNoTracking()
-                        .Where(d => d.WorkflowId == workflowId)
-                        .Select(d => new
-                        {
-                            d.StepId,
-                            d.Ordinal,
-                            d.Function,
-                            d.State,
-                            d.UndoJobId,
-                            d.WaivedBy,
-                            d.WaivedReason,
-                            d.WaivedAt,
-                        })
+                        .FirstOrDefaultAsync(x => x.Id == workflowId, ct)
+                        .ConfigureAwait(false);
+
+                    if (instance is null)
+                    {
+                        return null;
+                    }
+
+                    var forwardCounts = await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x =>
+                            x.WorkflowId != null
+                            && x.WorkflowId == workflowId
+                            && x.Function != JobContract.WorkflowCompletionFunction
+                            && x.CompensationForStepId == null
+                        )
+                        .GroupBy(x => x.Status)
+                        .Select(group => new { Status = group.Key, Count = group.Count() })
                         .ToArrayAsync(ct)
                         .ConfigureAwait(false);
 
-                    var scheduledUndoIds = descriptors
-                        .Where(static d =>
-                            d.State == JobCompensationDescriptorState.Scheduled && d.UndoJobId is not null
-                        )
-                        .Select(static d => d.UndoJobId!.Value)
-                        .ToArray();
-
-                    if (scheduledUndoIds.Length > 0)
+                    var stepCounts = new Dictionary<JobStatus, int>(forwardCounts.Length);
+                    foreach (var entry in forwardCounts)
                     {
-                        var failedUndos = await dbContext
-                            .Set<TTimeJob>()
+                        stepCounts[entry.Status] = entry.Count;
+                    }
+
+                    var undoCounts = await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x =>
+                            x.WorkflowId != null && x.WorkflowId == workflowId && x.CompensationForStepId != null
+                        )
+                        .GroupBy(x => x.Status)
+                        .Select(group => new { Status = group.Key, Count = group.Count() })
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+
+                    var compensationStepCounts = new Dictionary<JobStatus, int>(undoCounts.Length);
+                    foreach (var entry in undoCounts)
+                    {
+                        compensationStepCounts[entry.Status] = entry.Count;
+                    }
+
+                    Guid[] failedCompensationJobIds = [];
+                    var totalFailedCompensations = 0;
+                    JobWorkflowWaivedCompensation[] waivedCompensations = [];
+
+                    if (_IsCompensationDescriptorsMapped(dbContext))
+                    {
+                        var descriptors = await dbContext
+                            .Set<JobCompensationDescriptorEntity>()
                             .AsNoTracking()
-                            .Where(x =>
-                                ((IEnumerable<Guid>)scheduledUndoIds).Contains(x.Id)
-                                && (
-                                    x.Status == JobStatus.Failed
-                                    || x.Status == JobStatus.Cancelled
-                                    || x.Status == JobStatus.Skipped
-                                )
-                            )
-                            .Select(x => new
+                            .Where(d => d.WorkflowId == workflowId)
+                            .Select(d => new
                             {
-                                x.Id,
-                                x.CompensationRound,
-                                x.CompensationOrdinal,
+                                d.StepId,
+                                d.Ordinal,
+                                d.Function,
+                                d.State,
+                                d.UndoJobId,
+                                d.WaivedBy,
+                                d.WaivedReason,
+                                d.WaivedAt,
                             })
                             .ToArrayAsync(ct)
                             .ConfigureAwait(false);
 
-                        Array.Sort(failedUndos, static (a, b) =>
+                        var scheduledUndoIds = descriptors
+                            .Where(static d =>
+                                d.State == JobCompensationDescriptorState.Scheduled && d.UndoJobId is not null
+                            )
+                            .Select(static d => d.UndoJobId!.Value)
+                            .ToArray();
+
+                        if (scheduledUndoIds.Length > 0)
                         {
-                            var roundCmp = (a.CompensationRound ?? 0).CompareTo(b.CompensationRound ?? 0);
-                            if (roundCmp != 0)
+                            var failedUndos = await dbContext
+                                .Set<TTimeJob>()
+                                .AsNoTracking()
+                                .Where(x =>
+                                    ((IEnumerable<Guid>)scheduledUndoIds).Contains(x.Id)
+                                    && (
+                                        x.Status == JobStatus.Failed
+                                        || x.Status == JobStatus.Cancelled
+                                        || x.Status == JobStatus.Skipped
+                                    )
+                                )
+                                .Select(x => new
+                                {
+                                    x.Id,
+                                    x.CompensationRound,
+                                    x.CompensationOrdinal,
+                                })
+                                .ToArrayAsync(ct)
+                                .ConfigureAwait(false);
+
+                            Array.Sort(failedUndos, static (a, b) =>
                             {
-                                return roundCmp;
+                                var roundCmp = (a.CompensationRound ?? 0).CompareTo(b.CompensationRound ?? 0);
+                                if (roundCmp != 0)
+                                {
+                                    return roundCmp;
+                                }
+
+                                var ordCmp = (a.CompensationOrdinal ?? 0).CompareTo(b.CompensationOrdinal ?? 0);
+                                return ordCmp != 0 ? ordCmp : a.Id.CompareTo(b.Id);
+                            });
+
+                            totalFailedCompensations = failedUndos.Length;
+                            var take = Math.Min(
+                                failedUndos.Length,
+                                JobValueLimits.DefaultMaxFailedCompensationsInSummary
+                            );
+                            failedCompensationJobIds = new Guid[take];
+                            for (var i = 0; i < take; i++)
+                            {
+                                failedCompensationJobIds[i] = failedUndos[i].Id;
                             }
-
-                            var ordCmp = (a.CompensationOrdinal ?? 0).CompareTo(b.CompensationOrdinal ?? 0);
-                            return ordCmp != 0 ? ordCmp : a.Id.CompareTo(b.Id);
-                        });
-
-                        totalFailedCompensations = failedUndos.Length;
-                        var take = Math.Min(failedUndos.Length, JobValueLimits.DefaultMaxFailedCompensationsInSummary);
-                        failedCompensationJobIds = new Guid[take];
-                        for (var i = 0; i < take; i++)
-                        {
-                            failedCompensationJobIds[i] = failedUndos[i].Id;
                         }
+
+                        waivedCompensations =
+                        [
+                            .. descriptors
+                                .Where(static d =>
+                                    d.State == JobCompensationDescriptorState.Skipped
+                                    && d.UndoJobId is not null
+                                    && d.WaivedAt is not null
+                                )
+                                .OrderBy(static d => d.WaivedAt!.Value)
+                                .ThenBy(static d => d.UndoJobId!.Value)
+                                .Select(static d => new JobWorkflowWaivedCompensation
+                                {
+                                    CompensationJobId = d.UndoJobId!.Value,
+                                    StepId = d.StepId,
+                                    Ordinal = d.Ordinal,
+                                    Function = d.Function,
+                                    Actor = d.WaivedBy ?? string.Empty,
+                                    Reason = d.WaivedReason ?? string.Empty,
+                                    WaivedAt = d.WaivedAt!.Value,
+                                }),
+                        ];
                     }
 
-                    waivedCompensations =
-                    [
-                        .. descriptors
-                            .Where(static d =>
-                                d.State == JobCompensationDescriptorState.Skipped
-                                && d.UndoJobId is not null
-                                && d.WaivedAt is not null
-                            )
-                            .OrderBy(static d => d.WaivedAt!.Value)
-                            .ThenBy(static d => d.UndoJobId!.Value)
-                            .Select(static d => new JobWorkflowWaivedCompensation
-                            {
-                                CompensationJobId = d.UndoJobId!.Value,
-                                StepId = d.StepId,
-                                Ordinal = d.Ordinal,
-                                Function = d.Function,
-                                Actor = d.WaivedBy ?? string.Empty,
-                                Reason = d.WaivedReason ?? string.Empty,
-                                WaivedAt = d.WaivedAt!.Value,
-                            }),
-                    ];
+                    var hasUnfinishedForwardMember =
+                        stepCounts.GetValueOrDefault(JobStatus.Idle)
+                            + stepCounts.GetValueOrDefault(JobStatus.Queued)
+                            + stepCounts.GetValueOrDefault(JobStatus.InProgress)
+                        > 0;
+
+                    var availableActions = _ComputeAvailableActions(
+                        instance.Status,
+                        instance.EndReason,
+                        hasUnfinishedForwardMember,
+                        totalFailedCompensations
+                    );
+
+                    lastRun = new JobWorkflowRun
+                    {
+                        Id = instance.Id,
+                        Name = instance.Name,
+                        RootFunction = instance.RootFunction,
+                        Status = instance.Status,
+                        Revision = instance.Revision,
+                        EndReason = instance.EndReason,
+                        TenantId = instance.TenantId,
+                        CorrelationId = instance.CorrelationId,
+                        CreatedAt = instance.CreatedAt,
+                        CompletedAt = instance.CompletedAt,
+                        PurgeAfter = instance.PurgeAfter,
+                        StepCounts = stepCounts,
+                        CompensationStepCounts = compensationStepCounts,
+                        FailedCompensationJobIds = failedCompensationJobIds,
+                        TotalFailedCompensationCount = totalFailedCompensations,
+                        HasMoreFailedCompensations = totalFailedCompensations > failedCompensationJobIds.Length,
+                        WaivedCompensations = waivedCompensations,
+                        AvailableActions = availableActions,
+                    };
+
+                    var verifiedRevision = await dbContext
+                        .Set<JobWorkflowInstanceEntity>()
+                        .AsNoTracking()
+                        .Where(x => x.Id == workflowId)
+                        .Select(x => (long?)x.Revision)
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (verifiedRevision is null)
+                    {
+                        return null;
+                    }
+
+                    if (verifiedRevision.Value == instance.Revision)
+                    {
+                        return lastRun;
+                    }
                 }
 
-                var availableActions = _ComputeAvailableActions(
-                    instance.Status,
-                    instance.EndReason,
-                    totalFailedCompensations
-                );
-
-                return new JobWorkflowRun
-                {
-                    Id = instance.Id,
-                    Name = instance.Name,
-                    RootFunction = instance.RootFunction,
-                    Status = instance.Status,
-                    Revision = instance.Revision,
-                    EndReason = instance.EndReason,
-                    TenantId = instance.TenantId,
-                    CorrelationId = instance.CorrelationId,
-                    CreatedAt = instance.CreatedAt,
-                    CompletedAt = instance.CompletedAt,
-                    PurgeAfter = instance.PurgeAfter,
-                    StepCounts = stepCounts,
-                    CompensationStepCounts = compensationStepCounts,
-                    FailedCompensationJobIds = failedCompensationJobIds,
-                    TotalFailedCompensationCount = totalFailedCompensations,
-                    HasMoreFailedCompensations = totalFailedCompensations > failedCompensationJobIds.Length,
-                    WaivedCompensations = waivedCompensations,
-                    AvailableActions = availableActions,
-                };
+                return lastRun;
             },
             cancellationToken
         );
@@ -487,11 +527,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     private static JobWorkflowActions _ComputeAvailableActions(
         JobWorkflowStatus status,
         JobWorkflowEndReason? endReason,
+        bool hasUnfinishedForwardMember,
         int totalFailedCompensations
     ) =>
         status switch
         {
-            JobWorkflowStatus.Running when endReason is null => JobWorkflowActions.Cancel,
+            JobWorkflowStatus.Running when endReason is null && hasUnfinishedForwardMember => JobWorkflowActions.Cancel,
             JobWorkflowStatus.CompensationFailed => totalFailedCompensations > 0
                 ? JobWorkflowActions.ResumeCompensation
                     | JobWorkflowActions.SkipCompensation
@@ -697,20 +738,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
                     }
 
-                    var descriptors = _IsCompensationDescriptorsMapped(dbContext)
-                        ? await dbContext
-                            .Set<JobCompensationDescriptorEntity>()
-                            .AsTracking()
-                            .Where(d => d.WorkflowId == workflowId)
-                            .OrderBy(d => d.StepId)
-                            .ThenBy(d => d.Ordinal)
-                            .ToListAsync(ct)
-                            .ConfigureAwait(false)
-                        : [];
-
                     if (instance.Status == JobWorkflowStatus.Running)
                     {
                         var outcome = JobWorkflowOutcomeEvaluator.Evaluate(instance.EndReason, forwardMembers);
+                        // Skip descriptor queries completely when the forward workflow succeeded cleanly; otherwise
+                        // plan from lightweight projections without Request blobs and fetch full rows only for ready IDs.
+                        var descriptors =
+                            outcome == JobWorkflowStatus.Succeeded
+                                ? []
+                                : await _LoadDescriptorPlanningShellsAsync(dbContext, workflowId, ct)
+                                    .ConfigureAwait(false);
                         var hasArmedPending =
                             outcome != JobWorkflowStatus.Succeeded
                             && descriptors.Exists(static d =>
@@ -811,10 +848,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 )
                                 .ConfigureAwait(false);
 
+                            var readyRound1 = await _LoadFullDescriptorsByIdsAsync(dbContext, plan.ReadyDescriptors, ct)
+                                .ConfigureAwait(false);
+
                             await _PublishCompensationRoundJobsInTxAsync(
                                     dbContext,
                                     instance,
-                                    plan.ReadyDescriptors,
+                                    readyRound1,
                                     membersById,
                                     round: 1,
                                     now,
@@ -921,8 +961,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     if (instance.Status == JobWorkflowStatus.Compensating)
                     {
+                        var descriptors = await _LoadDescriptorPlanningShellsAsync(dbContext, workflowId, ct)
+                            .ConfigureAwait(false);
                         Guid? firstFailedUndoId = null;
                         string? firstFailedDiagnostic = null;
+                        List<Guid>? completedDescriptorIds = null;
 
                         for (var i = 0; i < descriptors.Count; i++)
                         {
@@ -942,6 +985,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             if (undoInfo.Status is JobStatus.Succeeded or JobStatus.DueDone)
                             {
                                 d.State = JobCompensationDescriptorState.Completed;
+                                (completedDescriptorIds ??= []).Add(d.Id);
                             }
                             else
                             {
@@ -966,6 +1010,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             if (!settledFail)
                             {
                                 return WorkflowCompletionResult.Lost;
+                            }
+
+                            if (completedDescriptorIds is { Count: > 0 })
+                            {
+                                await dbContext
+                                    .Set<JobCompensationDescriptorEntity>()
+                                    .Where(d => ((IEnumerable<Guid>)completedDescriptorIds).Contains(d.Id))
+                                    .ExecuteUpdateAsync(
+                                        s => s.SetProperty(d => d.State, JobCompensationDescriptorState.Completed),
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
                             }
 
                             var failRev = instance.Revision + 1;
@@ -1020,6 +1076,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             if (!settledDone)
                             {
                                 return WorkflowCompletionResult.Lost;
+                            }
+
+                            if (completedDescriptorIds is { Count: > 0 })
+                            {
+                                await dbContext
+                                    .Set<JobCompensationDescriptorEntity>()
+                                    .Where(d => ((IEnumerable<Guid>)completedDescriptorIds).Contains(d.Id))
+                                    .ExecuteUpdateAsync(
+                                        s => s.SetProperty(d => d.State, JobCompensationDescriptorState.Completed),
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
                             }
 
                             var doneRev = instance.Revision + 1;
@@ -1082,6 +1150,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 return WorkflowCompletionResult.Lost;
                             }
 
+                            if (completedDescriptorIds is { Count: > 0 })
+                            {
+                                await dbContext
+                                    .Set<JobCompensationDescriptorEntity>()
+                                    .Where(d => ((IEnumerable<Guid>)completedDescriptorIds).Contains(d.Id))
+                                    .ExecuteUpdateAsync(
+                                        s => s.SetProperty(d => d.State, JobCompensationDescriptorState.Completed),
+                                        ct
+                                    )
+                                    .ConfigureAwait(false);
+                            }
+
                             var incRev = instance.Revision + 1;
                             await _UpdateWorkflowInstanceStateInTxAsync(
                                     dbContext,
@@ -1133,6 +1213,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             return WorkflowCompletionResult.Lost;
                         }
 
+                        if (completedDescriptorIds is { Count: > 0 })
+                        {
+                            await dbContext
+                                .Set<JobCompensationDescriptorEntity>()
+                                .Where(d => ((IEnumerable<Guid>)completedDescriptorIds).Contains(d.Id))
+                                .ExecuteUpdateAsync(
+                                    s => s.SetProperty(d => d.State, JobCompensationDescriptorState.Completed),
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        }
+
                         await _UpdateWorkflowInstanceStateInTxAsync(
                                 dbContext,
                                 workflowId,
@@ -1146,10 +1238,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             )
                             .ConfigureAwait(false);
 
+                        var readyNextDescriptors = await _LoadFullDescriptorsByIdsAsync(
+                                dbContext,
+                                nextPlan.ReadyDescriptors,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
                         await _PublishCompensationRoundJobsInTxAsync(
                                 dbContext,
                                 instance,
-                                nextPlan.ReadyDescriptors,
+                                readyNextDescriptors,
                                 membersById,
                                 round: nextRound,
                                 now,

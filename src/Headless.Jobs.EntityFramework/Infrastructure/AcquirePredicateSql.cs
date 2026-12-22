@@ -95,8 +95,17 @@ internal static class AcquirePredicateSql
         if (string.Equals(providerName, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
         {
             var undoCutoff =
-                $"DATEADD(day, CAST({compensationAttemptTimeoutTicksColumn} / 864000000000 AS int), DATEADD(millisecond, CAST(({compensationAttemptTimeoutTicksColumn} % 864000000000) / 10000 AS int), {SqlDialectTokens.Now}))";
+                $"DATEADD(nanosecond, CAST(({compensationAttemptTimeoutTicksColumn} % 10000) * 100 AS int), "
+                + $"DATEADD(millisecond, CAST(({compensationAttemptTimeoutTicksColumn} % 864000000000) / 10000 AS int), "
+                + $"DATEADD(day, CAST({compensationAttemptTimeoutTicksColumn} / 864000000000 AS int), {SqlDialectTokens.Now})))";
             return $"CASE WHEN {compensationForStepIdColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} > 0 AND {undoCutoff} < {baseDeadlineSql} THEN {undoCutoff} ELSE {baseDeadlineSql} END";
+        }
+
+        if (string.Equals(providerName, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+        {
+            var undoCutoff =
+                $"(strftime('%Y-%m-%d %H:%M:%f', 'now', printf('+%f seconds', {compensationAttemptTimeoutTicksColumn} / 10000000.0)) || '000+00:00')";
+            return $"CASE WHEN {compensationForStepIdColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} > 0 THEN MIN({baseDeadlineSql}, {undoCutoff}) ELSE {baseDeadlineSql} END";
         }
 
         return baseDeadlineSql;

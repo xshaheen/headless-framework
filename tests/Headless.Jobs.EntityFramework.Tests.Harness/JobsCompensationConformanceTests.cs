@@ -31,7 +31,11 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
     [Fact]
     public virtual async Task crash_points_around_arming_invocation_effect_and_round_publication()
     {
-        await using var host = await _StartStoppedHostAsync("comp-crash", AbortToken);
+        await using var host = await _StartStoppedHostAsync(
+            "comp-crash",
+            AbortToken,
+            leaseDuration: TimeSpan.FromSeconds(1)
+        );
         await JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync(
             host.Services,
             AbortToken
@@ -52,7 +56,7 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
             "comp-cancel",
             AbortToken,
             cancellationGrace: TimeSpan.FromSeconds(1),
-            leaseDuration: TimeSpan.FromSeconds(2)
+            leaseDuration: TimeSpan.FromSeconds(30)
         );
         await JobsCompensationScenarios.CancellationDrainWaitClosingAndGraceEnforcementAsync(host.Services, AbortToken);
     }
@@ -64,7 +68,7 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
             "comp-grace",
             AbortToken,
             dispatchGrace: TimeSpan.FromSeconds(1),
-            leaseDuration: TimeSpan.FromSeconds(2)
+            leaseDuration: TimeSpan.FromSeconds(30)
         );
         await JobsCompensationScenarios.UndoFailureAttemptTimeoutAndDispatchGraceAsync(host.Services, AbortToken);
     }
@@ -202,10 +206,22 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
             cancellationToken: ct
         );
 
-    private Task<StartedJobsHost> _StartStoppedHostAsync(string nodePrefix, CancellationToken ct) =>
+    private Task<StartedJobsHost> _StartStoppedHostAsync(
+        string nodePrefix,
+        CancellationToken ct,
+        TimeSpan? leaseDuration = null
+    ) =>
         fixture.StartHostAsync(
             nodePrefix,
-            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            configureJobs: jobs =>
+            {
+                jobs.AddModule<CompensationTestModule>();
+                jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(1));
+                if (leaseDuration is { } ld)
+                {
+                    jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = ld);
+                }
+            },
             runBackgroundServices: false,
             cancellationToken: ct
         );

@@ -60,6 +60,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 job is not null
                 && job.WorkflowId is not null
                 && job.EligibleAt is not null
+                && !job.CancelRequested
                 && job.Status is JobStatus.Idle or JobStatus.Queued
                 && !JobContract.IsReservedWorkflowFunction(job.Function);
 
@@ -99,6 +100,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 if (
                     !_timeJobs.TryGetValue(jobId, out var job)
+                    || job.CancelRequested
                     || job.Status is not (JobStatus.Idle or JobStatus.Queued)
                     || _IsLeaseLive(job.Lease, now)
                     || _IsInRetryBackoff(job, now)
@@ -286,7 +288,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             var stepCount = 0;
-            var maxOrdinal = -1;
+            // Ordinal 0 is reserved for static compensations; dynamic registrations start at 1.
+            var maxOrdinal = 0;
             long totalWorkflowBytes = 0;
 
             for (var i = 0; i < descriptors.Count; i++)
@@ -1241,6 +1244,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         || peekJob.WorkflowId is null
                         || peekJob.EligibleAt is not { } currentEligible
                         || currentEligible != eligibleAt
+                        || peekJob.CancelRequested
                         || peekJob.Status is not (JobStatus.Idle or JobStatus.Queued)
                         || JobContract.IsReservedWorkflowFunction(peekJob.Function)
                     )
@@ -1288,6 +1292,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     || job.WorkflowId is not { } workflowId
                     || job.EligibleAt is not { } eligibleAt
                     || eligibleAt > cutoff
+                    || job.CancelRequested
                     || job.Status is not (JobStatus.Idle or JobStatus.Queued)
                     || JobContract.IsReservedWorkflowFunction(job.Function)
                     || _IsLeaseLive(job.Lease, now)

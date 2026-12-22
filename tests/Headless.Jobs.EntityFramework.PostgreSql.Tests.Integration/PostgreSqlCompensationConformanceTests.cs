@@ -63,26 +63,24 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
             .FailedCount.Should()
             .Be(0);
 
-        // Verify EXPLAIN uses ix_time_jobs_dispatch_grace with an Index Cond on eligible_at.
+        // Verify EXPLAIN on the exact production dispatch-grace candidate SQL uses ix_time_jobs_dispatch_grace with an Index Cond.
+        string productionSelectSql;
+        await using (
+            var db = await host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>().CreateDbContextAsync(ct)
+        )
+        {
+            productionSelectSql = Headless.Jobs.Infrastructure.JobsEfCorePersistenceProvider<
+                JobsDbContext,
+                TimeJobEntity,
+                CronJobEntity
+            >.BuildDispatchGraceCandidateSelectSql(db, maxBatchSize: 50);
+        }
+
         await using var conn = new NpgsqlConnection(Fixture.ConnectionString);
         await conn.OpenAsync(ct);
-        await using var cmd = new NpgsqlCommand(
-            """
-            EXPLAIN (ANALYZE, FORMAT TEXT)
-            SELECT id
-            FROM headless.time_jobs
-            WHERE workflow_id IS NOT NULL
-              AND eligible_at IS NOT NULL
-              AND status IN ('Idle', 'Queued')
-              AND signal_name IS NULL
-              AND function <> 'headless.jobs.workflow.complete'
-              AND eligible_at <= (statement_timestamp() - interval '10 minutes')
-            ORDER BY eligible_at, id
-            LIMIT 50
-            FOR UPDATE SKIP LOCKED
-            """,
-            conn
-        );
+        await using var cmd = new NpgsqlCommand($"EXPLAIN (ANALYZE, FORMAT TEXT)\n{productionSelectSql}", conn);
+        // wall-clock: matches rows seeded relative to PostgreSQL clock_timestamp().
+        cmd.Parameters.AddWithValue("cutoff", DateTimeOffset.UtcNow.AddMinutes(-10));
         var lines = new List<string>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -142,7 +140,70 @@ public sealed class PostgreSqlCompensationConformanceTests(PostgreSqlJobsCoordin
         var branchIds = steps.Where(s => s.ParentId == wfId).Select(s => s.Id).ToArray();
         var claimedBranches = await store.AcquireImmediateTimeJobsAsync(branchIds, ct);
 
-        // Race 3 concurrent sibling registrations against a workflow cap of 2.
+        // Coordinate two overlapping PostgreSQL REPEATABLE READ transactions to prove the WorkflowInstances.ChangedAt
+        // write triggers 40001 serialization conflict rather than letting stale snapshots exceed the workflow cap.
+        await using var connA = new NpgsqlConnection(Fixture.ConnectionString);
+        await using var connB = new NpgsqlConnection(Fixture.ConnectionString);
+        await connA.OpenAsync(ct);
+        await connB.OpenAsync(ct);
+        await using var txA = await connA.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await using var txB = await connB.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+
+        // Both REPEATABLE READ snapshots establish their transaction snapshot before either updates WorkflowInstances.
+        await using (
+            var snapA = new NpgsqlCommand(
+                "SELECT count(*) FROM headless.job_compensation_descriptors WHERE workflow_id = @wf",
+                connA,
+                txA
+            )
+        )
+        {
+            snapA.Parameters.AddWithValue("wf", wfId);
+            (await snapA.ExecuteScalarAsync(ct)).Should().Be(0L);
+        }
+        await using (
+            var snapB = new NpgsqlCommand(
+                "SELECT count(*) FROM headless.job_compensation_descriptors WHERE workflow_id = @wf",
+                connB,
+                txB
+            )
+        )
+        {
+            snapB.Parameters.AddWithValue("wf", wfId);
+            (await snapB.ExecuteScalarAsync(ct)).Should().Be(0L);
+        }
+
+        // Tx A touches workflow_instances.changed_at and commits (matching RegisterWorkflowCompensationAsync).
+        await using (
+            var touchA = new NpgsqlCommand(
+                "UPDATE headless.workflow_instances SET changed_at = (clock_timestamp() AT TIME ZONE 'UTC') WHERE id = @wf",
+                connA,
+                txA
+            )
+        )
+        {
+            touchA.Parameters.AddWithValue("wf", wfId);
+            (await touchA.ExecuteNonQueryAsync(ct)).Should().Be(1);
+        }
+        await txA.CommitAsync(ct);
+
+        // Tx B touching workflow_instances.changed_at under its older REPEATABLE READ snapshot MUST fail with 40001.
+        await using (
+            var touchB = new NpgsqlCommand(
+                "UPDATE headless.workflow_instances SET changed_at = (clock_timestamp() AT TIME ZONE 'UTC') WHERE id = @wf",
+                connB,
+                txB
+            )
+        )
+        {
+            touchB.Parameters.AddWithValue("wf", wfId);
+            var act = () => touchB.ExecuteNonQueryAsync(ct);
+            var ex = await act.Should().ThrowAsync<PostgresException>();
+            ex.Which.SqlState.Should().Be(PostgresErrorCodes.SerializationFailure);
+        }
+        await txB.RollbackAsync(ct);
+
+        // Race 3 concurrent sibling registrations through the store against a workflow cap of 2.
         var results = await Task.WhenAll(
             claimedBranches.Select(
                 (branch, idx) =>

@@ -418,12 +418,13 @@ public static class JobsWorkflowInstanceScenarios
         }.SetProperty(x => x.Status, JobStatus.Succeeded);
         (await store.UpdateTimeJobAsync(done, ct)).Should().Be(1);
 
-        // All members are now terminal; CancelWorkflowAsync locks 0 unfinished members and refuses.
+        // All members are now terminal; CancelWorkflowAsync locks 0 unfinished members and refuses, and reads must not advertise Cancel.
         (await scheduler.CancelWorkflowAsync(workflowId, ct)).Should().BeFalse();
 
         var beforeComplete = await scheduler.GetWorkflowAsync(workflowId, ct);
         beforeComplete!.Status.Should().Be(JobWorkflowStatus.Running);
         beforeComplete.CancelRequested.Should().BeFalse();
+        beforeComplete.AvailableActions.Should().NotHaveFlag(JobWorkflowActions.Cancel);
 
         // Now release + claim + run completion row -> real outcome (Succeeded) stands.
         await store.ReleaseWorkflowCompletionAsync(workflowId, ct);

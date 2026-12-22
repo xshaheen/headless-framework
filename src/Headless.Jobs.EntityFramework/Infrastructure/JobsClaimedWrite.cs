@@ -405,7 +405,6 @@ internal static class JobsClaimedWrite
             var attemptStartCol = set.Column(nameof(TimeJobEntity.AttemptStartedAt));
             var isTrue = set.Parameter(nameof(TimeJobEntity.CancelRequested), value: true);
             var grace = workflowCancellationGrace ?? JobValueLimits.DefaultWorkflowCancellationGrace;
-            var graceMs = (long)Math.Round(grace.TotalMilliseconds, MidpointRounding.ToEven);
             var graceTicks = grace.Ticks;
 
             var cancelCond = $"{workflowCol} IS NOT NULL AND {cancelReqCol} = {isTrue} AND {cancelAtCol} IS NOT NULL";
@@ -415,7 +414,7 @@ internal static class JobsClaimedWrite
             if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
             {
                 var cancelCutoff =
-                    $"({cancelAtCol} + {graceMs.ToString(CultureInfo.InvariantCulture)} * INTERVAL '1 millisecond')";
+                    $"({cancelAtCol} + ({graceTicks.ToString(CultureInfo.InvariantCulture)} / 10.0) * INTERVAL '1 microsecond')";
                 var attemptCutoff = $"({attemptStartCol} + ({compTimeoutCol} / 10.0) * INTERVAL '1 microsecond')";
                 where +=
                     $" AND NOT ({cancelCond} AND {SqlDialectTokens.Now} >= {cancelCutoff})"
@@ -427,11 +426,19 @@ internal static class JobsClaimedWrite
             }
             else if (string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
             {
-                var graceSec = (graceMs / 1000).ToString(CultureInfo.InvariantCulture);
-                var graceRemMs = (graceMs % 1000).ToString(CultureInfo.InvariantCulture);
-                var cancelCutoff = $"DATEADD(millisecond, {graceRemMs}, DATEADD(second, {graceSec}, {cancelAtCol}))";
+                var graceDays = (graceTicks / TimeSpan.TicksPerDay).ToString(CultureInfo.InvariantCulture);
+                var graceRemMs = (graceTicks % TimeSpan.TicksPerDay / TimeSpan.TicksPerMillisecond).ToString(
+                    CultureInfo.InvariantCulture
+                );
+                var graceRemNs = (graceTicks % TimeSpan.TicksPerMillisecond * 100).ToString(
+                    CultureInfo.InvariantCulture
+                );
+                var cancelCutoff =
+                    $"DATEADD(nanosecond, {graceRemNs}, DATEADD(millisecond, {graceRemMs}, DATEADD(day, {graceDays}, {cancelAtCol})))";
                 var attemptCutoff =
-                    $"DATEADD(day, CAST({compTimeoutCol} / 864000000000 AS int), DATEADD(millisecond, CAST(({compTimeoutCol} % 864000000000) / 10000 AS int), {attemptStartCol}))";
+                    $"DATEADD(nanosecond, CAST(({compTimeoutCol} % 10000) * 100 AS int), "
+                    + $"DATEADD(millisecond, CAST(({compTimeoutCol} % 864000000000) / 10000 AS int), "
+                    + $"DATEADD(day, CAST({compTimeoutCol} / 864000000000 AS int), {attemptStartCol})))";
                 where +=
                     $" AND NOT ({cancelCond} AND {SqlDialectTokens.Now} >= {cancelCutoff})"
                     + $" AND NOT ({attemptCond} AND {SqlDialectTokens.Now} >= {attemptCutoff})";

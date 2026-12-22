@@ -2236,11 +2236,34 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue; // the safety net never makes a child eligible early
                 }
 
-                // A fan-out branch row is released only by the reconcile of its own fan-out node, whereas a completed
-                // join is also reconciled on the all-parents pass so a crash between the last branch commit and
-                // ReleaseCompletedJoinAsync cannot strand the join with null EligibleAt.
-                if ((parentId is null && child.JoinId is not null) || !_JoinGroupComplete(child))
+                if (!_JoinGroupComplete(child))
                 {
+                    continue;
+                }
+
+                // A fan-out branch row's ExecutionTime is only re-stamped by the reconcile of its own fan-out node,
+                // but if the worker crashed after parent commit and before that callback ran, all-parent recovery must
+                // still stamp missing EligibleAt so the dispatch-grace sweep can fail an unrunnable branch.
+                if (parentId is null && child.JoinId is not null)
+                {
+                    if (
+                        child.WorkflowId is not null
+                        && child.EligibleAt is null
+                        && child.ExecutionTime is not null
+                        && child.Status == JobStatus.Idle
+                        && !JobContract.IsReservedWorkflowFunction(child.Function)
+                    )
+                    {
+                        var stamped = _CloneTicker(child);
+                        stamped.EligibleAt = _ComputeEligibleAt(stamped, now);
+                        stamped.UpdatedAt = now;
+                        stamped.ChangedAt = _NextChangeMarker();
+                        if (_TryUpdateTimeJob(child.Id, stamped, child))
+                        {
+                            _SyncReconcileCandidate(stamped);
+                        }
+                    }
+
                     continue;
                 }
 
