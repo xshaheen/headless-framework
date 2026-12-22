@@ -252,6 +252,10 @@ internal sealed record JobsRunView(
     JoinPolicy? JoinPolicy,
     string? DecisionPath,
     string? SelectedDecisionPath,
+    string? SignalName,
+    string? SignalOccurrence,
+    DateTimeOffset? WaitArmedAt,
+    string? WaitOutcome,
     string? BusinessKey,
     bool CancelRequested,
     string Version
@@ -297,10 +301,37 @@ internal sealed record JobsRunView(
             run.JoinPolicy,
             run.DecisionPath,
             run.SelectedDecisionPath,
+            run.SignalName,
+            run.SignalOccurrence,
+            run.WaitArmedAt,
+            _WaitOutcomeOf(run),
             run.BusinessKey,
             run.CancelRequested,
             run.ChangedAt.Ticks.ToString(CultureInfo.InvariantCulture)
         );
+    }
+
+    private static string? _WaitOutcomeOf(JobRunSummary run)
+    {
+        if (!JobContract.IsWorkflowWaitFunction(run.Function))
+        {
+            return null;
+        }
+
+        return run.Status switch
+        {
+            JobStatus.Succeeded or JobStatus.DueDone => "Delivered",
+            JobStatus.Failed
+                when string.Equals(
+                    run.FailureFingerprint,
+                    JobFailureFingerprints.WaitTimedOut,
+                    StringComparison.Ordinal
+                ) => "Timed out",
+            JobStatus.Failed => "Failed",
+            JobStatus.Cancelled => "Cancelled",
+            JobStatus.Skipped => "Skipped",
+            _ => run.WaitArmedAt is not null ? "Armed" : "Reserved",
+        };
     }
 }
 
@@ -507,6 +538,22 @@ internal sealed record JobsDailyBucket(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] IReadOnlyDictionary<string, int>? Counts
 );
 
+/// <summary>An unmatched early signal reply awaiting a workflow enqueue; payloads stay hidden.</summary>
+internal sealed record JobsUnmatchedSignalView(
+    string SignalName,
+    string Occurrence,
+    string Version,
+    string? TenantId,
+    DateTimeOffset ReceivedAt,
+    DateTimeOffset ExpiresAt
+)
+{
+    public static JobsUnmatchedSignalView From(JobUnmatchedSignalReply reply) =>
+        new(reply.SignalName, reply.Occurrence, reply.Version, reply.TenantId, reply.ReceivedAt, reply.ExpiresAt);
+}
+
+internal sealed record JobsUnmatchedSignalList(IReadOnlyList<JobsUnmatchedSignalView> Items);
+
 /// <summary>The id a create call returns.</summary>
 internal sealed record JobsCreated(Guid Id);
 
@@ -525,6 +572,8 @@ internal sealed record JobsCreated(Guid Id);
 [JsonSerializable(typeof(JobsFunctionView))]
 [JsonSerializable(typeof(JobsFunctionList))]
 [JsonSerializable(typeof(JobsNodeList))]
+[JsonSerializable(typeof(JobsUnmatchedSignalView))]
+[JsonSerializable(typeof(JobsUnmatchedSignalList))]
 [JsonSerializable(typeof(JobsPeerSchedulerState))]
 [JsonSerializable(typeof(JobsDailySeries))]
 [JsonSerializable(typeof(JobsCreated))]

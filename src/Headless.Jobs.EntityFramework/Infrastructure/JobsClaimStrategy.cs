@@ -299,8 +299,10 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     q =>
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
                             .Where(x =>
-                                x.ExecutionTime == null
-                                || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+                                x.Function == JobContract.WorkflowWaitFunction
+                                    ? x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow
+                                    : x.ExecutionTime == null
+                                        || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
                             )
                             .WhereRunnable(_runFilter)
                             .WhereCanAcquireUsingDatabaseClock(owner)
@@ -308,7 +310,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             .WhereJoinGroupComplete(jobs)
                             .WhereWorkflowCompletionReady(jobs),
                     set =>
-                        $"({set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL OR {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})",
+                        $"(({set.Column(nameof(TimeJobEntity.Function))} = {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NOT NULL AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.Zero)}) OR ({set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)} AND ({set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL OR {set.Column(nameof(TimeJobEntity.ExecutionTime))} <= {set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime), TimeSpan.FromSeconds(JobsDueSlack.Seconds))})))",
                     rootId,
                     owner,
                     cancellationToken

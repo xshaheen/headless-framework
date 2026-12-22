@@ -76,6 +76,69 @@ internal static class JobsKeyLock
         return _AcquireAsync(context, identities, DefaultLockTimeout, cancellationToken);
     }
 
+    /// <summary>
+    /// Acquires transaction-owned advisory locks for workflow signal keys in stable ordinal order. Always call before
+    /// acquiring any row locks so concurrent enqueues and signal deliveries cannot deadlock.
+    /// </summary>
+    internal static async Task AcquireSignalKeysAsync(
+        DbContext context,
+        IEnumerable<(string ScopeKey, string SignalName, string Occurrence)> keys,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            context.Database.ProviderName
+            is not ("Npgsql.EntityFrameworkCore.PostgreSQL" or "Microsoft.EntityFrameworkCore.SqlServer")
+        )
+        {
+            return;
+        }
+
+        var ordered = keys.Distinct()
+            .OrderBy(static k => k.ScopeKey, StringComparer.Ordinal)
+            .ThenBy(static k => k.SignalName, StringComparer.Ordinal)
+            .ThenBy(static k => k.Occurrence, StringComparer.Ordinal)
+            .Select(static k =>
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"jobs:sig:{k.ScopeKey.Length}:{k.ScopeKey}{k.SignalName.Length}:{k.SignalName}{k.Occurrence.Length}:{k.Occurrence}"
+                )
+            )
+            .ToArray();
+
+        if (ordered.Length != 0)
+        {
+            await _AcquireAsync(context, ordered, DefaultLockTimeout, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Acquires a per-<c>(ScopeKey, SignalName)</c> Level-0 transaction advisory lock to serialize unmatched
+    /// early-reply quota counting and insertion. Always acquire after the single-key <c>jobs:sig</c> lock and before
+    /// any row lock so no cycle with multi-key enqueue (<c>jobs:sig</c> only) is possible.
+    /// </summary>
+    internal static async Task AcquireSignalQuotaLockAsync(
+        DbContext context,
+        string scopeKey,
+        string signalName,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            context.Database.ProviderName
+            is not ("Npgsql.EntityFrameworkCore.PostgreSQL" or "Microsoft.EntityFrameworkCore.SqlServer")
+        )
+        {
+            return;
+        }
+
+        var identity = string.Create(
+            CultureInfo.InvariantCulture,
+            $"jobs:sigcap:{scopeKey.Length}:{scopeKey}{signalName.Length}:{signalName}"
+        );
+        await _AcquireAsync(context, [identity], DefaultLockTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
     internal static Task AcquireRunsAsync(
         DbContext context,
         IEnumerable<Guid> runIds,

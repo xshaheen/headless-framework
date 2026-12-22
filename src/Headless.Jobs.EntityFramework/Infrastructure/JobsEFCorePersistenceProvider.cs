@@ -1355,6 +1355,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         )
                         .ConfigureAwait(false);
 
+                    // Deleting a workflow detaches its signal keys instead of deleting them: payloads are removed above,
+                    // open Reserved/Armed keys close, and tombstones stay until TombstoneExpiresAt.
+                    if (workflowIds.Length > 0)
+                    {
+                        await _DetachSignalKeysForDeletedWorkflowsInTxAsync(dbContext, workflowIds, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
                     if (workflowIds.Length > 0 && _IsWorkflowInstanceMapped(dbContext))
                     {
                         await dbContext

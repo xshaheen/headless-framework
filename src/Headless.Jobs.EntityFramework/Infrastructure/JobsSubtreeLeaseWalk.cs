@@ -78,6 +78,7 @@ internal static class JobsSubtreeLeaseWalk
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                     && x.Status == JobStatus.Idle
                     && x.ExecutionTime == null
+                    && x.Function != JobContract.WorkflowWaitFunction
                 )
                 .Select(x => new { x.Id, x.ParentId })
                 .ToArrayAsync(cancellationToken)
@@ -128,6 +129,7 @@ internal static class JobsSubtreeLeaseWalk
                 var condition =
                     $"{status} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {set.InIds(nameof(TimeJobEntity.ParentId), parentIdsByRoot[rootId])}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_root", rootParameter, generationParameter)}";
                 set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
@@ -214,6 +216,7 @@ internal static class JobsSubtreeLeaseWalk
                     $"{set.InIds(nameof(TimeJobEntity.ParentId), frontier)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {set.Parameter(nameof(TimeJobEntity.Status), JobStatus.Idle)}"
                     + $" AND {set.Column(nameof(TimeJobEntity.ExecutionTime))} IS NULL"
+                    + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_node", nodeParameter, generationParameter)}";
                 var deadline = JobsLeaseGrant.StoredDeadline(columns, "jobs_deadline", nodeParameter);

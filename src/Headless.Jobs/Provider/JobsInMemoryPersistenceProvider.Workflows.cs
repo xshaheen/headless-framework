@@ -106,7 +106,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     node.SelectedDecisionPath,
                     node.DecisionPath,
                     node.DeclaredDecisionPaths,
-                    static message => new InvalidOperationException(message)
+                    static message => new InvalidOperationException(message),
+                    node.SignalName,
+                    node.SignalVersion,
+                    node.SignalOccurrence,
+                    node.WaitTimeoutTicks,
+                    node.WaitArmedAt,
+                    node.ExecutionTime,
+                    node.JoinId,
+                    node.JoinPolicy
                 );
 
                 _RejectKeyedParent(node.ParentId);
@@ -117,12 +125,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
             }
 
+            var now = _timeProvider.GetUtcNow();
             DateTime? storeUtcNow = null;
             if (seeder is not null)
             {
-                storeUtcNow = _timeProvider.GetUtcNow().UtcDateTime;
+                storeUtcNow = now.UtcDateTime;
                 TimeJobDueTimeSeeding.Apply([root, completionJob], seeder, storeUtcNow.Value);
             }
+
+            _ValidateAndReserveWorkflowSignalsLocked(instance.Id, root, flattened, now);
 
             var storedInstance = _CloneWorkflowInstance(instance);
             storedInstance.ChangedAt = _NextChangeMarker();
@@ -294,6 +305,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(WorkflowCancellationResult.Refused);
             }
 
+            // Close all open signal keys owned by this workflow atomically with the cancel drain.
+            _CloseWorkflowOpenSignalKeysLocked(workflowId, now);
+
             var updatedInstance = _CloneWorkflowInstance(instance);
             updatedInstance.CancelRequested = true;
             updatedInstance.ChangedAt = _NextChangeMarker();
@@ -422,6 +436,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 finished.ChangedAt = _NextChangeMarker();
                 _workflowInstances[workflowId] = finished;
                 transitioned = true;
+
+                // Close any remaining Reserved/Armed keys when the workflow ends in a status retry cannot reopen
+                // (Succeeded or Cancelled). Failed workflows keep Reserved keys so future retry can reopen them.
+                if (outcome != JobWorkflowStatus.Failed)
+                {
+                    _CloseWorkflowOpenSignalKeysLocked(workflowId, now);
+                }
             }
 
             return Task.FromResult(

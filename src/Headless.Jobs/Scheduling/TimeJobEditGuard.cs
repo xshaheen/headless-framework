@@ -33,6 +33,7 @@ internal static class TimeJobEditGuard
         nameof(TimeJobEntity.ProgressUpdatedAt),
         nameof(TimeJobEntity.CancelRequested),
         nameof(TimeJobEntity.SelectedDecisionPath),
+        nameof(TimeJobEntity.WaitArmedAt),
     ];
 
     /// <summary>
@@ -123,7 +124,7 @@ internal static class TimeJobEditGuard
 
     internal static InvalidOperationException WorkflowMetadataCallerSuppliedRefused() =>
         new(
-            "Callers cannot supply StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
+            "Callers cannot supply StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
         );
 
     internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
@@ -133,7 +134,13 @@ internal static class TimeJobEditGuard
         || job.ResultVersion is not null
         || job.DecisionPath is not null
         || job.DeclaredDecisionPaths is not null
-        || job.RunCondition == RunCondition.OnDecision;
+        || job.SignalName is not null
+        || job.SignalVersion is not null
+        || job.SignalOccurrence is not null
+        || job.WaitTimeoutTicks is not null
+        || job.WaitArmedAt is not null
+        || job.RunCondition == RunCondition.OnDecision
+        || JobContract.IsWorkflowWaitFunction(job.Function);
 
     internal static bool HasCallerSuppliedWorkflowMetadataOnCreate<TTimeJob>(TTimeJob job)
         where TTimeJob : TimeJobEntity<TTimeJob> =>

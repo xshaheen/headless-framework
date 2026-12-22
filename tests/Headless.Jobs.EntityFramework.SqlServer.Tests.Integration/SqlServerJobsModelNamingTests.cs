@@ -243,4 +243,68 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Throw<InvalidOperationException>()
             .WithMessage("*Latin1_General_100_BIN2*SelectedDecisionPath*");
     }
+
+    [Fact]
+    public void job_signal_keys_table_uses_pascal_case_names_filtered_indexes_and_ordinal_collations()
+    {
+        var entity = _Model.FindEntityType(typeof(JobSignalKeyEntity))!;
+
+        entity.GetTableName().Should().Be("JobSignalKeys");
+        entity.FindPrimaryKey()!.GetName().Should().Be("PK_JobSignalKeys");
+        entity
+            .IndexNames()
+            .Should()
+            .Contain([
+                "IX_JobSignalKeys_OwnerJobId",
+                "IX_JobSignalKeys_WorkflowId",
+                "IX_JobSignalKeys_Unmatched",
+                "IX_JobSignalKeys_Unmatched_ReceivedAt",
+                "IX_JobSignalKeys_EarlyReplyExpiresAt",
+                "IX_JobSignalKeys_TombstoneExpiresAt",
+            ]);
+
+        foreach (
+            var propName in new[]
+            {
+                nameof(JobSignalKeyEntity.ScopeKey),
+                nameof(JobSignalKeyEntity.SignalName),
+                nameof(JobSignalKeyEntity.Occurrence),
+                nameof(JobSignalKeyEntity.TenantId),
+                nameof(JobSignalKeyEntity.ExpectedVersion),
+                nameof(JobSignalKeyEntity.PayloadVersion),
+                nameof(JobSignalKeyEntity.PayloadDigest),
+            }
+        )
+        {
+            entity.FindProperty(propName)!.GetCollation().Should().Be("Latin1_General_100_BIN2");
+        }
+
+        var timeJob = _Model.FindEntityType(typeof(TimeJobEntity))!;
+        foreach (
+            var propName in new[]
+            {
+                nameof(TimeJobEntity.SignalName),
+                nameof(TimeJobEntity.SignalVersion),
+                nameof(TimeJobEntity.SignalOccurrence),
+            }
+        )
+        {
+            timeJob.FindProperty(propName)!.GetCollation().Should().Be("Latin1_General_100_BIN2");
+        }
+
+        var actSignalOccurrence = () =>
+            JobsModelNaming.BuildDesignTimeModel(
+                SqlServerDialect.Instance,
+                db => db.UseSqlServer("Server=localhost;Database=model_only"),
+                modelBuilder =>
+                    modelBuilder
+                        .Entity<TimeJobEntity>()
+                        .Property(x => x.SignalOccurrence)
+                        .UseCollation("Latin1_General_100_CI_AS")
+            );
+        actSignalOccurrence
+            .Should()
+            .Throw<InvalidOperationException>()
+            .WithMessage("*Latin1_General_100_BIN2*SignalOccurrence*");
+    }
 }

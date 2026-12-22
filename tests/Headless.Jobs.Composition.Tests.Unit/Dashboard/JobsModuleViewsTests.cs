@@ -135,6 +135,73 @@ public sealed class JobsModuleViewsTests : TestBase
         using var plainDoc = JsonDocument.Parse(plainJson);
         plainDoc.RootElement.TryGetProperty("decisionPath", out _).Should().BeFalse();
         plainDoc.RootElement.TryGetProperty("selectedDecisionPath", out _).Should().BeFalse();
+        plainDoc.RootElement.TryGetProperty("signalName", out _).Should().BeFalse();
+        plainDoc.RootElement.TryGetProperty("waitOutcome", out _).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Idle, false, null, "Reserved")]
+    [InlineData(JobStatus.Idle, true, null, "Armed")]
+    [InlineData(JobStatus.Succeeded, true, null, "Delivered")]
+    [InlineData(JobStatus.Failed, true, JobFailureFingerprints.WaitTimedOut, "Timed out")]
+    [InlineData(JobStatus.Cancelled, true, null, "Cancelled")]
+    [InlineData(JobStatus.Skipped, false, null, "Skipped")]
+    public void should_expose_wait_fields_and_derive_wait_outcome_on_run_views(
+        JobStatus status,
+        bool isArmed,
+        string? fingerprint,
+        string expectedOutcome
+    )
+    {
+        var armedAt = isArmed ? new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero) : (DateTimeOffset?)null;
+        var run = new JobRunSummary
+        {
+            Kind = JobRunKind.TimeJob,
+            Id = Guid.NewGuid(),
+            Function = JobContract.WorkflowWaitFunction,
+            Status = status,
+            SignalName = "orders.payment.captured",
+            SignalOccurrence = "order-42",
+            WaitArmedAt = armedAt,
+            FailureFingerprint = fingerprint,
+        };
+
+        var view = JobsRunView.From(run);
+        view.SignalName.Should().Be("orders.payment.captured");
+        view.SignalOccurrence.Should().Be("order-42");
+        view.WaitArmedAt.Should().Be(armedAt);
+        view.WaitOutcome.Should().Be(expectedOutcome);
+
+        var json = JsonSerializer.Serialize(view, JobsDashboardJsonContext.Default.JobsRunView);
+        using var doc = JsonDocument.Parse(json);
+        doc.RootElement.GetProperty("signalName").GetString().Should().Be("orders.payment.captured");
+        doc.RootElement.GetProperty("signalOccurrence").GetString().Should().Be("order-42");
+        doc.RootElement.GetProperty("waitOutcome").GetString().Should().Be(expectedOutcome);
+    }
+
+    [Fact]
+    public void should_serialize_unmatched_signal_reply_view_without_payload()
+    {
+        var now = new DateTimeOffset(2026, 12, 22, 10, 0, 0, TimeSpan.Zero);
+        var reply = new JobUnmatchedSignalReply
+        {
+            SignalName = "orders.payment.captured",
+            Occurrence = "order-99",
+            TenantId = "tenant-a",
+            Version = "v1",
+            ReceivedAt = now,
+            ExpiresAt = now.AddHours(24),
+        };
+
+        var view = JobsUnmatchedSignalView.From(reply);
+        var json = JsonSerializer.Serialize(view, JobsDashboardJsonContext.Default.JobsUnmatchedSignalView);
+        using var doc = JsonDocument.Parse(json);
+        doc.RootElement.GetProperty("signalName").GetString().Should().Be("orders.payment.captured");
+        doc.RootElement.GetProperty("occurrence").GetString().Should().Be("order-99");
+        doc.RootElement.GetProperty("tenantId").GetString().Should().Be("tenant-a");
+        doc.RootElement.GetProperty("version").GetString().Should().Be("v1");
+        doc.RootElement.TryGetProperty("payload", out _).Should().BeFalse();
+        doc.RootElement.TryGetProperty("pendingPayload", out _).Should().BeFalse();
     }
 
     private static Exception _Thrown()

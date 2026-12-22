@@ -42,12 +42,12 @@ internal sealed class JobsRunFilter
     public bool IsFiltered => _runnable is not null;
 
     /// <summary>
-    /// Whether this host claims and executes <paramref name="function"/>. The internal workflow completion function is
-    /// always allowed on every host regardless of <c>RunOnly</c> filters, without being listed in
+    /// Whether this host claims and executes <paramref name="function"/>. The internal workflow completion and wait
+    /// functions are always allowed on every host regardless of <c>RunOnly</c> filters, without being listed in
     /// <see cref="RunnableFunctions"/> or node metadata.
     /// </summary>
     public bool Allows(string function) =>
-        JobContract.IsWorkflowCompletionFunction(function) || _runnable?.Contains(function) != false;
+        JobContract.IsReservedWorkflowFunction(function) || _runnable?.Contains(function) != false;
 
     /// <summary>
     /// Resolves <c>RunOnly</c> entries against the registered job identities. An entry is an exact identity or an
@@ -106,10 +106,10 @@ internal sealed class JobsRunFilter
             );
         }
 
-        if (JobContract.IsWorkflowCompletionFunction(entry))
+        if (JobContract.IsReservedWorkflowFunction(entry))
         {
             throw new ArgumentException(
-                $"RunOnly entry '{entry}' names the reserved internal workflow completion function.",
+                $"RunOnly entry '{entry}' names a reserved internal workflow function.",
                 nameof(entry)
             );
         }

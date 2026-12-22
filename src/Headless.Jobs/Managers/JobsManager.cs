@@ -33,7 +33,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     ICurrentTenant? currentTenant = null,
     IOptions<JobsTenancyOptions>? tenancyOptions = null,
     SchedulerOptionsBuilder? schedulerOptions = null,
-    JobsRequestSerializationOptions? serializationOptions = null
+    JobsRequestSerializationOptions? serializationOptions = null,
+    JobsMetrics? metrics = null
 )
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
@@ -45,12 +46,17 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     private readonly JobFunctionRegistry _functionRegistry = Argument.IsNotNull(functionRegistry);
     private readonly JobsPostCommitSignalService _postCommitSignals = Argument.IsNotNull(postCommitSignals);
     private readonly ILogger<JobsManager<TTimeJob, TCronJob>> _logger = Argument.IsNotNull(logger);
+    private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
 
     // Read at chain-walk time for the ambient tenant used by the descendant escalation rule. Null in the unit
     // path (no DI registration) and in standalone hosts with no tenancy, where it is treated as no ambient tenant.
     private readonly ICurrentTenant? _currentTenant = currentTenant;
     private readonly bool _rejectCrossTenant = tenancyOptions?.Value.RejectCrossTenantEnqueue ?? false;
     private readonly int? _workflowRetentionSeconds = schedulerOptions?.WorkflowRetentionSeconds;
+    private readonly TimeSpan _signalEarlyReplyLifetime = schedulerOptions?.SignalEarlyReplyLifetime
+        ?? JobValueLimits.DefaultSignalEarlyReplyLifetime;
+    private readonly int _maxUnmatchedSignalReplies = schedulerOptions?.MaxUnmatchedSignalReplies
+        ?? SchedulerOptionsBuilder.DefaultMaxUnmatchedSignalReplies;
     private readonly int _maxRequestBytes = serializationOptions?.MaxDecompressedRequestBytes
         ?? JobsRequestSerializationOptions.DefaultMaxDecompressedRequestBytes;
 
@@ -1041,6 +1047,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                     errors.Add($"Join function '{child.Function}' must run on its parent's success.");
                 }
 
+                if (JobContract.IsWorkflowWaitFunction(child.Function))
+                {
+                    errors.Add("A workflow wait cannot be a fan-out join.");
+                }
+
                 join = child;
             }
 
@@ -1058,6 +1069,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 }
 
                 branchCount++;
+                if (JobContract.IsWorkflowWaitFunction(branch.Function))
+                {
+                    errors.Add("A workflow wait cannot be a fan-out branch.");
+                }
+
                 if (branch.Children.Count != 0)
                 {
                     errors.Add($"Branch function '{branch.Function}' has children; a fan-out branch is a single step.");

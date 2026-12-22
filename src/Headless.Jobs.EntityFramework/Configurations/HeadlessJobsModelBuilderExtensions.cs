@@ -51,6 +51,7 @@ public static class HeadlessJobsModelBuilderExtensions
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation);
         JobValueConfigurations.Configure(builder, schema, style, contractCollation);
+        JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation);
         JobsAttemptModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, schema, style);
         return builder;
     }

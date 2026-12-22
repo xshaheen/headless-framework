@@ -30,7 +30,11 @@ public sealed class JobWorkflowNode
         string? resultName = null,
         string? resultVersion = null,
         IReadOnlyList<JobWorkflowDecisionPath>? decisionPaths = null,
-        string? decisionPath = null
+        string? decisionPath = null,
+        string? signalName = null,
+        string? signalVersion = null,
+        string? signalOccurrence = null,
+        TimeSpan? waitTimeout = null
     )
     {
         JobType = jobType;
@@ -47,6 +51,10 @@ public sealed class JobWorkflowNode
         ResultVersion = resultVersion;
         DecisionPaths = decisionPaths is { Count: > 0 } ? Array.AsReadOnly([.. decisionPaths]) : [];
         DecisionPath = decisionPath;
+        SignalName = signalName;
+        SignalVersion = signalVersion;
+        SignalOccurrence = signalOccurrence;
+        WaitTimeout = waitTimeout;
     }
 
     /// <summary>
@@ -117,4 +125,19 @@ public sealed class JobWorkflowNode
     /// otherwise.
     /// </summary>
     public string? DecisionPath { get; }
+
+    /// <summary><see langword="true"/> when this node is a durable workflow wait node with no handler.</summary>
+    public bool IsWait => SignalName is not null;
+
+    /// <summary>Declared signal name when this node is a wait, or <see langword="null"/> otherwise.</summary>
+    public string? SignalName { get; }
+
+    /// <summary>Declared signal schema version when this node is a wait, or <see langword="null"/> otherwise.</summary>
+    public string? SignalVersion { get; }
+
+    /// <summary>Declared signal occurrence identity when this node is a wait, or <see langword="null"/> otherwise.</summary>
+    public string? SignalOccurrence { get; }
+
+    /// <summary>Declared wait timeout when this node is a wait, or <see langword="null"/> otherwise.</summary>
+    public TimeSpan? WaitTimeout { get; }
 }

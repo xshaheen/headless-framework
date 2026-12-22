@@ -15,9 +15,8 @@ namespace Headless.Jobs;
 /// through the returned <see cref="JobWorkflowBuilder"/>, then call <see cref="JobWorkflowBuilder.Build"/> to obtain an
 /// immutable instance. A step that takes arguments is identified by its payload type, and a step without arguments
 /// by its <c>[Job]</c> class; both resolve to the generated descriptor at enqueue.
-/// A fan-out's branches are single steps and its join waits for all of them. Keyed scheduling/control, signals,
-/// dynamic fan-out, waits, compensation, mutable definitions, process state, and stream coordinates are not supported
-/// by this model.
+/// A fan-out's branches are single steps and its join waits for all of them. Keyed scheduling/control, dynamic
+/// fan-out, compensation, mutable definitions, process state, and stream coordinates are not supported by this model.
 /// </remarks>
 [PublicAPI]
 public sealed class JobWorkflow

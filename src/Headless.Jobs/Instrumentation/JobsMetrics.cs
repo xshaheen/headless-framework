@@ -118,6 +118,9 @@ internal sealed class JobsMetrics
     /// <summary>Persisted workflow instances that reached a terminal status.</summary>
     internal const string WorkflowCompletionsName = "headless.jobs.workflow.completions";
 
+    /// <summary>Unmatched early workflow signal replies that expired before any wait claimed them.</summary>
+    internal const string UnmatchedSignalRepliesExpiredName = "headless.jobs.signals.early_replies.expired";
+
     /// <summary>The workflow's terminal outcome: <c>succeeded</c>, <c>failed</c>, or <c>cancelled</c>.</summary>
     internal const string TagWorkflowOutcome = "headless.jobs.workflow.outcome";
 
@@ -213,6 +216,7 @@ internal sealed class JobsMetrics
     private readonly Counter<long> _postCommitSignalsDropped;
     private readonly Counter<long> _fingerprintSweepDeferred;
     private readonly Counter<long> _workflowCompletions;
+    private readonly Counter<long> _unmatchedSignalRepliesExpired;
 
     private JobsMetrics(Meter meter)
     {
@@ -268,6 +272,11 @@ internal sealed class JobsMetrics
             WorkflowCompletionsName,
             unit: "{workflow}",
             description: "Workflow instances that reached a terminal outcome, tagged by root function and outcome."
+        );
+        _unmatchedSignalRepliesExpired = meter.CreateCounter<long>(
+            UnmatchedSignalRepliesExpiredName,
+            unit: "{reply}",
+            description: "Unmatched early workflow signal replies that expired before any wait claimed them."
         );
         _fingerprintSweepDeferred = meter.CreateCounter<long>(
             FingerprintSweepDeferredName,
@@ -464,6 +473,16 @@ internal sealed class JobsMetrics
         }
 
         _claimConflicts.Add(count, new TagList { { TagClaimStrategy, strategy } });
+    }
+
+    internal void UnmatchedSignalRepliesExpired(int count)
+    {
+        if (count <= 0 || !_unmatchedSignalRepliesExpired.Enabled)
+        {
+            return;
+        }
+
+        _unmatchedSignalRepliesExpired.Add(count);
     }
 
     internal void WorkflowCompleted(JobsFunctionTagBound functions, string rootFunction, JobWorkflowStatus status)

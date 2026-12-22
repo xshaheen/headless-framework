@@ -6,7 +6,7 @@ import { vi } from 'vitest'
 import type { CronJob, JobFunction, JobNode } from '../src/cron.ts'
 import { addDays, type DailyBucket } from '../src/insight.tsx'
 import jobs from '../src/module.ts'
-import type { Attempt, Run } from '../src/runs.ts'
+import type { Attempt, Run, UnmatchedSignalReply } from '../src/runs.ts'
 
 export const now = new Date('2026-11-05T10:00:00Z')
 
@@ -319,6 +319,8 @@ export interface FakeServer {
   /** The registered functions; the two billing functions, both claimed by node-a, by default. */
   functions?: JobFunction[]
   nodes?: JobNode[]
+  /** Unmatched early signal replies, as `GET jobs/signals/unmatched` answers them. */
+  unmatchedSignals?: UnmatchedSignalReply[]
   /** The counts of one day for `GET jobs/series/daily`, `null` for a day the store could not read; zeros by default. */
   daily?: (date: string) => Partial<NonNullable<DailyBucket['counts']>> | null
   extra?: (request: ApiRequest) => unknown
@@ -334,6 +336,7 @@ export function server({
   attention = [],
   functions: registered = functions,
   nodes = [],
+  unmatchedSignals = [],
   daily,
   extra,
 }: FakeServer) {
@@ -416,6 +419,10 @@ export function server({
 
     if (request.method === 'GET' && request.path === 'jobs/functions') {
       return { items: registered }
+    }
+
+    if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {
+      return { items: unmatchedSignals }
     }
 
     if (request.method === 'GET' && request.path === 'jobs/nodes') {

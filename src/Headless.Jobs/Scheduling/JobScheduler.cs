@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Jobs.Internal;
 using Headless.Jobs.Managers;
 using Headless.UnitOfWork;
 
@@ -23,6 +24,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
     private readonly int _maxFanOutWidth;
     private readonly int _maxWorkflowNodes;
     private readonly int _maxDecisionPaths;
+    private readonly int _maxJobValueBytes;
     private readonly JobSchedulingPolicies _policies;
 
     public JobScheduler(
@@ -50,7 +52,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             schedulerOptions?.MaxFanOutWidth ?? SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
             workflowTimeJobManager,
             schedulerOptions?.MaxWorkflowNodes ?? SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
-            schedulerOptions?.MaxDecisionPaths ?? SchedulerOptionsBuilder.DefaultMaxDecisionPaths
+            schedulerOptions?.MaxDecisionPaths ?? SchedulerOptionsBuilder.DefaultMaxDecisionPaths,
+            schedulerOptions?.MaxJobValueBytes ?? JobValueLimits.DefaultMaxJobValueBytes
         ) { }
 
     internal JobScheduler(
@@ -67,7 +70,8 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         int maxFanOutWidth = SchedulerOptionsBuilder.DefaultMaxFanOutWidth,
         IWorkflowTimeJobManager<TTimeJob>? workflowTimeJobManager = null,
         int maxWorkflowNodes = SchedulerOptionsBuilder.DefaultMaxWorkflowNodes,
-        int maxDecisionPaths = SchedulerOptionsBuilder.DefaultMaxDecisionPaths
+        int maxDecisionPaths = SchedulerOptionsBuilder.DefaultMaxDecisionPaths,
+        int maxJobValueBytes = JobValueLimits.DefaultMaxJobValueBytes
     )
     {
         _timeJobManager = Argument.IsNotNull(timeJobManager);
@@ -83,6 +87,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         _maxFanOutWidth = Argument.IsPositive(maxFanOutWidth);
         _maxWorkflowNodes = Argument.IsPositive(maxWorkflowNodes);
         _maxDecisionPaths = Argument.IsPositive(maxDecisionPaths);
+        _maxJobValueBytes = JobValueLimits.ResolveMaxJobValueBytes(maxJobValueBytes);
         _policies = policies ?? JobSchedulingPolicies.Empty;
     }
 
@@ -237,6 +242,50 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
             : await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
 
         return persisted.Id;
+    }
+
+    public Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull => SignalAsync(key, occurrence, payload, options: null, cancellationToken);
+
+    public Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        JobSignalOptions? options,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull
+    {
+        Argument.IsNotNull(key);
+        Argument.IsNotNull(payload);
+        var validatedOccurrence = JobContract.ValidateName(occurrence);
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            throw new InvalidOperationException("Workflow signals require a workflow-capable time-job manager.");
+        }
+
+        var (storedPayload, digest) = JobsValueSerialization.SerializeWithDigest(
+            payload,
+            typeof(T),
+            _serializationOptions,
+            _maxJobValueBytes
+        );
+
+        return workflowManager.SendWorkflowSignalAsync(
+            key.Name,
+            key.Version,
+            validatedOccurrence,
+            digest,
+            storedPayload,
+            options,
+            cancellationToken
+        );
     }
 
     public Task<Guid> ScheduleAsync<TArgs>(
@@ -464,49 +513,72 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
 
     private TTimeJob _BuildChainEntity(JobWorkflowNode node, RunCondition? runCondition)
     {
-        var descriptor = _ResolveNodeDescriptor(node);
-        var options = _policies.Resolve(descriptor, node.Options);
-        // A chain is one atomic multi-node tree with a single root identity; per-node idempotency windows would
-        // dedup arbitrary subtrees against the root's all-or-nothing insert. Reject before any entity is built.
-        if (options.IdempotencyKey is not null)
-        {
-            throw new ArgumentException(
-                "Chain nodes do not accept idempotency keys; the chain insert is already atomic.",
-                nameof(node)
-            );
-        }
+        TTimeJob entity;
 
-        var entity = new TTimeJob
+        if (node.IsWait)
         {
-            Function = descriptor.FunctionName,
-            ContractVersion = descriptor.ContractVersion,
-            CorrelationId = options.CorrelationId,
-            CausationId = options.CausationId,
-            Request = descriptor.RequestType is null
-                ? null
-                : JobsHelper.CreateBoundedJobRequest(
-                    node.Payload!,
-                    descriptor.RequestType,
-                    _serializationOptions,
-                    _serializationOptions.MaxDecompressedRequestBytes
-                ),
-            ExecutionTime = node.ExecutionTime?.UtcDateTime,
-            Description = options.Description,
-            Retries = options.Retries ?? 0,
-            RetryIntervals = options.RetryIntervals,
-            OnNodeDeath = options.OnNodeDeath ?? NodeDeathPolicy.Retry,
-            TenantId = options.TenantId,
-            Culture = options.Culture,
-            UICulture = options.UICulture,
-            IsSystemJob = options.IsSystemJob,
-            RunCondition = runCondition,
-            StepName = node.StepName,
-            ResultName = node.ResultName,
-            ResultVersion = node.ResultVersion,
-            DecisionPath = node.DecisionPath,
-            DeclaredDecisionPaths =
-                node.DecisionPaths.Count == 0 ? null : [.. node.DecisionPaths.Select(static p => p.Path.Name)],
-        };
+            entity = new TTimeJob
+            {
+                Function = JobContract.WorkflowWaitFunction,
+                ContractVersion = JobContract.InitialVersion,
+                ExecutionTime = null,
+                Retries = 0,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                RunCondition = runCondition,
+                StepName = node.StepName,
+                DecisionPath = node.DecisionPath,
+                SignalName = node.SignalName,
+                SignalVersion = node.SignalVersion,
+                SignalOccurrence = node.SignalOccurrence,
+                WaitTimeoutTicks = node.WaitTimeout!.Value.Ticks,
+            };
+        }
+        else
+        {
+            var descriptor = _ResolveNodeDescriptor(node);
+            var options = _policies.Resolve(descriptor, node.Options);
+            // A chain is one atomic multi-node tree with a single root identity; per-node idempotency windows would
+            // dedup arbitrary subtrees against the root's all-or-nothing insert. Reject before any entity is built.
+            if (options.IdempotencyKey is not null)
+            {
+                throw new ArgumentException(
+                    "Chain nodes do not accept idempotency keys; the chain insert is already atomic.",
+                    nameof(node)
+                );
+            }
+
+            entity = new TTimeJob
+            {
+                Function = descriptor.FunctionName,
+                ContractVersion = descriptor.ContractVersion,
+                CorrelationId = options.CorrelationId,
+                CausationId = options.CausationId,
+                Request = descriptor.RequestType is null
+                    ? null
+                    : JobsHelper.CreateBoundedJobRequest(
+                        node.Payload!,
+                        descriptor.RequestType,
+                        _serializationOptions,
+                        _serializationOptions.MaxDecompressedRequestBytes
+                    ),
+                ExecutionTime = node.ExecutionTime?.UtcDateTime,
+                Description = options.Description,
+                Retries = options.Retries ?? 0,
+                RetryIntervals = options.RetryIntervals,
+                OnNodeDeath = options.OnNodeDeath ?? NodeDeathPolicy.Retry,
+                TenantId = options.TenantId,
+                Culture = options.Culture,
+                UICulture = options.UICulture,
+                IsSystemJob = options.IsSystemJob,
+                RunCondition = runCondition,
+                StepName = node.StepName,
+                ResultName = node.ResultName,
+                ResultVersion = node.ResultVersion,
+                DecisionPath = node.DecisionPath,
+                DeclaredDecisionPaths =
+                    node.DecisionPaths.Count == 0 ? null : [.. node.DecisionPaths.Select(static p => p.Path.Name)],
+            };
+        }
 
         foreach (var branch in node.Branches)
         {

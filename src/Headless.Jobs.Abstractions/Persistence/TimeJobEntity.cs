@@ -221,4 +221,39 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// </summary>
     /// <remarks>The setter is public so third-party persistence providers can write and copy the column.</remarks>
     public virtual string? SelectedDecisionPath { get; set; }
+
+    /// <summary>
+    /// Signal name declared on a durable workflow wait node, or <see langword="null"/> for ordinary jobs. Compared
+    /// ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? SignalName { get; set; }
+
+    /// <summary>
+    /// Signal schema version declared on a durable workflow wait node, or <see langword="null"/> for ordinary jobs.
+    /// Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? SignalVersion { get; set; }
+
+    /// <summary>
+    /// Unique occurrence identity declared on a durable workflow wait node, or <see langword="null"/> for ordinary
+    /// jobs. Compared ordinally across stores.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual string? SignalOccurrence { get; set; }
+
+    /// <summary>
+    /// Wait timeout duration in <see cref="TimeSpan.Ticks"/> for a durable workflow wait node, or
+    /// <see langword="null"/> for ordinary jobs. Counted from the parent's stored terminal timestamp when armed.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual long? WaitTimeoutTicks { get; set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when a durable workflow wait node was armed (matching its parent's stored terminal
+    /// stamp), or <see langword="null"/> before arming or for ordinary jobs.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can write and copy the column.</remarks>
+    public virtual DateTimeOffset? WaitArmedAt { get; set; }
 }

@@ -85,6 +85,11 @@ internal static class MappingExtensions
             DecisionPath = e.DecisionPath,
             DeclaredDecisionPaths = e.DeclaredDecisionPaths,
             SelectedDecisionPath = e.SelectedDecisionPath,
+            SignalName = e.SignalName,
+            SignalVersion = e.SignalVersion,
+            SignalOccurrence = e.SignalOccurrence,
+            WaitTimeoutTicks = e.WaitTimeoutTicks,
+            WaitArmedAt = e.WaitArmedAt,
             OnNodeDeath = e.OnNodeDeath,
             // The run fences its settling writes on the generation its claim granted each node, so the lease must
             // survive the reload, children included.
@@ -124,6 +129,7 @@ internal static class MappingExtensions
                     x.ParentId != null
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                     && x.ExecutionTime == null
+                    && x.Function != JobContract.WorkflowWaitFunction
                 )
                 .Select(ForFlatTimeJob<TTimeJob>())
                 .ToArrayAsync(cancellationToken)

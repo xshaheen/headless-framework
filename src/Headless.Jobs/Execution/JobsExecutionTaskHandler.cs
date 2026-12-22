@@ -149,6 +149,12 @@ internal sealed class JobsExecutionTaskHandler
                 return;
             }
 
+            if (JobContract.IsWorkflowWaitFunction(context.FunctionName))
+            {
+                await _RunWorkflowWaitAsync(context, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
             if (context.TimeJobChildren.Count == 0)
             {
                 // Childless jobs are the common case, so they buffer nothing: no sibling lists, no Task.WhenAll over a
@@ -2052,6 +2058,76 @@ internal sealed class JobsExecutionTaskHandler
             catch (Exception releaseException)
             {
                 // Leave the row to stalled-lease reclaim (OnNodeDeath = Retry).
+                _logger.LogJobShutdownWriteFailed(releaseException, context.JobId, context.FunctionName);
+            }
+        }
+    }
+
+    // Internal workflow wait timeout arm: runs on every host regardless of RunOnly without invoking user handlers or
+    // middleware, rechecks Armed state and due time on the store clock under lock, and never acts on a Reserved key.
+    private async Task _RunWorkflowWaitAsync(JobExecutionState context, CancellationToken cancellationToken)
+    {
+        if (_IsDraining(isChild: false))
+        {
+            await _ReleaseForDrainAsync(context).ConfigureAwait(false);
+            return;
+        }
+
+        if (
+            !(
+                await _VerifyLeaseBeforeExecutionAsync(context, isChild: false, cancellationToken).ConfigureAwait(false)
+            ).Verified
+        )
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await _internalJobsManager
+                .TimeoutWorkflowWaitAsync(context, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (result.Outcome == WorkflowWaitTimeoutOutcome.TimedOut)
+            {
+                _metrics.ExecutionCompleted(
+                    _functionTags,
+                    context.FunctionName,
+                    JobStatus.Failed,
+                    error: null,
+                    duration: null
+                );
+            }
+            else if (result.Outcome == WorkflowWaitTimeoutOutcome.Cancelled)
+            {
+                _metrics.ExecutionCompleted(
+                    _functionTags,
+                    context.FunctionName,
+                    JobStatus.Cancelled,
+                    error: null,
+                    duration: null
+                );
+            }
+        }
+        catch (OperationCanceledException)
+            when (_IsDraining(isChild: false) || cancellationToken.IsCancellationRequested)
+        {
+            await _ReleaseForDrainAsync(context).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            var backoffSeconds = Math.Min(30, 1 << Math.Min(context.RetryCount, 5));
+            var backoff = TimeSpan.FromSeconds(backoffSeconds);
+            _logger.LogJobRetryCountWriteFailed(exception, context.JobId, context.FunctionName);
+
+            try
+            {
+                await _internalJobsManager
+                    .RescheduleRetryAsync(context, context.RetryCount + 1, backoff, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception releaseException)
+            {
                 _logger.LogJobShutdownWriteFailed(releaseException, context.JobId, context.FunctionName);
             }
         }

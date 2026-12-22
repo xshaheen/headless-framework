@@ -46,6 +46,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // Lease window: every claim and renewal grants the attempt LeaseDuration from the database clock.
     protected TimeSpan LeaseDuration { get; } = optionsBuilder.LeaseDuration;
 
+    // How long detached signal tombstones survive after closing and workflow deletion.
+    protected TimeSpan SignalTombstoneRetention { get; } = optionsBuilder.SignalTombstoneRetention;
+
     // The maximum number of nodes on a root-to-leaf path that hydration traverses (root = depth 1). A timed
     // descendant is a boundary — excluded from the in-tree walk, claimed independently.
     protected int MaxChainDepth { get; } = optionsBuilder.MaxChainDepth;
@@ -240,6 +243,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         if (endedIds.Count != 0)
                         {
                             await _SettleUntimedChildrenOfEndedRowsAsync(context, endedIds).ConfigureAwait(false);
+
+                            var cancelledWaitIds = cancelled
+                                .Where(static x => JobContract.IsWorkflowWaitFunction(x.Function))
+                                .Select(static x => x.Id)
+                                .ToArray();
+                            if (cancelledWaitIds.Length > 0)
+                            {
+                                await CloseSignalKeysForJobsInTransactionAsync(context, cancelledWaitIds, ct)
+                                    .ConfigureAwait(false);
+                            }
                         }
                     }
 
@@ -373,6 +386,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             if (actualStatus is JobStatus.Failed or JobStatus.Skipped or JobStatus.Cancelled)
             {
                 await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, [row.Key]).ConfigureAwait(false);
+                if (actualStatus == JobStatus.Cancelled)
+                {
+                    await CloseSignalKeysForJobsInTransactionAsync(dbContext, [row.Key], ct).ConfigureAwait(false);
+                }
             }
 
             return actualStatus;
@@ -482,6 +499,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             && functionContexts.Status is JobStatus.Succeeded or JobStatus.DueDone;
         var needsAttempt = endedAttempt is not null && AttemptsMapped<TimeJobAttemptEntity>();
         var needsValues = isSuccessSettlement && JobValuesMapped();
+
+        if (isSuccessSettlement && functionContexts.WorkflowId is not null)
+        {
+            var armedResult = await TryUpdateWorkflowStepWithWaitArmingAsync(
+                    functionContexts,
+                    row,
+                    needsAttempt ? endedAttempt : null,
+                    needsValues,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (armedResult is { } settled)
+            {
+                return settled;
+            }
+        }
 
         if (needsAttempt || needsValues)
         {
@@ -926,18 +959,42 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .Set<TTimeJob>()
                         .AsNoTracking()
                         .Where(x => x.Id == jobId)
-                        .Select(x => new { x.Status, x.WorkflowId })
+                        .Select(x => new
+                        {
+                            x.Status,
+                            x.WorkflowId,
+                            x.Function,
+                        })
                         .SingleAsync(cancellationToken)
                         .ConfigureAwait(false);
+                    var keysToClose = new List<Guid>();
                     if (row.Status == JobStatus.Cancelled)
                     {
-                        await _ApplyCancelledParentRunConditionsAsync(dbContext, jobId, cancellationToken)
+                        if (JobContract.IsWorkflowWaitFunction(row.Function))
+                        {
+                            keysToClose.Add(jobId);
+                        }
+
+                        var skippedUnderCancel = await ApplyCancelledParentRunConditionsAsync(
+                                dbContext,
+                                jobId,
+                                closeSignalKeys: false,
+                                cancellationToken
+                            )
                             .ConfigureAwait(false);
+                        keysToClose.AddRange(skippedUnderCancel);
                     }
 
+                    // Preserve lock order: Level 2 (TimeJobs) -> Level 3 (completion) -> Level 4 (JobSignalKeys).
                     if (row.WorkflowId is { } workflowId)
                     {
                         await BringFutureWorkflowCompletionForwardAsync(dbContext, workflowId, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    if (keysToClose.Count > 0)
+                    {
+                        await CloseSignalKeysForJobsInTransactionAsync(dbContext, keysToClose, cancellationToken)
                             .ConfigureAwait(false);
                     }
 
@@ -1237,21 +1294,35 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
     }
 
-    private Task _ApplyCancelledParentRunConditionsAsync(
+    protected Task<List<Guid>> ApplyCancelledParentRunConditionsAsync(
         TDbContext dbContext,
         Guid parentId,
         CancellationToken cancellationToken
-    ) => _ApplyCancelledParentRunConditionsAsync(dbContext, [parentId], cancellationToken);
+    ) => _ApplyCancelledParentRunConditionsAsync(dbContext, [parentId], closeSignalKeys: true, cancellationToken);
 
-    private async Task _ApplyCancelledParentRunConditionsAsync(
+    protected Task<List<Guid>> ApplyCancelledParentRunConditionsAsync(
+        TDbContext dbContext,
+        Guid parentId,
+        bool closeSignalKeys,
+        CancellationToken cancellationToken
+    ) => _ApplyCancelledParentRunConditionsAsync(dbContext, [parentId], closeSignalKeys, cancellationToken);
+
+    private Task<List<Guid>> _ApplyCancelledParentRunConditionsAsync(
         TDbContext dbContext,
         Guid[] parentIds,
+        CancellationToken cancellationToken
+    ) => _ApplyCancelledParentRunConditionsAsync(dbContext, parentIds, closeSignalKeys: true, cancellationToken);
+
+    private async Task<List<Guid>> _ApplyCancelledParentRunConditionsAsync(
+        TDbContext dbContext,
+        Guid[] parentIds,
+        bool closeSignalKeys,
         CancellationToken cancellationToken
     )
     {
         if (parentIds.Length == 0)
         {
-            return;
+            return [];
         }
 
         var jobs = dbContext.Set<TTimeJob>();
@@ -1260,6 +1331,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                 && x.Status == JobStatus.Idle
                 && x.ExecutionTime == null
+                && x.Function != JobContract.WorkflowWaitFunction
             )
             .Where(x =>
                 x.RunCondition == RunCondition.OnCancelled
@@ -1297,14 +1369,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
         if (rejectedIds.Length == 0)
         {
-            return;
+            return [];
         }
 
         var skippedCollector = new List<Guid>(rejectedIds.Length);
         var actualSkipped = await _SkipIdleRowsAsync(
                 dbContext,
                 rejectedIds,
-                "Parent cancellation did not satisfy the job run condition.",
+                ChainRunConditionRules.ParentCancelledSkipReason,
                 RowLeaseState.Revoked,
                 excludeLiveLeases: false,
                 SkipIdleGuardKind.None,
@@ -1318,7 +1390,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             await _CascadeSkipSubtreeAsync(
                     dbContext,
                     actualSkipped,
-                    "Ancestor job was skipped after parent cancellation.",
+                    ChainRunConditionRules.ParentCancelledCascadeSkipReason,
                     excludeUngatedTimed: false,
                     cancellationToken,
                     skippedCollector
@@ -1328,8 +1400,17 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (skippedCollector.Count > 0)
         {
-            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, cancellationToken).ConfigureAwait(false);
+            if (closeSignalKeys)
+            {
+                await CloseSignalKeysForJobsInTransactionAsync(dbContext, skippedCollector, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, closeSignalKeys: false, cancellationToken)
+                .ConfigureAwait(false);
         }
+
+        return skippedCollector;
     }
 
     private const string _EndedOutsideExecutorReason =
@@ -1358,6 +1439,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             && endedIds.Contains(x.ParentId.Value)
             && x.Status == JobStatus.Idle
             && x.ExecutionTime == null
+            && x.Function != JobContract.WorkflowWaitFunction
         );
 
         await untimedChildren
@@ -1439,6 +1521,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     x.Status == JobStatus.Idle
                     && x.ExecutionTime == null
                     && x.ParentId != null
+                    && x.Function != JobContract.WorkflowWaitFunction
                     && x.Lease.State != RowLeaseState.Idle
                     && !JobsLeaseExpressions.IsLive(x.Lease)
                 )
@@ -1483,41 +1566,123 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ToArrayAsync(CancellationToken.None)
             .ConfigureAwait(false);
 
-        if (ungatedIds.Length == 0)
+        if (ungatedIds.Length > 0)
         {
-            return;
+            var skippedCollector = new List<Guid>(ungatedIds.Length);
+            var skippedIds = await _SkipIdleRowsAsync(
+                    dbContext,
+                    ungatedIds,
+                    ChainRunConditionRules.RunConditionMismatchReason,
+                    RowLeaseState.Abandoned,
+                    excludeLiveLeases: true,
+                    SkipIdleGuardKind.StrandedUntimedUngated,
+                    CancellationToken.None
+                )
+                .ConfigureAwait(false);
+
+            if (skippedIds.Length > 0)
+            {
+                skippedCollector.AddRange(skippedIds);
+                await _CascadeSkipSubtreeAsync(
+                        dbContext,
+                        skippedIds,
+                        _AncestorSkippedReason,
+                        excludeUngatedTimed: false,
+                        CancellationToken.None,
+                        skippedCollector
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            if (skippedCollector.Count > 0)
+            {
+                await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
         }
 
-        var skippedCollector = new List<Guid>(ungatedIds.Length);
-        var skippedIds = await _SkipIdleRowsAsync(
+        await RecoverStrandedWorkflowWaitsAsync(dbContext, CancellationToken.None).ConfigureAwait(false);
+    }
+
+    protected virtual Task<int?> TryUpdateWorkflowStepWithWaitArmingAsync(
+        JobExecutionState functionContexts,
+        FencedRow<Guid> row,
+        JobAttemptEnd? endedAttempt,
+        bool needsValues,
+        CancellationToken cancellationToken
+    ) => Task.FromResult<int?>(null);
+
+    protected virtual Task<DateTime?> ArmMatchingWaitsInTransactionAsync(
+        TDbContext dbContext,
+        Guid[] waitIds,
+        CancellationToken cancellationToken
+    ) => Task.FromResult<DateTime?>(null);
+
+    protected virtual Task RecoverStrandedWorkflowWaitsAsync(
+        TDbContext dbContext,
+        CancellationToken cancellationToken
+    ) => Task.CompletedTask;
+
+    protected virtual Task CloseSignalKeysForJobsInTransactionAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> jobIds,
+        CancellationToken cancellationToken
+    ) => Task.CompletedTask;
+
+    protected virtual Task CloseSignalKeysForClosingSkippedRowsAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> skippedJobIds,
+        CancellationToken cancellationToken
+    ) => Task.CompletedTask;
+
+    protected async Task<List<Guid>> SkipIdleSubtreeWithReasonAsync(
+        TDbContext dbContext,
+        Guid[] rootIds,
+        string reason,
+        string cascadeReason,
+        bool closeSignalKeys,
+        CancellationToken cancellationToken
+    )
+    {
+        var skippedCollector = new List<Guid>(rootIds.Length);
+        var actualSkipped = await _SkipIdleRowsAsync(
                 dbContext,
-                ungatedIds,
-                ChainRunConditionRules.RunConditionMismatchReason,
-                RowLeaseState.Abandoned,
-                excludeLiveLeases: true,
-                SkipIdleGuardKind.StrandedUntimedUngated,
-                CancellationToken.None
+                rootIds,
+                reason,
+                RowLeaseState.Revoked,
+                excludeLiveLeases: false,
+                SkipIdleGuardKind.None,
+                cancellationToken
             )
             .ConfigureAwait(false);
 
-        if (skippedIds.Length > 0)
+        if (actualSkipped.Length > 0)
         {
-            skippedCollector.AddRange(skippedIds);
+            skippedCollector.AddRange(actualSkipped);
             await _CascadeSkipSubtreeAsync(
                     dbContext,
-                    skippedIds,
-                    _AncestorSkippedReason,
+                    actualSkipped,
+                    cascadeReason,
                     excludeUngatedTimed: false,
-                    CancellationToken.None,
+                    cancellationToken,
                     skippedCollector
                 )
                 .ConfigureAwait(false);
         }
 
+        if (closeSignalKeys && skippedCollector.Count > 0)
+        {
+            await CloseSignalKeysForJobsInTransactionAsync(dbContext, skippedCollector, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (skippedCollector.Count > 0)
         {
-            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, CancellationToken.None).ConfigureAwait(false);
+            await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, closeSignalKeys: false, cancellationToken)
+                .ConfigureAwait(false);
         }
+
+        return skippedCollector;
     }
 
     /// <summary>
@@ -1528,18 +1693,37 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
     /// <summary>
     /// Extension hook invoked inside the pruning transaction right after rejected workflow rows transition to
-    /// <see cref="JobStatus.Skipped"/>. Waits and signal-key closure will attach here to close reserved signal keys
-    /// atomically with the prune.
+    /// <see cref="JobStatus.Skipped"/>. Closes signal keys for closing prune causes (decision-path pruning,
+    /// cancellation, settled wait's untaken branch) while preserving Reserved keys under failed non-wait parents.
     /// </summary>
     protected virtual Task OnPrunedRowsSkippedAsync(
         TDbContext dbContext,
         IReadOnlyCollection<Guid> skippedJobIds,
         CancellationToken cancellationToken
+    ) => OnPrunedRowsSkippedAsync(dbContext, skippedJobIds, closeSignalKeys: true, cancellationToken);
+
+    protected virtual async Task OnPrunedRowsSkippedAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> skippedJobIds,
+        bool closeSignalKeys,
+        CancellationToken cancellationToken
     )
     {
-        return OnPrunedRowsSkipped is { } hook && skippedJobIds.Count > 0
-            ? hook(skippedJobIds, cancellationToken)
-            : Task.CompletedTask;
+        if (skippedJobIds.Count == 0)
+        {
+            return;
+        }
+
+        if (closeSignalKeys)
+        {
+            await CloseSignalKeysForClosingSkippedRowsAsync(dbContext, skippedJobIds, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (OnPrunedRowsSkipped is { } hook)
+        {
+            await hook(skippedJobIds, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     // Cascades the Idle-only skip from a set of already-skipped root ids down through their whole subtree, frontier by
@@ -2421,14 +2605,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return skipped;
     }
 
-    // Base predicate for the timed-child reconcile: an IDLE, scheduled (ExecutionTime != null), parented timed
-    // child whose run condition is parent-terminal-gated. Shared by the reconcile and its pre-transaction probe so the
-    // two agree on candidate membership.
+    // Base predicate for the timed-child reconcile: an IDLE, scheduled (ExecutionTime != null) or unarmed workflow
+    // wait, parented child whose run condition is parent-terminal-gated. Shared by the reconcile and its
+    // pre-transaction probe so the two agree on candidate membership.
     private static IQueryable<TTimeJob> _TimedChildReconcileCandidates(DbSet<TTimeJob> jobs)
     {
         return jobs.Where(x =>
             x.Status == JobStatus.Idle
-            && x.ExecutionTime != null
+            && (x.ExecutionTime != null || x.Function == JobContract.WorkflowWaitFunction)
             && x.ParentId != null
             && (
                 x.RunCondition == RunCondition.OnSuccess
@@ -2488,15 +2672,23 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // The children whose parent MATCHES their run condition — for a gated timed child the claim gate reduces to
         // exactly "parent matched".
-        var matchingChildIds = await candidates
+        var matchingChildren = await candidates
             .AsNoTracking()
             .WhereClaimableUnderParentTerminalGate(jobs)
-            .Select(x => x.Id)
+            .Select(x => new
+            {
+                x.Id,
+                x.Function,
+                x.ExecutionTime,
+            })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        var matchingChildIds = matchingChildren.Select(static x => x.Id).ToArray();
+
         // SKIP the non-matching children and cascade the skip to their subtrees (mirror of the cancellation reconcile).
         var skipped = 0;
+        List<Guid>? deferredSkipped = null;
         if (mismatched.Length != 0)
         {
             var skippedCollector = new List<Guid>(mismatched.Length);
@@ -2567,28 +2759,42 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
             if (skippedCollector.Count > 0)
             {
-                await OnPrunedRowsSkippedAsync(dbContext, skippedCollector, cancellationToken).ConfigureAwait(false);
+                // Defer Level 4 signal-key closure until after all Level 2/3 TimeJobs mutations and wait arming below
+                // so the transaction strictly obeys Level 2 -> Level 3 -> Level 4 lock order.
+                deferredSkipped = skippedCollector;
             }
         }
 
         if (matchingChildIds.Length == 0)
         {
-            return (null, skipped);
+            if (deferredSkipped is not null)
+            {
+                await OnPrunedRowsSkippedAsync(dbContext, deferredSkipped, cancellationToken).ConfigureAwait(false);
+            }
+
+            var succeededWaitWake = parentId is { } targetForWait
+                ? await _FindEarliestWakeUnderSucceededWaitChildrenAsync(dbContext, targetForWait, cancellationToken)
+                    .ConfigureAwait(false)
+                : null;
+            return (succeededWaitWake, skipped);
         }
 
         // RELEASE the matching children whose execution time already passed: re-stamp to the database clock now so the
         // staleness-filtered main peek claims them promptly instead of the slow fallback. Future-dated matching
-        // children keep their scheduled time (the gate already makes them claimable then).
+        // children keep their scheduled time (the gate already makes them claimable then). Armed waits keep their
+        // exact due time (parentTerminalAt + timeout) without re-stamping.
         // A fan-out row is released only by the reconcile of its own fan-out node, and a join only once its group is
         // complete; the all-parents pass leaves fan-out rows to the fallback claim, as it never knows which group a
         // sweep just finished.
-        var releasable = candidates.Where(x => ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id));
+        var releasable = candidates.Where(x =>
+            ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime != null
+        );
         releasable = parentId is null
             ? releasable.Where(x => x.JoinId == null && x.JoinPolicy == null)
             : releasable.WhereJoinGroupComplete(jobs);
 
         await releasable
-            .Where(x => x.ExecutionTime <= DateTime.UtcNow)
+            .Where(x => x.ExecutionTime <= DateTime.UtcNow && x.Function != JobContract.WorkflowWaitFunction)
             .ExecuteUpdateAsync(
                 setters =>
                     setters
@@ -2600,6 +2806,24 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             )
             .ConfigureAwait(false);
 
+        // Arm any matching unarmed workflow wait rows via the shared wait arming protocol (Level 2 -> 3 -> 4).
+        var unarmedWaitIds = matchingChildren
+            .Where(static x => x.ExecutionTime is null && JobContract.IsWorkflowWaitFunction(x.Function))
+            .Select(static x => x.Id)
+            .ToArray();
+        DateTime? armedWaitEarliest = null;
+        if (unarmedWaitIds.Length > 0)
+        {
+            armedWaitEarliest = await ArmMatchingWaitsInTransactionAsync(dbContext, unarmedWaitIds, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Now that all Level 2/3 TimeJobs mutations are done, run Level 4 pruned-row key closure.
+        if (deferredSkipped is not null)
+        {
+            await OnPrunedRowsSkippedAsync(dbContext, deferredSkipped, cancellationToken).ConfigureAwait(false);
+        }
+
         // Earliest execution time among matching children (past-due ones now re-stamped to ~now) → RestartIfNeeded hint.
         var earliest = await releasable
             .AsNoTracking()
@@ -2608,7 +2832,89 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        if (armedWaitEarliest is { } armedWake && (earliest is null || armedWake < earliest))
+        {
+            earliest = armedWake;
+        }
+
+        if (parentId is { } parentWithWait)
+        {
+            var waitSuccessorWake = await _FindEarliestWakeUnderSucceededWaitChildrenAsync(
+                    dbContext,
+                    parentWithWait,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            if (waitSuccessorWake is { } candidate && (earliest is null || candidate < earliest))
+            {
+                earliest = candidate;
+            }
+        }
+
         return (earliest, skipped);
+    }
+
+    private static async Task<DateTime?> _FindEarliestWakeUnderSucceededWaitChildrenAsync(
+        TDbContext dbContext,
+        Guid parentId,
+        CancellationToken cancellationToken
+    )
+    {
+        var jobs = dbContext.Set<TTimeJob>();
+        var succeededWaitIds = await jobs.AsNoTracking()
+            .Where(x =>
+                x.ParentId == parentId
+                && x.Function == JobContract.WorkflowWaitFunction
+                && x.Status == JobStatus.Succeeded
+            )
+            .Select(x => x.Id)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (succeededWaitIds.Length == 0)
+        {
+            return null;
+        }
+
+        DateTime? earliest = null;
+        var frontier = succeededWaitIds;
+
+        for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && frontier.Length > 0; hop++)
+        {
+            var currentFrontier = frontier;
+            var children = await jobs.AsNoTracking()
+                .Where(x => x.ParentId != null && ((IEnumerable<Guid>)currentFrontier).Contains(x.ParentId.Value))
+                .Select(x => new
+                {
+                    x.Id,
+                    x.Function,
+                    x.Status,
+                    x.ExecutionTime,
+                })
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            var nextFrontier = new List<Guid>();
+            foreach (var child in children)
+            {
+                if (JobContract.IsWorkflowWaitFunction(child.Function) && child.Status == JobStatus.Succeeded)
+                {
+                    nextFrontier.Add(child.Id);
+                }
+                else if (
+                    child.Status == JobStatus.Idle
+                    && child.ExecutionTime is { } due
+                    && (earliest is null || due < earliest)
+                )
+                {
+                    earliest = due;
+                }
+            }
+
+            frontier = [.. nextFrontier];
+        }
+
+        return earliest;
     }
 
     // Brings a future-dated completion row forward to the database clock inside the caller's cancel transaction, so a
@@ -2931,8 +3237,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var candidates = await jobs.AsNoTracking()
             .Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id))
             // The caller judged these rows due on its own clock; the store's clock decides, so a node that runs ahead
-            // cannot start a scheduled job early through enqueue. A refused row stays Idle for the scheduler's claim.
-            .Where(x => x.ExecutionTime == null || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds))
+            // cannot start a scheduled job early through enqueue. Wait timeouts require an armed due time and zero
+            // early slack so unarmed waits are never claimed and signals arriving right before due still win.
+            .Where(x =>
+                x.Function == JobContract.WorkflowWaitFunction
+                    ? x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow
+                    : x.ExecutionTime == null || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
+            )
             .WhereRunnable(RunFilter)
             .WhereNotClusterLimited(ClusterConcurrency)
             .WhereCanAcquireUsingDatabaseClock(owner)

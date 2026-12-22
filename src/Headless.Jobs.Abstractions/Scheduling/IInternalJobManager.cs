@@ -133,6 +133,19 @@ internal interface IInternalJobManager
     );
 
     /// <summary>
+    /// Reads and deserializes the signal payload consumed by an ancestor workflow wait matching <paramref name="key"/>
+    /// while enforcing graph authorization and tenant isolation.
+    /// </summary>
+    Task<JobValue<T>> ReadSignalAsync<T>(
+        Guid workflowId,
+        Guid readerJobId,
+        string? readerTenantId,
+        JobSignalKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull;
+
+    /// <summary>
     /// Reads and deserializes every branch result of a typed fan-out group in one bounded read, ordered by branch ID.
     /// </summary>
     Task<IReadOnlyList<JobJoinBranchResult<T>>> ReadJoinBranchResultsAsync<T>(
@@ -276,6 +289,20 @@ internal interface IInternalJobManager
         JobExecutionState[] context,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Executes the fenced workflow-wait timeout transaction for the claimed wait row <paramref name="context"/>.
+    /// </summary>
+    Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Deletes expired unmatched early signal replies (recording metric and warning logs) and expired detached
+    /// tombstones in a bounded sweep pass.
+    /// </summary>
+    Task<JobSignalSweepResult> SweepExpiredSignalKeysAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Bounded sweep finishing skip cascades interrupted by a crash, returning the number of rows skipped.

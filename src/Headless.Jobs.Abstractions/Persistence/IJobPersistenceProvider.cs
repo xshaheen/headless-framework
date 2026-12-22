@@ -1628,6 +1628,80 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
+    /// Delivers, stores, deduplicates, or rejects a typed signal for <paramref name="request"/> under the key lock and
+    /// workflow lock order (members by ID, completion, signal keys by key), judging wait expiry on the store clock.
+    /// </summary>
+    /// <param name="request">Validated signal payload, digest, target scope, and early-reply bounds.</param>
+    /// <param name="cancellationToken">Token that aborts the write.</param>
+    /// <returns>The classified outcome plus wake and change-restamp hints.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Storing a new unmatched early reply would exceed <see cref="JobSignalSendRequest.MaxUnmatchedReplies"/> for this
+    /// scope and signal name.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<JobSignalSendResult> SendWorkflowSignalAsync(
+        JobSignalSendRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Executes the fenced wait-timeout settlement for a claimed <see cref="JobContract.WorkflowWaitFunction"/> row.
+    /// Under locks in ID/key order, if the key is <see cref="JobSignalKeyState.Armed"/> and the store clock has
+    /// reached or passed the wait's due time, closes the key, settles the wait <see cref="JobStatus.Failed"/> with
+    /// <see cref="JobFailureFingerprints.WaitTimedOut"/>, releases its <c>Catch</c> path, skips its <c>OnSuccess</c>
+    /// subtree (closing any signal keys there), and brings completion forward if ready. Releases back to
+    /// <see cref="JobStatus.Idle"/> if not yet due or still <see cref="JobSignalKeyState.Reserved"/>.
+    /// </summary>
+    /// <param name="waitRow">The claimed wait row and its generation fence.</param>
+    /// <param name="cancellationToken">Token that aborts the transaction.</param>
+    Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(
+        FencedRow<Guid> waitRow,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads the consumed signal payload stored in <c>JobValues</c> for the ancestor wait node matching
+    /// <paramref name="signalName"/> on <paramref name="readerJobId"/>'s ancestor chain, enforcing
+    /// <see cref="JobContract.IsWorkflowTenantAllowed"/>.
+    /// </summary>
+    /// <param name="workflowId">Identifier of the workflow instance.</param>
+    /// <param name="readerJobId">Identifier of the executing workflow step requesting the read.</param>
+    /// <param name="callerTenantId">Caller tenant scope, or <see langword="null"/> for system scope.</param>
+    /// <param name="rejectCrossTenant">Whether cross-tenant access is refused.</param>
+    /// <param name="signalName">Ordinal signal name to look up on the ancestor chain.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<JobStoredSignalValue> ReadWorkflowSignalAsync(
+        Guid workflowId,
+        Guid readerJobId,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        string signalName,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded sweep removing expired unmatched early signal replies and expired detached signal key tombstones on the
+    /// store clock. Never touches any key row owned by a live wait.
+    /// </summary>
+    /// <param name="maxBatchSize">Maximum rows removed per category in this pass; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the sweep.</param>
+    Task<JobSignalSweepResult> SweepExpiredSignalKeysAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads up to <paramref name="limit"/> active (unexpired) unmatched early signal replies ordered newest-first for
+    /// dashboard diagnostics. Never returns signal payloads.
+    /// </summary>
+    /// <param name="limit">Maximum number of rows to return; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Overwrites the schedulable fields of existing time jobs and their child chains, refusing any job a node has
     /// started.
     /// </summary>

@@ -1596,4 +1596,79 @@ describe('jobs create form', () => {
     expect(field(panel(pruned.id), 'Decision path')).toBe('manual review')
     expect(field(panel(pruned.id), 'Skipped because')).toBe('Decision path was not selected.')
   })
+
+  it('shows wait metadata in the run inspector and hides wait payloads', async () => {
+    const wait = run('Idle', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-001',
+      waitArmedAt: '2026-11-05T09:50:00Z',
+      executionTime: '2026-11-05T10:20:00Z',
+      waitOutcome: 'Armed',
+    })
+    const actor = user()
+
+    const view = list({ runs: [wait] })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    await actor.click(within(panel(wait.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(wait.id), 'Signal')).toBe('payment.captured')
+    expect(field(panel(wait.id), 'Occurrence')).toBe('pay-001')
+    expect(field(panel(wait.id), 'Wait outcome')).toBe('Armed')
+    expect(within(panel(wait.id)).getByText('Armed', { selector: 'dt' })).toBeTruthy()
+    expect(within(panel(wait.id)).getByText('Wait due', { selector: 'dt' })).toBeTruthy()
+    expect(within(panel(wait.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+    expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
+  })
+
+  it('lists unmatched early signal replies without showing payloads', async () => {
+    const actor = user()
+
+    open(
+      {
+        unmatchedSignals: [
+          {
+            signalName: 'payment.captured',
+            occurrence: 'early-42',
+            version: 'v1',
+            tenantId: 'tenant-a',
+            receivedAt: '2026-11-05T09:55:00Z',
+            expiresAt: '2026-11-06T09:55:00Z',
+          },
+        ],
+      },
+      { path: 'signals/unmatched' },
+    )
+
+    const row = await screen.findByRole('row', { name: /payment\.captured/ })
+    expect(row.textContent).toContain('early-42')
+    expect(row.textContent).toContain('v1')
+    expect(row.textContent).toContain('tenant-a')
+
+    await actor.click(row)
+    const detail = screen.getByRole('region', { name: 'Unmatched signal payment.captured early-42' })
+    expect(detail.textContent).toContain('Hidden in the dashboard')
+  })
+
+  it('shows terminal missing-timestamp copy on skipped un-armed waits and distinguishes :: occurrences', async () => {
+    const skippedWait = run('Skipped', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-skipped',
+      waitOutcome: 'Skipped',
+      executionTime: undefined,
+    })
+    const actor = user()
+    list({ runs: [skippedWait] })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    await actor.click(within(panel(skippedWait.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(skippedWait.id), 'Armed')).toBe('Never armed')
+    expect(field(panel(skippedWait.id), 'Wait due')).toBe('Not set')
+  })
+
+  it('shows empty state and unambiguous row keys for unmatched signals', async () => {
+    open({ unmatchedSignals: [] }, { path: 'signals/unmatched' })
+    expect(await screen.findByText('No unmatched early replies')).toBeTruthy()
+  })
 })

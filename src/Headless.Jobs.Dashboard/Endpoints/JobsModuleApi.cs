@@ -59,6 +59,7 @@ internal sealed class JobsModuleApi(
         routes.MapGet("/cron-preview", _Preview);
         routes.MapGet("/functions", _ListFunctionsAsync);
         routes.MapGet("/nodes", _ListNodesAsync);
+        routes.MapGet("/signals/unmatched", _ListUnmatchedSignalsAsync);
         routes.MapGet("/series/daily", _DailySeriesAsync);
         JobsPeerEndpoints.Map(routes, _scheduler);
     }
@@ -227,6 +228,20 @@ internal sealed class JobsModuleApi(
         return TypedResults.Json(
             new JobsAttemptList([.. attempts.OrderBy(static a => a.Number).Select(JobsAttemptView.From)]),
             JobsDashboardJsonContext.Default.JobsAttemptList
+        );
+    }
+
+    private async Task<JsonHttpResult<JobsUnmatchedSignalList>> _ListUnmatchedSignalsAsync(
+        int? limit,
+        CancellationToken cancellationToken
+    )
+    {
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var replies = await _reader.GetUnmatchedSignalRepliesAsync(take, cancellationToken).ConfigureAwait(false);
+
+        return TypedResults.Json(
+            new JobsUnmatchedSignalList([.. replies.Select(JobsUnmatchedSignalView.From)]),
+            JobsDashboardJsonContext.Default.JobsUnmatchedSignalList
         );
     }
 

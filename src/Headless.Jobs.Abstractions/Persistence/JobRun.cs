@@ -225,6 +225,15 @@ public sealed record JobRunSummary
     /// <summary>Gets the selected decision path recorded on a decider when it succeeded, or <see langword="null"/>.</summary>
     public string? SelectedDecisionPath { get; init; }
 
+    /// <summary>Gets the declared signal name when this run is a durable workflow wait, or <see langword="null"/>.</summary>
+    public string? SignalName { get; init; }
+
+    /// <summary>Gets the declared signal occurrence when this run is a durable workflow wait, or <see langword="null"/>.</summary>
+    public string? SignalOccurrence { get; init; }
+
+    /// <summary>Gets when this workflow wait was armed on the store clock, or <see langword="null"/>.</summary>
+    public DateTimeOffset? WaitArmedAt { get; init; }
+
     /// <summary>Gets a keyed time job's business key.</summary>
     public string? BusinessKey { get; init; }
 

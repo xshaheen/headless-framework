@@ -138,6 +138,11 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken) =>
         Store.GetWorkflowStatusAsync(workflowId, cancellationToken);
 
+    public Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        CancellationToken cancellationToken
+    ) => Store.GetUnmatchedSignalRepliesAsync(limit, cancellationToken);
+
     public async Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
         Guid id,
@@ -163,7 +168,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         {
             var job = await Store.GetTimeJobByIdAsync(id, cancellationToken).ConfigureAwait(false);
 
-            if (job is null)
+            if (job is null || JobContract.IsWorkflowWaitFunction(job.Function))
             {
                 return null;
             }

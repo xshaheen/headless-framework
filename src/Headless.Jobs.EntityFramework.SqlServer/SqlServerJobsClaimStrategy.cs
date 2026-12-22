@@ -778,7 +778,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         return SqlServerDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
-            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))"
+            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
             + " "
             + TimedChildGateSql.Build(mapping)
             + " "
@@ -984,6 +984,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND @maxDepth >= 2
                 UNION ALL
                 SELECT child.{mapping.Id}, descendants.depth + 1, descendants.root_id
@@ -992,6 +993,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 WHERE descendants.depth < @maxDepth
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
             )
             UPDATE job
             SET {scope.Assignments(rootDeadline)},
@@ -1053,10 +1055,10 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             ? " AND " + SqlServerDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)
             : string.Empty;
 
-    // Workflow completion rows run on every host, even when a RunOnly filter restricts user functions.
+    // Workflow completion and wait rows run on every host, even when a RunOnly filter restricts user functions.
     private static string _TimeJobRunnableClause(JobsRunFilter runFilter, string functionColumn) =>
         runFilter.IsFiltered
-            ? $" AND ({functionColumn} = '{JobContract.WorkflowCompletionFunction}' OR {SqlServerDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
+            ? $" AND ({functionColumn} IN ('{JobContract.WorkflowCompletionFunction}', '{JobContract.WorkflowWaitFunction}') OR {SqlServerDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
             : string.Empty;
 
     private static DbParameter[] _RunnableParameters(JobsRunFilter runFilter) =>

@@ -247,6 +247,33 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
         return this;
     }
 
+    /// <summary>
+    /// Sets how long an unmatched early workflow signal reply is kept before expiry. Applies only to replies no wait
+    /// has claimed yet; once workflow enqueue attaches a reply to a wait, it lives as long as the wait. Defaults to
+    /// 24 hours.
+    /// </summary>
+    /// <param name="lifetime">Positive, finite, non-overflowing lifetime.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="lifetime"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetSignalEarlyReplyLifetime(TimeSpan lifetime)
+    {
+        SchedulerOptions.SignalEarlyReplyLifetime = JobContract.ValidateWaitTimeout(lifetime, nameof(lifetime));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long a detached closed or consumed workflow signal key tombstone is retained after workflow deletion
+    /// (measured from the later of closing and workflow deletion). Defaults to 30 days.
+    /// </summary>
+    /// <param name="retention">Positive, finite, non-overflowing retention duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="retention"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetSignalTombstoneRetention(TimeSpan retention)
+    {
+        SchedulerOptions.SignalTombstoneRetention = JobContract.ValidateWaitTimeout(retention, nameof(retention));
+        return this;
+    }
+
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
 
@@ -934,6 +961,28 @@ public sealed class SchedulerOptionsBuilder
     /// <see cref="DefaultMaxDecisionPaths"/>.
     /// </summary>
     public int MaxDecisionPaths { get; set; } = DefaultMaxDecisionPaths;
+
+    /// <summary>The default value for <see cref="MaxUnmatchedSignalReplies"/> (1,000).</summary>
+    public const int DefaultMaxUnmatchedSignalReplies = JobValueLimits.DefaultMaxUnmatchedSignalReplies;
+
+    /// <summary>
+    /// Maximum number of active unmatched early signal replies stored per scope and signal name before additional
+    /// unmatched sends fail prior to writing. Must be at least <c>1</c>. Defaults to
+    /// <see cref="DefaultMaxUnmatchedSignalReplies"/>.
+    /// </summary>
+    public int MaxUnmatchedSignalReplies { get; set; } = DefaultMaxUnmatchedSignalReplies;
+
+    /// <summary>
+    /// Lifetime of an unmatched early signal reply before expiry. Defaults to 24 hours. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetSignalEarlyReplyLifetime"/>.
+    /// </summary>
+    internal TimeSpan SignalEarlyReplyLifetime { get; set; } = JobValueLimits.DefaultSignalEarlyReplyLifetime;
+
+    /// <summary>
+    /// Retention duration for a detached closed or consumed signal key tombstone after workflow deletion. Defaults to
+    /// 30 days. Configured through <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetSignalTombstoneRetention"/>.
+    /// </summary>
+    internal TimeSpan SignalTombstoneRetention { get; set; } = JobValueLimits.DefaultSignalTombstoneRetention;
 
     /// <summary>
     /// Maximum uncompressed UTF-8 JSON size in bytes for any single step result or checkpoint. Defaults to 64 KiB

@@ -50,6 +50,10 @@ public sealed class SqlServerReadCommittedSnapshotDecisionConformanceTests(
 ) : JobsDecisionConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
 
 [Collection<SqlServerReadCommittedSnapshotFixture>]
+public sealed class SqlServerReadCommittedSnapshotSignalConformanceTests(SqlServerReadCommittedSnapshotFixture fixture)
+    : JobsSignalConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
+
+[Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotFixtureTests(SqlServerReadCommittedSnapshotFixture fixture) : TestBase
 {
     [Fact]

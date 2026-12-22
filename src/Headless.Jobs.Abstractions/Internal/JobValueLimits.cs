@@ -19,6 +19,18 @@ internal static class JobValueLimits
     /// <summary>Default maximum declared decision paths allowed per decider node.</summary>
     internal const int DefaultMaxDecisionPaths = 64;
 
+    /// <summary>Default lifetime of an unmatched early signal reply before expiry: 24 hours.</summary>
+    internal static readonly TimeSpan DefaultSignalEarlyReplyLifetime = TimeSpan.FromHours(24);
+
+    /// <summary>Default retention window for a detached closed or consumed signal key tombstone: 30 days.</summary>
+    internal static readonly TimeSpan DefaultSignalTombstoneRetention = TimeSpan.FromDays(30);
+
+    /// <summary>Default maximum active unmatched early signal replies per (scope, signal name).</summary>
+    internal const int DefaultMaxUnmatchedSignalReplies = 1_000;
+
+    /// <summary>Default maximum rows deleted per bounded signal-key expiry sweep pass.</summary>
+    internal const int DefaultSignalSweepBatchSize = 500;
+
     /// <summary>Default maximum total payload bytes read by a single <c>GetJoinBranchResultsAsync</c> call: 8 MiB.</summary>
     internal const int DefaultMaxGroupReadBytes = 8 * 1024 * 1024;
 

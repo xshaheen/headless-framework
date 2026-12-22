@@ -912,4 +912,135 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         var ambiguous = () => harness.GetSelectedDecisionAsync(dupLabelWfId, "same", AbortToken);
         await ambiguous.Should().ThrowAsync<InvalidOperationException>();
     }
+
+    private sealed record PaymentSignal(string TransactionId, decimal Amount);
+
+    private static readonly JobSignalKey<PaymentSignal> _PaymentSignalKey = new("orders.payment.captured", "v1");
+
+    [Fact]
+    public async Task should_support_waits_signals_early_replies_and_clock_advance_timeouts_through_real_scheduler()
+    {
+        PaymentSignal? observed = null;
+        var timedOutCaught = false;
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.fulfill", async (ctx, ct) =>
+            {
+                var sig = await ctx.GetSignalAsync(_PaymentSignalKey, ct);
+                sig.TryGetValue(out observed).Should().BeTrue();
+            })
+            .AddJob<SummaryArgs>("orders.cancel-unpaid", (_, _) =>
+            {
+                timedOutCaught = true;
+                return ValueTask.CompletedTask;
+            })
+            .Build();
+
+        // 1. Live wait: arms after root, SignalAsync delivers through real scheduler, downstream reads GetSignalAsync.
+        var builder1 = JobWorkflow.Named("harness-wait-deliver").Start(new ReserveArgs("ord-w1"));
+        builder1
+            .Root.Named("reserve")
+            .WaitFor(_PaymentSignalKey, "ord-w1", TimeSpan.FromMinutes(15))
+            .Named("await-pay")
+            .Then(new CaptureArgs("ord-w1"))
+            .Named("fulfill");
+
+        var wf1 = await harness.Scheduler.EnqueueAsync(builder1.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(wf1, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Running);
+        harness.InvocationCount("fulfill").Should().Be(0);
+
+        var receipt = new PaymentSignal("tx-h1", 55m);
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-w1", receipt, AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.Delivered);
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-w1", receipt, AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.AlreadyDelivered);
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-w1", new PaymentSignal("diff", 1m), AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.Conflict);
+
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf1, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        observed.Should().Be(receipt);
+        harness.InvocationCount("fulfill").Should().Be(1);
+
+        // 2. Early reply arriving BEFORE enqueue is stored and consumed automatically when wait arms.
+        observed = null;
+        var earlyReceipt = new PaymentSignal("tx-early", 88m);
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-w2", earlyReceipt, AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.Stored);
+
+        var builder2 = JobWorkflow.Named("harness-wait-early").Start(new ReserveArgs("ord-w2"));
+        builder2
+            .Root.Named("reserve")
+            .WaitFor(_PaymentSignalKey, "ord-w2", TimeSpan.FromMinutes(15))
+            .Named("await-pay")
+            .Then(new CaptureArgs("ord-w2"))
+            .Named("fulfill");
+
+        var wf2 = await harness.Scheduler.EnqueueAsync(builder2.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(wf2, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        observed.Should().Be(earlyReceipt);
+
+        // 3. Timeout via deterministic clock advance settles wait Failed (WaitTimedOut) and runs Catch branch.
+        var builder3 = JobWorkflow.Named("harness-wait-timeout").Start(new ReserveArgs("ord-w3"));
+        var wait3 = builder3
+            .Root.Named("reserve")
+            .WaitFor(_PaymentSignalKey, "ord-w3", TimeSpan.FromMinutes(10))
+            .Named("await-pay");
+        wait3.Then(new CaptureArgs("ord-w3")).Named("fulfill");
+        wait3.Catch(new SummaryArgs("ord-w3")).Named("cancel-unpaid");
+
+        var wf3 = await harness.Scheduler.EnqueueAsync(builder3.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf3, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Running);
+
+        // Advancing 5 minutes does not time out a 10-minute wait (zero-slack).
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(5), cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf3, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Running);
+        timedOutCaught.Should().BeFalse();
+
+        // Advancing another 5 minutes hits the due time, times out wait, runs Catch, and closes key.
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(5), cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf3, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        timedOutCaught.Should().BeTrue();
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-w3", receipt, AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.Closed);
+
+        // 4. Signal arriving AFTER due time and BEFORE the timeout sweep settles timeout in place.
+        timedOutCaught = false;
+        var builder4 = JobWorkflow.Named("harness-wait-overdue-signal").Start(new ReserveArgs("ord-w4"));
+        var wait4 = builder4
+            .Root.Named("reserve")
+            .WaitFor(_PaymentSignalKey, "ord-w4", TimeSpan.FromMinutes(10))
+            .Named("await-pay");
+        wait4.Then(new CaptureArgs("ord-w4")).Named("fulfill");
+        wait4.Catch(new SummaryArgs("ord-w4")).Named("cancel-unpaid");
+
+        var wf4 = await harness.Scheduler.EnqueueAsync(builder4.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(11), runUntilIdle: false, cancellationToken: AbortToken);
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-w4", receipt, AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.Closed);
+
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf4, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        timedOutCaught.Should().BeTrue();
+        var wf4Steps = await harness.GetWorkflowStepsAsync(wf4, AbortToken);
+        wf4Steps
+            .Single(static s => string.Equals(s.StepName, "await-pay", StringComparison.Ordinal))
+            .FailureFingerprint.Should()
+            .Be(JobFailureFingerprints.WaitTimedOut);
+    }
 }

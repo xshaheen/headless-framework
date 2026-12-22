@@ -22,7 +22,11 @@ public sealed class JobWorkflowNodeBuilder
         Type? payloadType,
         JobOptions? options,
         DateTimeOffset? executionTime,
-        string? decisionPath = null
+        string? decisionPath = null,
+        string? signalName = null,
+        string? signalVersion = null,
+        string? signalOccurrence = null,
+        TimeSpan? waitTimeout = null
     )
     {
         _owner = owner;
@@ -32,7 +36,21 @@ public sealed class JobWorkflowNodeBuilder
         Options = options;
         ExecutionTime = executionTime;
         DecisionPath = decisionPath;
+        SignalName = signalName;
+        SignalVersion = signalVersion;
+        SignalOccurrence = signalOccurrence;
+        WaitTimeout = waitTimeout;
     }
+
+    internal bool IsWait => SignalName is not null;
+
+    internal string? SignalName { get; }
+
+    internal string? SignalVersion { get; }
+
+    internal string? SignalOccurrence { get; }
+
+    internal TimeSpan? WaitTimeout { get; }
 
     /// <summary>
     /// Attaches the on-success continuation for this node using a request payload whose descriptor is resolved at
@@ -110,6 +128,62 @@ public sealed class JobWorkflowNodeBuilder
         throw new NotSupportedException(
             "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
         );
+
+    /// <summary>
+    /// Attaches a durable workflow wait on the on-success edge of this node. The workflow parks at the wait without
+    /// holding a worker until a matching signal arrives via
+    /// <see cref="IJobScheduler.SignalAsync{T}(JobSignalKey{T},string,T,CancellationToken)"/> or
+    /// <paramref name="timeout"/> elapses from this node's stored terminal timestamp.
+    /// </summary>
+    /// <typeparam name="T">The non-null signal payload type declared by <paramref name="key"/>.</typeparam>
+    /// <param name="key">The immutable signal contract shared by the workflow, sender, and downstream readers.</param>
+    /// <param name="occurrence">
+    /// Unique business identity for this reply, validated like a stable name and compared ordinally. Never reused.
+    /// </param>
+    /// <param name="timeout">Positive, finite, non-overflowing duration counted from this node's terminal stamp.</param>
+    /// <returns>The new wait node handle, supporting <c>Then</c>, <c>WaitFor</c>, <c>FanOut</c>, <c>Catch</c>, and <c>Named(string)</c>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="occurrence"/> violates <see cref="JobContract"/> identity rules.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is not positive, finite, or overflows.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A success edge, fan-out, or decision already exists on this node, or the owning workflow has already been built.
+    /// </exception>
+    public JobWorkflowNodeBuilder WaitFor<T>(JobSignalKey<T> key, string occurrence, TimeSpan timeout)
+        where T : notnull
+    {
+        Argument.IsNotNull(key);
+        var validatedOccurrence = JobContract.ValidateName(occurrence);
+        var validatedTimeout = JobContract.ValidateWaitTimeout(timeout, nameof(timeout));
+
+        return AddWaitStep(key.Name, key.Version, validatedOccurrence, validatedTimeout);
+    }
+
+    internal JobWorkflowNodeBuilder AddWaitStep(
+        string signalName,
+        string signalVersion,
+        string signalOccurrence,
+        TimeSpan waitTimeout
+    )
+    {
+        _owner.EnsureNotBuilt();
+        _EnsureSuccessEdgeFree();
+
+        var child = new JobWorkflowNodeBuilder(
+            _owner,
+            jobType: null,
+            payload: null,
+            payloadType: null,
+            options: null,
+            executionTime: null,
+            decisionPath: null,
+            signalName: signalName,
+            signalVersion: signalVersion,
+            signalOccurrence: signalOccurrence,
+            waitTimeout: waitTimeout
+        );
+        OnSuccessNode = child;
+        return child;
+    }
 
     /// <summary>
     /// Attaches the on-failure continuation for this node using a request payload whose descriptor is resolved at
@@ -231,6 +305,13 @@ public sealed class JobWorkflowNodeBuilder
         Argument.IsNotNull(key);
         _owner.EnsureNotBuilt();
 
+        if (IsWait)
+        {
+            throw new InvalidOperationException(
+                "A wait node has no handler or step output; Named(JobStepKey<T>) is not allowed on a wait. Use Named(string) to assign a display label."
+            );
+        }
+
         if (ResultName is not null)
         {
             throw new InvalidOperationException(
@@ -331,6 +412,12 @@ public sealed class JobWorkflowNodeBuilder
     {
         Argument.IsNotNull(configure);
         _owner.EnsureNotBuilt();
+        if (IsWait)
+        {
+            throw new InvalidOperationException(
+                "A wait node has no handler and cannot declare a decision; attach a decider step after the wait with Then(...)."
+            );
+        }
         _EnsureSuccessEdgeFree();
 
         var paths = new JobDecisionPathsBuilder(_owner);

@@ -43,6 +43,8 @@ Rules 1 and 2 and the bounds checks always run, even with the seam flags off. A 
 
 **Workflows.** A `JobWorkflow` runs in one tenant scope: every step resolves to the same `TenantId`, or all run in system scope. A descendant without an explicit tenant inherits the root's resolved tenant; a descendant whose explicit tenant differs from the root's, or that mixes system scope with a tenant, is rejected before anything is written. `IJobScheduler.GetWorkflowAsync` and `CancelWorkflowAsync` check the caller's tenant against the workflow instance's `TenantId` using the same rule as `CancelKeyedAsync` (a system-scope workflow is refused to a tenanted caller, and another tenant's workflow is refused when `RejectCrossTenantEnqueue()` is enabled), returning `null` or `false` on refusal.
 
+**Workflow signals.** Signal keys are scoped by `(TenantId or system, SignalName, Occurrence)`. `IJobScheduler.SignalAsync` and `unit.Jobs.SignalAsync` resolve the target tenant from `JobSignalOptions.TenantId` when given, otherwise from the ambient `ICurrentTenant.Id` (falling back to system scope when unset). A system-scope webhook or background worker targeting a tenant-scoped workflow must pass `new JobSignalOptions { TenantId = tenantId }`; omitting it stores the reply in system scope while the tenant wait stays armed. Under `RejectCrossTenantEnqueue()`, passing an explicit `JobSignalOptions.TenantId` that differs from a non-null ambient tenant throws `JobValidatorException`.
+
 **Raw chains.** Trees inserted directly through `ITimeJobManager` (without a workflow instance) still resolve each node's tenant independently, inheriting the root's resolved tenant when unset.
 
 ### Execution-time restore

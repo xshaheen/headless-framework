@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
+
 namespace Headless.Jobs;
 
 /// <summary>Storage-independent identity rules for durable Jobs contracts.</summary>
@@ -24,9 +26,85 @@ public static class JobContract
     /// </summary>
     public const string WorkflowCompletionFunction = "__headless_workflow_complete";
 
+    /// <summary>
+    /// Reserved internal function name stamped on durable workflow wait rows. Callers cannot register or enqueue this
+    /// function directly; every host runs it regardless of <c>RunOnly</c> filters, and it stays visible in workflow
+    /// step counts and the dashboard.
+    /// </summary>
+    public const string WorkflowWaitFunction = "__headless_workflow_wait";
+
     /// <summary>Returns <see langword="true"/> when <paramref name="function"/> is the reserved workflow completion function.</summary>
     public static bool IsWorkflowCompletionFunction(string? function) =>
         string.Equals(function, WorkflowCompletionFunction, StringComparison.Ordinal);
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="function"/> is the reserved workflow wait function.</summary>
+    public static bool IsWorkflowWaitFunction(string? function) =>
+        string.Equals(function, WorkflowWaitFunction, StringComparison.Ordinal);
+
+    /// <summary>Returns <see langword="true"/> when <paramref name="function"/> is any reserved internal workflow function.</summary>
+    public static bool IsReservedWorkflowFunction(string? function) =>
+        IsWorkflowCompletionFunction(function) || IsWorkflowWaitFunction(function);
+
+    /// <summary>
+    /// Upper bound for a wait timeout so adding it to any store UTC instant never overflows <see cref="DateTime"/> or
+    /// SQL Server <c>datetime2</c> (<c>9999-12-31</c>).
+    /// </summary>
+    internal static readonly TimeSpan MaxSafeWaitTimeout = TimeSpan.FromDays(365 * 1000);
+
+    /// <summary>Validates a workflow wait timeout: positive, finite, and non-overflowing.</summary>
+    internal static TimeSpan ValidateWaitTimeout(TimeSpan timeout, string parameterName = "timeout")
+    {
+        Argument.IsPositive(timeout, parameterName);
+        Argument.IsLessThanOrEqualTo(
+            timeout,
+            MaxSafeWaitTimeout,
+            "Wait timeout must be positive, finite, and must not overflow.",
+            parameterName
+        );
+
+        return timeout;
+    }
+
+    /// <summary>
+    /// Computes <paramref name="anchorUtc"/> plus <paramref name="timeout"/>, throwing
+    /// <see cref="ArgumentOutOfRangeException"/> if the sum would overflow <see cref="DateTime.MaxValue"/>.
+    /// </summary>
+    internal static DateTime SafeAddUtc(DateTime anchorUtc, TimeSpan timeout)
+    {
+        var utc = anchorUtc.Kind == DateTimeKind.Utc ? anchorUtc : DateTime.SpecifyKind(anchorUtc, DateTimeKind.Utc);
+        var maxRemaining = DateTime.MaxValue - utc;
+        Argument.IsLessThanOrEqualTo(
+            timeout,
+            maxRemaining,
+            "Wait timeout overflows the maximum representable UTC instant."
+        );
+
+        return DateTime.SpecifyKind(utc + timeout, DateTimeKind.Utc);
+    }
+
+    /// <summary>
+    /// Computes the authoritative UTC timeout deadline of an armed workflow wait from its immutable
+    /// <paramref name="waitArmedAt"/> and <paramref name="waitTimeoutTicks"/> so retry backoff on
+    /// <c>ExecutionTime</c> can never extend the deadline or reopen an expired wait.
+    /// </summary>
+    internal static DateTime? AuthoritativeWaitDeadlineUtc(
+        DateTimeOffset? waitArmedAt,
+        long? waitTimeoutTicks,
+        DateTime? fallbackExecutionTime
+    ) =>
+        waitArmedAt is { } armedAt && waitTimeoutTicks is > 0
+            ? SafeAddUtc(armedAt.UtcDateTime, TimeSpan.FromTicks(waitTimeoutTicks.Value))
+            : fallbackExecutionTime;
+
+    /// <summary>
+    /// Computes <paramref name="anchor"/> plus <paramref name="duration"/>, clamping to
+    /// <see cref="DateTimeOffset.MaxValue"/> if <paramref name="duration"/> would overflow.
+    /// </summary>
+    internal static DateTimeOffset SafeAddOffset(DateTimeOffset anchor, TimeSpan duration)
+    {
+        var maxRemaining = DateTimeOffset.MaxValue - anchor;
+        return duration >= maxRemaining ? DateTimeOffset.MaxValue : anchor + duration;
+    }
 
     /// <summary>
     /// Evaluates tenant access for a workflow read or cancel against the instance's <paramref name="instanceTenantId"/>.

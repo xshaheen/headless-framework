@@ -43,6 +43,7 @@ export default defineModule({
       entries: [
         { id: 'jobs.nav.cron-jobs', label: 'Recurring jobs', route: 'cron-jobs', icon: 'recurring' },
         { id: 'jobs.nav.functions', label: 'Functions', route: 'functions', icon: 'function' },
+        { id: 'jobs.nav.unmatched-signals', label: 'Unmatched signals', route: 'signals/unmatched', icon: 'runs' },
       ],
     },
     { label: 'Hosts', entries: [{ id: 'jobs.nav.nodes', label: 'Servers', route: 'nodes', icon: 'server' }] },
@@ -55,6 +56,7 @@ export default defineModule({
     { path: 'cron-jobs/:cronJobId', lazy: () => import('./views/cron-job.tsx') },
     { path: 'functions', lazy: () => import('./views/functions.tsx') },
     { path: 'functions/:name', lazy: () => import('./views/function-page.tsx') },
+    { path: 'signals/unmatched', lazy: () => import('./views/unmatched-signals.tsx') },
     { path: 'nodes', lazy: () => import('./views/nodes.tsx') },
   ],
   objectKinds: {

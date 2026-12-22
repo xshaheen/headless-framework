@@ -52,6 +52,11 @@ public sealed class JobWorkflowBuilder
         _EnsureFanOutsJoined(Root);
         _EnsureValidDecisionPaths(Root);
         _EnsureUniqueOutputNames(Root, new HashSet<string>(StringComparer.Ordinal));
+        _EnsureValidWaits(
+            Root,
+            new HashSet<string>(StringComparer.Ordinal),
+            new HashSet<(string SignalName, string Occurrence)>(SignalOccurrenceKeyComparer.Instance)
+        );
         var depth = _MaxDepth(Root);
 
         if (depth > JobWorkflow.MaxStructuralDepth)
@@ -198,6 +203,96 @@ public sealed class JobWorkflowBuilder
         }
     }
 
+    private static void _EnsureValidWaits(
+        JobWorkflowNodeBuilder node,
+        HashSet<string> ancestorSignalNames,
+        HashSet<(string SignalName, string Occurrence)> workflowSignalKeys
+    )
+    {
+        var addedSignal = false;
+        if (node.IsWait)
+        {
+            if (node.ResultName is not null)
+            {
+                throw new InvalidOperationException(
+                    "A wait node has no handler or step output; Named(JobStepKey<T>) is not allowed on a wait."
+                );
+            }
+
+            if (node.DecisionPaths.Count != 0)
+            {
+                throw new InvalidOperationException("A wait node cannot declare decision paths.");
+            }
+
+            if (!ancestorSignalNames.Add(node.SignalName!))
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate signal key '{node.SignalName}' on one ancestor chain; each ancestor chain may hold at most one wait per signal key so GetSignalAsync resolves unambiguously."
+                );
+            }
+
+            addedSignal = true;
+
+            if (!workflowSignalKeys.Add((node.SignalName!, node.SignalOccurrence!)))
+            {
+                throw new InvalidOperationException(
+                    $"Duplicate wait occurrence '{node.SignalOccurrence}' for signal '{node.SignalName}' in one workflow; every wait must declare a unique occurrence."
+                );
+            }
+        }
+
+        try
+        {
+            foreach (var branch in node.Branches)
+            {
+                if (branch.IsWait)
+                {
+                    throw new InvalidOperationException("A wait cannot be a fan-out branch in this version.");
+                }
+            }
+
+            if (node.OnSuccessNode is not null)
+            {
+                _EnsureValidWaits(node.OnSuccessNode, ancestorSignalNames, workflowSignalKeys);
+            }
+
+            if (node.OnFailureNode is not null)
+            {
+                _EnsureValidWaits(node.OnFailureNode, ancestorSignalNames, workflowSignalKeys);
+            }
+
+            for (var i = 0; i < node.DecisionPaths.Count; i++)
+            {
+                if (node.DecisionPaths[i].Root is { } pathRoot)
+                {
+                    _EnsureValidWaits(pathRoot, ancestorSignalNames, workflowSignalKeys);
+                }
+            }
+        }
+        finally
+        {
+            if (addedSignal)
+            {
+                ancestorSignalNames.Remove(node.SignalName!);
+            }
+        }
+    }
+
+    private sealed class SignalOccurrenceKeyComparer : IEqualityComparer<(string SignalName, string Occurrence)>
+    {
+        public static readonly SignalOccurrenceKeyComparer Instance = new();
+
+        public bool Equals((string SignalName, string Occurrence) x, (string SignalName, string Occurrence) y) =>
+            string.Equals(x.SignalName, y.SignalName, StringComparison.Ordinal)
+            && string.Equals(x.Occurrence, y.Occurrence, StringComparison.Ordinal);
+
+        public int GetHashCode((string SignalName, string Occurrence) obj) =>
+            HashCode.Combine(
+                StringComparer.Ordinal.GetHashCode(obj.SignalName),
+                StringComparer.Ordinal.GetHashCode(obj.Occurrence)
+            );
+    }
+
     private static JobWorkflowNode _Freeze(JobWorkflowNodeBuilder node)
     {
         var onSuccess = node.OnSuccessNode is null ? null : _Freeze(node.OnSuccessNode);
@@ -227,7 +322,11 @@ public sealed class JobWorkflowBuilder
             node.ResultName,
             node.ResultVersion,
             decisionPaths,
-            node.DecisionPath
+            node.DecisionPath,
+            node.SignalName,
+            node.SignalVersion,
+            node.SignalOccurrence,
+            node.WaitTimeout
         );
     }
 }

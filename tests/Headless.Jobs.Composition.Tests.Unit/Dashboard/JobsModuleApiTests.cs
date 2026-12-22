@@ -717,6 +717,97 @@ public sealed class JobsModuleApiTests : TestBase
         node.TryGetProperty("lastHeartbeatAt", out _).Should().BeFalse("a host without membership has no heartbeat");
     }
 
+    [Fact]
+    public async Task should_list_unmatched_signal_replies_newest_first_clamping_limit_and_omitting_payloads()
+    {
+        await using var host = await _StartAsync();
+        var scheduler = host.App.Services.GetRequiredService<IJobScheduler>();
+        var signalKey = new JobSignalKey<string>("orders.payment.captured", "v1");
+
+        await scheduler.SignalAsync(signalKey, "order-1", "secret-payload-1", AbortToken);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        await scheduler.SignalAsync(signalKey, "order-2", "secret-payload-2", AbortToken);
+
+        var body = await host.GetAsync("/signals/unmatched?limit=10");
+        var items = body.GetProperty("items").EnumerateArray().ToArray();
+        items.Should().HaveCount(2);
+        items[0].GetProperty("occurrence").GetString().Should().Be("order-2");
+        items[1].GetProperty("occurrence").GetString().Should().Be("order-1");
+        items[0].GetProperty("signalName").GetString().Should().Be("orders.payment.captured");
+        items[0].GetProperty("version").GetString().Should().Be("v1");
+        body.GetRawText().Should().NotContain("secret-payload");
+
+        var clamped = await host.GetAsync("/signals/unmatched?limit=1");
+        clamped.GetProperty("items").GetArrayLength().Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_hide_payload_and_expose_wait_fields_for_workflow_wait_runs()
+    {
+        await using var host = await _StartAsync();
+        var now = _time.GetUtcNow();
+        var rootId = Guid.NewGuid();
+        var waitId = Guid.NewGuid();
+        await host.Store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = rootId,
+                Name = "api-wait-test",
+                RootFunction = JobsModuleNode.Charge,
+                Status = JobWorkflowStatus.Running,
+            },
+            new TimeJobEntity
+            {
+                Id = rootId,
+                WorkflowId = rootId,
+                Function = JobsModuleNode.Charge,
+                Status = JobStatus.Idle,
+                ExecutionTime = now.UtcDateTime,
+                CreatedAt = now,
+                UpdatedAt = now,
+                Children =
+                [
+                    new TimeJobEntity
+                    {
+                        Id = waitId,
+                        WorkflowId = rootId,
+                        ParentId = rootId,
+                        Function = JobContract.WorkflowWaitFunction,
+                        RunCondition = RunCondition.OnSuccess,
+                        Status = JobStatus.Idle,
+                        SignalName = "orders.payment.captured",
+                        SignalVersion = "v1",
+                        SignalOccurrence = "order-42",
+                        WaitTimeoutTicks = TimeSpan.FromMinutes(10).Ticks,
+                        Request = "{\"secret\":true}"u8.ToArray(),
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    },
+                ],
+            },
+            new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                WorkflowId = rootId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Idle,
+            },
+            seeder: null,
+            AbortToken
+        );
+
+        var claimedRoot = (await host.Store.AcquireImmediateTimeJobsAsync([rootId], AbortToken)).Single();
+        await JobsSignalScenarios.SettleSucceededAsync(host.Store, claimedRoot, _time, AbortToken);
+
+        var run = await host.RunAsync(waitId);
+        run.GetProperty("signalName").GetString().Should().Be("orders.payment.captured");
+        run.GetProperty("signalOccurrence").GetString().Should().Be("order-42");
+        run.GetProperty("waitOutcome").GetString().Should().Be("Armed");
+
+        using var payloadResponse = await host.GetRawAsync($"/runs/{waitId}/payload");
+        payloadResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
     private async Task<ApiHost> _StartAsync(string role = "viewer", Action<IServiceCollection>? configure = null)
     {
         var app = await JobsDashboardHttpHost.StartAsync(_time, _log, AbortToken, configure: configure);
