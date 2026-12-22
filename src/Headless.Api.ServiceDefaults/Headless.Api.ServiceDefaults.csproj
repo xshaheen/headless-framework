@@ -26,4 +26,5 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Api.Composition.Tests.Unit" />
   </ItemGroup>
+  <Import Project="..\..\eng\OpenApiXmlComments.targets" />
 </Project>

@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
@@ -9,8 +11,8 @@ namespace Headless.OpenApi;
 
 /// <summary>
 /// Adds XML documentation comments to the document: a type's summary to its schema, a property's summary (or a
-/// positional record's <c>param</c>) to the property, and an action's summary, remarks, and parameter comments to its
-/// operation.
+/// positional record's <c>param</c>) to the property, the <c>example</c> of either to its schema, and an action's
+/// summary, remarks, and parameter comments to its operation.
 /// </summary>
 /// <remarks>
 /// It reads <see cref="XmlDocumentation"/>, so it needs <c>GenerateDocumentationFile</c> in the project that declares
@@ -23,6 +25,7 @@ internal sealed class XmlCommentTransformer : IOpenApiSchemaTransformer, IOpenAp
     // which takes its description from the ref-description entry.
     private const string _SchemaIdKey = "x-schema-id";
     private const string _RefDescriptionKey = "x-ref-description";
+    private const string _RefExampleKey = "x-ref-example";
 
     public Task TransformAsync(
         OpenApiSchema schema,
@@ -30,9 +33,8 @@ internal sealed class XmlCommentTransformer : IOpenApiSchemaTransformer, IOpenAp
         CancellationToken cancellationToken
     )
     {
-        var propertySummary = context.JsonPropertyInfo?.AttributeProvider is MemberInfo member
-            ? XmlDocumentation.Summary(member)
-            : null;
+        var member = context.JsonPropertyInfo?.AttributeProvider as MemberInfo;
+        var propertySummary = member is null ? null : XmlDocumentation.Summary(member);
 
         if (_IsComponent(schema))
         {
@@ -57,6 +59,8 @@ internal sealed class XmlCommentTransformer : IOpenApiSchemaTransformer, IOpenAp
         {
             _DescribeType(schema, context.JsonTypeInfo.Type);
         }
+
+        _AddExample(schema, context.JsonTypeInfo.Type, member);
 
         return Task.CompletedTask;
     }
@@ -113,6 +117,63 @@ internal sealed class XmlCommentTransformer : IOpenApiSchemaTransformer, IOpenAp
             schema.Description = XmlDocumentation.Summary(type);
         }
     }
+
+    private static void _AddExample(OpenApiSchema schema, Type type, MemberInfo? member)
+    {
+        var typeExample = _ParseExample(schema, XmlDocumentation.Example(type));
+        var propertyExample = member is null ? null : _ParseExample(schema, XmlDocumentation.Example(member));
+
+        if (_IsComponent(schema) && propertyExample is not null)
+        {
+            // As with the descriptions, the shared component keeps the type's example.
+            schema.Metadata!.TryAdd(_RefExampleKey, propertyExample);
+            propertyExample = null;
+        }
+
+        if (schema.Examples is not { Count: > 0 } && (propertyExample ?? typeExample) is { } example)
+        {
+            schema.Examples = [example];
+        }
+    }
+
+    // Text that is no value of the schema's type is prose, C# code, or a mistake, which the document must not publish.
+    private static JsonNode? _ParseExample(OpenApiSchema schema, string? text)
+    {
+        // JsonNode has no node for null, and nullability is already in the schema.
+        if (text is null or "null")
+        {
+            return null;
+        }
+
+        // A number that may be read from a string is still integer|string here, and its example is a number.
+        var type = schema.Type & ~JsonSchemaType.Null;
+
+        try
+        {
+            if (JsonNode.Parse(text) is { } value && (type is null || (type & _SchemaTypes(value)) != 0))
+            {
+                return value;
+            }
+        }
+#pragma warning disable ERP022 // Deliberate: text that is not JSON falls through to the string case below.
+        catch (JsonException) { }
+#pragma warning restore ERP022
+
+        // Plain text, 01234, and 42 are strings on a string schema. The schema of a string enum has no type.
+        return type is JsonSchemaType.String || (type is null && schema.Enum is { Count: > 0 })
+            ? JsonValue.Create(text)
+            : null;
+    }
+
+    private static JsonSchemaType _SchemaTypes(JsonNode value) =>
+        value.GetValueKind() switch
+        {
+            JsonValueKind.Object => JsonSchemaType.Object,
+            JsonValueKind.Array => JsonSchemaType.Array,
+            JsonValueKind.String => JsonSchemaType.String,
+            JsonValueKind.Number => JsonSchemaType.Integer | JsonSchemaType.Number,
+            _ => JsonSchemaType.Boolean,
+        };
 
     // A primitive is sent as its underlying value, so its type comment describes a .NET wrapper a client never sees.
     private static bool _IsWireValueWrapper(Type type) => PrimitiveSchemaTransformer.IsPrimitive(type);

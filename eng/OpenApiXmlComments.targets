@@ -1,0 +1,11 @@
+<Project>
+  <!-- Microsoft.AspNetCore.OpenApi ships a source generator that compiles every XML comment of the referenced Headless
+       projects into one method (about 286 KB of IL). JIT-compiling it for the first document costs a host well over
+       100 MB of peak memory, and XmlDocumentation in Headless.OpenApi reads the same comments from the .xml files at
+       run time. ExcludeAssets="analyzers" on the package reference does not remove the generator, so this does. -->
+  <Target Name="RemoveOpenApiXmlCommentGenerator" AfterTargets="ResolveLockFileAnalyzers">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'Microsoft.AspNetCore.OpenApi.SourceGenerators'" />
+    </ItemGroup>
+  </Target>
+</Project>
