@@ -73,7 +73,8 @@ Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath
 | --- | --- | --- |
 | `KeyPrefix` | `""` | Prefix for all cache keys. |
 | `DefaultEntryOptions` | `null` | Default `CacheEntryOptions` for the option-less `GetOrAddAsync` overloads; `null` makes them throw. |
-| `MaxItems` | 10000 | Most items before LRU eviction. |
+| `MaxItems` | 10000 | Most items before `CapacityPolicy` applies. `null` removes the cap. |
+| `CapacityPolicy` | `EvictLru` | What a write does at `MaxItems` or `MaxMemorySize`. `EvictLru` evicts live entries. `RejectNewEntries` refuses the write; see [Refuse writes at capacity](#refuse-writes-at-capacity). |
 | `CloneValues` | `false` | Clone values on read and write, so callers cannot mutate a cached instance. Without it the cache stores and returns object references. |
 | `MaxMemorySize` | `null` | Most total bytes. Requires `SizeCalculator`. |
 | `SizeCalculator` | `null` | Computes an entry's size in bytes. Required for `MaxMemorySize` and `MaxEntrySize`. |
@@ -94,6 +95,32 @@ Canonical section `Headless:Caching:InMemory` (`InMemoryCacheOptions.SectionPath
 - **Events.** `Hit`, `Miss`, `Set`, and `Remove` (`Tier = l1`), `Eviction` with its reason (`expired`, `capacity`, `removed`, or `flushed`, lazy read-path reaps included), and the bulk `RemoveAll`, `RemoveByPrefix`, `RemoveByTag`, `Clear`, and `Flush`. See [Observability](observability.md#events).
 - Implements `IBufferCache`. See [Byte payloads](adapters.md#byte-payloads).
 - **Registrations.** `IInMemoryCache` as singleton (both `setup.UseInMemory(...)` and `setup.AddMemoryTier(...)`), and a keyed `ICache` under the role key `CacheConstants.MemoryCacheProvider` (`Headless.Caching:Memory`). As the default provider it also registers `ICache` and `ICache<T>`. `setup.AddNamed(name, i => i.UseInMemory(...))` registers a keyed `ICache` under `name`.
+
+### Refuse writes at capacity
+
+Use `InMemoryCacheCapacityPolicy.RejectNewEntries` for entries whose loss is a security failure, such as attempt counters. Under `EvictLru`, a caller who sprays new keys can push out a live lockout.
+
+```csharp
+builder.Services.AddHeadlessCaching(setup =>
+{
+    setup.UseInMemory();
+    setup.AddNamed("security-limits", instance => instance.UseInMemory(options =>
+    {
+        options.MaxItems = 100_000;
+        options.CapacityPolicy = InMemoryCacheCapacityPolicy.RejectNewEntries;
+    }));
+});
+```
+
+**Verify:** in a test, set `MaxItems` to 1 and write two keys. The second write throws `CacheCapacityExceededException`, and the first key still reads back.
+
+- A write that needs room first frees every entry no read would serve: expired entries, fail-safe reserves past their logical expiry, and entries a tag or clear invalidated. If live entries still leave no room, the write throws `CacheCapacityExceededException`. The message never carries the key.
+- At `MaxItems`, you can still update, increment, replace, and remove existing keys. At `MaxMemorySize`, an update that grows the entry is refused too, and the stored value stays.
+- `UpsertAllAsync` and `TryInsertAllAsync` throw at the first item that does not fit. The items before it stay stored.
+- `GetOrAddAsync` throws after the factory ran when its value does not fit. Keep recomputable data in an `EvictLru` cache.
+- Do not use this policy for the local tier of a hybrid cache. A full local tier would fail calls the remote tier can answer.
+- Writes run one at a time under this policy. Reads stay lock-free.
+- Size the cap for the live entries you expect. A full cache refuses every new key until an entry expires or is removed. Without `MaxItems` or `MaxMemorySize`, the policy fails options validation.
 
 ---
 

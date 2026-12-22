@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Checks;
 using Headless.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,7 +11,7 @@ namespace Headless.RateLimiting;
 
 /// <summary>
 /// Service-collection extensions that register <see cref="IAttemptLimiter"/>, <see cref="IAttemptLimiterStore"/> and
-/// <see cref="AttemptSubjectFingerprinter"/>.
+/// <see cref="AttemptSubjectFingerprinter"/>, once for the host and once per named limiter.
 /// </summary>
 [PublicAPI]
 public static class SetupAttemptLimiter
@@ -84,6 +85,118 @@ public static class SetupAttemptLimiter
             return services._AddAttemptLimiterCore();
         }
 
+        /// <summary>
+        /// Registers a limiter under the key <paramref name="name"/>, beside the default one and any other keyed one,
+        /// and binds its <see cref="AttemptLimiterOptions"/> from the <c>Headless:RateLimiting:{name}</c>
+        /// configuration section. A keyed limiter never inherits a value from the default section.
+        /// </summary>
+        /// <remarks>
+        /// Registers keyed <see cref="IAttemptLimiter"/>, <see cref="IAttemptLimiterStore"/>,
+        /// <see cref="AttemptSubjectFingerprinter"/>, and <see cref="IAttemptPurposeCatalog"/>, and leaves the unkeyed
+        /// ones alone. Set <see cref="AttemptLimiterOptions.CacheName"/> to give the limiter its own cache: the key
+        /// alone separates no counters, so two limiters that share a cache, a <see cref="AttemptLimiterOptions.KeyPrefix"/>,
+        /// and a <see cref="AttemptLimiterOptions.SubjectKey"/> charge the same ones.
+        /// </remarks>
+        /// <param name="name">
+        /// The service key, which is also the options name. Resolve the limiter with
+        /// <c>[FromKeyedServices(name)] IAttemptLimiter</c>.
+        /// </param>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is empty or white space.</exception>
+        /// <exception cref="OptionsValidationException">
+        /// Thrown at host startup when <see cref="AttemptLimiterOptions.SubjectKey"/> is missing or shorter than
+        /// <see cref="AttemptLimiterOptions.MinSubjectKeyBytes"/>.
+        /// </exception>
+        public IServiceCollection AddKeyedAttemptLimiter(string name)
+        {
+            Argument.IsNotNullOrWhiteSpace(name);
+
+            services.Configure<AttemptLimiterOptions, AttemptLimiterOptionsValidator>(
+                ConfigurationPath.Combine(AttemptLimiterOptions.SectionPath, name),
+                name
+            );
+            return services._AddKeyedAttemptLimiterCore(name);
+        }
+
+        /// <summary>
+        /// Registers a limiter under the key <paramref name="name"/> and binds its
+        /// <see cref="AttemptLimiterOptions"/> from the supplied configuration section. See
+        /// <see cref="AddKeyedAttemptLimiter(IServiceCollection, string)"/>.
+        /// </summary>
+        /// <param name="name">
+        /// The service key, which is also the options name. Resolve the limiter with
+        /// <c>[FromKeyedServices(name)] IAttemptLimiter</c>.
+        /// </param>
+        /// <param name="configuration">The configuration section to bind to the limiter's <see cref="AttemptLimiterOptions"/>.</param>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is empty or white space.</exception>
+        /// <exception cref="OptionsValidationException">
+        /// Thrown at host startup when <see cref="AttemptLimiterOptions.SubjectKey"/> is missing or shorter than
+        /// <see cref="AttemptLimiterOptions.MinSubjectKeyBytes"/>.
+        /// </exception>
+        public IServiceCollection AddKeyedAttemptLimiter(string name, IConfiguration configuration)
+        {
+            Argument.IsNotNullOrWhiteSpace(name);
+            Argument.IsNotNull(configuration);
+
+            services.Configure<AttemptLimiterOptions, AttemptLimiterOptionsValidator>(configuration, name);
+            return services._AddKeyedAttemptLimiterCore(name);
+        }
+
+        /// <summary>
+        /// Registers a limiter under the key <paramref name="name"/> and configures its
+        /// <see cref="AttemptLimiterOptions"/> through the supplied delegate. See
+        /// <see cref="AddKeyedAttemptLimiter(IServiceCollection, string)"/>.
+        /// </summary>
+        /// <param name="name">
+        /// The service key, which is also the options name. Resolve the limiter with
+        /// <c>[FromKeyedServices(name)] IAttemptLimiter</c>.
+        /// </param>
+        /// <param name="setupAction">Delegate that configures the limiter's <see cref="AttemptLimiterOptions"/>.</param>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is empty or white space.</exception>
+        /// <exception cref="OptionsValidationException">
+        /// Thrown at host startup when <see cref="AttemptLimiterOptions.SubjectKey"/> is missing or shorter than
+        /// <see cref="AttemptLimiterOptions.MinSubjectKeyBytes"/>.
+        /// </exception>
+        public IServiceCollection AddKeyedAttemptLimiter(string name, Action<AttemptLimiterOptions> setupAction)
+        {
+            Argument.IsNotNullOrWhiteSpace(name);
+            Argument.IsNotNull(setupAction);
+
+            services.Configure<AttemptLimiterOptions, AttemptLimiterOptionsValidator>(setupAction, name);
+            return services._AddKeyedAttemptLimiterCore(name);
+        }
+
+        /// <summary>
+        /// Registers a limiter under the key <paramref name="name"/> and configures its
+        /// <see cref="AttemptLimiterOptions"/> through the supplied delegate, which receives the
+        /// <see cref="IServiceProvider"/> to read a secret store. See
+        /// <see cref="AddKeyedAttemptLimiter(IServiceCollection, string)"/>.
+        /// </summary>
+        /// <param name="name">
+        /// The service key, which is also the options name. Resolve the limiter with
+        /// <c>[FromKeyedServices(name)] IAttemptLimiter</c>.
+        /// </param>
+        /// <param name="setupAction">Delegate that configures the limiter's <see cref="AttemptLimiterOptions"/>.</param>
+        /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
+        /// <exception cref="ArgumentException"><paramref name="name"/> is empty or white space.</exception>
+        /// <exception cref="OptionsValidationException">
+        /// Thrown at host startup when <see cref="AttemptLimiterOptions.SubjectKey"/> is missing or shorter than
+        /// <see cref="AttemptLimiterOptions.MinSubjectKeyBytes"/>.
+        /// </exception>
+        public IServiceCollection AddKeyedAttemptLimiter(
+            string name,
+            Action<AttemptLimiterOptions, IServiceProvider> setupAction
+        )
+        {
+            Argument.IsNotNullOrWhiteSpace(name);
+            Argument.IsNotNull(setupAction);
+
+            services.Configure<AttemptLimiterOptions, AttemptLimiterOptionsValidator>(setupAction, name);
+            return services._AddKeyedAttemptLimiterCore(name);
+        }
+
         private IServiceCollection _AddAttemptLimiterCore()
         {
             // The cache is chosen by AttemptLimiterOptions.CacheName, which is only known once options bind, so the
@@ -111,5 +224,46 @@ public static class SetupAttemptLimiter
 
             return services;
         }
+
+        private IServiceCollection _AddKeyedAttemptLimiterCore(string name)
+        {
+            // One check per limiter: each selects its own cache.
+            services.AddStartupValidator(provider => new AttemptLimiterCacheStartupValidator(
+                _GetOptions(provider, name),
+                provider,
+                name
+            ));
+
+            services.TryAddSingleton(TimeProvider.System);
+            services.AddHeadlessGuidGenerator();
+            services.TryAddKeyedSingleton<IAttemptPurposeCatalog>(name, (provider, _) =>
+                new OptionsAttemptPurposeCatalog(_GetOptions(provider, name))
+            );
+            services.TryAddKeyedSingleton(name, (provider, _) =>
+                new AttemptSubjectFingerprinter(_GetOptions(provider, name))
+            );
+            services.TryAddKeyedSingleton<IAttemptLimiterStore>(name, (provider, _) =>
+            {
+                var options = _GetOptions(provider, name).Value;
+
+                return new AttemptLimiterStore(
+                    AttemptLimiterCacheStartupValidator.ResolveCache(provider, options),
+                    options.KeyPrefix,
+                    provider.GetRequiredKeyedService<AttemptSubjectFingerprinter>(name)
+                );
+            });
+            services.TryAddKeyedSingleton<IAttemptLimiter>(name, (provider, _) =>
+                new CacheAttemptLimiter(
+                    provider.GetRequiredKeyedService<IAttemptLimiterStore>(name),
+                    provider.GetRequiredService<TimeProvider>(),
+                    provider.GetRequiredService<IGuidGenerator>()
+                )
+            );
+
+            return services;
+        }
     }
+
+    private static IOptions<AttemptLimiterOptions> _GetOptions(IServiceProvider provider, string name) =>
+        Options.Create(provider.GetRequiredService<IOptionsMonitor<AttemptLimiterOptions>>().Get(name));
 }
