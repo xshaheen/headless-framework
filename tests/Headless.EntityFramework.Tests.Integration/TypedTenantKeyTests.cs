@@ -8,7 +8,6 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -126,7 +125,7 @@ public sealed class TypedTenantKeyTests : TestBase
     [Fact]
     public async Task should_compile_one_plan_and_read_the_tenant_once_per_execution()
     {
-        await using var host = await KeyHost<PlainStructKey>.CreateAsync(AbortToken);
+        await using var host = await KeyHost<CountedKey>.CreateAsync(AbortToken);
         await host.AddAsync("tenant-a", AbortToken);
         await host.AddAsync("tenant-b", AbortToken);
         host.Compilations = 0;
@@ -268,6 +267,17 @@ public sealed class TypedTenantKeyTests : TestBase
         }
     }
 
+    // EF Core shares compiled plans across contexts of one type. Only the plan count uses this mapping, so no other
+    // test's plan is counted.
+    private sealed class CountedKey : IKeyMapping
+    {
+        public static IRow CreateRow() => PlainStructKey.CreateRow();
+
+        public static IQueryable<IRow> Rows(DbContext db) => PlainStructKey.Rows(db);
+
+        public static void Configure(ModelBuilder modelBuilder) => PlainStructKey.Configure(modelBuilder);
+    }
+
     private sealed class BinaryKey : IKeyMapping
     {
         public static IRow CreateRow() => new Row<Guid?>();
@@ -382,9 +392,6 @@ public sealed class TypedTenantKeyTests : TestBase
         where TMapping : IKeyMapping
     {
         private readonly SqliteConnection _connection = new("Data Source=:memory:;Foreign Keys=False");
-
-        // EF Core shares compiled plans across contexts of one type, so a private cache keeps another test's plan out.
-        private readonly MemoryCache _queryCache = new(new MemoryCacheOptions());
         private ServiceProvider _provider = null!;
 
         public CountingCurrentTenant CurrentTenant { get; } = new();
@@ -400,7 +407,6 @@ public sealed class TypedTenantKeyTests : TestBase
             services.AddHeadlessDbContext<KeyContext<TMapping>>(options =>
                 options
                     .UseSqlite(host._connection)
-                    .UseMemoryCache(host._queryCache)
                     .LogTo((id, _) => id == CoreEventId.QueryCompilationStarting, _ => host.Compilations++)
             );
             if (guard)
@@ -440,7 +446,6 @@ public sealed class TypedTenantKeyTests : TestBase
         {
             await _provider.DisposeAsync();
             await _connection.DisposeAsync();
-            _queryCache.Dispose();
         }
     }
 }
