@@ -15,7 +15,7 @@ public sealed class AmazonSqsConsumerClientConformanceTests(LocalStackTestFixtur
     {
         setup.UseAws(options =>
         {
-            options.Region = Amazon.RegionEndpoint.USEast1;
+            options.Region = "us-east-1";
             options.SnsServiceUrl = fixture.ConnectionString;
             options.SqsServiceUrl = fixture.ConnectionString;
             options.Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test");

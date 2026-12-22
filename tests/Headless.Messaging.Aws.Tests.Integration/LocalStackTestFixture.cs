@@ -126,7 +126,7 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
         var options = Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = serviceUrl,
                 SqsServiceUrl = serviceUrl,
                 Credentials = new BasicAWSCredentials("test", "test"),
@@ -266,7 +266,7 @@ public sealed class LocalStackTestFixture : HeadlessLocalStackFixture, ICollecti
         using var client = AwsClientFactory.CreateSqsClient(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = ConnectionString,
                 SqsServiceUrl = ConnectionString,
                 Credentials = new BasicAWSCredentials("test", "test"),

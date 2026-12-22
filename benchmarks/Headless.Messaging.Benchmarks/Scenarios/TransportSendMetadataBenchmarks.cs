@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Amazon;
 using BenchmarkDotNet.Attributes;
 using Headless.Messaging.Aws;
 using Headless.Messaging.AzureServiceBus;
@@ -57,7 +56,7 @@ public class TransportSendMetadataBenchmarks : IAsyncDisposable
             null!
         );
 
-        var awsAccessor = Options.Create(new AmazonSqsMessagingOptions { Region = RegionEndpoint.EUWest1 });
+        var awsAccessor = Options.Create(new AmazonSqsMessagingOptions { Region = "eu-west-1" });
         _sns = new AmazonSnsBusTransport(NullLogger<AmazonSnsBusTransport>.Instance, awsAccessor);
         _sqs = new AmazonSqsQueueTransport(NullLogger<AmazonSqsQueueTransport>.Instance, awsAccessor);
 

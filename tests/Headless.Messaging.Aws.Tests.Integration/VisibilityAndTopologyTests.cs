@@ -167,7 +167,7 @@ public sealed class VisibilityAndTopologyTests(LocalStackTestFixture fixture) : 
     {
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             SnsServiceUrl = fixture.ConnectionString,
             SqsServiceUrl = fixture.ConnectionString,
             Credentials = new BasicAWSCredentials("test", "test"),

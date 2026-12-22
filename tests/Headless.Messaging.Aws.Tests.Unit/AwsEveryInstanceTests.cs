@@ -22,7 +22,7 @@ public sealed class AwsEveryInstanceTests : TestBase
         // given
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddHeadlessMessaging(setup => setup.UseAws(options => options.Region = Amazon.RegionEndpoint.USEast1));
+        services.AddHeadlessMessaging(setup => setup.UseAws(options => options.Region = "us-east-1"));
         await using var provider = services.BuildServiceProvider();
 
         // when
@@ -43,7 +43,7 @@ public sealed class AwsEveryInstanceTests : TestBase
         services.ConfigureMessaging(messaging => messaging.AddModule<PriceCacheModule>());
         services.AddHeadlessMessaging(setup =>
         {
-            setup.UseAws(options => options.Region = Amazon.RegionEndpoint.USEast1);
+            setup.UseAws(options => options.Region = "us-east-1");
             setup.UseInMemoryStorage();
         });
         services.AddSingleton(clientFactory);
@@ -75,7 +75,7 @@ public sealed class AwsEveryInstanceTests : TestBase
     {
         // given
         var factory = new AmazonSqsConsumerClientFactory(
-            Options.Create(new AmazonSqsMessagingOptions { Region = Amazon.RegionEndpoint.USEast1 }),
+            Options.Create(new AmazonSqsMessagingOptions { Region = "us-east-1" }),
             Substitute.For<ILogger<AmazonSqsConsumerClient>>()
         );
         var request = new ConsumerClientRequest(

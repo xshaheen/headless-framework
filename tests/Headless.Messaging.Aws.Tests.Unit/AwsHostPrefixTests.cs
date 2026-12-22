@@ -56,7 +56,7 @@ public sealed class AwsHostPrefixTests : TestBase
         services.ConfigureHeadlessPrefix("wt1");
 
         // when
-        services.AddHeadlessMessaging(setup => setup.UseAws(options => options.Region = Amazon.RegionEndpoint.USEast1));
+        services.AddHeadlessMessaging(setup => setup.UseAws(options => options.Region = "us-east-1"));
         await using var provider = services.BuildServiceProvider();
 
         // then

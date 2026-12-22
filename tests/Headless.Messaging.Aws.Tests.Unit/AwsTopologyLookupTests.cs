@@ -390,7 +390,7 @@ public sealed class AwsTopologyLookupTests : TestBase
         return Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SqsServiceUrl = "http://localhost:4566",
                 SnsServiceUrl = "http://localhost:4566",
             }

@@ -16,6 +16,8 @@ internal static class AwsBrokerEndpoint
                 : string.Create(CultureInfo.InvariantCulture, $"{serviceUri.Host}:{serviceUri.Port}");
         }
 
-        return $"{serviceName}.{options.Region.SystemName}.{options.Region.PartitionDnsSuffix}";
+        var region = AwsRegion.GetEndpoint(options);
+
+        return $"{serviceName}.{region.SystemName}.{region.PartitionDnsSuffix}";
     }
 }
