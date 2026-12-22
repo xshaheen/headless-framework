@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Routing.Matching;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 
 namespace Tests.Binding;
 
@@ -41,11 +42,51 @@ public sealed class EnumNamingBindingTests : TestBase
     [InlineData("/several-constructors?status=in_active", "InActive")]
     [InlineData("/twice?status=on-hold", "OnHold,OnHold")]
     [InlineData("/view?STATUS=in_active&q=keep&other=on-hold", "InActive|OnHold|STATUS=InActive,q=keep,other=OnHold")]
+    [InlineData(
+        "/view?st%61tus=in%5Factive&q=a+b%26c&other=on%2Dhold",
+        "InActive|OnHold|status=InActive,q=a b&c,other=OnHold"
+    )]
+    // ASP.NET Core keeps the casing of the last of two names and the order of their values.
+    [InlineData(
+        "/view?status=active&other=on-hold&Q=1&q=2&flag&&q=3",
+        "Active|OnHold|status=Active,other=OnHold,q=1,2,3,flag="
+    )]
+    [InlineData("/two-enums?value=in_active", "InActive,InActive")]
     public async Task should_bind_the_spelling_of_the_naming(string url, string expected)
     {
         await using var app = await _StartAsync();
+        // Middleware that logs or authorizes by the query leaves it parsed, which takes another path.
+        await using var readEarly = await _StartAsync(readsQueryFirst: true);
 
         (await app.GetTestClient().GetStringAsync(url, AbortToken)).Should().Be(expected);
+        (await readEarly.GetTestClient().GetStringAsync(url, AbortToken)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_bind_and_refuse_a_value_of_a_long_query(bool readsQueryFirst)
+    {
+        await using var app = await _StartAsync(readsQueryFirst: readsQueryFirst);
+        var others = string.Join('&', Enumerable.Range(0, 40).Select(x => $"p{x}={x}"));
+
+        using var refused = await app.GetTestClient().GetAsync($"/query?{others}&status=2", AbortToken);
+
+        (await app.GetTestClient().GetStringAsync($"/view?{others}&status=in_active&other=on-hold&p0=1", AbortToken))
+            .Should()
+            .StartWith("InActive|OnHold|p0=0,1,p1=1,")
+            .And.EndWith("p39=39,status=InActive,other=OnHold");
+        await _ShouldBeInvalidParameterAsync(refused, "status");
+    }
+
+    [Fact]
+    public async Task should_refuse_a_value_only_one_of_two_enums_of_a_name_knows()
+    {
+        await using var app = await _StartAsync();
+
+        using var response = await app.GetTestClient().GetAsync("/two-enums?value=on-hold", AbortToken);
+
+        await _ShouldBeInvalidParameterAsync(response, "value");
     }
 
     [Theory]
@@ -67,10 +108,13 @@ public sealed class EnumNamingBindingTests : TestBase
     public async Task should_answer_400_naming_the_parameter_for_any_other_value(string url, string parameter)
     {
         await using var app = await _StartAsync();
+        await using var readEarly = await _StartAsync(readsQueryFirst: true);
 
         using var response = await app.GetTestClient().GetAsync(url, AbortToken);
+        using var second = await readEarly.GetTestClient().GetAsync(url, AbortToken);
 
         await _ShouldBeInvalidParameterAsync(response, parameter);
+        await _ShouldBeInvalidParameterAsync(second, parameter);
     }
 
     [Fact]
@@ -122,14 +166,16 @@ public sealed class EnumNamingBindingTests : TestBase
             .Be("OnHold ?status=on-hold&q=a%20b");
     }
 
-    [Fact]
-    public async Task should_read_the_query_a_re_executed_error_page_is_given()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_read_the_query_a_re_executed_error_page_is_given(bool readsQueryFirst)
     {
-        await using var app = await _StartAsync();
+        await using var app = await _StartAsync(readsQueryFirst: readsQueryFirst);
 
         (await app.GetTestClient().GetStringAsync("/replaced-query?status=on-hold", AbortToken))
             .Should()
-            .Be("OnHold then 404");
+            .Be("OnHold then 404 then 500");
     }
 
     [Theory]
@@ -410,9 +456,10 @@ public sealed class EnumNamingBindingTests : TestBase
         error.GetProperty("params").GetProperty("parameter").GetString().Should().Be(parameter);
     }
 
-    private static Task<WebApplication> _StartAsync() => _StartAsync(JsonNamingPolicy.SnakeCaseLower);
+    private static Task<WebApplication> _StartAsync(bool readsQueryFirst = false) =>
+        _StartAsync(JsonNamingPolicy.SnakeCaseLower, readsQueryFirst);
 
-    private static async Task<WebApplication> _StartAsync(JsonNamingPolicy? naming)
+    private static async Task<WebApplication> _StartAsync(JsonNamingPolicy? naming, bool readsQueryFirst = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -432,6 +479,21 @@ public sealed class EnumNamingBindingTests : TestBase
         builder.Services.AddSingleton<MatcherPolicy, ReplacingPolicy>();
 
         var app = builder.Build();
+
+        if (readsQueryFirst)
+        {
+            app.Use(
+                (context, next) =>
+                {
+                    context.Response.Headers["X-Query-Count"] = context.Request.Query.Count.ToString(
+                        CultureInfo.InvariantCulture
+                    );
+
+                    return next(context);
+                }
+            );
+        }
+
         app.UseAntiforgery();
         _Map(app);
         await app.StartAsync(AbortToken);
@@ -517,6 +579,9 @@ public sealed class EnumNamingBindingTests : TestBase
         app.MapGet("/twice", (NamedStatus status, [FromQuery(Name = "STATUS")] NamedStatus again) =>
             $"{status},{again}"
         );
+        app.MapGet("/two-enums", (NamedStatus value, [FromQuery(Name = "value")] NamedPhase phase) =>
+            $"{value},{phase}"
+        );
         app.MapGet("/link", (NamedStatus status, HttpRequest request) => $"{status} {request.QueryString}");
         app.MapGet("/view", (NamedStatus status, NamedStatus other, HttpRequest request) =>
             $"{status}|{other}|{string.Join(',', request.Query.Select(x => $"{x.Key}={x.Value}"))}"
@@ -525,7 +590,12 @@ public sealed class EnumNamingBindingTests : TestBase
         {
             request.QueryString = new QueryString("?code=404");
 
-            return $"{status} then {request.Query["code"]}";
+            var first = request.Query["code"];
+            request.Query = new QueryCollection(
+                new Dictionary<string, StringValues>(StringComparer.Ordinal) { ["code"] = "500" }
+            );
+
+            return $"{status} then {first} then {request.Query["code"]}";
         });
         app.MapPost("/record-form", ([FromForm] NamedRecordForm form) => $"{form.Name}:{form.Status}")
             .DisableAntiforgery();
@@ -565,6 +635,12 @@ public enum NamedStatus
     OnHold = 3,
 }
 #pragma warning restore CA1008
+
+public enum NamedPhase
+{
+    InActive = 0,
+    Active = 1,
+}
 
 [Flags]
 public enum NamedAccess

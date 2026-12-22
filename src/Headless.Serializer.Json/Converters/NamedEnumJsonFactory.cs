@@ -21,22 +21,18 @@ internal interface INamedEnumJsonConverter
     EnumNames Names { get; }
 }
 
-internal sealed class NamedEnumJsonConverter<TEnum> : JsonConverter<TEnum>, INamedEnumJsonConverter
+internal sealed class NamedEnumJsonConverter<TEnum>(EnumNames names, JsonSerializerOptions options)
+    : JsonConverter<TEnum>,
+        INamedEnumJsonConverter
     where TEnum : struct, Enum
 {
-    private readonly Dictionary<TEnum, JsonEncodedText> _encoded = [];
+    // The encoder belongs to these options. Only declared values have a bounded key space.
+    private readonly JsonEncodedText[] _encoded =
+    [
+        .. names.CanonicalNames.Select(name => JsonEncodedText.Encode(name, options.Encoder)),
+    ];
 
-    public NamedEnumJsonConverter(EnumNames names, JsonSerializerOptions options)
-    {
-        Names = names;
-        // The encoder belongs to these options. Only declared values have a bounded key space.
-        foreach (var value in Enum.GetValues<TEnum>())
-        {
-            _encoded.TryAdd(value, JsonEncodedText.Encode(names.GetName(value)!, options.Encoder));
-        }
-    }
-
-    public EnumNames Names { get; }
+    public EnumNames Names { get; } = names;
 
     public override TEnum Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
         reader.TokenType == JsonTokenType.String ? _Parse(ref reader) : throw new JsonException();
@@ -49,9 +45,9 @@ internal sealed class NamedEnumJsonConverter<TEnum> : JsonConverter<TEnum>, INam
 
     public override void Write(Utf8JsonWriter writer, TEnum value, JsonSerializerOptions options)
     {
-        if (_encoded.TryGetValue(value, out var text))
+        if (Names.IndexOf(value) is >= 0 and var index)
         {
-            writer.WriteStringValue(text);
+            writer.WriteStringValue(_encoded[index]);
             return;
         }
 
@@ -63,6 +59,15 @@ internal sealed class NamedEnumJsonConverter<TEnum> : JsonConverter<TEnum>, INam
 
     private TEnum _Parse(ref Utf8JsonReader reader)
     {
+        if (
+            !reader.HasValueSequence
+            && !reader.ValueIsEscaped
+            && Names.TryReadUtf8<TEnum>(reader.ValueSpan, out var declared)
+        )
+        {
+            return declared;
+        }
+
         Span<char> buffer = stackalloc char[128];
         ReadOnlySpan<char> text =
             (reader.HasValueSequence ? reader.ValueSequence.Length : reader.ValueSpan.Length) <= buffer.Length

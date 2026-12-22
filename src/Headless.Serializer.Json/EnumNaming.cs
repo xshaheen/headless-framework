@@ -68,7 +68,7 @@ public sealed class EnumNaming
     public string GetName<TEnum>(TEnum value)
         where TEnum : struct, Enum
     {
-        return _For(typeof(TEnum)).GetName(value)
+        return For<TEnum>().GetName(value)
             ?? throw new ArgumentOutOfRangeException(
                 nameof(value),
                 value,
@@ -91,11 +91,25 @@ public sealed class EnumNaming
     public bool TryParse<TEnum>(ReadOnlySpan<char> text, out TEnum value)
         where TEnum : struct, Enum
     {
-        return _For(typeof(TEnum)).TryParse(text, out value);
+        return For<TEnum>().TryParse(text, out value);
     }
 
     internal EnumNames For<TEnum>()
-        where TEnum : struct, Enum => _For(typeof(TEnum));
+        where TEnum : struct, Enum
+    {
+        // Almost every process has one naming, so its names are one field read away; any other naming looks its own up.
+        var first = First<TEnum>.Names;
+
+        if (first is not null && ReferenceEquals(first.Owner, this))
+        {
+            return first;
+        }
+
+        var names = _For(typeof(TEnum));
+        First<TEnum>.Names ??= names;
+
+        return names;
+    }
 
     internal EnumNames For(Type type) => _For(type);
 
@@ -151,7 +165,13 @@ public sealed class EnumNaming
 
     private EnumNames _For(Type enumType)
     {
-        return _names.GetOrAdd(enumType, static (type, policy) => new EnumNames(type, policy), Policy);
+        return _names.GetOrAdd(enumType, static (type, naming) => new EnumNames(type, naming), this);
+    }
+
+    private static class First<TEnum>
+        where TEnum : struct, Enum
+    {
+        public static EnumNames? Names { get; set; }
     }
 
     [UnconditionalSuppressMessage(

@@ -2,6 +2,8 @@
 
 using Headless.Serializer;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Primitives;
 
 namespace Headless.Api;
@@ -14,25 +16,51 @@ namespace Headless.Api;
 /// collection sees the member name. The raw query string keeps the client's text, because an application builds paging
 /// and self links from it. An empty value is left alone: ASP.NET Core decides whether it means "absent".
 /// </remarks>
-internal sealed class EnumNamingRequestRewriter(
-    EnumNaming naming,
-    List<RequestEnumValue> values,
-    List<RequestEnumFormLoop> formLoops,
-    RequestDelegate next
-)
+internal sealed class EnumNamingRequestRewriter
 {
     // ASP.NET Core's form mapper refuses a form nested deeper than this.
     private const int _MaxFormDepth = 64;
 
-    private readonly RequestEnumValue[] _route = [.. values.Where(x => x.Source == RequestEnumSource.Route)];
-    private readonly RequestEnumValue[] _query = [.. values.Where(x => x.Source == RequestEnumSource.Query)];
-    private readonly RequestEnumValue[] _headers = [.. values.Where(x => x.Source == RequestEnumSource.Header)];
-    private readonly RequestEnumValue[] _form = [.. values.Where(x => x.Source == RequestEnumSource.Form)];
+    private const int _MaxParsedPairs = 32;
+
+    private readonly List<RequestEnumFormLoop> _formLoops;
+    private readonly RequestDelegate _next;
+    private readonly BoundEnum[] _route;
+    private readonly BoundEnum[] _query;
+    private readonly BoundEnum[] _headers;
+    private readonly BoundEnum[] _form;
+
+    // One name may bind to two different enums, which the single pass over the query string cannot serve.
+    private readonly bool _hasDistinctQueryNames;
+
+    // Without nested names each value is looked up directly instead of matching every key of the form.
+    private readonly bool _hasPlainFormNames;
+
+    public EnumNamingRequestRewriter(
+        EnumNaming naming,
+        List<RequestEnumValue> values,
+        List<RequestEnumFormLoop> formLoops,
+        RequestDelegate next
+    )
+    {
+        _formLoops = formLoops;
+        _next = next;
+        _route = _From(RequestEnumSource.Route);
+        _query = _From(RequestEnumSource.Query);
+        _headers = _From(RequestEnumSource.Header);
+        _form = _From(RequestEnumSource.Form);
+        _hasDistinctQueryNames =
+            _query.Select(x => x.Value.Name).ToHashSet(StringComparer.OrdinalIgnoreCase).Count == _query.Length;
+        _hasPlainFormNames = formLoops.Count == 0 && !_form.Any(x => x.Value.IsNested);
+
+        BoundEnum[] _From(RequestEnumSource source) =>
+            [.. values.Where(x => x.Source == source).Select(x => new BoundEnum(x, naming))];
+    }
 
     public Task InvokeAsync(HttpContext context)
     {
         var request = context.Request;
-        var refused = _RewriteRoute(request) ?? _RewriteQuery(request) ?? _RewriteHeaders(request);
+        var refused = _RewriteRoute(request) ?? _RewriteQuery(context) ?? _RewriteHeaders(request);
 
         if (refused is not null)
         {
@@ -40,7 +68,7 @@ internal sealed class EnumNamingRequestRewriter(
         }
 
         return _form.Length == 0 || !RequestEnumText.HasReadableForm(context)
-            ? next(context)
+            ? _next(context)
             : _InvokeWithFormAsync(context);
     }
 
@@ -56,7 +84,7 @@ internal sealed class EnumNamingRequestRewriter(
         {
             // A malformed or oversized form is ASP.NET Core's to answer: it caches the failed read and turns it into its
             // own 400 when it binds, where escaping here would surface as a 500.
-            await next(context).ConfigureAwait(false);
+            await _next(context).ConfigureAwait(false);
 
             return;
         }
@@ -68,78 +96,175 @@ internal sealed class EnumNamingRequestRewriter(
             return;
         }
 
-        await next(context).ConfigureAwait(false);
+        await _next(context).ConfigureAwait(false);
     }
 
     private string? _RewriteRoute(HttpRequest request)
     {
-        foreach (var value in _route)
+        if (_route.Length == 0)
         {
-            if (request.RouteValues.TryGetValue(value.Name, out var raw) && raw is string text)
+            return null;
+        }
+
+        var values = request.RouteValues;
+
+        foreach (var bound in _route)
+        {
+            if (values.TryGetValue(bound.Value.Name, out var raw) && raw is string text)
             {
-                if (!_TryRewrite(value, text, out var rewritten))
+                if (!_TryRewrite(bound, text, out var rewritten))
                 {
-                    return value.Name;
+                    return bound.Value.Name;
                 }
 
-                request.RouteValues[value.Name] = rewritten.ToString();
+                values[bound.Value.Name] = rewritten.ToString();
             }
         }
 
         return null;
     }
 
-    private string? _RewriteQuery(HttpRequest request)
+    private string? _RewriteQuery(HttpContext context)
     {
-        RewrittenQueryFeature? changed = null;
-
-        foreach (var value in _query)
+        // Read from the feature: HttpRequest would fetch it for its own cache, which binding then discards.
+        if (
+            _query.Length == 0
+            || context.Features.Get<IHttpRequestFeature>()?.QueryString is not { Length: > 0 } queryString
+        )
         {
-            if (request.Query.TryGetValue(value.Name, out var raw))
-            {
-                if (!_TryRewrite(value, raw, out var rewritten))
-                {
-                    return value.Name;
-                }
+            return null;
+        }
 
-                if (raw != rewritten)
-                {
-                    changed ??= new(request);
-                    changed.Replace(value.Name, rewritten);
-                }
+        var pairs = queryString.AsSpan().Count('&') + 1;
+
+        // Middleware that read the query left it parsed. Finding repeated names is quadratic here, so a long query is
+        // left to ASP.NET Core's dictionary too.
+        return pairs <= _MaxParsedPairs && _hasDistinctQueryNames && context.Features.Get<IQueryFeature>() is null
+            ? _ParseQuery(context, queryString, pairs)
+            : _RewriteParsedQuery(context);
+    }
+
+    private string? _ParseQuery(HttpContext context, string queryString, int pairs)
+    {
+        var rewritten = new RewrittenQueryFeature(context, queryString, pairs);
+
+        foreach (var pair in new QueryStringEnumerable(queryString))
+        {
+            var name = pair.DecodeName().Span;
+            var text = pair.DecodeValue().Span;
+            var index = rewritten.IndexOf(name);
+            var bound = _FindQuery(name);
+            StringValues value;
+
+            if (bound is null || text.IsWhiteSpace())
+            {
+                value = text.ToString();
+            }
+            else if (bound.Names.TryGetMemberNames(text, out var memberNames))
+            {
+                value = memberNames;
+            }
+            else
+            {
+                return bound.Value.Name;
+            }
+
+            // Reuses the declared name when the client wrote the same one.
+            var key = bound is not null && name.SequenceEqual(bound.Value.Name) ? bound.Value.Name : name.ToString();
+
+            if (index < 0)
+            {
+                rewritten.Add(key, value);
+            }
+            else if (bound is null || bound.CanRepeat)
+            {
+                rewritten.Append(index, key, value);
+            }
+            else
+            {
+                return bound.Value.Name;
             }
         }
 
-        changed?.Install();
+        context.Features.Set<IQueryFeature>(rewritten);
+
+        return null;
+    }
+
+    private string? _RewriteParsedQuery(HttpContext context)
+    {
+        var query = context.Request.Query;
+        ReplacedQueryFeature? replaced = null;
+
+        foreach (var bound in _query)
+        {
+            if (!query.TryGetValue(bound.Value.Name, out var raw))
+            {
+                continue;
+            }
+
+            if (!_TryRewrite(bound, raw, out var rewritten))
+            {
+                return bound.Value.Name;
+            }
+
+            replaced ??= new(context.Features.GetRequiredFeature<IQueryFeature>(), query);
+            replaced.Replace(bound.Value.Name, rewritten);
+        }
+
+        if (replaced is not null)
+        {
+            context.Features.Set<IQueryFeature>(replaced);
+        }
+
+        return null;
+    }
+
+    private BoundEnum? _FindQuery(ReadOnlySpan<char> name)
+    {
+        foreach (var bound in _query)
+        {
+            if (name.Equals(bound.Value.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                return bound;
+            }
+        }
 
         return null;
     }
 
     private string? _RewriteHeaders(HttpRequest request)
     {
-        foreach (var value in _headers)
+        if (_headers.Length == 0)
         {
-            if (request.Headers.TryGetValue(value.Name, out var raw))
+            return null;
+        }
+
+        var headers = request.Headers;
+
+        foreach (var bound in _headers)
+        {
+            if (headers.TryGetValue(bound.Value.Name, out var raw))
             {
                 // ASP.NET Core splits a header's list only for an array.
-                if (value.IsCollection)
+                if (bound.Value.IsCollection)
                 {
-                    raw = request.Headers.GetCommaSeparatedValues(value.Name);
+                    raw = headers.GetCommaSeparatedValues(bound.Value.Name);
                 }
 
-                if (!_TryRewrite(value, raw, out var rewritten))
+                if (!_TryRewrite(bound, raw, out var rewritten))
                 {
-                    return value.Name;
+                    return bound.Value.Name;
                 }
 
-                if (value.IsCollection)
+                if (bound.Value.IsCollection)
                 {
                     // Quotes a [Flags] combination, so ASP.NET Core does not split it into two items.
-                    request.Headers.SetCommaSeparatedValues(value.Name, rewritten.ToArray()!);
+                    headers.SetCommaSeparatedValues(bound.Value.Name, rewritten.ToArray()!);
                 }
                 else
                 {
-                    request.Headers[value.Name] = rewritten;
+                    headers[bound.Value.Name] = rewritten;
                 }
             }
         }
@@ -149,42 +274,64 @@ internal sealed class EnumNamingRequestRewriter(
 
     private string? _RewriteForm(HttpRequest request, IFormCollection form)
     {
-        Dictionary<string, StringValues>? changed = null;
+        RewrittenFormCollection? changed = null;
 
-        foreach (var (key, raw) in form)
+        if (_hasPlainFormNames)
         {
-            if (_FindForm(_WithoutIndexes(key)) is not { } value)
+            foreach (var bound in _form)
             {
-                continue;
-            }
+                if (form.TryGetValue(bound.Value.Name, out var raw))
+                {
+                    if (!_TryRewrite(bound, raw, out var rewritten))
+                    {
+                        return bound.Value.Name;
+                    }
 
-            if (!_TryRewrite(value, raw, out var rewritten))
+                    changed ??= new(form);
+                    changed.Replace(bound.Value.Name, rewritten);
+                }
+            }
+        }
+        else
+        {
+            foreach (var (key, raw) in form)
             {
-                return key;
-            }
+                if (_FindForm(_WithoutIndexes(key)) is not { } bound)
+                {
+                    continue;
+                }
 
-            changed ??= new(form, StringComparer.OrdinalIgnoreCase);
-            changed[key] = rewritten;
+                if (!_TryRewrite(bound, raw, out var rewritten))
+                {
+                    return key;
+                }
+
+                changed ??= new(form);
+                changed.Replace(key, rewritten);
+            }
         }
 
         if (changed is not null)
         {
-            request.Form = new FormCollection(changed, form.Files);
+            request.Form = changed;
         }
 
         return null;
     }
 
-    private RequestEnumValue? _FindForm(string name)
+    private BoundEnum? _FindForm(string name)
     {
         for (var depth = 0; depth <= _MaxFormDepth; depth++)
         {
-            if (Array.Find(_form, x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)) is { } value)
+            if (
+                Array.Find(_form, x => string.Equals(x.Value.Name, name, StringComparison.OrdinalIgnoreCase)) is
+                { } bound
+            )
             {
-                return value;
+                return bound;
             }
 
-            if (formLoops.Select(x => x.Unwind(name)).FirstOrDefault(x => x is not null) is not { } outer)
+            if (_formLoops.Select(x => x.Unwind(name)).FirstOrDefault(x => x is not null) is not { } outer)
             {
                 return null;
             }
@@ -195,7 +342,7 @@ internal sealed class EnumNamingRequestRewriter(
         return null;
     }
 
-    private bool _TryRewrite(RequestEnumValue value, StringValues raw, out StringValues rewritten)
+    private static bool _TryRewrite(BoundEnum bound, StringValues raw, out StringValues rewritten)
     {
         if (raw.Count == 1)
         {
@@ -206,14 +353,14 @@ internal sealed class EnumNamingRequestRewriter(
                 return true;
             }
 
-            var valid = naming.TryGetMemberNames(value.EnumType, text, out var member);
+            var valid = bound.Names.TryGetMemberNames(text, out var member);
             rewritten = member;
             return valid;
         }
 
         // ASP.NET Core joins the repeated values of a single parameter with commas, and Enum.TryParse would combine them
         // into a value the client never sent.
-        if (raw.Count > 1 && !value.IsCollection && !value.EnumType.IsDefined(typeof(FlagsAttribute), inherit: false))
+        if (raw.Count > 1 && !bound.CanRepeat)
         {
             rewritten = default;
 
@@ -228,7 +375,7 @@ internal sealed class EnumNamingRequestRewriter(
             {
                 texts[i] = raw[i];
             }
-            else if (naming.TryGetMemberNames(value.EnumType, raw[i], out var memberNames))
+            else if (bound.Names.TryGetMemberNames(raw[i], out var memberNames))
             {
                 texts[i] = memberNames;
             }
@@ -269,5 +416,17 @@ internal sealed class EnumNamingRequestRewriter(
         }
 
         return name.ToString();
+    }
+
+    private sealed class BoundEnum(RequestEnumValue value, EnumNaming naming)
+    {
+        public RequestEnumValue Value => value;
+
+        /// <summary>Whether several values under the name are allowed: for a list, or flags to combine.</summary>
+        public bool CanRepeat { get; } =
+            value.IsCollection || value.EnumType.IsDefined(typeof(FlagsAttribute), inherit: false);
+
+        // Built on the first request, so an enum whose names collide fails its own endpoint and not the routing graph.
+        public EnumNames Names => field ??= naming.For(value.EnumType);
     }
 }

@@ -154,6 +154,61 @@ public sealed class EnumNamingTests
         value.Should().Be(WideValue.TopBit);
     }
 
+    // An enum this large, or with a value of 64 or more, is looked up another way than a small one.
+    [Theory]
+    [InlineData("week_day_one")]
+    [InlineData("WeekDayTwo")]
+    [InlineData("weekdaytwo")]
+    [InlineData("WEEK_DAY_ONE")]
+    [InlineData("last")]
+    [InlineData("final")]
+    [InlineData("m5")]
+    [InlineData("1000")]
+    [InlineData("bogus")]
+    public void should_accept_the_text_a_json_body_accepts_for_a_large_enum(string text)
+    {
+        _ShouldReadAsJson<LargeEnum>(text);
+    }
+
+    [Fact]
+    public void should_round_trip_every_value_of_a_large_enum()
+    {
+        foreach (var value in Enum.GetValues<LargeEnum>())
+        {
+            var json = JsonSerializer.Serialize(value, _JsonOptions());
+
+            json.Should().Be($"\"{_SnakeCase.GetName(value)}\"");
+            JsonSerializer.Deserialize<LargeEnum>(json, _JsonOptions()).Should().Be(value);
+        }
+
+        var undeclared = () => _SnakeCase.GetName((LargeEnum)999);
+        undeclared.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_keep_two_namings_of_one_process_apart()
+    {
+        var kebab = new EnumNaming(JsonNamingPolicy.KebabCaseLower);
+
+        for (var round = 0; round < 2; round++)
+        {
+            _SnakeCase.GetName(WorkState.InProgress).Should().Be("in_progress");
+            kebab.GetName(WorkState.InProgress).Should().Be("in-progress");
+            _SnakeCase.TryParse<WorkState>("in-progress", out _).Should().BeFalse();
+            kebab.TryParse<WorkState>("in-progress", out var value).Should().BeTrue();
+            value.Should().Be(WorkState.InProgress);
+        }
+    }
+
+    [Theory]
+    [InlineData("\"\\u0069n_progress\"")]
+    [InlineData("\"in\\u005fprogress\"")]
+    [InlineData("\" in_progress \"")]
+    public void should_read_a_json_name_however_it_is_escaped(string json)
+    {
+        JsonSerializer.Deserialize<WorkState>(json, _JsonOptions()).Should().Be(WorkState.InProgress);
+    }
+
     [Fact]
     public void should_refuse_an_enum_whose_members_share_a_spelling()
     {
@@ -330,6 +385,30 @@ public enum MaskOnlyFlags
     HighPair = 6,
 }
 #pragma warning restore CA2217
+
+public enum LargeEnum
+{
+    M0 = 0,
+    M1 = 1,
+    M2 = 2,
+    M3 = 3,
+    M4 = 4,
+    M5 = 5,
+    M6 = 6,
+    M7 = 7,
+    M8 = 8,
+    M9 = 9,
+    M10 = 10,
+    M11 = 11,
+    M12 = 12,
+    M13 = 13,
+    WeekDayOne = 14,
+    WeekDayTwo = 15,
+    BeforeZero = -5,
+
+    [JsonStringEnumMemberName("final")]
+    Last = 1000,
+}
 
 public enum CommaName
 {

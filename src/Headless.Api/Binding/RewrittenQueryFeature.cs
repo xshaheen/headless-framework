@@ -8,69 +8,72 @@ using Microsoft.Extensions.Primitives;
 namespace Headless.Api;
 
 /// <summary>
-/// Keeps the original query string, key casing and order. Most requests change one value, so store it inline and
-/// allocate a dictionary only when a second key changes. A replacement query goes to the original feature.
+/// The request's query with its enum values already spelled as member names. It takes the place of ASP.NET Core's own
+/// parse, so binding an enum reads the query string once.
 /// </summary>
-internal sealed class RewrittenQueryFeature(HttpRequest request) : IQueryFeature, IQueryCollection
+/// <remarks>
+/// <see cref="HttpRequest.QueryString"/> keeps the client's text. A query string or collection assigned later, as an
+/// error page re-execution does, is read by ASP.NET Core's feature again.
+/// </remarks>
+internal sealed class RewrittenQueryFeature(HttpContext context, string queryString, int capacity)
+    : IQueryFeature,
+        IQueryCollection
 {
-    private readonly IQueryCollection _source = request.Query;
-    private readonly IQueryFeature _inner = request.HttpContext.Features.GetRequiredFeature<IQueryFeature>();
-    private readonly QueryString _original = request.QueryString;
-    private string? _key;
-    private StringValues _value;
-    private Dictionary<string, StringValues>? _more;
+    private readonly KeyValuePair<string, StringValues>[] _entries = new KeyValuePair<string, StringValues>[capacity];
     private bool _assigned;
 
-    public void Replace(string name, StringValues value)
-    {
-        if (_key is null || string.Equals(name, _key, StringComparison.OrdinalIgnoreCase))
-        {
-            _key = name;
-            _value = value;
-            return;
-        }
+    public int Count { get; private set; }
 
-        _more ??= new(StringComparer.OrdinalIgnoreCase);
-        _more[name] = value;
-    }
-
-    public void Install() => request.HttpContext.Features.Set<IQueryFeature>(this);
-
-    public IQueryCollection Query
-    {
-        get => !_assigned && request.QueryString == _original ? this : _inner.Query;
-        set
-        {
-            _assigned = true;
-            _inner.Query = value;
-        }
-    }
-
-    public int Count => _source.Count;
-    public ICollection<string> Keys => _source.Keys;
-
-    public bool ContainsKey(string key) => _source.ContainsKey(key);
+    public ICollection<string> Keys => Array.ConvertAll(_entries[..Count], x => x.Key);
 
     public StringValues this[string key] => TryGetValue(key, out var value) ? value : StringValues.Empty;
 
+    public IQueryCollection Query
+    {
+        get =>
+            !_assigned && string.Equals(context.Request.QueryString.Value, queryString, StringComparison.Ordinal)
+                ? this
+                : Inner.Query;
+        set
+        {
+            _assigned = true;
+            Inner.Query = value;
+        }
+    }
+
+    private IQueryFeature Inner => field ??= new QueryFeature(context.Features);
+
+    /// <summary>The position of <paramref name="key"/>, in any casing, or -1.</summary>
+    public int IndexOf(ReadOnlySpan<char> key)
+    {
+        for (var index = 0; index < Count; index++)
+        {
+            if (key.Equals(_entries[index].Key, StringComparison.OrdinalIgnoreCase))
+            {
+                return index;
+            }
+        }
+
+        return -1;
+    }
+
+    public void Add(string key, StringValues value) => _entries[Count++] = new(key, value);
+
+    /// <summary>Adds a repeated value under the key the client wrote last, as ASP.NET Core does.</summary>
+    public void Append(int index, string key, StringValues value) =>
+        _entries[index] = new(key, StringValues.Concat(_entries[index].Value, value));
+
+    public bool ContainsKey(string key) => IndexOf(key) >= 0;
+
     public bool TryGetValue(string key, out StringValues value)
     {
-        if (string.Equals(key, _key, StringComparison.OrdinalIgnoreCase))
-        {
-            value = _value;
-            return true;
-        }
+        var index = IndexOf(key);
+        value = index < 0 ? default : _entries[index].Value;
 
-        return (_more is not null && _more.TryGetValue(key, out value)) || _source.TryGetValue(key, out value);
+        return index >= 0;
     }
 
-    public IEnumerator<KeyValuePair<string, StringValues>> GetEnumerator()
-    {
-        foreach (var key in _source.Keys)
-        {
-            yield return new(key, this[key]);
-        }
-    }
+    public IEnumerator<KeyValuePair<string, StringValues>> GetEnumerator() => _entries.Take(Count).GetEnumerator();
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }

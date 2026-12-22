@@ -11,8 +11,15 @@ namespace Headless.Serializer;
 /// </summary>
 internal sealed class EnumNames
 {
+    // Comparing a few short names is faster than hashing the text, and most enums have only a few.
+    private const int _MaxScanned = 16;
+
     private readonly bool _isFlags;
     private readonly Member[] _members;
+    private readonly Member[]? _scanned;
+
+    // The member of each value, by position, when the values are as small as those of most enums.
+    private readonly Member?[]? _byPosition;
     private readonly Dictionary<ulong, Member> _byValue = [];
     private readonly Dictionary<string, Member>.AlternateLookup<ReadOnlySpan<char>> _names;
 
@@ -24,8 +31,9 @@ internal sealed class EnumNames
         "IL2070:RequiresDynamicallyAccessedMembers",
         Justification = "The trimmer keeps every field of an enum type it keeps."
     )]
-    public EnumNames(Type enumType, JsonNamingPolicy policy)
+    public EnumNames(Type enumType, EnumNaming owner)
     {
+        Owner = owner;
         var names = new Dictionary<string, Member>(StringComparer.Ordinal);
         var memberNames = new Dictionary<string, Member>(StringComparer.OrdinalIgnoreCase);
 
@@ -35,18 +43,35 @@ internal sealed class EnumNames
         _members = _isFlags ? [.. members.OrderByDescending(x => ulong.PopCount(x.Bits))] : [];
         _names = names.GetAlternateLookup<ReadOnlySpan<char>>();
         _memberNames = memberNames.GetAlternateLookup<ReadOnlySpan<char>>();
+        _scanned = members.Length <= _MaxScanned ? members : null;
+
+        if (_byValue.Count > 0 && _byValue.Keys.Max() is < 64 and var last)
+        {
+            _byPosition = new Member?[last + 1];
+
+            foreach (var (bits, member) in _byValue)
+            {
+                _byPosition[bits] = member;
+            }
+        }
 
         Member _Create(string memberName)
         {
             var field = enumType.GetField(memberName)!;
             var declaredName = field.GetCustomAttribute<JsonStringEnumMemberNameAttribute>()?.Name;
+            var bits = _RawBits(field.GetRawConstantValue()!);
             var member = new Member(
                 memberName,
-                declaredName ?? policy.ConvertName(memberName),
-                _RawBits(field.GetRawConstantValue()!),
-                field.GetValue(null)!
-            );
-            _byValue.TryAdd(member.Bits, member);
+                declaredName ?? owner.Policy.ConvertName(memberName),
+                bits,
+                field.GetValue(null)!,
+                ReadsMemberName: declaredName is null
+            )
+            {
+                Index = _byValue.Count,
+                IsCanonical = !_byValue.ContainsKey(bits),
+            };
+            _byValue.TryAdd(bits, member);
 
             if (
                 string.IsNullOrWhiteSpace(member.Name)
@@ -77,6 +102,9 @@ internal sealed class EnumNames
         }
     }
 
+    /// <summary>The naming these names follow.</summary>
+    public EnumNaming Owner { get; }
+
     /// <summary>The name written for each declared value, once for a value two members share.</summary>
     public IEnumerable<string> CanonicalNames => _byValue.Values.Select(x => x.Name);
 
@@ -101,16 +129,36 @@ internal sealed class EnumNames
     public string? GetName<TEnum>(TEnum value)
         where TEnum : struct, Enum
     {
+        var bits = _Bits(value);
+
+        return _FindValue(bits)?.Name ?? _FormatFlags(bits);
+    }
+
+    /// <summary>The position of a declared value among <see cref="CanonicalNames"/>, or -1.</summary>
+    public int IndexOf<TEnum>(TEnum value)
+        where TEnum : struct, Enum => _FindValue(_Bits(value))?.Index ?? -1;
+
+    private Member? _FindValue(ulong bits)
+    {
+        if (_byPosition is { } members)
+        {
+            return bits < (ulong)members.Length ? members[bits] : null;
+        }
+
+        return _byValue.GetValueOrDefault(bits);
+    }
+
+    private static ulong _Bits<TEnum>(TEnum value)
+        where TEnum : struct, Enum
+    {
         // Use the underlying width to avoid boxing on every format.
-        var bits = Unsafe.SizeOf<TEnum>() switch
+        return Unsafe.SizeOf<TEnum>() switch
         {
             1 => Unsafe.BitCast<TEnum, byte>(value),
             2 => Unsafe.BitCast<TEnum, ushort>(value),
             4 => Unsafe.BitCast<TEnum, uint>(value),
             _ => Unsafe.BitCast<TEnum, ulong>(value),
         };
-
-        return _byValue.TryGetValue(bits, out var member) ? member.Name : _FormatFlags(bits);
     }
 
     private string? _FormatFlags(ulong bits)
@@ -171,7 +219,7 @@ internal sealed class EnumNames
         where TEnum : struct, Enum
     {
         text = text.TrimEnd();
-        if (_names.TryGetValue(text, out var match) && ReferenceEquals(match, _byValue[match.Bits]))
+        if (_FindName(text) is { IsCanonical: true } match)
         {
             value = (TEnum)match.Value;
             return true;
@@ -218,9 +266,62 @@ internal sealed class EnumNames
         return true;
     }
 
+    /// <summary>Reads a declared name from unescaped UTF-8 text, without the forms <see cref="TryParse"/> also reads.</summary>
+    public bool TryReadUtf8<TEnum>(ReadOnlySpan<byte> text, out TEnum value)
+        where TEnum : struct, Enum
+    {
+        foreach (var member in _scanned ?? [])
+        {
+            if (text.SequenceEqual(member.Utf8Name))
+            {
+                value = (TEnum)member.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
     private Member? _Find(ReadOnlySpan<char> name)
     {
-        return _names.TryGetValue(name, out var named) || _memberNames.TryGetValue(name, out named) ? named : null;
+        if (_FindName(name) is { } named)
+        {
+            return named;
+        }
+
+        if (_scanned is null)
+        {
+            return _memberNames.TryGetValue(name, out var renamed) ? renamed : null;
+        }
+
+        foreach (var member in _scanned)
+        {
+            if (member.ReadsMemberName && name.Equals(member.MemberName, StringComparison.OrdinalIgnoreCase))
+            {
+                return member;
+            }
+        }
+
+        return null;
+    }
+
+    private Member? _FindName(ReadOnlySpan<char> name)
+    {
+        if (_scanned is null)
+        {
+            return _names.TryGetValue(name, out var named) ? named : null;
+        }
+
+        foreach (var member in _scanned)
+        {
+            if (name.SequenceEqual(member.Name))
+            {
+                return member;
+            }
+        }
+
+        return null;
     }
 
     // Match the unsigned load above without sign-extending narrow constants.
@@ -234,5 +335,14 @@ internal sealed class EnumNames
             _ => Convert.ToUInt64(value, CultureInfo.InvariantCulture),
         };
 
-    private sealed record Member(string MemberName, string Name, ulong Bits, object Value);
+    private sealed record Member(string MemberName, string Name, ulong Bits, object Value, bool ReadsMemberName)
+    {
+        public byte[] Utf8Name { get; } = Encoding.UTF8.GetBytes(Name);
+
+        /// <summary>Whether this is the member written for its value, which another one may share.</summary>
+        public bool IsCanonical { get; init; }
+
+        /// <summary>The member's position among the canonical ones.</summary>
+        public int Index { get; init; }
+    }
 }
