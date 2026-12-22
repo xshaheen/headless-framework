@@ -717,7 +717,7 @@ restore: ## Restore NuGet packages (locked mode when CI is set).
 # move a lock file changed. --force, because a no-op restore does not read the lock files again and so passes a lock file
 # change that was discarded after the restore. The projects outside the solution that keep a lock file (a test's nested
 # probes) join it in a generated solution, because a restore of their own each doubled the time.
-LOCK_INPUTS = '*.csproj' '*.props' '*.targets' '*packages.lock.json' global.json '*[nN]u[gG]et.config'
+LOCK_INPUTS = '*.csproj' '*.props' '*.targets' '*packages.lock.json' global.json '*[nN]u[gG]et.[cC]onfig'
 LOCK_SOLUTION = $(ARTIFACTS_DIR)/check-locks.slnx
 LOCK_RESTORE_ARGS = --locked-mode --force -p:Configuration="$(CONFIGURATION)" -p:NuGetAudit=false -v:q -nologo
 
@@ -1302,7 +1302,7 @@ down: ## Stop the sandbox `up` started, and its PostgreSQL when it started one (
 # index and object folder, so `status` writes nothing to the repository; a tree that cannot be hashed gets a value that
 # never repeats, so it reads as stale instead of current.
 define worktree_rev
-h=$$(git rev-parse --verify -q HEAD 2>/dev/null) || { echo unknown; exit 0; }; d=$$(mktemp -d "$${TMPDIR:-/tmp}/worktree-rev.XXXXXX"); mkdir "$$d/objects"; export GIT_ALTERNATE_OBJECT_DIRECTORIES="$$(cd "$$(git rev-parse --git-path objects)" && pwd -P)"; i="$$(git rev-parse --git-path index)"; export GIT_OBJECT_DIRECTORY="$$d/objects" GIT_INDEX_FILE="$$d/index"; cp "$$i" "$$d/index" 2>/dev/null || git read-tree HEAD 2>/dev/null || true; t=$$(git add -A -- . >/dev/null 2>&1 && git write-tree 2>/dev/null) || t="$$(date +%s)$$RANDOM"; rm -rf "$$d"; unset GIT_OBJECT_DIRECTORY GIT_INDEX_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES; if [ "$$t" = "$$(git rev-parse "$$h^{tree}" 2>/dev/null)" ]; then echo "$$h"; else echo "$$h+$$(printf %.12s "$$t")"; fi
+h=$$(git rev-parse --verify -q HEAD 2>/dev/null) || { echo unknown; exit 0; }; d=$$(mktemp -d "$${TMPDIR:-/tmp}/worktree-rev.XXXXXX"); mkdir "$$d/objects"; export GIT_ALTERNATE_OBJECT_DIRECTORIES="$$(cd "$$(git rev-parse --git-path objects)" && pwd -P)"; i="$$(git rev-parse --git-path index)"; export GIT_OBJECT_DIRECTORY="$$d/objects" GIT_INDEX_FILE="$$d/index"; cp -p "$$i" "$$d/index" 2>/dev/null || git read-tree HEAD 2>/dev/null || true; t=$$(git add -A -- . >/dev/null 2>&1 && git write-tree 2>/dev/null) || t="$$(printf %05d "$$RANDOM")$$(date +%S%M%H)"; rm -rf "$$d"; unset GIT_OBJECT_DIRECTORY GIT_INDEX_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES; if [ "$$t" = "$$(git rev-parse "$$h^{tree}" 2>/dev/null)" ]; then echo "$$h"; else echo "$$h+$$(printf %.12s "$$t")"; fi
 endef
 
 # status report (project CLI contract v1). stdin: one service per line, `name|owner|pid|port|built_from|ready|usable`.

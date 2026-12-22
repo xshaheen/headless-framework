@@ -1215,7 +1215,7 @@ def digest_test_settings(digest: "hashlib._Hash") -> None:
         digest.update(f"env\0{name}\0{os.environ[name]}\n".encode())
 
 
-LOCK_INPUTS = ("*.csproj", "*.props", "*.targets", "*packages.lock.json", "global.json", "*[nN]u[gG]et.config")
+LOCK_INPUTS = ("*.csproj", "*.props", "*.targets", "*packages.lock.json", "global.json", "*[nN]u[gG]et.[cC]onfig")
 
 
 def input_key(out_dir: Path, projects: dict[str, Project], salt: str, lock_files: bool = False) -> str:
@@ -1352,13 +1352,16 @@ def find_project_by_name(name: str) -> int:
     return _fail_lookup(f"no project is named '{name}'." + (" Close names:" if close else ""), [by_stem[key][0] for key in close])
 
 
-# A type declared at the start of a line, so a comment or a string that says "class X" is no match. `file` and `private`
-# types are left out: a test runner never sees them.
+# A type or method declared at the start of a line, so a comment or a string that says "class X" is no match. `file` and
+# `private` declarations are left out: a test runner never sees them.
 TYPE_DECLARATION = re.compile(
     r"^\s*(?:\[[^\]]*\]\s*)?(?:(?:public|internal|protected|sealed|abstract|static|partial|unsafe|new)\s+)*(?:class|record(?:\s+class)?)\s+(\w+)",
     re.MULTILINE,
 )
-METHOD_DECLARATION = re.compile(r"\b(?:void|Task|ValueTask)\s+(\w+)\s*(?:<[^>]*>)?\(")
+METHOD_DECLARATION = re.compile(
+    r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|internal|protected|static|virtual|override|sealed|abstract|async|unsafe|new)\s+)*"
+    r"(?:void|Task|ValueTask)\s+(\w+)\s*(?:<[^>]*>)?\("
+)
 NAMESPACE_DECLARATION = re.compile(r"^\s*namespace\s+([\w.]+)", re.MULTILINE)
 
 
@@ -1389,7 +1392,9 @@ def _files_declaring(kind: str, pattern: str) -> set[str]:
             return set()
         if kind == "method":
             return _files_declaring("class", qualifier)
-        return _files_declaring("namespace", qualifier) | _files_declaring("namespace", f"{qualifier}.*")
+        # `Name.*` is every class of a namespace; `Outer+*` is every class nested in one.
+        found = _files_declaring("namespace", qualifier) | _files_declaring("namespace", f"{qualifier}.*")
+        return found or _files_declaring("class", qualifier)
     declaration, keyword = (TYPE_DECLARATION, "class|record") if kind == "class" else (METHOD_DECLARATION, "void|Task")
     files: set[str] = set()
     for file, text in _grep_tests(rf"({keyword})[[:space:]]+[[:alnum:]_]*{literal}"):
@@ -1439,7 +1444,7 @@ def find_test_project(kind: str, pattern: str) -> int:
         if not wanted:
             return _fail_lookup(unknown, [])
         # A class can inherit the method from shared test code, so the method narrows only a query without a class.
-        if type_name != "*":
+        if any(k == "class" for k, _ in wanted):
             wanted = [(k, v) for k, v in wanted if k != "method"]
         files = set.intersection(*(_files_declaring(k, v) for k, v in wanted))
     elif kind == "trait" or not re.search(r"\w", pattern) or re.search(r"[^\w.*?+`]", pattern):

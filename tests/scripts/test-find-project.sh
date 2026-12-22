@@ -70,6 +70,7 @@ finds "$slug_tests" --namespace Tests.Slugs
 finds "$slug_tests" --query '/Headless.Slugs.Tests.Unit/*/*/*'
 finds "$slug_tests" --query '/*/*/SlugTests/*'
 finds "$slug_tests" --query '/*/*/*/should_slugify'
+finds "$slug_tests" --query '/*/*/?/should_slugify'
 finds "$slug_tests" --query '/Headless.Slugs.*/*/SetupTests/*'
 finds "$slug_tests" --query '/*/Tests.Slugs/SetupTests/*[Category=Unit]'
 pass "a class, method, namespace, or query filter resolves to the project that declares it"
@@ -82,12 +83,15 @@ finds "$slug_tests" --method 'Tests.Slugs.SetupTests.*'
 rejects 'no test class' --class Tests.Wrong.SlugTests
 pass "a namespace or class in the filter narrows the lookup"
 
-printf 'namespace Tests.Slugs;\n\n/// so the class stays here\npublic sealed record RecordTests\n{\n    public class InnerTests { }\n    private const string S = "class Quoted";\n}\npublic class BoxTests<T> { }\nfile sealed class HiddenTests { }\n' > tests/Headless.Slugs.Tests.Unit/Shapes.cs
+printf 'namespace Tests.Slugs;\n\n/// so the class stays here\npublic sealed record RecordTests\n{\n    public class InnerTests { }\n    private const string S = "class Quoted";\n}\npublic class BoxTests<T> { }\nfile sealed class HiddenTests { }\npublic class MethodTests\n{\n    // void should_be_commented()\n    private const string M = "async Task should_be_quoted(";\n    private static async Task should_be_private() { }\n    [Fact] public async Task should_share_a_line() { }\n}\n' > tests/Headless.Slugs.Tests.Unit/Shapes.cs
 finds "$slug_tests" --class '*RecordTests'
 finds "$slug_tests" --class 'Tests.Slugs.RecordTests+InnerTests'
 finds "$slug_tests" --class '*BoxTests`1'
 for name in stays Quoted HiddenTests; do rejects 'no test class' --class "$name"; done
-pass "records, nested, and generic classes resolve; comments, strings, and file-local types do not"
+finds "$slug_tests" --class 'Tests.Slugs.RecordTests+*'
+finds "$slug_tests" --method '*should_share_a_line'
+for name in should_be_commented should_be_quoted should_be_private; do rejects 'no test method' --method "$name"; done
+pass "records, nested, and generic classes resolve; comments, strings, and private declarations do not"
 
 rejects 'TEST_PROJECT=Headless.Sms.Tests.Unit' --class '*SetupTests'
 rejects 'only in shared test code' --class SmsConformanceTests
