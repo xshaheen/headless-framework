@@ -10,7 +10,7 @@
           "properties": {
             "Dashboard": {
               "type": "object",
-              "description": "Settings of the Jobs dashboard module: the view and operate policies every dashboard module carries, and how the module reads changes and traces from the Jobs store.",
+              "description": "Settings of the Jobs dashboard module: the view and operate policies every dashboard module carries, the payload policy that guards the request stored with a run, and how the module reads changes and traces from the Jobs store.",
               "properties": {
                 "ChangeOverlapWindow": {
                   "type": "string",
@@ -29,6 +29,13 @@
                     "null"
                   ],
                   "description": "Gets or sets the host authorization policy a user must pass to run this module's commands and other state-changing requests. When null or empty, ViewPolicy applies when it is set, else the shell's operate policy."
+                },
+                "PayloadPolicy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Gets or sets the host authorization policy a user must pass, beside the view policy, to read the request stored with a run, its arguments. When null or empty, the module's view policy applies, so every viewer reads them. A viewer who does not pass it still sees every run, its metadata, its progress message, and its failure text; reading the request is refused. Basic and API-key authentication share one credential and ignore it."
                 },
                 "TraceLimit": {
                   "type": "integer",

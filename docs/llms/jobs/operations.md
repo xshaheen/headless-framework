@@ -265,6 +265,7 @@ app.Run();
 | `JobsDashboardOptions` member | Default | Description |
 | --- | --- | --- |
 | `ViewPolicy`, `OperatePolicy` | the shell's | Host policies a user must pass to read the module and to run its commands, in host authentication mode |
+| `PayloadPolicy` | the module's view policy | Host policy a user must also pass to read a run's stored arguments. See [Payload permission](../dashboards/jobs-module.md#payload-permission) |
 | `ChangeOverlapWindow` | 5 s | How far back each change read reads again, so a write that committed after a later one is still seen. Make it longer than the store's slowest single write |
 | `ChangePageSize` | 200 | The most changed rows one change read returns, 1 to 1000; a larger burst is read over several polls |
 

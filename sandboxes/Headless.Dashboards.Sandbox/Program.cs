@@ -78,8 +78,15 @@ builder.Services.AddHeadlessDashboard(dashboard =>
         dashboard.WithBasicAuth("admin", "admin");
     }
 
-    // The Jobs module reads the store AddHeadlessJobs configures below, and inherits the host policies above.
-    dashboard.AddJobs();
+    // The Jobs module reads the store AddHeadlessJobs configures below, and inherits the host policies above. In host
+    // mode only the operator reads a run's arguments, so the viewer shows the withheld payload state.
+    dashboard.AddJobs(jobs =>
+    {
+        if (sandbox.Auth == SandboxAuth.Host)
+        {
+            jobs.PayloadPolicy = SandboxHostAuthentication.OperatePolicy;
+        }
+    });
     // The Messaging module reads the stores AddHeadlessMessaging configures below, and inherits the host policies
     // above; its inbox and scheduled operations take the signed-in operator's name for the ledger. In host mode only
     // the operator reads message headers and bodies, so the viewer shows the withheld payload state.

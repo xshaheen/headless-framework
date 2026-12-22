@@ -393,6 +393,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
+| `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
 ### Configuration
@@ -475,6 +476,7 @@ public async Task should_limit_attempts_with_redis_cache()
 - It shares the server's `TimeProvider`, so `App.AdvanceTime(...)` moves both clocks. Pass `timeProvider:` to run it on its own clock instead, such as a second `FakeTimeProvider` for a node whose time must not move with the server's. The clock you pass wins over any clock your delegates register.
 - It always gets its own host name: the server's `IHostIdentityAccessor.HostName` followed by `-variant-` and a number, with the server's `ApplicationName`. Coordination treats two hosts with one host name as one cluster node, so a variant on the server's name would take over its membership. A host name your delegates set is replaced too.
 - It is a separate host with its own background services and connection pools. Dispose it at the end of the test. Disposing it never stops the shared server. Disposing the server disposes every variant still running, and still stops the server when a variant fails to stop; it then throws `AggregateException` with each variant's failure, followed by the server's own failure when the server also failed to stop.
+- A disposed host leaves memory, also when the application calls `UseRateLimiter`: the server disposes the limiter that ASP.NET Core's middleware creates and never disposes. It leaves `RateLimiterOptions.GlobalLimiter` to you, because hosts may share it. A rate limiter inside an endpoint's own pipeline (`endpoints.CreateApplicationBuilder()`) is not released, and keeps its host in memory until the process ends.
 - Each host is disposed once. A `DisposeAsync()` call that overlaps a disposal in progress, such as yours on a variant while the server disposes it, waits for that disposal to finish and does not repeat its failure.
 - Each variant costs a host start. Put additive settings, such as an extra test controller, in the shared server's configuration instead.
 - `DeriveAsync` throws `InvalidOperationException` when the server is not initialized. It throws `ObjectDisposedException` once the server's disposal has begun, including when the disposal begins while the variant starts; that variant is disposed before the exception is thrown.
@@ -489,6 +491,28 @@ App.AdvanceTime(TimeSpan.FromMinutes(5)); // node B's clock stays where it was
 ```
 
 **Verify:** `nodeB.Services.GetRequiredService<IHostIdentityAccessor>().HostName` differs from the server's, and `nodeB.TimeProvider` is `nodeBClock`.
+
+### Host release with your own factory
+
+ASP.NET Core's rate limiter middleware never disposes the limiter it creates, so each disposed host that calls `UseRateLimiter` stays in memory until the test process ends. `HeadlessTestServer` already releases it. When your suite starts hosts from its own `WebApplicationFactory<TProgram>` instead, register the release yourself:
+
+```csharp
+using Headless.Testing.AspNetCore;
+
+public sealed class AppFactory : WebApplicationFactory<Program>
+{
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.ConfigureTestServices(services => services.AddRateLimiterRelease());
+    }
+}
+```
+
+- It works the same from `WithWebHostBuilder`. A repeated call registers no second release, so a factory and a host derived from it can both register it.
+- It covers a rate limiter that a startup filter adds, also when the filter is registered later. A filter inserted ahead of the others (`services.Insert(0, ...)`) after the call is not covered: call `AddRateLimiterRelease()` again after it, which moves the release back to the front.
+- It leaves `RateLimiterOptions.GlobalLimiter` to you, because hosts may share it. It does not release a rate limiter inside an endpoint's own pipeline (`endpoints.CreateApplicationBuilder()`).
+
+**Verify:** no startup signal. In a separate `[MethodImpl(MethodImplOptions.NoInlining)]` method, start the factory, send a request, dispose the factory, and return a `WeakReference` to its `Services`. A disposed factory you still reference keeps its host alive. Then collect garbage from the caller in a bounded loop until `IsAlive` is `false`. Without the call it stays `true`.
 
 ### Running a scope as a tenant
 

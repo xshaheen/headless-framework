@@ -7,8 +7,8 @@ namespace Headless.OpenApi;
 
 /// <summary>
 /// Lists the <see langword="null"/> alternative of a <c>oneOf</c> or <c>anyOf</c> last, so a nullable reference reads
-/// <c>oneOf: [{ $ref }, { type: null }]</c>, and lifts the property comment from that reference onto the
-/// <c>oneOf</c> itself.
+/// <c>oneOf: [{ $ref }, { type: null }]</c>, and lifts the property's comment and example from that
+/// reference onto the <c>oneOf</c> itself.
 /// </summary>
 /// <remarks>
 /// The native generator writes the null alternative first, and client generators keep the order they read, so every
@@ -68,8 +68,8 @@ internal sealed class NullAlternativeLastTransformer : IOpenApiDocumentTransform
 
         _MoveNullLast(schema.OneOf);
         _MoveNullLast(schema.AnyOf);
-        _LiftReferenceDescription(schema, schema.OneOf);
-        _LiftReferenceDescription(schema, schema.AnyOf);
+        _LiftReferenceComments(schema, schema.OneOf);
+        _LiftReferenceComments(schema, schema.AnyOf);
 
         foreach (var child in (schema.OneOf ?? []).Concat(schema.AnyOf ?? []).Concat(schema.AllOf ?? []))
         {
@@ -85,20 +85,29 @@ internal sealed class NullAlternativeLastTransformer : IOpenApiDocumentTransform
         _Visit(schema.AdditionalProperties, visited);
     }
 
-    private static void _LiftReferenceDescription(OpenApiSchema schema, IList<IOpenApiSchema>? alternatives)
+    private static void _LiftReferenceComments(OpenApiSchema schema, IList<IOpenApiSchema>? alternatives)
     {
         if (
-            !string.IsNullOrEmpty(schema.Description)
-            || alternatives is not { Count: 2 }
+            alternatives is not { Count: 2 }
             || alternatives[1] is not OpenApiSchema { Type: JsonSchemaType.Null }
-            || alternatives[0] is not OpenApiSchemaReference { Description: { Length: > 0 } description } reference
+            || alternatives[0] is not OpenApiSchemaReference reference
         )
         {
             return;
         }
 
-        schema.Description = description;
-        reference.Description = null;
+        if (string.IsNullOrEmpty(schema.Description) && reference.Description is { Length: > 0 } description)
+        {
+            schema.Description = description;
+            reference.Description = null;
+        }
+
+        // reference.Examples falls back to the component's, which describe the component and not this property.
+        if (schema.Examples is not { Count: > 0 } && reference.Reference.Examples is { Count: > 0 } examples)
+        {
+            schema.Examples = examples;
+            reference.Examples = null;
+        }
     }
 
     private static void _MoveNullLast(IList<IOpenApiSchema>? alternatives)

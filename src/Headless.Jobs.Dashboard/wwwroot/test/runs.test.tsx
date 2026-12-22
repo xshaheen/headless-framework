@@ -317,6 +317,54 @@ describe('jobs runs list', () => {
     expect(field(panel(step.id), 'Runs after')).toBe(quiet.id)
   })
 
+  it('withholds the arguments from a user who may not read payloads, without asking the server for them', async () => {
+    const loud = run('Succeeded', { function: 'a.loud' })
+    const failed = run('Failed', { function: 'a.failed', exceptionMessage: 'Card declined' })
+    const actor = user()
+    const view = list(
+      {
+        runs: [loud, failed],
+        extra: (request) =>
+          request.path === 'payload' ? { content: '{"amount":12}', contentType: 'application/json' } : undefined,
+      },
+      '',
+      { permissions: { canReadPayload: false } },
+    )
+
+    await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
+    await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(within(panel(loud.id)).getByText('Needs payload permission')).toBeTruthy()
+
+    // The failure is not the payload: the viewer still reads it.
+    await actor.click(screen.getByRole('row', { name: /a\.failed/ }))
+    expect(await within(panel(failed.id)).findByText('Needs payload permission')).toBeTruthy()
+    await actor.click(within(panel(failed.id)).getByRole('tab', { name: 'Exception' }))
+    expect(within(panel(failed.id)).getByText(/Card declined/)).toBeTruthy()
+
+    // The panel has read each run's detail by now, so a payload request would have gone out with it.
+    await waitFor(() => expect(view.requests.some((request) => request.path === `jobs/runs/${failed.id}`)).toBe(true))
+    expect(view.requests.filter((request) => request.path === 'payload')).toEqual([])
+  })
+
+  it('withholds the arguments when the server refuses them after the page read the permission', async () => {
+    const loud = run('Succeeded', { function: 'a.loud' })
+    const actor = user()
+    list({
+      runs: [loud],
+      extra: (request) => {
+        if (request.path === 'payload') {
+          throw new DashboardApiError(403, 'Forbidden')
+        }
+
+        return undefined
+      },
+    })
+
+    await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
+    await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(within(panel(loud.id)).getByText('Needs payload permission')).toBeTruthy()
+  })
+
   it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
     const start = run('Succeeded', { function: 'a.start' })
     const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })

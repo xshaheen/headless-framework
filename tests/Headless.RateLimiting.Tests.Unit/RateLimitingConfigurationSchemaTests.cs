@@ -66,6 +66,10 @@ public sealed class RateLimitingConfigurationSchemaTests
                           "Window": "00:10:00",
                           "Lockout": "00:15:00"
                         }
+                      },
+                      "security": {
+                        "SubjectKey": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                        "CacheName": "security-limits"
                       }
                     }
                   }
