@@ -352,14 +352,14 @@ public sealed class InMemoryCache
                     {
                         sizeDelta = entrySize;
                         inserted = true;
-                        _EnsureCapacity(state, inserting: true, sizeDelta, nowTicks);
+                        _EnsureCapacity(state, replacing: null, sizeDelta, nowTicks);
                         return entry;
                     },
-                    (_, existingEntry) =>
+                    (existingKey, existingEntry) =>
                     {
                         sizeDelta = entrySize - existingEntry.Size;
                         inserted = false;
-                        _EnsureCapacity(state, inserting: false, sizeDelta, nowTicks);
+                        _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
                         return entry;
                     }
                 );
@@ -499,10 +499,10 @@ public sealed class InMemoryCache
                         sizeDelta = entrySize;
                         inserted = true;
                         wasUpdated = true;
-                        _EnsureCapacity(state, inserting: true, sizeDelta, nowTicks);
+                        _EnsureCapacity(state, replacing: null, sizeDelta, nowTicks);
                         return entry;
                     },
-                    (_, existingEntry) =>
+                    (existingKey, existingEntry) =>
                     {
                         sizeDelta = 0;
                         inserted = false;
@@ -515,7 +515,7 @@ public sealed class InMemoryCache
                         {
                             sizeDelta = entrySize - existingEntry.Size;
                             wasUpdated = true;
-                            _EnsureCapacity(state, inserting: false, sizeDelta, nowTicks);
+                            _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
                             return entry;
                         }
 
@@ -584,11 +584,12 @@ public sealed class InMemoryCache
 
         var wasReplaced = false;
         long sizeDelta = 0;
+        CacheEntry? replacement = null;
 
         using (_EnterWriteGate(state))
         {
             // Use atomic TryUpdate to avoid TOCTOU race condition
-            var committed = state.Entries.TryUpdate(prefixedKey, (_, existingEntry) =>
+            var committed = state.Entries.TryUpdate(prefixedKey, (existingKey, existingEntry) =>
             {
                 wasReplaced = false;
                 sizeDelta = 0;
@@ -602,9 +603,9 @@ public sealed class InMemoryCache
 
                 sizeDelta = entrySize - existingEntry.Size;
                 wasReplaced = true;
-                _EnsureCapacity(state, inserting: false, sizeDelta, nowTicks);
+                _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
 
-                return new CacheEntry(
+                return replacement = new CacheEntry(
                     value,
                     logicalExpiresAt: expiresAt,
                     physicalExpiresAt: expiresAt,
@@ -626,7 +627,7 @@ public sealed class InMemoryCache
             if (wasReplaced)
             {
                 _AccountWrite(state, sizeDelta, inserted: false);
-                _TrackUpdate(state, expiresAt);
+                _TrackUpdate(state, replacement!);
             }
         }
 
@@ -672,10 +673,11 @@ public sealed class InMemoryCache
 
         var wasExpectedValue = false;
         long sizeDelta = 0;
+        CacheEntry? replacement = null;
 
         using (_EnterWriteGate(state))
         {
-            var committed = state.Entries.TryUpdate(key, (_, existingEntry) =>
+            var committed = state.Entries.TryUpdate(key, (existingKey, existingEntry) =>
             {
                 wasExpectedValue = false;
                 sizeDelta = 0;
@@ -696,9 +698,9 @@ public sealed class InMemoryCache
 
                 sizeDelta = newSize - existingEntry.Size;
                 wasExpectedValue = true;
-                _EnsureCapacity(state, inserting: false, sizeDelta, nowTicks);
+                _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
 
-                return new CacheEntry(
+                return replacement = new CacheEntry(
                     value,
                     logicalExpiresAt: expiresAt,
                     physicalExpiresAt: expiresAt,
@@ -719,7 +721,7 @@ public sealed class InMemoryCache
             if (wasExpectedValue)
             {
                 _AccountWrite(state, sizeDelta, inserted: false);
-                _TrackUpdate(state, expiresAt);
+                _TrackUpdate(state, replacement!);
             }
         }
 
@@ -894,12 +896,12 @@ public sealed class InMemoryCache
 
         // Starts the counter over from the input value, as if the key were absent. Shared by the add factory and
         // by the update factory's expired-entry branch so both produce an identical fresh entry.
-        CacheEntry _CreateFreshEntry(long replacedSize)
+        CacheEntry _CreateFreshEntry(string? replacing, long replacedSize)
         {
             var size = _CalculateEntrySize(inputValue);
             sizeDelta = size - replacedSize;
             result = inputValue;
-            _EnsureCapacity(state, inserted, sizeDelta, nowTicks);
+            _EnsureCapacity(state, replacing, sizeDelta, nowTicks);
 
             return new CacheEntry(
                 inputValue,
@@ -914,14 +916,14 @@ public sealed class InMemoryCache
 
         using (_EnterWriteGate(state))
         {
-            state.Entries.AddOrUpdate(
+            var committed = state.Entries.AddOrUpdate(
                 key,
                 _ =>
                 {
                     inserted = true;
-                    return _CreateFreshEntry(replacedSize: 0);
+                    return _CreateFreshEntry(replacing: null, replacedSize: 0);
                 },
-                (_, existingEntry) =>
+                (existingKey, existingEntry) =>
                 {
                     inserted = false;
 
@@ -932,7 +934,7 @@ public sealed class InMemoryCache
                     // already dropped the key before INCRBY / SetIfHigher / SetIfLower run, so it restarts from absent.
                     if (existingEntry.IsExpiredAt(now))
                     {
-                        return _CreateFreshEntry(existingEntry.Size);
+                        return _CreateFreshEntry(existingKey, existingEntry.Size);
                     }
 
                     TNumeric? currentValue = null;
@@ -959,7 +961,7 @@ public sealed class InMemoryCache
 
                     var computedSize = _CalculateEntrySize(op.NewValue);
                     sizeDelta = computedSize - existingEntry.Size;
-                    _EnsureCapacity(state, inserting: false, sizeDelta, nowTicks);
+                    _EnsureCapacity(state, replacing: existingKey, sizeDelta, nowTicks);
 
                     return new CacheEntry(
                         op.NewValue,
@@ -974,7 +976,7 @@ public sealed class InMemoryCache
             );
 
             _AccountWrite(state, sizeDelta, inserted);
-            _TrackUpdate(state, expiresAt);
+            _TrackUpdate(state, committed);
         }
 
         await _StartMaintenanceAsync().ConfigureAwait(false);
@@ -1090,7 +1092,7 @@ public sealed class InMemoryCache
                     sizeDelta = entrySize;
                     addedCount = newItems.Count;
                     inserted = true;
-                    _EnsureCapacity(state, inserting: true, sizeDelta, utcNow.Ticks);
+                    _EnsureCapacity(state, replacing: null, sizeDelta, utcNow.Ticks);
                     return entry;
                 },
                 (existingKey, existingEntry) =>
@@ -1109,7 +1111,7 @@ public sealed class InMemoryCache
                     {
                         sizeDelta = entrySize - existingEntry.Size;
                         addedCount = newItems.Count;
-                        _EnsureCapacity(state, inserting: false, sizeDelta, utcNow.Ticks);
+                        _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
                         return entry;
                     }
 
@@ -1141,7 +1143,7 @@ public sealed class InMemoryCache
                         : currentMax.Value;
                     var newSize = _CalculateEntrySize(updatedDict);
                     sizeDelta = newSize - existingEntry.Size;
-                    _EnsureCapacity(state, inserting: false, sizeDelta, utcNow.Ticks);
+                    _EnsureCapacity(state, replacing: existingKey, sizeDelta, utcNow.Ticks);
 
                     return new CacheEntry(
                         updatedDict,
@@ -1155,7 +1157,7 @@ public sealed class InMemoryCache
             );
 
             _AccountWrite(state, sizeDelta, inserted);
-            _TrackUpdate(state, committed.PhysicalExpiresAt);
+            _TrackUpdate(state, committed);
         }
 
         return addedCount;
@@ -1672,12 +1674,11 @@ public sealed class InMemoryCache
         var callerKey = key;
         key = _GetKey(key);
 
-        if (!state.Entries.TryRemove(key, out var entry))
+        if (!_TryRemoveEntry(state, key, out var entry))
         {
             return new ValueTask<bool>(result: false);
         }
 
-        _OnEntryRemoved(state, entry);
         CachingMetrics.RecordEviction(_cacheName, CachingMetrics.EvictRemoved, CachingMetrics.TierL1);
         CachingMetrics.RecordWrite(_cacheName, CachingMetrics.OperationRemove, CachingMetrics.TierL1);
         _events.OnEviction(callerKey, CacheEvictionReason.Removed);
@@ -1733,10 +1734,7 @@ public sealed class InMemoryCache
 
         // No reserve to preserve: removing avoids manufacturing a phantom reserve that headless's per-call
         // fail-safe model could later resurrect. Mirror RemoveAsync's size bookkeeping.
-        if (state.Entries.TryRemove(new KeyValuePair<string, CacheEntry>(key, existingEntry)))
-        {
-            _OnEntryRemoved(state, existingEntry);
-        }
+        _TryRemoveEntry(state, key, existingEntry);
 
         return new ValueTask<bool>(result: true);
     }
@@ -1780,9 +1778,8 @@ public sealed class InMemoryCache
                 break;
             }
 
-            if (state.Entries.TryRemove(new KeyValuePair<string, CacheEntry>(key, existingEntry)))
+            if (_TryRemoveEntry(state, key, existingEntry))
             {
-                _OnEntryRemoved(state, existingEntry);
                 wasRemoved = true;
                 break;
             }
@@ -1814,9 +1811,8 @@ public sealed class InMemoryCache
 
             var prefixedKey = _GetKey(key);
 
-            if (state.Entries.TryRemove(prefixedKey, out var entry))
+            if (_TryRemoveEntry(state, prefixedKey, out _))
             {
-                _OnEntryRemoved(state, entry);
                 removed++;
             }
         }
@@ -1843,9 +1839,8 @@ public sealed class InMemoryCache
         {
             if (key.StartsWith(prefix, StringComparison.Ordinal))
             {
-                if (state.Entries.TryRemove(key, out var removedEntry))
+                if (_TryRemoveEntry(state, key, out _))
                 {
-                    _OnEntryRemoved(state, removedEntry);
                     removed++;
                 }
             }
@@ -2102,66 +2097,72 @@ public sealed class InMemoryCache
 
         long removed = 0;
         long sizeDelta = 0;
-        DateTime? newExpiresAt = null;
+        CacheEntry? replacement = null;
 
         // No capacity check: removing members only shrinks the entry.
-        var committed = state.Entries.TryUpdate(key, (_, existingEntry) =>
+        using (_EnterWriteGate(state))
         {
-            newExpiresAt = null;
-
-            // A physically-expired entry that has not been reaped yet is a MISS: nothing is removed and the
-            // reported count stays 0, matching Redis, whose SREM/ZREM runs against an already-dropped key.
-            if (existingEntry.IsExpiredAt(utcNow))
+            var committed = state.Entries.TryUpdate(key, (_, existingEntry) =>
             {
-                removed = 0;
-                sizeDelta = 0;
-                return existingEntry;
-            }
+                replacement = null;
 
-            if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> { Count: > 0 } dictionary)
-            {
-                sizeDelta = 0;
-                return existingEntry;
-            }
-
-            var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
-            long localRemoved = 0;
-
-            foreach (var v in valuesToRemove)
-            {
-                if (updatedDict.Remove(v))
+                // A physically-expired entry that has not been reaped yet is a MISS: nothing is removed and the
+                // reported count stays 0, matching Redis, whose SREM/ZREM runs against an already-dropped key.
+                if (existingEntry.IsExpiredAt(utcNow))
                 {
-                    localRemoved++;
+                    removed = 0;
+                    sizeDelta = 0;
+                    return existingEntry;
                 }
+
+                if (existingEntry.PeekValue() is not IDictionary<TKey, DateTime?> { Count: > 0 } dictionary)
+                {
+                    sizeDelta = 0;
+                    return existingEntry;
+                }
+
+                var updatedDict = new Dictionary<TKey, DateTime?>(dictionary, comparer);
+                long localRemoved = 0;
+
+                foreach (var v in valuesToRemove)
+                {
+                    if (updatedDict.Remove(v))
+                    {
+                        localRemoved++;
+                    }
+                }
+
+                removed = localRemoved;
+
+                var newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
+                var newSize = _CalculateEntrySize(updatedDict);
+                sizeDelta = newSize - existingEntry.Size;
+
+                return replacement = new CacheEntry(
+                    updatedDict,
+                    newExpiresAt,
+                    _timeProvider,
+                    _shouldClone,
+                    _shouldThrowOnSerializationError,
+                    newSize
+                );
+            });
+
+            // The factory also runs for an attempt that then loses the entry to a concurrent removal, which removed the
+            // members itself.
+            if (!committed)
+            {
+                return 0L;
             }
 
-            removed = localRemoved;
+            _AccountWrite(state, sizeDelta, inserted: false);
 
-            newExpiresAt = _ExpireAndGetMaxExpiration(updatedDict);
-            var newSize = _CalculateEntrySize(updatedDict);
-            sizeDelta = newSize - existingEntry.Size;
-
-            return new CacheEntry(
-                updatedDict,
-                newExpiresAt,
-                _timeProvider,
-                _shouldClone,
-                _shouldThrowOnSerializationError,
-                newSize
-            );
-        });
-
-        // The factory also runs for an attempt that then loses the entry to a concurrent removal, which removed the
-        // members itself.
-        if (!committed)
-        {
-            return 0L;
+            // Dropping the longest-lived member can bring the entry's expiry forward.
+            if (replacement is not null)
+            {
+                _TrackUpdate(state, replacement);
+            }
         }
-
-        _AccountWrite(state, sizeDelta, inserted: false);
-
-        // Dropping the longest-lived member can bring the entry's expiry forward.
-        _TrackUpdate(state, newExpiresAt);
 
         return removed;
     }
@@ -2395,7 +2396,8 @@ public sealed class InMemoryCache
 
             if (entry.ExpectedConcurrencyStamp is { } expectedStamp)
             {
-                return await _SetInternalIfStampMatchesAsync(key, cacheEntry, expectedStamp).ConfigureAwait(false);
+                return await _SetInternalIfStampMatchesAsync(key, cacheEntry, expectedStamp, now.Ticks)
+                    .ConfigureAwait(false);
             }
 
             return await _SetInternalAsync(key, cacheEntry).ConfigureAwait(false);
@@ -2504,22 +2506,21 @@ public sealed class InMemoryCache
     {
         _LowerHint(ref state.NextExpiryTicks, entry.TrackedExpiresAt);
 
-        if (_rejectsAtCapacity)
+        if (!_rejectsAtCapacity)
         {
-            _LowerHint(ref state.NextUnservableTicks, entry.LogicalExpiresAt);
-            _LowerHint(ref state.NextUnservableTicks, entry.PhysicalExpiresAt);
+            return;
         }
-    }
 
-    // For an entry whose logical and physical expiry are the same instant.
-    private void _TrackUpdate(CacheState state, DateTime? expiresAt)
-    {
-        _LowerHint(ref state.NextExpiryTicks, expiresAt);
-
-        if (_rejectsAtCapacity)
+        // A write that started before a clear or tag marker commits an entry that is dead on arrival. A scan may have
+        // consumed the marker's own signal by now, so raise it again or the entry holds its slot until it expires.
+        if (_IsTagInvalidated(state, entry))
         {
-            _LowerHint(ref state.NextUnservableTicks, expiresAt);
+            _InvalidateServableHint(state);
+            return;
         }
+
+        _LowerHint(ref state.NextUnservableTicks, entry.LogicalExpiresAt);
+        _LowerHint(ref state.NextUnservableTicks, entry.PhysicalExpiresAt);
     }
 
     // Call after publishing a tag or clear marker: any entry may have just stopped being servable, so the next write
@@ -2718,27 +2719,25 @@ public sealed class InMemoryCache
 
     private void _RemoveExpiredKey(CacheState state, string key)
     {
-        if (state.Entries.TryRemove(key, out var removedEntry))
+        if (_TryRemoveEntry(state, key, out _))
         {
-            _OnExpiredEntryRemoved(state, key, removedEntry);
+            _OnExpiredEntryRemoved(key);
         }
     }
 
     private bool _TryRemoveExpiredEntry(CacheState state, string key, CacheEntry entry)
     {
-        if (!state.Entries.TryRemove(new KeyValuePair<string, CacheEntry>(key, entry)))
+        if (!_TryRemoveEntry(state, key, entry))
         {
             return false;
         }
 
-        _OnExpiredEntryRemoved(state, key, entry);
+        _OnExpiredEntryRemoved(key);
         return true;
     }
 
-    private void _OnExpiredEntryRemoved(CacheState state, string key, CacheEntry entry)
+    private void _OnExpiredEntryRemoved(string key)
     {
-        _OnEntryRemoved(state, entry);
-
         // Lazy reaps omit the eviction metric. Gate the per-key event so the prefix is stripped only when observed.
         if (_events.HasEvictionSubscribers)
         {
@@ -2816,10 +2815,10 @@ public sealed class InMemoryCache
                         sizeDelta = entry.Size;
                         inserted = true;
                         wasUpdated = true;
-                        _EnsureCapacity(state, inserting: true, sizeDelta, writtenAtTicks);
+                        _EnsureCapacity(state, replacing: null, sizeDelta, writtenAtTicks);
                         return entry;
                     },
-                    (_, existingEntry) =>
+                    (existingKey, existingEntry) =>
                     {
                         sizeDelta = 0;
                         wasUpdated = false;
@@ -2832,7 +2831,7 @@ public sealed class InMemoryCache
                         {
                             sizeDelta = entry.Size - existingEntry.Size;
                             wasUpdated = true;
-                            _EnsureCapacity(state, inserting: false, sizeDelta, writtenAtTicks);
+                            _EnsureCapacity(state, replacing: existingKey, sizeDelta, writtenAtTicks);
                             return entry;
                         }
 
@@ -2848,14 +2847,14 @@ public sealed class InMemoryCache
                     {
                         sizeDelta = entry.Size;
                         inserted = true;
-                        _EnsureCapacity(state, inserting: true, sizeDelta, writtenAtTicks);
+                        _EnsureCapacity(state, replacing: null, sizeDelta, writtenAtTicks);
                         return entry;
                     },
-                    (_, existingEntry) =>
+                    (existingKey, existingEntry) =>
                     {
                         sizeDelta = entry.Size - existingEntry.Size;
                         inserted = false;
-                        _EnsureCapacity(state, inserting: false, sizeDelta, writtenAtTicks);
+                        _EnsureCapacity(state, replacing: existingKey, sizeDelta, writtenAtTicks);
                         return entry;
                     }
                 );
@@ -2882,7 +2881,12 @@ public sealed class InMemoryCache
         return wasUpdated;
     }
 
-    private async ValueTask<bool> _SetInternalIfStampMatchesAsync(string key, CacheEntry entry, string expectedStamp)
+    private async ValueTask<bool> _SetInternalIfStampMatchesAsync(
+        string key,
+        CacheEntry entry,
+        string expectedStamp,
+        long nowTicks
+    )
     {
         var state = CurrentState;
 
@@ -2891,25 +2895,26 @@ public sealed class InMemoryCache
             return false;
         }
 
-        if (!state.Entries.TryGetValue(key, out var existingEntry) || existingEntry.IsExpired)
-        {
-            if (existingEntry is not null)
-            {
-                _TryRemoveExpiredEntry(state, key, existingEntry);
-            }
-
-            return false;
-        }
-
-        if (!string.Equals(existingEntry.ConcurrencyStamp, expectedStamp, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
+        // The lookup sits inside the gate so a write that already lost the entry is not refused for lack of room.
         using (_EnterWriteGate(state))
         {
+            if (!state.Entries.TryGetValue(key, out var existingEntry) || existingEntry.IsExpired)
+            {
+                if (existingEntry is not null)
+                {
+                    _TryRemoveExpiredEntry(state, key, existingEntry);
+                }
+
+                return false;
+            }
+
+            if (!string.Equals(existingEntry.ConcurrencyStamp, expectedStamp, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
             var sizeDelta = entry.Size - existingEntry.Size;
-            _EnsureCapacity(state, inserting: false, sizeDelta, _timeProvider.GetUtcNow().UtcDateTime.Ticks);
+            _EnsureCapacity(state, replacing: key, sizeDelta, nowTicks);
 
             if (!state.Entries.TryUpdate(key, entry, existingEntry))
             {
@@ -2964,7 +2969,8 @@ public sealed class InMemoryCache
     // RejectNewEntries admits a write against the counters and only then commits and accounts it, so those three steps
     // must not interleave with another writer's, or concurrent inserts would all pass the same check and overshoot the
     // cap. EvictLru enforces its caps after the fact and stays lock-free: disposing a default scope does nothing.
-    // Removals and same-size re-stamps need no gate, because they can only free room.
+    // Removals take it too: between leaving the dictionary and leaving the counters, a removed entry would make a write
+    // that fits look refused. Same-size re-stamps need no gate.
     private Lock.Scope _EnterWriteGate(CacheState state) => _rejectsAtCapacity ? state.WriteGate.EnterScope() : default;
 
     /// <summary>
@@ -2972,10 +2978,14 @@ public sealed class InMemoryCache
     /// Call it from the dictionary factory that is about to return the new entry: a throw there leaves the dictionary
     /// unchanged.
     /// </summary>
+    /// <param name="state">The state the write targets.</param>
+    /// <param name="replacing">The stored key whose entry the write replaces, or <see langword="null"/> for an insert.</param>
+    /// <param name="sizeDelta">How much the write grows the cache.</param>
+    /// <param name="nowTicks">The instant the write runs at.</param>
     /// <exception cref="CacheCapacityExceededException">Live entries leave no room for the write.</exception>
-    private void _EnsureCapacity(CacheState state, bool inserting, long sizeDelta, long nowTicks)
+    private void _EnsureCapacity(CacheState state, string? replacing, long sizeDelta, long nowTicks)
     {
-        if (!_rejectsAtCapacity || _HasRoom(state, inserting, sizeDelta))
+        if (!_rejectsAtCapacity || _HasRoom(state, inserting: replacing is null, sizeDelta))
         {
             return;
         }
@@ -2983,9 +2993,9 @@ public sealed class InMemoryCache
         // The hint keeps a flood of refused writes from scanning the whole cache once per write.
         if (Volatile.Read(ref state.NextUnservableTicks) <= nowTicks)
         {
-            _ReapUnservableEntries(state, nowTicks);
+            _ReapUnservableEntries(state, replacing, nowTicks);
 
-            if (_HasRoom(state, inserting, sizeDelta))
+            if (_HasRoom(state, inserting: replacing is null, sizeDelta))
             {
                 return;
             }
@@ -3016,8 +3026,9 @@ public sealed class InMemoryCache
     // Frees everything no read would serve, fail-safe reserves and tag- or clear-invalidated entries included: a stale
     // reserve must not make the cache refuse a live entry. Runs inside the write gate. Expiry changes and markers do
     // not take the gate, so the hint is raised before the scan and only lowered after it: whatever they publish during
-    // the scan survives.
-    private void _ReapUnservableEntries(CacheState state, long nowTicks)
+    // the scan survives. The entry the write replaces stays: removing it would lose the replacement, and its size is
+    // already part of the write's size delta.
+    private void _ReapUnservableEntries(CacheState state, string? replacing, long nowTicks)
     {
         Interlocked.Exchange(ref state.NextUnservableTicks, long.MaxValue);
 
@@ -3031,6 +3042,11 @@ public sealed class InMemoryCache
                 _LowerHint(ref state.NextUnservableTicks, entry.LogicalExpiresAt);
                 _LowerHint(ref state.NextUnservableTicks, entry.PhysicalExpiresAt);
             }
+            else if (string.Equals(key, replacing, StringComparison.Ordinal))
+            {
+                // It is reapable again if this write is refused.
+                _InvalidateServableHint(state);
+            }
             else if (_TryRemoveExpiredEntry(state, key, entry))
             {
                 removalCount++;
@@ -3040,8 +3056,37 @@ public sealed class InMemoryCache
         CachingMetrics.RecordEviction(_cacheName, CachingMetrics.EvictExpired, CachingMetrics.TierL1, removalCount);
     }
 
-    // Single bookkeeping point for a successful removal, so the size and item counters cannot diverge by omission.
-    private static void _OnEntryRemoved(CacheState state, CacheEntry entry)
+    // Single removal point, so the dictionary and the size and item counters cannot diverge by omission.
+    private bool _TryRemoveEntry(CacheState state, string key, [NotNullWhen(true)] out CacheEntry? entry)
+    {
+        using (_EnterWriteGate(state))
+        {
+            if (!state.Entries.TryRemove(key, out entry))
+            {
+                return false;
+            }
+
+            _AccountRemoval(state, entry);
+            return true;
+        }
+    }
+
+    // Removes the key only while it still holds the entry the caller judged.
+    private bool _TryRemoveEntry(CacheState state, string key, CacheEntry entry)
+    {
+        using (_EnterWriteGate(state))
+        {
+            if (!state.Entries.TryRemove(new KeyValuePair<string, CacheEntry>(key, entry)))
+            {
+                return false;
+            }
+
+            _AccountRemoval(state, entry);
+            return true;
+        }
+    }
+
+    private static void _AccountRemoval(CacheState state, CacheEntry entry)
     {
         Interlocked.Add(ref state.CurrentMemorySize, -entry.Size);
         Interlocked.Decrement(ref state.ItemCount);
@@ -3127,9 +3172,8 @@ public sealed class InMemoryCache
                         break;
                     }
 
-                    if (state.Entries.TryRemove(keyToRemove, out var removedEntry))
+                    if (_TryRemoveEntry(state, keyToRemove, out var removedEntry))
                     {
-                        _OnEntryRemoved(state, removedEntry);
                         removalCount++;
 
                         if (_events.HasEvictionSubscribers)
@@ -3254,9 +3298,8 @@ public sealed class InMemoryCache
         {
             if (entry.ShouldRemoveAt(nowTicks))
             {
-                if (state.Entries.TryRemove(new KeyValuePair<string, CacheEntry>(key, entry)))
+                if (_TryRemoveEntry(state, key, entry))
                 {
-                    _OnEntryRemoved(state, entry);
                     removalCount++;
 
                     if (_events.HasEvictionSubscribers)

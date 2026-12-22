@@ -177,6 +177,59 @@ public sealed class KeyedAttemptLimiterTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_one_failure_when_a_limiter_is_configured_twice()
+    {
+        // given - the second call adjusts the first one's options
+        var services = _CreateServices();
+        services.AddKeyedAttemptLimiter(_Security, options => _Configure(options, _SecurityCache));
+        services.AddKeyedAttemptLimiter(_Security, static options => options.CacheName = "missing");
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var exception = await Record.ExceptionAsync(() => _StartAsync(provider));
+
+        // then - ThrowAsync would look inside the StartupValidationException that two failures raise
+        exception.Should().BeOfType<MissingRequiredServiceException>().Which.Message.Should().Contain("'missing'");
+    }
+
+    [Fact]
+    public async Task should_report_invalid_keyed_options_together_with_other_failed_checks()
+    {
+        // given - the default limiter registers the runner first, so it runs before the options' own startup check
+        var services = _CreateServices();
+        services.AddKeyedAttemptLimiter(_Security, static options => options.CacheName = _SecurityCache);
+        services.AddKeyedAttemptLimiter("reveals", options => _Configure(options, "missing"));
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        var failures = (await act.Should().ThrowAsync<StartupValidationException>()).Which.InnerExceptions;
+        failures.Should().HaveCount(2);
+        failures.Should().ContainSingle(static x => x is OptionsValidationException);
+        failures.Should().ContainSingle(static x => x is MissingRequiredServiceException);
+    }
+
+    [Fact]
+    public async Task should_fail_startup_when_a_keyed_limiter_needs_a_default_cache_and_none_exists()
+    {
+        // given
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddKeyedAttemptLimiter(_Security, static options => options.SubjectKey = _SubjectKey);
+        await using var provider = services.BuildServiceProvider();
+
+        // when
+        var act = () => _StartAsync(provider);
+
+        // then
+        await act.Should()
+            .ThrowAsync<MissingRequiredServiceException>()
+            .WithMessage("*ICache is not registered*'security'*");
+    }
+
+    [Fact]
     public async Task should_validate_keyed_options_by_name()
     {
         // given - the default limiter's valid options must not mask the keyed limiter's invalid ones

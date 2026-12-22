@@ -1,5 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Buffers;
+using System.Collections;
 using Headless.Caching;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,6 +73,7 @@ public sealed class InMemoryCacheCapacityPolicyTests : TestBase
             "set-if-lower",
             "set-add",
             "get-or-add",
+            "upsert-raw",
         ];
 
     [Theory]
@@ -250,12 +253,19 @@ public sealed class InMemoryCacheCapacityPolicyTests : TestBase
         var grow = async () => await cache.UpsertAsync("a", "1234567", _Ttl, AbortToken);
         var replace = async () => await cache.TryReplaceAsync("a", "1234567", _Ttl, AbortToken);
         var swap = async () => await cache.TryReplaceIfEqualAsync("a", "12345", "1234567", _Ttl, AbortToken);
+        var insertMany = async () =>
+            await cache.UpsertAllAsync(
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["a"] = "1234567" },
+                _Ttl,
+                AbortToken
+            );
 
         // then
         await insert.Should().ThrowAsync<CacheCapacityExceededException>();
         await grow.Should().ThrowAsync<CacheCapacityExceededException>();
         await replace.Should().ThrowAsync<CacheCapacityExceededException>();
         await swap.Should().ThrowAsync<CacheCapacityExceededException>();
+        await insertMany.Should().ThrowAsync<CacheCapacityExceededException>();
         (await cache.GetAsync<string>("a", AbortToken)).Value.Should().Be("12345");
         cache.CurrentMemorySize.Should().Be(9);
     }
@@ -295,7 +305,144 @@ public sealed class InMemoryCacheCapacityPolicyTests : TestBase
     }
 
     [Fact]
-    public async Task should_account_the_items_a_refused_batch_already_stored()
+    public async Task should_refuse_growing_a_set_or_a_counter_past_the_memory_cap()
+    {
+        // given - a set costs one byte per member, a counter one byte per digit, and no item cap applies
+        var cache = _CreateCache(
+            new InMemoryCacheOptions
+            {
+                MaxItems = null,
+                MaxMemorySize = 3,
+                SizeCalculator = static value => value is ICollection set ? set.Count : $"{value}".Length,
+                CapacityPolicy = _Reject,
+            }
+        );
+        await cache.SetAddAsync("set", ["one", "two"], _Ttl, AbortToken);
+        await cache.IncrementAsync("counter", 9L, _Ttl, AbortToken);
+
+        // when
+        var addMember = async () => await cache.SetAddAsync("set", ["three"], _Ttl, AbortToken);
+        var addDigit = async () => await cache.IncrementAsync("counter", 1L, _Ttl, AbortToken);
+
+        // then
+        await addMember.Should().ThrowAsync<CacheCapacityExceededException>();
+        await addDigit.Should().ThrowAsync<CacheCapacityExceededException>();
+        (await cache.GetSetAsync<string>("set", cancellationToken: AbortToken)).Value.Should().HaveCount(2);
+        (await cache.GetAsync<long>("counter", AbortToken)).Value.Should().Be(9);
+        cache.CurrentMemorySize.Should().Be(3);
+    }
+
+    [Theory]
+    [InlineData("123456", true)]
+    [InlineData("123456789", false)]
+    public async Task should_judge_a_refreshed_reserve_by_the_room_left_after_it_is_replaced(string fresh, bool fits)
+    {
+        // given - a stale reserve (4 bytes), a live entry (2), and an expired one (4) fill the cache
+        var cache = _CreateSizedCache(maxMemorySize: 10);
+        var options = new CacheEntryOptions
+        {
+            Duration = TimeSpan.FromMinutes(1),
+            IsFailSafeEnabled = true,
+            FailSafeMaxDuration = TimeSpan.FromHours(5),
+        };
+        await cache.UpsertEntryAsync("reserve", "1234", options, AbortToken);
+        await cache.UpsertAsync("live", "12", _Ttl, AbortToken);
+        await cache.UpsertAsync("expired", "1234", TimeSpan.FromMinutes(1), AbortToken);
+        _timeProvider.Advance(TimeSpan.FromMinutes(1));
+
+        // when
+        var refresh = async () =>
+            await cache.GetOrAddAsync("reserve", _ => ValueTask.FromResult<string?>(fresh), options, AbortToken);
+
+        // then - the reap frees the expired entry, never the reserve being replaced
+        if (fits)
+        {
+            await refresh.Should().NotThrowAsync();
+            (await cache.GetAsync<string>("reserve", AbortToken)).Value.Should().Be(fresh);
+            cache.CurrentMemorySize.Should().Be(8);
+        }
+        else
+        {
+            await refresh.Should().ThrowAsync<CacheCapacityExceededException>();
+            cache.CurrentMemorySize.Should().Be(6);
+
+            // The refused refresh leaves the reserve reapable for the next write that needs its room.
+            await cache.UpsertAsync("new", "12345678", _Ttl, AbortToken);
+            cache.CurrentMemorySize.Should().Be(10);
+        }
+    }
+
+    [Fact]
+    public async Task should_reap_an_entry_whose_write_started_before_a_clear()
+    {
+        // given - the factory outlives a clear, and a reap in between consumes the clear's signal
+        var cache = _CreateCache(new InMemoryCacheOptions { MaxItems = 1, CapacityPolicy = _Reject });
+        await cache.UpsertAsync("old", 1L, _Ttl, AbortToken);
+
+        await cache.GetOrAddAsync(
+            "late",
+            async _ =>
+            {
+                _timeProvider.Advance(TimeSpan.FromSeconds(1));
+                await cache.ClearAsync(AbortToken);
+                _timeProvider.Advance(TimeSpan.FromSeconds(1));
+                await cache.UpsertAsync("reaps-old", 1L, _Ttl, AbortToken);
+                await cache.RemoveAsync("reaps-old", AbortToken);
+
+                return 1L;
+            },
+            new CacheEntryOptions { Duration = TimeSpan.FromHours(1) },
+            AbortToken
+        );
+        (await cache.ExistsAsync("late", AbortToken)).Should().BeFalse("the clear is newer than the write");
+
+        // when
+        await cache.UpsertAsync("new", 1L, _Ttl, AbortToken);
+
+        // then
+        (await cache.ExistsAsync("new", AbortToken)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_not_refuse_a_write_that_fits_while_its_key_is_being_removed()
+    {
+        // given - only one key ever exists, so a cap of one always has room for it
+        var cache = _CreateCache(new InMemoryCacheOptions { MaxItems = 1, CapacityPolicy = _Reject });
+
+        // when
+        var act = () =>
+            Task.WhenAll(
+                Enumerable
+                    .Range(0, 4)
+                    .Select(worker =>
+                        Task.Run(
+                            async () =>
+                            {
+                                for (var i = 0; i < 50_000; i++)
+                                {
+                                    if (worker % 2 == 0)
+                                    {
+                                        await cache.UpsertAsync("only", 1L, _Ttl, AbortToken);
+                                    }
+                                    else
+                                    {
+                                        await cache.RemoveAsync("only", AbortToken);
+                                    }
+                                }
+                            },
+                            AbortToken
+                        )
+                    )
+            );
+
+        // then
+        await act.Should().NotThrowAsync();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_account_the_items_a_refused_batch_already_stored(bool insertOnly)
     {
         // given
         var cache = _CreateSizedCache(maxMemorySize: 5);
@@ -307,7 +454,10 @@ public sealed class InMemoryCacheCapacityPolicyTests : TestBase
         };
 
         // when
-        var act = async () => await cache.UpsertAllAsync(batch, _Ttl, AbortToken);
+        var act = async () =>
+            insertOnly
+                ? await cache.TryInsertAllAsync(batch, _Ttl, AbortToken)
+                : await cache.UpsertAllAsync(batch, _Ttl, AbortToken);
 
         // then - no rollback, so the counters must match what stayed
         await act.Should().ThrowAsync<CacheCapacityExceededException>();
@@ -328,6 +478,8 @@ public sealed class InMemoryCacheCapacityPolicyTests : TestBase
         // when
         var act = async () => await cache.UpsertAsync("refused", 1L, _Ttl, AbortToken);
         await act.Should().ThrowAsync<CacheCapacityExceededException>();
+        var actEntry = async () => await cache.UpsertEntryAsync("refused", 1L, _Ttl, AbortToken);
+        await actEntry.Should().ThrowAsync<CacheCapacityExceededException>();
         await cache.UpsertAsync("live-0", 2L, _Ttl, AbortToken);
         await ((CacheEventsHub)cache.Events).DrainAsync(AbortToken);
 
@@ -535,6 +687,12 @@ public sealed class InMemoryCacheCapacityPolicyTests : TestBase
     {
         var batch = new Dictionary<string, long>(StringComparer.Ordinal) { [key] = 1 };
         var options = new CacheEntryOptions { Duration = _Ttl };
+
+        if (write is "upsert-raw")
+        {
+            await cache.UpsertRawAsync(key, new ReadOnlySequence<byte>([1]), options, AbortToken);
+            return;
+        }
 
         _ = write switch
         {

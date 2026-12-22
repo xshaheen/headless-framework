@@ -119,7 +119,7 @@ builder.Services.AddHeadlessCaching(setup =>
 - `UpsertAllAsync` and `TryInsertAllAsync` throw at the first item that does not fit. The items before it stay stored.
 - `GetOrAddAsync` throws after the factory ran when its value does not fit. Keep recomputable data in an `EvictLru` cache.
 - Do not use this policy for the local tier of a hybrid cache. A full local tier would fail calls the remote tier can answer.
-- Writes run one at a time under this policy. Reads stay lock-free.
+- Writes and removals run one at a time under this policy. Reads of live entries stay lock-free.
 - Size the cap for the live entries you expect. A full cache refuses every new key until an entry expires or is removed. Without `MaxItems` or `MaxMemorySize`, the policy fails options validation.
 
 ---

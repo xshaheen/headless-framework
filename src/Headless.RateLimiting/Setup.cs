@@ -227,12 +227,21 @@ public static class SetupAttemptLimiter
 
         private IServiceCollection _AddKeyedAttemptLimiterCore(string name)
         {
-            // One check per limiter: each selects its own cache.
-            services.AddStartupValidator(provider => new AttemptLimiterCacheStartupValidator(
-                _GetOptions(provider, name),
-                provider,
-                name
-            ));
+            // One check per limiter, because each selects its own cache, and only one however often the name is
+            // configured, so a single mistake is reported once.
+            if (
+                !services.Any(d =>
+                    d.ServiceType == typeof(AttemptLimiterCacheStartupValidator) && Equals(d.ServiceKey, name)
+                )
+            )
+            {
+                services.AddKeyedSingleton(name, (provider, _) =>
+                    new AttemptLimiterCacheStartupValidator(_GetOptions(provider, name), provider, name)
+                );
+                services.AddStartupValidator(provider =>
+                    provider.GetRequiredKeyedService<AttemptLimiterCacheStartupValidator>(name)
+                );
+            }
 
             services.TryAddSingleton(TimeProvider.System);
             services.AddHeadlessGuidGenerator();
@@ -264,6 +273,14 @@ public static class SetupAttemptLimiter
         }
     }
 
-    private static IOptions<AttemptLimiterOptions> _GetOptions(IServiceProvider provider, string name) =>
-        Options.Create(provider.GetRequiredService<IOptionsMonitor<AttemptLimiterOptions>>().Get(name));
+    private static NamedOptions _GetOptions(IServiceProvider provider, string name) =>
+        new(provider.GetRequiredService<IOptionsMonitor<AttemptLimiterOptions>>(), name);
+
+    // Reads the options on first use, as IOptions<T> does. Invalid options then fail inside the startup check, which
+    // reports them with every other failed check, instead of failing while the container builds the checks.
+    private sealed class NamedOptions(IOptionsMonitor<AttemptLimiterOptions> monitor, string name)
+        : IOptions<AttemptLimiterOptions>
+    {
+        public AttemptLimiterOptions Value => monitor.Get(name);
+    }
 }
