@@ -502,6 +502,8 @@ public sealed class JobSignalTests : TestBase
         {
             jobs.AddModule<SignalTestModule>();
             jobs.SetSignalEarlyReplyLifetime(TimeSpan.FromSeconds(30));
+            // The dispatcher runs due jobs even before the host starts, and would race the manual claim below.
+            jobs.DisableBackgroundServices();
         });
 
         using var host = builder.Build();
