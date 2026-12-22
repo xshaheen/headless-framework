@@ -12,6 +12,15 @@
           ],
           "description": "The registered cache-instance name surfaced on the headless.cache.name telemetry dimension. Set at registration for named instances; null for the unkeyed default (which reports as \"default\"). Instrumentation metadata only: it does not affect cache behavior."
         },
+        "CapacityPolicy": {
+          "type": "string",
+          "enum": [
+            "EvictLru",
+            "RejectNewEntries"
+          ],
+          "description": "Gets or sets what a write does when the cache is at MaxItems or MaxMemorySize: evict least-recently-used entries, or refuse the write. Use InMemoryCacheCapacityPolicy.RejectNewEntries for entries whose loss is a security failure, such as attempt counters. It needs at least one of the two caps. Default: InMemoryCacheCapacityPolicy.EvictLru.",
+          "default": "EvictLru"
+        },
         "CloneValues": {
           "type": "boolean",
           "description": "Gets or sets whether retrieved and stored values are deep-cloned (via JSON round-trip) so that mutations to the caller's copy do not corrupt the cached entry and vice versa. Adds serialization overhead on every read and write; enable only when cached objects are mutable and shared. Default: false.",
@@ -168,7 +177,7 @@
             "integer",
             "null"
           ],
-          "description": "Gets or sets the maximum number of items the cache may hold before triggering LRU eviction. null disables the item-count cap. Default: 10 000.",
+          "description": "Gets or sets the maximum number of items the cache may hold before CapacityPolicy applies. null disables the item-count cap. Default: 10 000.",
           "default": 10000
         },
         "MaxMemorySize": {
@@ -176,7 +185,7 @@
             "integer",
             "null"
           ],
-          "description": "Gets or sets the maximum total memory footprint in bytes for all cached entries combined. Requires SizeCalculator to be set. null disables the memory cap. When the cap is exceeded, LRU eviction removes entries until the cache fits within the limit."
+          "description": "Gets or sets the maximum total memory footprint in bytes for all cached entries combined. Requires SizeCalculator to be set. null disables the memory cap. At the cap, CapacityPolicy decides between LRU eviction and refusing the write."
         },
         "ShouldThrowOnMaxEntrySizeExceeded": {
           "type": "boolean",
@@ -210,6 +219,15 @@
                     "null"
                   ],
                   "description": "The registered cache-instance name surfaced on the headless.cache.name telemetry dimension. Set at registration for named instances; null for the unkeyed default (which reports as \"default\"). Instrumentation metadata only: it does not affect cache behavior."
+                },
+                "CapacityPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "EvictLru",
+                    "RejectNewEntries"
+                  ],
+                  "description": "Gets or sets what a write does when the cache is at MaxItems or MaxMemorySize: evict least-recently-used entries, or refuse the write. Use InMemoryCacheCapacityPolicy.RejectNewEntries for entries whose loss is a security failure, such as attempt counters. It needs at least one of the two caps. Default: InMemoryCacheCapacityPolicy.EvictLru.",
+                  "default": "EvictLru"
                 },
                 "CloneValues": {
                   "type": "boolean",
@@ -367,7 +385,7 @@
                     "integer",
                     "null"
                   ],
-                  "description": "Gets or sets the maximum number of items the cache may hold before triggering LRU eviction. null disables the item-count cap. Default: 10 000.",
+                  "description": "Gets or sets the maximum number of items the cache may hold before CapacityPolicy applies. null disables the item-count cap. Default: 10 000.",
                   "default": 10000
                 },
                 "MaxMemorySize": {
@@ -375,7 +393,7 @@
                     "integer",
                     "null"
                   ],
-                  "description": "Gets or sets the maximum total memory footprint in bytes for all cached entries combined. Requires SizeCalculator to be set. null disables the memory cap. When the cap is exceeded, LRU eviction removes entries until the cache fits within the limit."
+                  "description": "Gets or sets the maximum total memory footprint in bytes for all cached entries combined. Requires SizeCalculator to be set. null disables the memory cap. At the cap, CapacityPolicy decides between LRU eviction and refusing the write."
                 },
                 "ShouldThrowOnMaxEntrySizeExceeded": {
                   "type": "boolean",

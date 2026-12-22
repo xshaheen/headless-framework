@@ -7,11 +7,13 @@ namespace Headless.RateLimiting;
 
 /// <summary>Options for <see cref="IAttemptLimiter"/>.</summary>
 [PublicAPI]
-[ConfigurationSchema(SectionPath)]
+[ConfigurationSchema(SectionPath, AllowNamedSections = true)]
 public sealed class AttemptLimiterOptions
 {
     /// <summary>
     /// The canonical configuration section path for attempt limiter options (<c>Headless:RateLimiting</c>).
+    /// <c>AddAttemptLimiter</c> binds this section; <c>AddKeyedAttemptLimiter</c> binds
+    /// <c>Headless:RateLimiting:{name}</c>.
     /// </summary>
     public const string SectionPath = "Headless:RateLimiting";
 

@@ -52,7 +52,8 @@ public sealed class InMemoryCacheConfigurationSchemaTests
                         "MaxItems": 2000,
                         "CloneValues": true,
                         "orders": {
-                          "MaxItems": 500
+                          "MaxItems": 500,
+                          "CapacityPolicy": "RejectNewEntries"
                         }
                       }
                     }
@@ -62,6 +63,11 @@ public sealed class InMemoryCacheConfigurationSchemaTests
             )
             .Should()
             .BeEmpty();
+
+        schema
+            .Validate("""{ "Headless": { "Caching": { "InMemory": { "CapacityPolicy": "Reject" } } } }""")
+            .Should()
+            .NotBeEmpty();
 
         schema
             .Validate("""{ "Headless": { "Caching": { "InMemory": { "MaxItemss": 2000 } } } }""")

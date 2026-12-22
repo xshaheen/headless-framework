@@ -13,7 +13,7 @@ packages:
 dotnet add package Headless.RateLimiting.Dashboard
 ```
 
-`AddRateLimiting()` adds the Rate limits module under the id `rate-limiting`, in the Platform product, with a Rate limits sidebar entry whose count is the number of declared purposes. It needs `AddAttemptLimiter(...)` in the same host: a host without it fails to start with a message naming that call.
+`AddRateLimiting()` adds the Rate limits module under the id `rate-limiting`, in the Platform product, with a Rate limits sidebar entry whose count is the number of declared purposes. It needs `AddAttemptLimiter(...)` in the same host: a host without it fails to start with a message naming that call. The module shows the default limiter only: purposes and counters of a limiter registered with `AddKeyedAttemptLimiter(...)` do not appear.
 
 ```csharp
 using Headless.Caching;

@@ -12,12 +12,18 @@ namespace Headless.RateLimiting;
 /// multi-tier (hybrid) cache, so a missing provider, a misspelled instance name, or a cache that hides remote failures
 /// refuses the start instead of failing or misreporting the first attempt.
 /// </summary>
+/// <param name="options">The options of the limiter to check.</param>
+/// <param name="services">The host's container.</param>
+/// <param name="limiterName">The key of the limiter to check, or <see langword="null"/> for the default one.</param>
 internal sealed class AttemptLimiterCacheStartupValidator(
     IOptions<AttemptLimiterOptions> options,
-    IServiceProvider services
+    IServiceProvider services,
+    string? limiterName = null
 ) : IHeadlessStartupValidator
 {
-    private const string _RequiredBy = "Headless attempt limiter counters";
+    private readonly string _requiredBy = limiterName is null
+        ? "Headless attempt limiter counters"
+        : $"Headless attempt limiter '{limiterName}' counters";
 
     /// <inheritdoc/>
     /// <exception cref="MissingRequiredServiceException">The selected cache has no registration.</exception>
@@ -56,7 +62,9 @@ internal sealed class AttemptLimiterCacheStartupValidator(
         // A cache's tier is only known from the instance, so resolve it, through the limiter: the built-in limiter's
         // factory refuses a multi-tier cache, and a custom limiter keeps its counters wherever it chooses. Resolving
         // makes no call to the store.
-        _ = services.GetRequiredService<IAttemptLimiter>();
+        _ = limiterName is null
+            ? services.GetRequiredService<IAttemptLimiter>()
+            : services.GetRequiredKeyedService<IAttemptLimiter>(limiterName);
 
         return Task.CompletedTask;
     }
@@ -84,11 +92,11 @@ internal sealed class AttemptLimiterCacheStartupValidator(
     private const string _CacheNameOption =
         $"{nameof(AttemptLimiterOptions)}.{nameof(AttemptLimiterOptions.CacheName)}";
 
-    private static void _Throw(string service, string remedy)
+    private void _Throw(string service, string remedy)
     {
         throw new MissingRequiredServiceException(
-            $"Headless startup validation failed: {service} is not registered (required by {_RequiredBy}). {remedy}",
-            [new RequiredServiceRegistration(typeof(ICache), _RequiredBy, remedy)]
+            $"Headless startup validation failed: {service} is not registered (required by {_requiredBy}). {remedy}",
+            [new RequiredServiceRegistration(typeof(ICache), _requiredBy, remedy)]
         );
     }
 }

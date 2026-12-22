@@ -179,6 +179,8 @@ builder.Services.AddAttemptLimiter(options =>
 });
 ```
 
+On a single node without Redis, count in a named in-memory cache that refuses new entries when it is full. The default policy evicts, so a caller who sprays subjects could push out an active lockout. At capacity, a new subject gets `AttemptLimiterUnavailableException`, and existing budgets keep charging and resetting. See [Refuse writes at capacity](caching/providers.md#refuse-writes-at-capacity).
+
 The counters need a single-tier cache: an `IRemoteCache` (Redis) or an `IInMemoryCache`. A hybrid cache hides remote failures. It reads a failed remote read as a miss, so `PeekAsync` would report `Count` 0. It also queues a failed remote removal for replay and reports it as done, so `ResetAsync` would return `true` while the lockout still holds. The host start therefore checks the selected cache:
 
 - With `CacheName` set, it checks the named cache.
@@ -261,6 +263,40 @@ result.ThrowIfRejected();
 Inject `IAttemptLimiterStore` for a seen-item quota. Use `store.GetKey(purpose, subject)` for custom state under the configured prefix, isolated from both built-in counters. `store.Cache` is the selected single-tier cache. Use `store.Fingerprinter.Compute(purpose, itemId)` for sensitive item identifiers. Your code owns the expiry, atomic updates and failure handling of custom state. Never dispose the shared cache.
 
 **Verify:** write custom state with `store.Cache.TryInsertAsync` and check that a second insert fails and `PeekAsync` still reports the original attempt count.
+
+### Run several limiters in one host
+
+Add a keyed limiter when two kinds of limits need different stores or failure behavior, such as fail-closed sign-in limits beside a fail-open HTTP edge limit:
+
+```csharp
+builder.Services.AddHeadlessCaching(setup =>
+{
+    setup.UseInMemory();
+    setup.AddNamed("security-limits", instance => instance.UseInMemory(options =>
+    {
+        options.MaxItems = 100_000;
+        options.CapacityPolicy = InMemoryCacheCapacityPolicy.RejectNewEntries;
+    }));
+});
+
+builder.Services.AddAttemptLimiter(); // the default limiter, bound from Headless:RateLimiting
+builder.Services.AddKeyedAttemptLimiter("security", options =>
+{
+    options.SubjectKey = builder.Configuration["SecurityLimits:SubjectKey"]!;
+    options.CacheName = "security-limits";
+});
+
+public sealed class SignInHandler([FromKeyedServices("security")] IAttemptLimiter limiter);
+```
+
+**Verify:** start the host. It fails with `MissingRequiredServiceException` naming the limiter when its `CacheName` is not registered, with `InvalidOperationException` when that cache is a hybrid, and with `OptionsValidationException` when its `SubjectKey` is invalid. In a test, charge one subject on both limiters: each reports `Count` 1.
+
+- `AddKeyedAttemptLimiter(name)` binds `Headless:RateLimiting:{name}`. The other overloads take an `IConfiguration`, an `Action<AttemptLimiterOptions>`, or an `Action<AttemptLimiterOptions, IServiceProvider>` after the name. Nothing is inherited from the default section. Do not name a limiter after an option or `Dashboard`, because those keys already have a meaning in that section.
+- It registers `IAttemptLimiter`, `IAttemptLimiterStore`, `AttemptSubjectFingerprinter`, and `IAttemptPurposeCatalog` under the key. It registers no unkeyed service, and `AddAttemptLimiter` is optional beside it.
+- Set `CacheName` on each limiter. The key alone separates nothing: limiters that share a cache, a `KeyPrefix`, and a `SubjectKey` charge the same counters. With `CacheName` `null`, a keyed limiter selects its cache as the default limiter does.
+- Read a keyed limiter's options with `IOptionsMonitor<AttemptLimiterOptions>.Get(name)`, not `IOptions<AttemptLimiterOptions>`.
+- To use a keyed limiter at the HTTP edge, pass it to `PartitionedAttemptRateLimiter<TResource>`.
+- The dashboard module shows the default limiter only.
 
 ### Declare and inspect purposes
 
