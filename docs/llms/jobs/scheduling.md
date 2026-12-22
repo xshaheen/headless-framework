@@ -356,6 +356,84 @@ public static class RiskWorkflowFactory
 - **Build-time and runtime validation.** `Decide(...)` and `Path(...)` immediately reject empty `Decide(...)` blocks, duplicate path names (empty paths included), invalid path names, and callbacks that add no step; `Build()` validates the completed workflow graph. `EnqueueAsync` enforces `SchedulerOptionsBuilder.MaxDecisionPaths` (default 64) per decider. At run time, `context.Decide(path)` requires a forward workflow step on a decider node; choosing an undeclared path, choosing a second conflicting path, or finishing `Succeeded`/`DueDone` without calling `Decide(...)` (including via `TerminateExecutionException`) records a non-retryable fatal verdict (`JobFailureFingerprints.InvalidDecision`). Repeating the same choice in one attempt is idempotent.
 - **Durable pruning.** When a decider succeeds, `SelectedDecisionPath` is persisted atomically with its `Succeeded`/`DueDone` status. Every unselected path root and all of its descendants (joins included) are durably marked `Skipped` with persisted skip reasons without invoking any handler. A bounded sweep finishes any skip cascade interrupted by a worker crash.
 
+#### External waits and signals
+
+Use `WaitFor(key, occurrence, timeout)` on a workflow node or decision path builder to pause a workflow for one external reply without occupying a worker thread. Declare each signal contract once with `JobSignalKey<T>(name, version)` (where `T : notnull`) and share it between the workflow builder, the sender (`IJobScheduler.SignalAsync` / `unit.Jobs.SignalAsync`), and downstream readers (`context.GetSignalAsync`).
+
+```csharp
+using Headless.Jobs;
+
+public sealed record PaymentCaptured(string ProviderRef, decimal Amount);
+public sealed record RequestPaymentArgs(string OrderId, string OperationId);
+public sealed record FulfilOrderArgs(string OrderId);
+public sealed record HandlePaymentTimeoutArgs(string OrderId);
+
+public static class PaymentSignalKeys
+{
+    public static readonly JobSignalKey<PaymentCaptured> Captured = new("payments.captured", "v1");
+}
+
+[Job("orders.fulfil-after-payment")]
+public sealed class FulfilAfterPaymentJob : IJob<FulfilOrderArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<FulfilOrderArgs> context, CancellationToken ct)
+    {
+        var signal = await context.GetSignalAsync(PaymentSignalKeys.Captured, ct);
+        if (!signal.TryGetValue(out var captured))
+        {
+            context.Fail("Payment capture signal was missing.");
+        }
+
+        _ = captured.ProviderRef;
+    }
+}
+
+public static class PaymentWaitWorkflowFactory
+{
+    public static JobWorkflow Build(string orderId, string operationId)
+    {
+        var workflow = JobWorkflow.Named("order-payment").Start(new RequestPaymentArgs(orderId, operationId));
+        var wait = workflow
+            .Root.WaitFor(PaymentSignalKeys.Captured, operationId, TimeSpan.FromMinutes(30))
+            .Named("await-payment");
+
+        wait.Then(new FulfilOrderArgs(orderId));
+        wait.Catch(new HandlePaymentTimeoutArgs(orderId));
+
+        return workflow.Build();
+    }
+
+    public static Task<JobSignalOutcome> DeliverAsync(
+        IJobScheduler scheduler,
+        string operationId,
+        PaymentCaptured payload,
+        string? tenantId,
+        CancellationToken ct
+    )
+    {
+        return scheduler.SignalAsync(
+            PaymentSignalKeys.Captured,
+            operationId,
+            payload,
+            tenantId is null ? null : new JobSignalOptions { TenantId = tenantId },
+            ct
+        );
+    }
+}
+```
+
+- **Occurrence and uniqueness.** `occurrence` is the caller's unique business identity for this reply (validated like `JobContract.ValidateName`, compared ordinally, never reused). Enqueue reserves each `(scope, signalName, occurrence)` key atomically and rejects collisions.
+- **Build-time rules.** Each signal name may appear at most once on any ancestor chain (parallel decision branches may reuse the same signal key name with distinct occurrences). A wait cannot be a fan-out branch or join, cannot carry `Named(JobStepKey<T>)` (use `Named(string)` for a display label), and cannot call `Decide(...)`. `WaitFor` may be followed by `Then`, `FanOut`, another `WaitFor`, or `Catch`.
+- **Outcomes of `SignalAsync`.**
+  - `Delivered`: an armed wait consumed the payload, settled `Succeeded`, and released its successors in one transaction.
+  - `Stored`: no armed wait could consume the payload yet; held on a `Reserved` wait (never expires while owned) or stored as an unmatched early reply for up to `SetSignalEarlyReplyLifetime` (default 24 hours). An identical redelivery returns `Stored`.
+  - `AlreadyDelivered`: the wait already consumed an identical `(version, SHA-256 uncompressed JSON digest)` payload (holds even after workflow deletion while the tombstone is retained).
+  - `Closed`: the wait timed out (`JobFailureFingerprints.WaitTimedOut`), was cancelled or pruned, or its workflow ended without it.
+  - `Conflict`: the key holds a different payload digest or the wait expects a different contract version.
+- **Deterministic payloads.** Derive signal payloads strictly from the incoming event; adding non-deterministic timestamps or fresh GUIDs turns redeliveries into `Conflict`.
+- **Retention and bounds.** `options.SetSignalEarlyReplyLifetime(TimeSpan)` (default 24 hours), `options.SetSignalTombstoneRetention(TimeSpan)` (default 30 days from the later of closing and workflow deletion), and `scheduler.MaxUnmatchedSignalReplies` (default 1,000 active unmatched early replies per scope and signal name). A wait skipped because its parent failed keeps its key `Reserved` (with any held reply) until the workflow is deleted or ends in a non-retryable status (`Succeeded` or `Cancelled`).
+- **Reading signals.** `context.GetSignalAsync(key, ct)` reads the one ancestor wait with that key on the caller's chain and returns `JobValue<T>` (`Missing` on a `Catch` path after timeout or for non-descendants).
+
 #### Fan out and join
 
 Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. Pass a `JobStepKey<T>` to `FanOut(key, branches => ...)` to bind one output contract to every branch; branch labels (`b => b.Named("...")`) stay independent of the group key. A fan-out without a join throws `InvalidOperationException` at `Build()`.

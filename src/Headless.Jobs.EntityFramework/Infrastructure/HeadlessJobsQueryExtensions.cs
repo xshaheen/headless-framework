@@ -16,7 +16,11 @@ public static class HeadlessJobsQueryExtensions
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
         return filter.RunnableFunctions is { } runnable
-            ? q.Where(e => e.Function == JobContract.WorkflowCompletionFunction || runnable.Contains(e.Function))
+            ? q.Where(e =>
+                e.Function == JobContract.WorkflowCompletionFunction
+                || e.Function == JobContract.WorkflowWaitFunction
+                || runnable.Contains(e.Function)
+            )
             : q;
     }
 

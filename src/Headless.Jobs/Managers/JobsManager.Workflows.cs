@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Internal;
 using Headless.UnitOfWork;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs.Managers;
 
@@ -78,6 +80,183 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         return true;
     }
 
+    internal async Task<JobSignalOutcome> SendWorkflowSignalAsync(
+        string signalName,
+        string version,
+        string occurrence,
+        string payloadDigest,
+        byte[] payload,
+        JobSignalOptions? options,
+        IUnitOfWork? unitOfWork,
+        CancellationToken cancellationToken
+    )
+    {
+        var validatedSignalName = JobContract.ValidateName(signalName);
+        var validatedVersion = JobContract.ValidateVersion(version);
+        var validatedOccurrence = JobContract.ValidateName(occurrence);
+        Argument.IsNotNullOrWhiteSpace(payloadDigest);
+        Argument.IsNotNull(payload);
+
+        var resolvedTenantId = _ResolveSignalTargetTenant(options);
+
+        var coordinated = _TryCaptureCoordinatedContext(
+            unitOfWork,
+            JobContract.WorkflowWaitFunction,
+            requireSavepoints: true
+        );
+
+        var request = new JobSignalSendRequest
+        {
+            TenantId = resolvedTenantId,
+            SignalName = validatedSignalName,
+            Version = validatedVersion,
+            Occurrence = validatedOccurrence,
+            PayloadDigest = payloadDigest,
+            Payload = payload,
+            EarlyReplyLifetime = _signalEarlyReplyLifetime,
+            MaxUnmatchedReplies = _maxUnmatchedSignalReplies,
+        };
+
+        if (coordinated is { } context)
+        {
+            _PrepareCoordinatedWrite(context);
+            var result = await context
+                .Writer.WriteWorkflowSignalAsync(request, context.Relational, cancellationToken)
+                .ConfigureAwait(false);
+
+            var postCommit = new SignalCommittedSignal(this, result);
+            if (result.ChangedJobIds.Count > 0)
+            {
+                _SignalOnCommit(context, postCommit, JobChangeKind.TimeJob, [.. result.ChangedJobIds]);
+            }
+            else if (
+                result.EarliestWakeUtc is not null
+                || result.ReplacedExpiredReply is not null
+                || result.DiscardedVersionMismatches.Count > 0
+            )
+            {
+                _SignalOnCommit(context.UnitOfWork, postCommit);
+            }
+
+            return result.Outcome;
+        }
+
+        var directResult = await persistenceProvider
+            .SendWorkflowSignalAsync(request, cancellationToken)
+            .ConfigureAwait(false);
+
+        _ApplySignalSideEffects(directResult);
+        return directResult.Outcome;
+    }
+
+    private string? _ResolveSignalTargetTenant(JobSignalOptions? options)
+    {
+        // Validate any present ambient tenant before handling explicit targeting or system fallback so a malformed
+        // blank ambient ID never routes to system scope or bypasses strict cross-tenant enforcement.
+        var ambient = _currentTenant?.Id;
+        if (ambient is not null)
+        {
+            JobTenantValidation.ValidateExplicitTenantId(ambient);
+            JobContract.ValidateName(ambient);
+        }
+
+        if (options?.TenantId is { } explicitTenant)
+        {
+            JobTenantValidation.ValidateExplicitTenantId(explicitTenant);
+            JobContract.ValidateName(explicitTenant);
+            JobTenantValidation.CheckCrossTenant(explicitTenant, ambient, _rejectCrossTenant);
+            return explicitTenant;
+        }
+
+        return ambient;
+    }
+
+    private void _ReportExpiredUnmatchedReplies(IReadOnlyList<ExpiredUnmatchedSignalReply>? expiredReplies)
+    {
+        if (expiredReplies is not { Count: > 0 })
+        {
+            return;
+        }
+
+        _metrics.UnmatchedSignalRepliesExpired(expiredReplies.Count);
+        foreach (var expired in expiredReplies)
+        {
+            JobsSignalLog.UnmatchedEarlyReplyExpired(
+                _logger,
+                expired.SignalName,
+                expired.Version ?? string.Empty,
+                expired.TenantId is null ? "system" : "tenant"
+            );
+        }
+    }
+
+    private void _ApplySignalSideEffects(JobSignalSendResult result)
+    {
+        if (result.ReplacedExpiredReply is { } expired)
+        {
+            _ReportExpiredUnmatchedReplies([expired]);
+        }
+
+        foreach (var discarded in result.DiscardedVersionMismatches)
+        {
+            JobsSignalLog.EarlyReplyVersionMismatchDiscarded(
+                _logger,
+                discarded.WorkflowId,
+                discarded.WaitJobId,
+                discarded.SignalName,
+                discarded.ExpectedVersion,
+                discarded.ActualVersion
+            );
+        }
+
+        if (result.EarliestWakeUtc is { } wake)
+        {
+            _jobsHostScheduler.RestartIfNeeded(wake);
+        }
+    }
+
+    private sealed record SignalCommittedSignal(JobsManager<TTimeJob, TCronJob> Manager, JobSignalSendResult Result)
+        : JobsPostCommitSignal($"signal:{Result.Outcome}")
+    {
+        public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            Manager._ApplySignalSideEffects(Result);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed record WorkflowExpiredSignalsCommittedSignal(
+        JobsManager<TTimeJob, TCronJob> Manager,
+        IReadOnlyList<ExpiredUnmatchedSignalReply> ExpiredReplies
+    ) : JobsPostCommitSignal($"workflow-expired-signals:{ExpiredReplies.Count}")
+    {
+        public override Task RunAsync(DateTimeOffset now, CancellationToken cancellationToken)
+        {
+            Manager._ReportExpiredUnmatchedReplies(ExpiredReplies);
+            return Task.CompletedTask;
+        }
+    }
+
+    private static bool _ContainsWait(TTimeJob root)
+    {
+        var pending = new Stack<TTimeJob>();
+        pending.Push(root);
+        while (pending.TryPop(out var node))
+        {
+            if (JobContract.IsWorkflowWaitFunction(node.Function))
+            {
+                return true;
+            }
+
+            foreach (var child in node.Children)
+            {
+                pending.Push(child);
+            }
+        }
+
+        return false;
+    }
+
     private async Task<TTimeJob> _AddWorkflowCoreAsync(
         TTimeJob root,
         string? workflowName,
@@ -85,7 +264,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         CancellationToken cancellationToken
     )
     {
-        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, root.Function, requireSavepoints: false);
+        var containsWait = _ContainsWait(root);
+        var coordinated = _TryCaptureCoordinatedContext(unitOfWork, root.Function, requireSavepoints: containsWait);
         using var scheduleActivity = JobsDiagnostics.StartSchedule(JobType.TimeJob, root.Function);
         var traceParent = JobTraceParent.Capture(scheduleActivity);
         var now = timeProvider.GetUtcNow();
@@ -164,7 +344,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             if (coordinated is { } context)
             {
                 _PrepareCoordinatedWrite(context);
-                await context
+                var seedResult = await context
                     .Writer.WriteWorkflowAsync(
                         instance,
                         root,
@@ -186,14 +366,24 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     workflowInstanceId: instance.Id
                 );
 
+                if (seedResult.ReplacedExpiredSignalReplies is { Count: > 0 } expiredOnCoordinated)
+                {
+                    _SignalOnCommit(
+                        context.UnitOfWork,
+                        new WorkflowExpiredSignalsCommittedSignal(this, expiredOnCoordinated)
+                    );
+                }
+
                 return root;
             }
 
-            await persistenceProvider
+            var directSeedResult = await persistenceProvider
                 .AddWorkflowAsync(instance, root, completionJob, seeder, cancellationToken)
                 .ConfigureAwait(false);
 
             persisted = true;
+
+            _ReportExpiredUnmatchedReplies(directSeedResult.ReplacedExpiredSignalReplies);
 
             await _RunTimeJobSideEffectsAsync(_CaptureDue(root, dueTimes), nodeUtcNow: null, cancellationToken)
                 .ConfigureAwait(false);
@@ -292,6 +482,20 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 throw TimeJobEditGuard.WorkflowIdCallerSuppliedRefused();
             }
 
+            if (JobContract.IsWorkflowCompletionFunction(node.Function))
+            {
+                throw new JobValidatorException(
+                    $"Job function '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion and cannot be enqueued directly."
+                );
+            }
+
+            if (!allowStepMetadata && JobContract.IsWorkflowWaitFunction(node.Function))
+            {
+                throw new JobValidatorException(
+                    $"Job function '{JobContract.WorkflowWaitFunction}' is reserved for internal workflow waits and cannot be enqueued directly."
+                );
+            }
+
             if (allowStepMetadata)
             {
                 ChainRunConditionRules.ValidateWorkflowStepMetadata(
@@ -302,19 +506,20 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                     node.SelectedDecisionPath,
                     node.DecisionPath,
                     node.DeclaredDecisionPaths,
-                    static message => new JobValidatorException(message)
+                    static message => new JobValidatorException(message),
+                    node.SignalName,
+                    node.SignalVersion,
+                    node.SignalOccurrence,
+                    node.WaitTimeoutTicks,
+                    node.WaitArmedAt,
+                    node.ExecutionTime,
+                    node.JoinId,
+                    node.JoinPolicy
                 );
             }
             else if (TimeJobEditGuard.HasCallerSuppliedWorkflowMetadataOnCreate(node))
             {
                 throw TimeJobEditGuard.WorkflowMetadataCallerSuppliedRefused();
-            }
-
-            if (JobContract.IsWorkflowCompletionFunction(node.Function))
-            {
-                throw new JobValidatorException(
-                    $"Job function '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion and cannot be enqueued directly."
-                );
             }
 
             foreach (var child in node.Children)

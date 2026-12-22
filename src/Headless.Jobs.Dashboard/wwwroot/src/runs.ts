@@ -81,6 +81,16 @@ export interface Run {
   decisionPath?: string
   /** Selected decision path recorded on a decider when it succeeded. */
   selectedDecisionPath?: string
+  /** Signal contract name on a workflow wait node. */
+  signalName?: string
+  /** Signal occurrence on a workflow wait node. */
+  signalOccurrence?: string
+  /** When the workflow wait was armed (its parent's terminal timestamp). */
+  waitArmedAt?: string
+  /** Immutable workflow wait deadline derived from WaitArmedAt + WaitTimeoutTicks. */
+  waitDueAt?: string
+  /** Current wait lifecycle outcome (Reserved, Armed, Delivered, Timed out, Cancelled, Skipped). */
+  waitOutcome?: string
   businessKey?: string
   cancelRequested?: boolean
   version: string
@@ -582,6 +592,32 @@ export function branchSummary(branches: readonly JoinBranch[]) {
     .map((status) => `${counts.get(status)} ${statusLabel(status)}`)
 
   return `${ended} of ${branches.length} ended: ${parts.join(', ')}`
+}
+
+/** An unmatched early signal reply awaiting workflow enqueue; payloads stay hidden. */
+export interface UnmatchedSignalReply {
+  /** Deterministic opaque identifier used for selection so business and tenant values stay out of URLs. */
+  id: string
+  signalName: string
+  occurrence: string
+  version: string
+  tenantId?: string
+  receivedAt: string
+  expiresAt: string
+}
+
+export interface UnmatchedSignalPage {
+  items: UnmatchedSignalReply[]
+  nextCursor?: string
+  snapshotAt?: string
+}
+
+export async function fetchUnmatchedSignals(api: DashboardApi, limit = 100, after?: string) {
+  return await api.request<UnmatchedSignalPage>({
+    method: 'GET',
+    path: 'jobs/signals/unmatched',
+    query: after ? { limit: String(limit), after } : { limit: String(limit) },
+  })
 }
 
 export async function fetchAttempts(api: DashboardApi, id: string) {

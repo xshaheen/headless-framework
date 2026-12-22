@@ -128,4 +128,24 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
         Guid workflowId,
         CancellationToken cancellationToken
     ) => _core.CancelWorkflowAsync(workflowId, cancellationToken);
+
+    Task<JobSignalOutcome> IWorkflowTimeJobManager<TTimeJob>.SendWorkflowSignalAsync(
+        string signalName,
+        string version,
+        string occurrence,
+        string payloadDigest,
+        byte[] payload,
+        JobSignalOptions? options,
+        CancellationToken cancellationToken
+    ) =>
+        _core.SendWorkflowSignalAsync(
+            signalName,
+            version,
+            occurrence,
+            payloadDigest,
+            payload,
+            options,
+            unitOfWork,
+            cancellationToken
+        );
 }

@@ -64,6 +64,8 @@ public sealed class PostgreSqlSharedSchemaTests(PostgreSqlSharedSchemaFixture fi
         "cron_job_occurrence_attempts",
         "cron_job_occurrences",
         "cron_jobs",
+        "job_signal_keys",
+        "job_signal_quota_buckets",
         "job_values",
         "time_job_attempts",
         "time_job_idempotency_reservations",

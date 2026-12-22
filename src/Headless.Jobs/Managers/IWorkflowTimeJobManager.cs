@@ -15,4 +15,14 @@ internal interface IWorkflowTimeJobManager<TTimeJob>
     Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken);
 
     Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken);
+
+    Task<JobSignalOutcome> SendWorkflowSignalAsync(
+        string signalName,
+        string version,
+        string occurrence,
+        string payloadDigest,
+        byte[] payload,
+        JobSignalOptions? options,
+        CancellationToken cancellationToken
+    );
 }

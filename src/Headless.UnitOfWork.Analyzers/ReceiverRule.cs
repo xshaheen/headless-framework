@@ -62,6 +62,7 @@ internal sealed record ReceiverRule(
                 "ScheduleKeyedAsync",
                 "ReplaceKeyedAsync",
                 "CancelKeyedAsync",
+                "SignalAsync",
             ],
             "Jobs",
             AccessorShape.Property,

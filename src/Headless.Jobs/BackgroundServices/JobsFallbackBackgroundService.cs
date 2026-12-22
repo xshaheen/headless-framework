@@ -349,6 +349,21 @@ internal sealed class JobsFallbackBackgroundService(
         }
 
         await internalJobsManager.DeleteExpiredIdempotencyReservationsAsync(cancellationToken).ConfigureAwait(false);
+        const int maxSignalSweepBatchesPerPass = 20;
+        for (var pass = 0; pass < maxSignalSweepBatchesPerPass; pass++)
+        {
+            var sweep = await internalJobsManager.SweepExpiredSignalKeysAsync(cancellationToken).ConfigureAwait(false);
+            if (
+                sweep is null
+                || (
+                    sweep.ExpiredUnmatchedReplies.Count < JobValueLimits.DefaultSignalSweepBatchSize
+                    && sweep.DeletedTombstones < JobValueLimits.DefaultSignalSweepBatchSize
+                )
+            )
+            {
+                break;
+            }
+        }
         _reservationDuty?.RecordProgress();
     }
 

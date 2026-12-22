@@ -1644,4 +1644,147 @@ describe('jobs create form', () => {
     expect(field(panel(pruned.id), 'Decision path')).toBe('manual review')
     expect(field(panel(pruned.id), 'Skipped because')).toBe('Decision path was not selected.')
   })
+
+  it('shows wait details using immutable waitDueAt without exposing payloads', async () => {
+    const wait = run('Idle', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay  001',
+      waitArmedAt: '2026-11-05T10:00:00Z',
+      waitDueAt: '2026-11-05T10:30:00Z',
+      // Retry backoff moved executionTime past the immutable wait deadline; Wait due must still show waitDueAt.
+      executionTime: '2026-11-05T12:00:00Z',
+      waitOutcome: 'Armed',
+    })
+    const actor = user()
+    const view = list({ runs: [wait] })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    await actor.click(within(panel(wait.id)).getByRole('tab', { name: 'Overview' }))
+
+    expect(field(panel(wait.id), 'Signal')).toBe('payment.captured')
+    expect(field(panel(wait.id), 'Occurrence')).toBe('pay  001')
+    const occurrenceEl = within(panel(wait.id)).getByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'pay  001',
+    )
+    expect(occurrenceEl.style.whiteSpace).toBe('break-spaces')
+    expect(field(panel(wait.id), 'Wait outcome')).toBe('Armed')
+    expect(within(panel(wait.id)).getByText('Armed', { selector: 'dt' })).toBeTruthy()
+    const waitDueDt = within(panel(wait.id)).getByText('Wait due', { selector: 'dt' })
+    const waitDueTime = waitDueDt.nextElementSibling?.querySelector('time')
+    expect(waitDueTime?.getAttribute('dateTime')).toBe('2026-11-05T10:30:00Z')
+    expect(within(panel(wait.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+    expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
+  })
+
+  it('lists unmatched early signal replies with opaque URL selection, paging, refresh, and removed-row sync', async () => {
+    const actor = user()
+    const requestedLimits: (string | readonly string[] | undefined)[] = []
+    // Use a 20-row mocked page (22 total) so the virtualizer keeps the load-more sentinel below the fold while
+    // staying well under Vitest's 5s timeout on slower CI runners.
+    let current = Array.from({ length: 22 }, (_, index) => ({
+      id: `opaque${index.toString(16).padStart(8, '0')}`,
+      signalName: 'payment.captured',
+      occurrence: index === 0 ? 'early  42' : `early-${index}`,
+      version: 'v1',
+      tenantId: index % 2 === 0 ? 'tenant-a' : 'tenant-b',
+      receivedAt: '2026-11-05T09:55:00Z',
+      expiresAt: '2026-11-06T09:55:00Z',
+    }))
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/signals/unmatched') {
+            requestedLimits.push(request.query?.limit)
+            const offset = request.query?.after ? Number(request.query.after) : 0
+            const items = current.slice(offset, offset + 20)
+            const nextCursor = offset + items.length < current.length ? String(offset + items.length) : undefined
+            return { items, nextCursor, snapshotAt: '2026-11-05T10:00:00Z' }
+          }
+
+          return undefined
+        },
+      },
+      { path: 'signals/unmatched' },
+    )
+
+    const tableOccurrenceEl = await screen.findByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'early  42',
+    )
+    expect(requestedLimits).toEqual(['100'])
+    expect(tableOccurrenceEl.style.whiteSpace).toBe('break-spaces')
+    const firstRow = tableOccurrenceEl.closest('[role="row"]') as HTMLElement
+    expect(firstRow).toBeTruthy()
+    expect(firstRow.textContent).toContain('tenant-a')
+
+    await actor.click(firstRow)
+    const detail = screen.getByRole('region', { name: /Unmatched signal payment\.captured early\s+42/ })
+    expect(detail.textContent).toContain('Hidden in the dashboard')
+    const panelOccurrenceEls = within(detail).getAllByText(
+      (_, el) => el?.tagName === 'BDI' && el.textContent === 'early  42',
+    )
+    expect(panelOccurrenceEls.some((el) => el.style.whiteSpace === 'break-spaces')).toBe(true)
+    // Selection uses opaque IDs; raw tenant, signal name, and occurrence never enter the URL.
+    expect(view.location().search).toContain('open=opaque00000000')
+    expect(view.location().search).not.toContain('tenant-a')
+    expect(view.location().search).not.toContain('early')
+
+    // Load more reaches the oldest reply on page 2 via nextCursor.
+    await actor.click(screen.getByRole('button', { name: /Load more/i }))
+    expect(await screen.findByText('early-21')).toBeTruthy()
+
+    // Removing the open row and clicking persistent Refresh clears ?open= so the inspector stays in sync.
+    current = current.slice(1)
+    await actor.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: /Unmatched signal payment\.captured early\s+42/ })).toBeNull()
+      expect(view.location().search).not.toContain('open=')
+    })
+
+    // Pressing J moves row focus without re-opening a phantom inspector panel.
+    await actor.keyboard('j')
+    expect(view.location().search).not.toContain('open=')
+  })
+
+  it('omits the Arguments tab for a workflow wait even when the viewer lacks payload permission', async () => {
+    const wait = run('Idle', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-no-perm',
+      waitArmedAt: '2026-11-05T10:00:00Z',
+      waitDueAt: '2026-11-05T10:30:00Z',
+      waitOutcome: 'Armed',
+    })
+    const actor = user()
+    const view = list({ runs: [wait] }, '', { permissions: { canReadPayload: false } })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    expect(within(panel(wait.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+    expect(within(panel(wait.id)).queryByText('Needs payload permission')).toBeNull()
+    expect(view.requests.some((request) => request.path === 'payload')).toBe(false)
+  })
+
+  it('shows terminal missing-timestamp copy on skipped un-armed waits and distinguishes :: occurrences', async () => {
+    const skippedWait = run('Skipped', {
+      function: '__headless_workflow_wait',
+      signalName: 'payment.captured',
+      signalOccurrence: 'pay-skipped',
+      waitOutcome: 'Skipped',
+      waitDueAt: undefined,
+      executionTime: undefined,
+    })
+    const actor = user()
+    list({ runs: [skippedWait] })
+
+    await actor.click(await screen.findByRole('row', { name: /__headless_workflow_wait/ }))
+    await actor.click(within(panel(skippedWait.id)).getByRole('tab', { name: 'Overview' }))
+    expect(field(panel(skippedWait.id), 'Armed')).toBe('Never armed')
+    expect(field(panel(skippedWait.id), 'Wait due')).toBe('Not set')
+  })
+
+  it('shows empty state and unambiguous row keys for unmatched signals', async () => {
+    open({ unmatchedSignals: [] }, { path: 'signals/unmatched' })
+    expect(await screen.findByText('No unmatched early replies')).toBeTruthy()
+  })
 })

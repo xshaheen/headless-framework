@@ -90,12 +90,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
-        return await _WithKeyedSavepointAsync(
+        var result = await _WithSavepointAsync(
                 context,
+                "keyed Jobs operation",
                 () => _ScheduleKeyedAsync(context, key, job, expectedGeneration, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
+        return result with { IsProvisional = true };
     }
 
     async Task<JobScheduleResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.CancelKeyedTimeJobAsync(
@@ -107,50 +109,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
-        return await _WithKeyedSavepointAsync(
+        var result = await _WithSavepointAsync(
                 context,
+                "keyed Jobs operation",
                 () => _CancelKeyedAsync(context, scope, key, expectedGeneration, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
-    }
-
-    private static async Task<JobScheduleResult> _WithKeyedSavepointAsync(
-        TDbContext context,
-        Func<Task<JobScheduleResult>> operation,
-        CancellationToken cancellationToken
-    )
-    {
-        var transaction = context.Database.CurrentTransaction!;
-        _RequireKeyedSavepoints(context);
-
-        var savepoint = "jobs_" + Guid.NewGuid().ToString("N")[..24];
-        // SaveChanges' automatic savepoint starts after the superseding ExecuteUpdate. Protect the entire kernel.
-        await transaction.CreateSavepointAsync(savepoint, cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var result = await operation().ConfigureAwait(false);
-            await transaction.ReleaseSavepointAsync(savepoint, cancellationToken).ConfigureAwait(false);
-            return result with { IsProvisional = true };
-        }
-        catch (Exception failure)
-        {
-            // Request cancellation must not skip restoration of a partially superseded generation.
-            using var rollbackBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            try
-            {
-                await transaction.RollbackToSavepointAsync(savepoint, rollbackBudget.Token).ConfigureAwait(false);
-            }
-            catch (Exception rollbackFailure)
-            {
-                throw new InvalidOperationException(
-                    "The keyed Jobs operation failed and its savepoint could not be restored. The caller transaction is not recoverable here; an outer rollback and fresh unit of work are required.",
-                    new AggregateException(failure, rollbackFailure)
-                );
-            }
-
-            throw;
-        }
+        return result with { IsProvisional = true };
     }
 
     async Task<JobIdempotencyEnqueueResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteIdempotentTimeJobAsync(
@@ -163,22 +129,62 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         await using var context = _CreateCoordinatedContext(relationalResource);
-        // The savepoint-wrapped kernel matches keyed scheduling: a kernel fault inside the caller's transaction
-        // rolls back to the savepoint (reservation + job vanish together) without poisoning the outer transaction.
-        return await _WithIdempotencySavepointAsync(
+        var result = await _WithSavepointAsync(
                 context,
+                "idempotent Jobs enqueue",
                 () => _AddIdempotentAsync(context, job, idempotencyKey, idempotencyTtl, seeder, cancellationToken),
                 cancellationToken
             )
             .ConfigureAwait(false);
+        return result with { IsProvisional = true };
     }
 
-    // Same savepoint discipline as the keyed wrapper, typed for the idempotency result: release on success,
-    // roll back to the savepoint on fault so the reservation and job vanish together, and never let a rollback
-    // fault hide the original failure.
-    private static async Task<JobIdempotencyEnqueueResult> _WithIdempotencySavepointAsync(
+    async Task<JobSignalSendResult> ICoordinatedJobWriter<TTimeJob, TCronJob>.WriteWorkflowSignalAsync(
+        JobSignalSendRequest request,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken
+    )
+    {
+        _ValidateSignalSendRequest(request);
+        await using var context = _CreateCoordinatedContext(relationalResource);
+        try
+        {
+            return await _WithSavepointAsync(
+                    context,
+                    "coordinated Jobs write",
+                    () =>
+                        _SendWorkflowSignalCoreAsync(
+                            context,
+                            request,
+                            forceFullSettlementLocks: false,
+                            cancellationToken
+                        ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (SignalStateChangedRetryException)
+        {
+            return await _WithSavepointAsync(
+                    context,
+                    "coordinated Jobs write",
+                    () =>
+                        _SendWorkflowSignalCoreAsync(
+                            context,
+                            request,
+                            forceFullSettlementLocks: true,
+                            cancellationToken
+                        ),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<TResult> _WithSavepointAsync<TResult>(
         TDbContext context,
-        Func<Task<JobIdempotencyEnqueueResult>> operation,
+        string operationLabel,
+        Func<Task<TResult>> operation,
         CancellationToken cancellationToken
     )
     {
@@ -186,15 +192,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         _RequireKeyedSavepoints(context);
 
         var savepoint = "jobs_" + Guid.NewGuid().ToString("N")[..24];
+        // SaveChanges' automatic savepoint starts after any preceding ExecuteUpdate. Protect the entire kernel.
         await transaction.CreateSavepointAsync(savepoint, cancellationToken).ConfigureAwait(false);
         try
         {
             var result = await operation().ConfigureAwait(false);
             await transaction.ReleaseSavepointAsync(savepoint, cancellationToken).ConfigureAwait(false);
-            return result with { IsProvisional = true };
+            return result;
         }
         catch (Exception failure)
         {
+            // Request cancellation must not skip restoration of partially written rows inside the savepoint.
             using var rollbackBudget = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             try
             {
@@ -203,7 +211,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             catch (Exception rollbackFailure)
             {
                 throw new InvalidOperationException(
-                    "The idempotent Jobs enqueue failed and its savepoint could not be restored. The caller transaction is not recoverable here; an outer rollback and fresh unit of work are required.",
+                    $"The {operationLabel} failed and its savepoint could not be restored. The caller transaction is not recoverable here; an outer rollback and fresh unit of work are required.",
                     new AggregateException(failure, rollbackFailure)
                 );
             }

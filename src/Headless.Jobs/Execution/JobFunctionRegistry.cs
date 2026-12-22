@@ -99,14 +99,14 @@ internal static class JobFunctionRegistryBuilder
         var reservedNames = functions
             .Select(entry => entry.Key)
             .Concat(descriptors.Select(entry => entry.Key))
-            .Where(JobContract.IsWorkflowCompletionFunction)
+            .Where(JobContract.IsReservedWorkflowFunction)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
         if (reservedNames.Length > 0)
         {
             throw new InvalidOperationException(
-                $"Job function name '{JobContract.WorkflowCompletionFunction}' is reserved for internal workflow completion."
+                $"Job function name '{reservedNames[0]}' is reserved for internal workflow execution."
             );
         }
 

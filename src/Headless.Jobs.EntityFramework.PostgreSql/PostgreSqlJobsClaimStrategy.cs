@@ -768,7 +768,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         return PostgreSqlDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
-            + $" AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')"
+            + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')))"
             + " "
             + TimedChildGateSql.Build(mapping)
             + " "
@@ -956,9 +956,12 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             WITH RECURSIVE descendants (node_id, depth, root_id) AS (
                 SELECT child.{mapping.Id}, 2, child.{mapping.ParentId}
                 FROM {mapping.Table} AS child
+                INNER JOIN {mapping.Table} AS parent ON parent.{mapping.Id} = child.{mapping.ParentId}
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
+                  AND parent.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND @maxDepth >= 2
                 UNION ALL
                 SELECT child.{mapping.Id}, descendants.depth + 1, descendants.root_id
@@ -967,6 +970,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 WHERE descendants.depth < @maxDepth
                   AND child.{mapping.Status} = @idle
                   AND child.{mapping.ExecutionTime} IS NULL
+                  AND child.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
             )
             UPDATE {mapping.Table} AS job
             SET {scope.Assignments(rootDeadline)},
@@ -1028,10 +1032,10 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             ? " AND " + PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)
             : string.Empty;
 
-    // Workflow completion rows run on every host, even when a RunOnly filter restricts user functions.
+    // Workflow completion and wait rows run on every host, even when a RunOnly filter restricts user functions.
     private static string _TimeJobRunnableClause(JobsRunFilter runFilter, string functionColumn) =>
         runFilter.IsFiltered
-            ? $" AND ({functionColumn} = '{JobContract.WorkflowCompletionFunction}' OR {PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
+            ? $" AND ({functionColumn} IN ('{JobContract.WorkflowCompletionFunction}', '{JobContract.WorkflowWaitFunction}') OR {PostgreSqlDialect.Instance.InList(functionColumn, "runnableFunctions", _FunctionType)})"
             : string.Empty;
 
     private static DbParameter[] _RunnableParameters(JobsRunFilter runFilter) =>

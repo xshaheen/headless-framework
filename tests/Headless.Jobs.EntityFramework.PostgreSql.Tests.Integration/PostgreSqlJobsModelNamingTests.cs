@@ -150,6 +150,31 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
     }
 
     [Fact]
+    public void job_signal_keys_table_uses_snake_case_names_and_filtered_indexes()
+    {
+        var entity = _Model.FindEntityType(typeof(JobSignalKeyEntity))!;
+
+        entity.GetTableName().Should().Be("job_signal_keys");
+        entity.ColumnName(nameof(JobSignalKeyEntity.ScopeKey)).Should().Be("scope_key");
+        entity.ColumnName(nameof(JobSignalKeyEntity.SignalName)).Should().Be("signal_name");
+        entity.ColumnName(nameof(JobSignalKeyEntity.Occurrence)).Should().Be("occurrence");
+        entity.FindPrimaryKey()!.GetName().Should().Be("pk_job_signal_keys");
+        entity.FindPrimaryKey()!.Properties.Select(static p => p.Name).Should().Equal(nameof(JobSignalKeyEntity.Id));
+        entity
+            .IndexNames()
+            .Should()
+            .Contain([
+                "ix_job_signal_keys_key",
+                "ix_job_signal_keys_owner_job_id",
+                "ix_job_signal_keys_workflow_id",
+                "ix_job_signal_keys_unmatched",
+                "ix_job_signal_keys_unmatched_received_at",
+                "ix_job_signal_keys_early_reply_expires_at",
+                "ix_job_signal_keys_tombstone_expires_at",
+            ]);
+    }
+
+    [Fact]
     public void occurrence_status_filters_follow_a_status_column_renamed_after_the_jobs_configuration()
     {
         // The consumer renames the column in OnModelCreating, after the Jobs configurations ran; the filters must name

@@ -424,8 +424,15 @@ public sealed class JobSchedulerTests : TestBase
             .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
-        methods.Should().HaveCount(33);
+        methods.Should().HaveCount(35);
         methods.Count(static method => method.ReturnType == typeof(Task<JobScheduleResult>)).Should().Be(9);
+        methods
+            .Where(static method =>
+                string.Equals(method.Name, nameof(IJobScheduler.SignalAsync), StringComparison.Ordinal)
+            )
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(static method => method.ReturnType == typeof(Task<JobSignalOutcome>));
         methods
             .Single(static method =>
                 string.Equals(method.Name, nameof(IJobScheduler.CancelKeyedAsync), StringComparison.Ordinal)

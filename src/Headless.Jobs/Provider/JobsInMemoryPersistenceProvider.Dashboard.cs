@@ -680,6 +680,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             JoinPolicy = job.JoinPolicy,
             DecisionPath = job.DecisionPath,
             SelectedDecisionPath = job.SelectedDecisionPath,
+            SignalName = job.SignalName,
+            SignalOccurrence = job.SignalOccurrence,
+            WaitTimeoutTicks = job.WaitTimeoutTicks,
+            WaitArmedAt = job.WaitArmedAt,
             BusinessKey = job.BusinessKey,
             CancelRequested = job.CancelRequested,
         };

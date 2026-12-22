@@ -23,6 +23,8 @@ internal static class JobsStorageNaming
     internal const string CronJobOccurrenceAttempts = "CronJobOccurrenceAttempts";
     internal const string WorkflowInstances = "WorkflowInstances";
     internal const string JobValues = "JobValues";
+    internal const string JobSignalKeys = "JobSignalKeys";
+    internal const string JobSignalQuotaBuckets = "JobSignalQuotaBuckets";
 
     /// <summary>The naming style of the database <paramref name="context"/> targets.</summary>
     internal static StorageNamingStyle StyleOf(DbContext context) =>

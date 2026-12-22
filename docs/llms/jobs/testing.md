@@ -59,7 +59,8 @@ public static class WorkflowHarnessExample
 - **Real attempts, real `JobContext`.** Stubs execute through an innermost execute middleware, so tenancy, culture, serialization, retries, checkpoints, decisions, and step-result commits all follow real scheduler semantics.
 - **Stubbing and counts.** Stub by typed `JobStepKey<T>`, by step label, by `(label, branchId)` for a specific fan-out branch, by row `Guid`, or by function name. Inspect `harness.Invocations` and `harness.InvocationCount(...)`.
 - **Decisions and pruning.** Drive a decider with `harness.StubDecision(label, path)` (or `StubDecisionById` / `StubDecisionForFunction`, including dynamic selectors), then inspect `harness.GetSelectedDecisionAsync(workflowId, label, ct)`, `harness.GetSkippedWorkflowStepsAsync(workflowId, ct)`, and each invocation's `DecisionPath` and `SelectedDecisionPath`.
-- **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
+- **External waits and signals.** Deliver signals through the real `harness.Scheduler.SignalAsync(key, occurrence, payload, ct)` (there is no wrapper on the harness) and drive wait timeouts deterministically with `harness.AdvanceClockAsync(delta)`.
+- **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries, fire armed wait timeouts, or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
 
 ```csharp
 using Headless.Jobs;

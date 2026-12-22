@@ -117,15 +117,16 @@ internal sealed class JobsRowSet
     /// <summary>The database clock's current instant, plus <paramref name="offset"/>, in the store type of <paramref name="propertyName"/>.</summary>
     public string DatabaseNowSql(string propertyName, TimeSpan offset = default)
     {
-        var columnType = _Property(propertyName).ColumnType;
+        var (_, mapping, columnType) = _Property(propertyName);
+        var isDateTimeOffset = mapping.ClrType == typeof(DateTimeOffset);
         // Whole milliseconds, rendered invariant: the offset is a computed number, never caller text.
         var milliseconds = (long)Math.Round(offset.TotalMilliseconds, MidpointRounding.ToEven);
         var ms = milliseconds.ToString(CultureInfo.InvariantCulture);
 
         if (_provider is JobsSqlDialects.Sqlite)
         {
-            // EF Core's SQLite provider stores a DateTime as this trimmed text, so the stamp sorts and compares with
-            // the values EF Core writes.
+            // EF Core's SQLite provider stores a DateTime as trimmed text and a DateTimeOffset with explicit +00:00
+            // offset so stamps sort and round-trip with the values EF Core writes.
             var modifier =
                 milliseconds == 0
                     ? string.Empty
@@ -133,7 +134,9 @@ internal sealed class JobsRowSet
                         + (milliseconds / 1000m).ToString("+0.###;-0.###", CultureInfo.InvariantCulture)
                         + " seconds'";
 
-            return $"rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}), '0'), '.')";
+            return isDateTimeOffset
+                ? $"(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}) || '000+00:00')"
+                : $"rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}), '0'), '.')";
         }
 
         if (_provider is JobsSqlDialects.PostgreSql)
@@ -146,13 +149,16 @@ internal sealed class JobsRowSet
         }
 
         // DATEADD takes an int, so a long offset is split into whole seconds and the remaining milliseconds.
-        return milliseconds == 0
-            ? "SYSUTCDATETIME()"
-            : "DATEADD(millisecond, "
-                + (milliseconds % 1000).ToString(CultureInfo.InvariantCulture)
-                + ", DATEADD(second, "
-                + (milliseconds / 1000).ToString(CultureInfo.InvariantCulture)
-                + ", SYSUTCDATETIME()))";
+        var sqlServerNow =
+            milliseconds == 0
+                ? "SYSUTCDATETIME()"
+                : "DATEADD(millisecond, "
+                    + (milliseconds % 1000).ToString(CultureInfo.InvariantCulture)
+                    + ", DATEADD(second, "
+                    + (milliseconds / 1000).ToString(CultureInfo.InvariantCulture)
+                    + ", SYSUTCDATETIME()))";
+
+        return isDateTimeOffset ? $"TODATETIMEOFFSET({sqlServerNow}, 0)" : sqlServerNow;
     }
 
     /// <summary>Assigns trusted SQL <paramref name="sql"/> to <paramref name="propertyName"/>.</summary>

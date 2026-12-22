@@ -105,9 +105,8 @@ internal static class JobsKeyedModelConfiguration
         var entity = builder.Entity<TTimeJob>();
 
         // Consumer-managed models (IgnoreModelCustomizer) may configure TimeJobEntity without passing
-        // contractCollation; apply ordinal collation on workflow decision columns when unset, and reject an explicit
-        // incompatible collation so OnDecision SQL comparisons on SQL Server stay case-sensitive and never route to a
-        // rejected path.
+        // contractCollation; apply ordinal collation on workflow decision and signal columns when unset, and reject an
+        // explicit incompatible collation so SQL comparisons on SQL Server stay case-sensitive.
         if (JobsContractCollation.TryResolve(context.Database.ProviderName) is { } contractCollation)
         {
             foreach (
@@ -115,6 +114,9 @@ internal static class JobsKeyedModelConfiguration
                 {
                     nameof(TimeJobEntity.DecisionPath),
                     nameof(TimeJobEntity.SelectedDecisionPath),
+                    nameof(TimeJobEntity.SignalName),
+                    nameof(TimeJobEntity.SignalVersion),
+                    nameof(TimeJobEntity.SignalOccurrence),
                 }
             )
             {
@@ -131,7 +133,7 @@ internal static class JobsKeyedModelConfiguration
                 else if (!string.Equals(existingCollation, contractCollation, StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException(
-                        $"Workflow decision columns require explicit ordinal collation '{contractCollation}' for "
+                        $"Workflow identity columns require explicit ordinal collation '{contractCollation}' for "
                             + $"{typeof(TTimeJob).Name}.{propertyName}, but '{existingCollation}' was configured. "
                             + "Remove the overriding collation or configure the required ordinal collation."
                     );

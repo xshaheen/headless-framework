@@ -253,11 +253,58 @@ public interface IJobScheduler
     /// <remarks>
     /// Every node is validated before any row is written: an unmapped payload or a descriptor/step mismatch fails
     /// before persistence, and a chain deeper than the configured limit is rejected naming that limit. Each call
-    /// materializes fresh entities, so re-enqueueing the same built chain yields independent trees.
+    /// materializes fresh entities, so re-enqueueing a wait-free built chain yields independent trees. Workflows that
+    /// declare <c>WaitFor</c> reserve each <c>(SignalName, Occurrence)</c> uniquely per tenant scope, and those
+    /// reservations survive workflow deletion until signal tombstone retention expires; re-enqueueing the same wait
+    /// occurrence in the same scope before purge throws <see cref="InvalidOperationException"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The chain is deeper than the configured maximum chain depth.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
     Task<Guid> EnqueueAsync(JobWorkflow chain, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Sends a typed signal for the durable workflow wait matching <paramref name="key"/> and
+    /// <paramref name="occurrence"/> in the caller's ambient tenant scope (or system scope when none is present).
+    /// </summary>
+    /// <typeparam name="T">The non-null signal payload type declared by <paramref name="key"/>.</typeparam>
+    /// <param name="key">The immutable signal contract shared with the workflow's <c>WaitFor</c> declaration.</param>
+    /// <param name="occurrence">Unique business occurrence identity validated like a stable name and compared ordinally.</param>
+    /// <param name="payload">
+    /// Deterministic payload derived solely from the incoming event or message; non-deterministic values turn
+    /// redeliveries into <see cref="JobSignalOutcome.Conflict"/>.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the signal operation.</param>
+    /// <returns>The classified <see cref="JobSignalOutcome"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> or <paramref name="payload"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="occurrence"/> violates <see cref="JobContract"/> identity rules.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The serialized payload exceeds the configured maximum value bytes, or the unmatched early-reply bound for this
+    /// scope and signal name has been reached.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull;
+
+    /// <summary>
+    /// Sends a typed signal for the durable workflow wait matching <paramref name="key"/> and
+    /// <paramref name="occurrence"/> with explicit routing options (such as <see cref="JobSignalOptions.TenantId"/>
+    /// for system-scope webhooks or message consumers targeting a tenant's workflow).
+    /// </summary>
+    /// <inheritdoc cref="SignalAsync{T}(JobSignalKey{T},string,T,CancellationToken)"/>
+    /// <param name="options">Optional routing options; when <see langword="null"/>, resolves the ambient tenant or system scope.</param>
+    Task<JobSignalOutcome> SignalAsync<T>(
+        JobSignalKey<T> key,
+        string occurrence,
+        T payload,
+        JobSignalOptions? options,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull;
 
     /// <summary>Schedules a typed one-shot job and returns its persisted entity identifier.</summary>
     Task<Guid> ScheduleAsync<TArgs>(

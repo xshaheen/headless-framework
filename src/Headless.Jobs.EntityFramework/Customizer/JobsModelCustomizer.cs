@@ -26,6 +26,7 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
         WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation);
         JobValueConfigurations.Configure(builder, schema, style, contractCollation);
+        JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation, context.Database.ProviderName);
 
         base.Customize(builder, context);
         // Consumer OnModelCreating may rename any column. Build owned SQL only after those mappings have settled.

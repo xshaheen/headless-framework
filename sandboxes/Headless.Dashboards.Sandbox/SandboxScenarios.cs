@@ -67,6 +67,8 @@ public static class SandboxScenarios
             "Workflow that fans out three branches after its first step: one succeeds, one fails, one reports progress for about 60 s; the join runs once all three end.",
         ["workflow-decision"] =
             "Workflow whose decider selects the approve path, running its continuation while durably pruning the review path and its descendants.",
+        ["workflow-waits"] =
+            "Workflow parked on an armed external payment-capture wait (30-minute timeout) beside an unmatched early reply so both the wait inspector and unmatched signals list are populated.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -173,6 +175,7 @@ public static class SandboxScenarios
             "chain-failed-middle" => [_Id(await jobs.EnqueueAsync(_FailedMiddleChain(), cancellationToken))],
             "fan-out-join" => [_Id(await jobs.EnqueueAsync(_FanOutJoin(), cancellationToken))],
             "workflow-decision" => [_Id(await jobs.EnqueueAsync(_WorkflowDecision(), cancellationToken))],
+            "workflow-waits" => await _RunWorkflowWaitsAsync(jobs, cancellationToken),
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -335,6 +338,34 @@ public static class SandboxScenarios
         });
 
         return workflow.Build();
+    }
+
+    private static async Task<IReadOnlyList<string>> _RunWorkflowWaitsAsync(
+        IJobScheduler jobs,
+        CancellationToken cancellationToken
+    )
+    {
+        var armedOccurrence = $"pay-{Guid.NewGuid():N}"[..16];
+        var unmatchedOccurrence = $"early-{Guid.NewGuid():N}"[..18];
+
+        var workflow = JobWorkflow
+            .Named("order-payment-wait")
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9701), _NoRetries);
+        workflow
+            .Root.Named(SandboxWorkflowKeys.Quote)
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, armedOccurrence, TimeSpan.FromMinutes(30))
+            .Named("await-payment")
+            .Then(new WorkflowPostPaymentStepArgs(OrderId: 9701), _NoRetries);
+
+        var workflowId = await jobs.EnqueueAsync(workflow.Build(), cancellationToken);
+        await jobs.SignalAsync(
+            SandboxWorkflowKeys.PaymentCaptured,
+            unmatchedOccurrence,
+            "captured-before-enqueue",
+            cancellationToken
+        );
+
+        return [_Id(workflowId), unmatchedOccurrence];
     }
 
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which

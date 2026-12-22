@@ -23,6 +23,8 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
     private const string _ReservationsTable = "TimeJobIdempotencyReservations";
     private const string _WorkflowInstancesTable = "WorkflowInstances";
     private const string _JobValuesTable = "JobValues";
+    private const string _JobSignalKeysTable = "JobSignalKeys";
+    private const string _JobSignalQuotaBucketsTable = "JobSignalQuotaBuckets";
 
     [Fact]
     public virtual async Task configured_schema_holds_every_jobs_table_including_the_reservation_table()
@@ -58,6 +60,12 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
             (await fixture.TableExistsAsync(_Schema, _JobValuesTable, ct))
                 .Should()
                 .BeTrue("the job values table follows the same option as every other Jobs table");
+            (await fixture.TableExistsAsync(_Schema, _JobSignalKeysTable, ct))
+                .Should()
+                .BeTrue("the signal keys table follows the same option as every other Jobs table");
+            (await fixture.TableExistsAsync(_Schema, _JobSignalQuotaBucketsTable, ct))
+                .Should()
+                .BeTrue("the signal quota buckets table follows the same option as every other Jobs table");
 
             (await fixture.TableExistsAsync(_DefaultSchema, _TimeJobsTable, ct))
                 .Should()
@@ -71,6 +79,12 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
             (await fixture.TableExistsAsync(_DefaultSchema, _JobValuesTable, ct))
                 .Should()
                 .BeFalse("a job values table in the default schema is the exact split this option prevents");
+            (await fixture.TableExistsAsync(_DefaultSchema, _JobSignalKeysTable, ct))
+                .Should()
+                .BeFalse("a signal keys table in the default schema is the exact split this option prevents");
+            (await fixture.TableExistsAsync(_DefaultSchema, _JobSignalQuotaBucketsTable, ct))
+                .Should()
+                .BeFalse("a signal quota buckets table in the default schema is the exact split this option prevents");
 
             // Existence alone would also pass if the runtime wrote nowhere, so assert the rows landed in the moved
             // tables: two enqueues, one of which reserved its key.

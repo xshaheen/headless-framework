@@ -336,6 +336,37 @@ public class JobContext
     }
 
     /// <summary>
+    /// Reads the typed signal payload consumed by the ancestor workflow wait declared with <paramref name="key"/>.
+    /// </summary>
+    /// <typeparam name="T">The expected non-null signal payload type.</typeparam>
+    /// <param name="key">The signal key declared on an ancestor wait node.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>
+    /// A <see cref="JobValue{T}"/> indicating whether the signal payload is <see cref="JobValueAvailability.Available"/>,
+    /// <see cref="JobValueAvailability.Incompatible"/> (without deserializing), or
+    /// <see cref="JobValueAvailability.Missing"/> (for example on a <c>Catch</c> path after a wait timeout, or when no
+    /// ancestor wait matches <paramref name="key"/>).
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Called outside a workflow step context or on a stale attempt context.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    public Task<JobValue<T>> GetSignalAsync<T>(JobSignalKey<T> key, CancellationToken cancellationToken = default)
+        where T : notnull
+    {
+        Argument.IsNotNull(key);
+        AttemptState?.EnsureActive();
+
+        if (WorkflowId is not { } workflowId || Type != JobType.TimeJob)
+        {
+            throw new InvalidOperationException("Workflow wait signals can only be read inside a workflow step.");
+        }
+
+        return ServiceScope
+            .ServiceProvider.GetRequiredService<IInternalJobManager>()
+            .ReadSignalAsync(workflowId, Id, TenantId, key, cancellationToken);
+    }
+
+    /// <summary>
     /// Reads every branch's status and optional typed output for the typed fan-out group identified by
     /// <paramref name="key"/> in one bounded read, ordered by branch identifier.
     /// </summary>

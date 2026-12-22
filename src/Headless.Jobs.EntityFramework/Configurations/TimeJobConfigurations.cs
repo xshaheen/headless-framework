@@ -89,6 +89,12 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.DecisionPath).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
         builder.Property(x => x.SelectedDecisionPath).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
         builder.Property(x => x.DeclaredDecisionPaths).IsRequired(false);
+        builder.Property(x => x.SignalName).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
+        builder.Property(x => x.SignalVersion).IsRequired(false).HasMaxLength(JobContract.VersionMaxLength);
+        builder.Property(x => x.SignalOccurrence).IsRequired(false).HasMaxLength(JobContract.NameMaxLength);
+        builder.Property(x => x.WaitTimeoutTicks).IsRequired(false);
+        builder.Property(x => x.WaitArmedAt).IsRequired(false);
+        builder.Property(x => x.HasDirectWaitChild).IsRequired().HasDefaultValue(value: false);
         if (contractCollation is not null)
         {
             builder.Property(x => x.StepName).UseCollation(contractCollation);
@@ -96,6 +102,9 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
             builder.Property(x => x.ResultVersion).UseCollation(contractCollation);
             builder.Property(x => x.DecisionPath).UseCollation(contractCollation);
             builder.Property(x => x.SelectedDecisionPath).UseCollation(contractCollation);
+            builder.Property(x => x.SignalName).UseCollation(contractCollation);
+            builder.Property(x => x.SignalVersion).UseCollation(contractCollation);
+            builder.Property(x => x.SignalOccurrence).UseCollation(contractCollation);
         }
 
         builder

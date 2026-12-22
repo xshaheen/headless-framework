@@ -206,6 +206,18 @@ public static class SetupJobs
             "SchedulerOptionsBuilder.MaxDecisionPaths must be at least 1."
         );
         Ensure.True(
+            schedulerOptionsBuilder.MaxUnmatchedSignalReplies >= 1,
+            "SchedulerOptionsBuilder.MaxUnmatchedSignalReplies must be at least 1."
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.SignalEarlyReplyLifetime,
+            nameof(schedulerOptionsBuilder.SignalEarlyReplyLifetime)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.SignalTombstoneRetention,
+            nameof(schedulerOptionsBuilder.SignalTombstoneRetention)
+        );
+        Ensure.True(
             schedulerOptionsBuilder.MaxJobValueBytes >= 1,
             "JobsOptionsBuilder.SetMaxJobValueBytes must be at least 1 byte."
         );

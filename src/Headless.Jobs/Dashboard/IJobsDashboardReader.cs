@@ -75,6 +75,16 @@ internal interface IJobsDashboardReader
     /// <summary>Returns the workflow instance's current status, or <see langword="null"/> when no instance exists.</summary>
     Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Returns active unmatched early signal replies, newest first, up to <paramref name="limit"/>, starting strictly
+    /// after <paramref name="after"/> when supplied, without payloads.
+    /// </summary>
+    Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
+        int limit,
+        JobUnmatchedSignalCursor? after,
+        CancellationToken cancellationToken
+    );
+
     Task<IReadOnlyList<JobAttemptEntity>> GetAttemptsAsync(
         JobRunKind kind,
         Guid id,

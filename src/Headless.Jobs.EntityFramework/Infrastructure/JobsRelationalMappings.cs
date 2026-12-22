@@ -298,6 +298,114 @@ internal sealed record WorkflowInstanceRelationalMapping(
     }
 }
 
+/// <summary>The delimited table and columns of <see cref="JobSignalKeyEntity"/>.</summary>
+internal sealed record JobSignalKeyRelationalMapping(
+    string Table,
+    string ScopeKey,
+    string SignalName,
+    string Occurrence,
+    string TenantId,
+    string OwnerJobId,
+    string WorkflowId,
+    string ExpectedVersion,
+    string State,
+    string PayloadVersion,
+    string PayloadDigest,
+    string PendingPayload,
+    string ReceivedAt,
+    string EarlyReplyExpiresAt,
+    string ClosedAt,
+    string WorkflowDeletedAt,
+    string TombstoneExpiresAt
+)
+{
+    public static JobSignalKeyRelationalMapping Create(DbContext dbContext)
+    {
+        var entity = dbContext.Model.FindEntityType(typeof(JobSignalKeyEntity))
+            ?? throw new InvalidOperationException(
+                $"{nameof(JobSignalKeyEntity)} is not mapped by the Jobs DbContext."
+            );
+        var tableName = entity.GetTableName()
+            ?? throw new InvalidOperationException(
+                $"{nameof(JobSignalKeyEntity)} is not mapped to a relational table."
+            );
+        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var sql = dbContext.GetService<ISqlGenerationHelper>();
+
+        string Column(string propertyName)
+        {
+            var property = entity.FindProperty(propertyName)
+                ?? throw new InvalidOperationException($"{nameof(JobSignalKeyEntity)}.{propertyName} is not mapped.");
+            var column = property.GetColumnName(store)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobSignalKeyEntity)}.{propertyName} has no column mapping."
+                );
+            return sql.DelimitIdentifier(column);
+        }
+
+        return new JobSignalKeyRelationalMapping(
+            sql.DelimitIdentifier(tableName, entity.GetSchema()),
+            Column(nameof(JobSignalKeyEntity.ScopeKey)),
+            Column(nameof(JobSignalKeyEntity.SignalName)),
+            Column(nameof(JobSignalKeyEntity.Occurrence)),
+            Column(nameof(JobSignalKeyEntity.TenantId)),
+            Column(nameof(JobSignalKeyEntity.OwnerJobId)),
+            Column(nameof(JobSignalKeyEntity.WorkflowId)),
+            Column(nameof(JobSignalKeyEntity.ExpectedVersion)),
+            Column(nameof(JobSignalKeyEntity.State)),
+            Column(nameof(JobSignalKeyEntity.PayloadVersion)),
+            Column(nameof(JobSignalKeyEntity.PayloadDigest)),
+            Column(nameof(JobSignalKeyEntity.PendingPayload)),
+            Column(nameof(JobSignalKeyEntity.ReceivedAt)),
+            Column(nameof(JobSignalKeyEntity.EarlyReplyExpiresAt)),
+            Column(nameof(JobSignalKeyEntity.ClosedAt)),
+            Column(nameof(JobSignalKeyEntity.WorkflowDeletedAt)),
+            Column(nameof(JobSignalKeyEntity.TombstoneExpiresAt))
+        );
+    }
+}
+
+/// <summary>The delimited table and columns of <see cref="JobSignalQuotaBucketEntity"/>.</summary>
+internal sealed record JobSignalQuotaBucketRelationalMapping(
+    string Table,
+    string ScopeKey,
+    string SignalName,
+    string Revision
+)
+{
+    public static JobSignalQuotaBucketRelationalMapping? TryCreate(DbContext dbContext)
+    {
+        var entity = dbContext.Model.FindEntityType(typeof(JobSignalQuotaBucketEntity));
+        if (entity?.GetTableName() is not { } tableName)
+        {
+            return null;
+        }
+
+        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var sql = dbContext.GetService<ISqlGenerationHelper>();
+
+        string Column(string propertyName)
+        {
+            var property = entity.FindProperty(propertyName)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobSignalQuotaBucketEntity)}.{propertyName} is not mapped."
+                );
+            var column = property.GetColumnName(store)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobSignalQuotaBucketEntity)}.{propertyName} has no column mapping."
+                );
+            return sql.DelimitIdentifier(column);
+        }
+
+        return new JobSignalQuotaBucketRelationalMapping(
+            sql.DelimitIdentifier(tableName, entity.GetSchema()),
+            Column(nameof(JobSignalQuotaBucketEntity.ScopeKey)),
+            Column(nameof(JobSignalQuotaBucketEntity.SignalName)),
+            Column(nameof(JobSignalQuotaBucketEntity.Revision))
+        );
+    }
+}
+
 /// <summary>The delimited columns of a job row's lease, for native SQL that reads the lease in a filter.</summary>
 internal sealed record JobsLeaseColumns(
     string Generation,

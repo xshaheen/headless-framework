@@ -66,6 +66,7 @@ The default path:
 | Run step B after A succeeds or fails | `JobWorkflow` with `Then` and `Catch` | Scheduling B from inside A |
 | Branch exclusively onto one named workflow path | `Decide(...)`, `JobDecisionPath`, and `context.Decide(path)` | Conditional enqueueing or empty-step flags |
 | Pass durable typed data between workflow steps | `JobStepKey<T>`, `Named(key)`, `SetResult`, `GetStepResultAsync`, or typed `FanOut(key, ...)` + `GetJoinBranchResultsAsync` | Stashing results in an ad-hoc table or mutating arguments |
+| Pause a workflow for an external reply with a timeout | `JobSignalKey<T>`, `WaitFor`, `IJobScheduler.SignalAsync` (or `unit.Jobs.SignalAsync`), `context.GetSignalAsync` | Polling loops or ad-hoc correlation tables |
 | Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
 | Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
@@ -155,8 +156,11 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.MaxChainDepth = 10; // default: 10; range 1..JobWorkflow.MaxStructuralDepth (64)
         scheduler.MaxWorkflowNodes = 512; // default: 512; total nodes allowed per workflow enqueue
         scheduler.MaxDecisionPaths = 64; // default: 64; maximum declared paths per decider step
+        scheduler.MaxUnmatchedSignalReplies = 1_000; // default: 1,000; active unmatched early replies per (scope, signal)
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
+    options.SetSignalEarlyReplyLifetime(TimeSpan.FromHours(24)); // default: 24 hours
+    options.SetSignalTombstoneRetention(TimeSpan.FromDays(30)); // default: 30 days
 
     options.ConfigureStorage(storage => storage.Schema = "background"); // default: "headless"
     options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints

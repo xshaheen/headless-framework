@@ -976,6 +976,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             JoinPolicy = x.JoinPolicy,
             DecisionPath = x.DecisionPath,
             SelectedDecisionPath = x.SelectedDecisionPath,
+            SignalName = x.SignalName,
+            SignalOccurrence = x.SignalOccurrence,
+            WaitTimeoutTicks = x.WaitTimeoutTicks,
+            WaitArmedAt = x.WaitArmedAt,
             BusinessKey = x.BusinessKey,
             CancelRequested = x.CancelRequested,
         });

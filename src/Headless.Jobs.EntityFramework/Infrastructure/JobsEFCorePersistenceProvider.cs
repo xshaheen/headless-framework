@@ -240,32 +240,34 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return branches;
     }
 
-    public async Task<TTimeJob[]> GetTimeJobsAsync(
+    public Task<TTimeJob[]> GetTimeJobsAsync(
         Expression<Func<TTimeJob, bool>>? predicate,
         CancellationToken cancellationToken = default
     )
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return _ExecuteReadWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
+            {
+                var baseQuery = dbContext
+                    .Set<TTimeJob>()
+                    .WhereVisibleTimeJob()
+                    .Include(x => x.Children)
+                        .ThenInclude(x => x.Children)
+                    .AsNoTracking();
 
-        var baseQuery = dbContext
-            .Set<TTimeJob>()
-            .WhereVisibleTimeJob()
-            .Include(x => x.Children)
-                .ThenInclude(x => x.Children)
-            .AsNoTracking();
+                if (predicate != null)
+                {
+                    baseQuery = baseQuery.Where(predicate);
+                }
 
-        if (predicate != null)
-        {
-            baseQuery = baseQuery.Where(predicate);
-        }
-
-        return await baseQuery
-            .Where(x => x.ParentId == null)
-            .OrderByDescending(x => x.ExecutionTime)
-            .ToArrayAsync(cancellationToken)
-            .ConfigureAwait(false);
+                return await baseQuery
+                    .Where(x => x.ParentId == null)
+                    .OrderByDescending(x => x.ExecutionTime)
+                    .ToArrayAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken
+        );
     }
 
     public async Task<PaginationResult<TTimeJob>> GetTimeJobsPaginatedAsync(
@@ -1354,6 +1356,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             cancellationToken
                         )
                         .ConfigureAwait(false);
+
+                    // Deleting a workflow detaches its signal keys instead of deleting them: payloads are removed above,
+                    // open Reserved/Armed keys close, and tombstones stay until TombstoneExpiresAt.
+                    if (workflowIds.Length > 0)
+                    {
+                        await _DetachSignalKeysForDeletedWorkflowsInTxAsync(dbContext, workflowIds, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
 
                     if (workflowIds.Length > 0 && _IsWorkflowInstanceMapped(dbContext))
                     {

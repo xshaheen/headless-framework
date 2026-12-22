@@ -2,7 +2,7 @@
 
 namespace Headless.Jobs;
 
-/// <summary>Distinguishes immutable step results from replaceable per-job checkpoints in <c>JobValues</c>.</summary>
+/// <summary>Distinguishes immutable step results, per-job checkpoints, and consumed wait signals in <c>JobValues</c>.</summary>
 [PublicAPI]
 public enum JobValueKind
 {
@@ -11,4 +11,7 @@ public enum JobValueKind
 
     /// <summary>A replaceable per-job checkpoint written in its own fenced transaction and cleared on completion.</summary>
     Checkpoint = 1,
+
+    /// <summary>An immutable signal payload consumed by a workflow wait node.</summary>
+    Signal = 2,
 }

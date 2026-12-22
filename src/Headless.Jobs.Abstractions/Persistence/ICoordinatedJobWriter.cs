@@ -89,6 +89,16 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     );
 
     /// <summary>
+    /// Delivers or stores a workflow signal inside the caller's active relational transaction under a savepoint and
+    /// <c>JobsKeyLock</c>, deferring scheduler wake-up and change-marker restamping to <c>IUnitOfWork.OnCompleted</c>.
+    /// </summary>
+    Task<JobSignalSendResult> WriteWorkflowSignalAsync(
+        JobSignalSendRequest request,
+        IRelationalUnitOfWorkResource relationalResource,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Writes the cron-job rows inside the transaction surfaced by <paramref name="relationalResource" />, preserving
     /// insertion order, seeding each definition's schedule position from the store's instant read inside that same
     /// transaction. Does not invalidate the cron-expressions cache or notify — the manager defers those to commit.

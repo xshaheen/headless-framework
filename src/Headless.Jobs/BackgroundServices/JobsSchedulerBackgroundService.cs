@@ -396,6 +396,13 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             _sleepStartedAt = _timeProvider.GetTimestamp();
             await _timeProvider.Delay(sleepDuration, cancellationToken).ConfigureAwait(false);
         }
+
+        // If cancellation arrived after Delay completed normally (e.g. a debounced restart fired while the
+        // continuation waited for a thread-pool turn), the while condition exits without throwing. Re-throw so
+        // ExecuteAsync's cancellation handler releases any claimed functions still parked in _executionContext
+        // instead of dropping them in finally with an active Queued lease.
+        cancellationToken.ThrowIfCancellationRequested();
+        stoppingToken.ThrowIfCancellationRequested();
     }
 
     private async Task _ReleaseAllResourcesAsync(Exception ex)

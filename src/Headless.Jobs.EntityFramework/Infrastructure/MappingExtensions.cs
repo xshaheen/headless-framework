@@ -85,6 +85,12 @@ internal static class MappingExtensions
             DecisionPath = e.DecisionPath,
             DeclaredDecisionPaths = e.DeclaredDecisionPaths,
             SelectedDecisionPath = e.SelectedDecisionPath,
+            SignalName = e.SignalName,
+            SignalVersion = e.SignalVersion,
+            SignalOccurrence = e.SignalOccurrence,
+            WaitTimeoutTicks = e.WaitTimeoutTicks,
+            WaitArmedAt = e.WaitArmedAt,
+            HasDirectWaitChild = e.HasDirectWaitChild,
             OnNodeDeath = e.OnNodeDeath,
             // The run fences its settling writes on the generation its claim granted each node, so the lease must
             // survive the reload, children included.
@@ -113,7 +119,10 @@ internal static class MappingExtensions
         }
 
         var childrenByParent = new Dictionary<Guid, List<TimeJobEntity>>();
-        var frontier = roots.Select(x => x.Id).ToArray();
+        var frontier = roots
+            .Where(static x => !JobContract.IsWorkflowWaitFunction(x.Function))
+            .Select(static x => x.Id)
+            .ToArray();
 
         for (var depth = 1; frontier.Length != 0 && depth < maxChainDepth; depth++)
         {
@@ -124,6 +133,7 @@ internal static class MappingExtensions
                     x.ParentId != null
                     && ((IEnumerable<Guid>)parentIds).Contains(x.ParentId.Value)
                     && x.ExecutionTime == null
+                    && x.Function != JobContract.WorkflowWaitFunction
                 )
                 .Select(ForFlatTimeJob<TTimeJob>())
                 .ToArrayAsync(cancellationToken)
@@ -458,7 +468,9 @@ internal static class MappingExtensions
 
         if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
         {
-            set.Value(nameof(TimeJobEntity.ExecutedAt), functionContext.ExecutedAt);
+            // Always stamp terminal completion with the database clock so worker clock skew cannot shift workflow
+            // wait deadlines (WaitArmedAt + WaitTimeoutTicks) or terminal timestamps.
+            set.DatabaseNow(nameof(TimeJobEntity.ExecutedAt));
         }
 
         if (

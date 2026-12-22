@@ -37,6 +37,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(completionJob);
         JobIntentFingerprint.RejectOrdinaryMutation(root);
         _ValidateWorkflowGraphMetadata(root, completionJob);
+        var waits = _CollectAndValidateWorkflowWaits(root);
 
         return await JobsStoreTransaction
             .ExecuteAsync<TDbContext, TimeJobDueTimeSeedResult>(
@@ -48,6 +49,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         ? (DateTime?)null
                         : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, ct)
                             .ConfigureAwait(false);
+
+                    var replacedExpired = await _ReserveWorkflowSignalKeysAsync(dbContext, instance.Id, waits, ct)
+                        .ConfigureAwait(false);
 
                     await dbContext.Set<JobWorkflowInstanceEntity>().AddAsync(instance, ct).ConfigureAwait(false);
                     await dbContext.Set<TTimeJob>().AddRangeAsync([root, completionJob], ct).ConfigureAwait(false);
@@ -62,7 +66,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         .ConfigureAwait(false);
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 
-                    return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+                    return new TimeJobDueTimeSeedResult
+                    {
+                        StoreUtcNow = storeUtcNow,
+                        AffectedRows = affected,
+                        ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
+                    };
                 },
                 cancellationToken
             )
@@ -83,27 +92,55 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(completionJob);
         JobIntentFingerprint.RejectOrdinaryMutation(root);
         _ValidateWorkflowGraphMetadata(root, completionJob);
+        var waits = _CollectAndValidateWorkflowWaits(root);
 
         await using var dbContext = _CreateCoordinatedContext(relationalResource);
 
-        var storeUtcNow = seeder is null
-            ? (DateTime?)null
-            : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, cancellationToken)
+        async Task<TimeJobDueTimeSeedResult> writeAsync()
+        {
+            var storeUtcNow = seeder is null
+                ? (DateTime?)null
+                : await _ResolveDueTimesAsync(dbContext, [root, completionJob], seeder, cancellationToken)
+                    .ConfigureAwait(false);
+
+            var replacedExpired = await _ReserveWorkflowSignalKeysAsync(
+                    dbContext,
+                    instance.Id,
+                    waits,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
-        await dbContext.Set<JobWorkflowInstanceEntity>().AddAsync(instance, cancellationToken).ConfigureAwait(false);
-        await dbContext.Set<TTimeJob>().AddRangeAsync([root, completionJob], cancellationToken).ConfigureAwait(false);
-        await _GuardTimeJobParentReferencesAsync(
-                dbContext,
-                dbContext.ChangeTracker.Entries<TTimeJob>().Select(entry => entry.Entity.Id),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        var affected = await dbContext
-            .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
-            .ConfigureAwait(false);
+            await dbContext
+                .Set<JobWorkflowInstanceEntity>()
+                .AddAsync(instance, cancellationToken)
+                .ConfigureAwait(false);
+            await dbContext
+                .Set<TTimeJob>()
+                .AddRangeAsync([root, completionJob], cancellationToken)
+                .ConfigureAwait(false);
+            await _GuardTimeJobParentReferencesAsync(
+                    dbContext,
+                    dbContext.ChangeTracker.Entries<TTimeJob>().Select(entry => entry.Entity.Id),
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            var affected = await dbContext
+                .SaveChangesAndStampAsync<TTimeJob, TCronJob>(cancellationToken)
+                .ConfigureAwait(false);
 
-        return new TimeJobDueTimeSeedResult { StoreUtcNow = storeUtcNow, AffectedRows = affected };
+            return new TimeJobDueTimeSeedResult
+            {
+                StoreUtcNow = storeUtcNow,
+                AffectedRows = affected,
+                ReplacedExpiredSignalReplies = replacedExpired.Count > 0 ? replacedExpired : null,
+            };
+        }
+
+        return waits.Count > 0
+            ? await _WithSavepointAsync(dbContext, "workflow enqueue", writeAsync, cancellationToken)
+                .ConfigureAwait(false)
+            : await writeAsync().ConfigureAwait(false);
     }
 
     private static void _ValidateWorkflowGraphMetadata(TTimeJob root, TTimeJob completionJob)
@@ -123,7 +160,15 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 node.SelectedDecisionPath,
                 node.DecisionPath,
                 node.DeclaredDecisionPaths,
-                static message => new InvalidOperationException(message)
+                static message => new InvalidOperationException(message),
+                node.SignalName,
+                node.SignalVersion,
+                node.SignalOccurrence,
+                node.WaitTimeoutTicks,
+                node.WaitArmedAt,
+                node.ExecutionTime,
+                node.JoinId,
+                node.JoinPolicy
             );
 
             foreach (var child in node.Children)
@@ -388,6 +433,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             await BringFutureWorkflowCompletionForwardAsync(dbContext, workflowId, ct)
                                 .ConfigureAwait(false);
 
+                            // Level 4: close all open (Reserved/Armed) signal keys owned by this workflow.
+                            await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, ct)
+                                .ConfigureAwait(false);
+
                             commitStarted = true;
                             await attempt.CommitAsync(ct).ConfigureAwait(false);
 
@@ -528,6 +577,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         instance.Status == JobWorkflowStatus.Running
                         && await _FinalizeWorkflowInstanceAsync(dbContext, workflowId, outcome, ct)
                             .ConfigureAwait(false);
+
+                    // Non-retryable workflow outcomes close any remaining Reserved/Armed signal keys; Failed keeps
+                    // Reserved keys open with any held replies for future workflow retry.
+                    if (transitioned && outcome is JobWorkflowStatus.Succeeded or JobWorkflowStatus.Cancelled)
+                    {
+                        await _CloseOpenSignalKeysForWorkflowInTxAsync(dbContext, workflowId, ct).ConfigureAwait(false);
+                    }
 
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 

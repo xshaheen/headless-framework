@@ -192,11 +192,12 @@ public sealed class TraceFollowUpJob : IJob<TraceFollowUpArgs>
         ValueTask.CompletedTask;
 }
 
-/// <summary>Shared workflow step-result, checkpoint, and decision keys demonstrated by the sandbox workflow jobs.</summary>
+/// <summary>Shared workflow step-result, checkpoint, signal, and decision keys demonstrated by the sandbox workflow jobs.</summary>
 public static class SandboxWorkflowKeys
 {
     public static readonly JobStepKey<string> Quote = new("sandbox.quote", "v1");
     public static readonly JobCheckpointKey<int> ProgressCursor = new("sandbox.cursor", "v1");
+    public static readonly JobSignalKey<string> PaymentCaptured = new("sandbox.payment-captured", "v1");
     public static readonly JobDecisionPath Approve = new("approve");
     public static readonly JobDecisionPath Review = new("review");
 }
@@ -274,4 +275,26 @@ public static class SandboxJobIds
     public const string WorkflowQuoteStep = "sandbox.workflow-quote";
     public const string WorkflowChargeStep = "sandbox.workflow-charge";
     public const string WorkflowRiskDecider = "sandbox.workflow-risk-decider";
+    public const string WorkflowPostPaymentStep = "sandbox.workflow-post-payment";
+}
+
+/// <summary>Input for <see cref="WorkflowPostPaymentStepJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order being fulfilled after payment capture.</param>
+public sealed record WorkflowPostPaymentStepArgs(int OrderId);
+
+/// <summary>Workflow step that reads an external signal payload after a workflow wait completes.</summary>
+[Job(SandboxJobIds.WorkflowPostPaymentStep)]
+public sealed class WorkflowPostPaymentStepJob : IJob<WorkflowPostPaymentStepArgs>
+{
+    public async ValueTask ExecuteAsync(
+        JobContext<WorkflowPostPaymentStepArgs> context,
+        CancellationToken cancellationToken
+    )
+    {
+        var payment = await context.GetSignalAsync(SandboxWorkflowKeys.PaymentCaptured, cancellationToken);
+        if (!payment.TryGetValue(out _))
+        {
+            context.Fail("Expected a captured payment signal before fulfilling the order.");
+        }
+    }
 }

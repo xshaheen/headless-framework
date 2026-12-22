@@ -380,6 +380,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DecisionPath = timeJob.DecisionPath,
             DeclaredDecisionPaths = timeJob.DeclaredDecisionPaths,
             SelectedDecisionPath = timeJob.SelectedDecisionPath,
+            HasDirectWaitChild = timeJob.HasDirectWaitChild,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -423,6 +424,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DecisionPath = child.DecisionPath,
             DeclaredDecisionPaths = child.DeclaredDecisionPaths,
             SelectedDecisionPath = child.SelectedDecisionPath,
+            HasDirectWaitChild = child.HasDirectWaitChild,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -2535,6 +2537,75 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return persistenceProvider.CompleteWorkflowAsync(row, workflowId, cancellationToken);
     }
 
+    public async Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row)
+        {
+            return WorkflowWaitTimeoutResult.Lost;
+        }
+
+        var result = await persistenceProvider.TimeoutWorkflowWaitAsync(row, cancellationToken).ConfigureAwait(false);
+
+        if (result.Outcome == WorkflowWaitTimeoutOutcome.TimedOut)
+        {
+            _NotifyStateChanged(
+                context.JobId,
+                JobType.TimeJob,
+                JobStatus.Failed,
+                context.ParentId,
+                context.FunctionName,
+                context.RetryCount
+            );
+            _WakeSchedulerFor(result.EarliestWakeUtc);
+        }
+        else if (result.Outcome == WorkflowWaitTimeoutOutcome.Cancelled)
+        {
+            _NotifyStateChanged(
+                context.JobId,
+                JobType.TimeJob,
+                JobStatus.Cancelled,
+                context.ParentId,
+                context.FunctionName,
+                context.RetryCount
+            );
+            _WakeSchedulerFor(result.EarliestWakeUtc);
+        }
+        else if (result.Outcome == WorkflowWaitTimeoutOutcome.Waiting)
+        {
+            _WakeSchedulerFor(result.NextDueUtc);
+        }
+
+        return result;
+    }
+
+    public async Task<JobSignalSweepResult> SweepExpiredSignalKeysAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await persistenceProvider
+            .SweepExpiredSignalKeysAsync(JobValueLimits.DefaultSignalSweepBatchSize, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.ExpiredUnmatchedReplies.Count > 0)
+        {
+            var metrics = serviceProvider.GetService<JobsMetrics>() ?? JobsMetrics.Default;
+            metrics.UnmatchedSignalRepliesExpired(result.ExpiredUnmatchedReplies.Count);
+
+            foreach (var expired in result.ExpiredUnmatchedReplies)
+            {
+                JobsSignalLog.UnmatchedEarlyReplyExpired(
+                    logger,
+                    expired.SignalName,
+                    expired.Version ?? string.Empty,
+                    expired.TenantId is null ? "system" : "tenant"
+                );
+            }
+        }
+
+        return result;
+    }
+
     public async Task ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default)
     {
         var earliest = await persistenceProvider
@@ -2590,6 +2661,47 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         );
 
         return JobStepResult<T>.Available(value, stored.ProducerStatus, stored.SavedAt);
+    }
+
+    public async Task<JobValue<T>> ReadSignalAsync<T>(
+        Guid workflowId,
+        Guid readerJobId,
+        string? readerTenantId,
+        JobSignalKey<T> key,
+        CancellationToken cancellationToken = default
+    )
+        where T : notnull
+    {
+        Argument.IsNotNull(key);
+
+        var stored = await persistenceProvider
+            .ReadWorkflowSignalAsync(
+                workflowId,
+                readerJobId,
+                readerTenantId,
+                _RejectCrossTenant(),
+                key.Name,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!stored.Authorized || stored.Payload is null)
+        {
+            return JobValue<T>.Missing();
+        }
+
+        if (!string.Equals(stored.Version, key.Version, StringComparison.Ordinal))
+        {
+            return JobValue<T>.Incompatible();
+        }
+
+        var value = JobsValueSerialization.Deserialize<T>(
+            stored.Payload,
+            serializationOptions,
+            schedulerOptions.MaxJobValueBytes
+        );
+
+        return JobValue<T>.Available(value, stored.SavedAt);
     }
 
     public async Task<IReadOnlyList<JobJoinBranchResult<T>>> ReadJoinBranchResultsAsync<T>(

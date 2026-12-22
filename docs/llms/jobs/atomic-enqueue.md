@@ -54,7 +54,7 @@ You can also begin a unit explicitly with `await using var unit = await factory.
 
 ### What enlists and what does not
 
-- **Adds enlist.** `EnqueueAsync`, `ScheduleAsync`, `ScheduleAfterAsync`, `ScheduleRecurringAsync`, chains, keyed schedule and replace, and `CancelKeyedAsync` enlist through `unit.Jobs`. A recurring definition written through `unit.Jobs` commits or rolls back with its schedule position.
+- **Adds and signals enlist.** `EnqueueAsync`, `ScheduleAsync`, `ScheduleAfterAsync`, `ScheduleRecurringAsync`, chains, workflows (including wait key reservations), `SignalAsync`, keyed schedule and replace, and `CancelKeyedAsync` enlist through `unit.Jobs`. Workflows with waits and `unit.Jobs.SignalAsync` run inside a savepoint so a signal-key collision rolls back only the Jobs write and leaves the caller's PostgreSQL transaction usable. A recurring definition written through `unit.Jobs` commits or rolls back with its schedule position.
 - **Other changes do not enlist.** Update, delete, `CancelAsync(jobId)`, pause, resume, and requeue through `unit.Jobs` each run on their own connection and transaction and commit at once, so rolling back the unit does not undo them. On SQL Server without `READ_COMMITTED_SNAPSHOT`, such a call on a row the same unit inserted and has not committed blocks behind the unit's own lock until the command times out. Make those changes after the unit commits.
 - **Keyed results are provisional.** A keyed result returned inside a unit has `IsProvisional = true` until the outer commit.
 - **Run-now and delayed due times anchor at the write,** not the commit ([scheduling.md](scheduling.md#due-times-follow-the-store-clock)).

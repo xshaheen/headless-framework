@@ -85,4 +85,9 @@ public static class JobFailureFingerprints
     /// choosing a declared path.
     /// </summary>
     public const string InvalidDecision = VersionPrefix + "invalid-decision";
+
+    /// <summary>
+    /// A durable workflow wait reached its due time on the store clock without receiving a matching signal.
+    /// </summary>
+    public const string WaitTimedOut = VersionPrefix + "wait-timed-out";
 }

@@ -50,6 +50,56 @@ services.ConfigureMessaging(messaging =>
 
 `IBus.PublishAsync(new OrderPlaced(...))` reaches `OrderPlacedConsumer`, and `IQueue.EnqueueAsync(new FulfilOrderCommand(...))` reaches `FulfilOrder`.
 
+- **Jobs** keeps one store. To schedule a job or deliver a workflow signal atomically with a consumer's business writes, call `unit.Jobs.EnqueueAsync(...)` or `unit.Jobs.SignalAsync(...)` inside the consumer's `IUnitOfWork` (see [Jobs external waits and signals](../jobs/scheduling.md#external-waits-and-signals)).
+
+```csharp
+using Headless.Jobs;
+using Headless.Messaging;
+using Headless.Reliability;
+
+public sealed record PaymentSettledEvent(string OperationId, string ProviderRef, decimal Amount);
+public sealed record PaymentSignalPayload(string ProviderRef, decimal Amount);
+public sealed class SignalConflictException(string message) : Exception(message);
+
+public sealed class SignalRelayFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy
+            .Immediate(retries: 1)
+            .Delayed(retries: 5, initialDelay: TimeSpan.FromSeconds(30), maxDelay: TimeSpan.FromMinutes(15))
+            .FailOn<SignalConflictException>();
+}
+
+public static class PaymentWorkflowSignals
+{
+    public static readonly JobSignalKey<PaymentSignalPayload> Settled = new("payments.settled", "v1");
+}
+
+[BusConsumer("orders.relay-payment-signal", FailurePolicy = typeof(SignalRelayFailurePolicy))]
+public sealed class PaymentSettledRelayConsumer(IJobScheduler jobs) : IConsume<PaymentSettledEvent>
+{
+    public async ValueTask ConsumeAsync(ConsumeContext<PaymentSettledEvent> context, CancellationToken ct)
+    {
+        var payload = new PaymentSignalPayload(context.Message.ProviderRef, context.Message.Amount);
+        var outcome = await jobs.SignalAsync(
+            PaymentWorkflowSignals.Settled,
+            context.Message.OperationId,
+            payload,
+            ct
+        );
+
+        // Delivered, Stored, AlreadyDelivered, and Closed are safe to acknowledge;
+        // Conflict is permanent (different payload or version for the same occurrence) and fails immediately.
+        if (outcome == JobSignalOutcome.Conflict)
+        {
+            throw new SignalConflictException(
+                $"Conflicting payment signal for operation '{context.Message.OperationId}'."
+            );
+        }
+    }
+}
+```
+
 **Verify:** run the host's `describe` verb. Its `messaging` section lists one consumer entry per identity and lane, with `runState: runs-here` (see [Host manifest](operations.md#host-manifest)).
 
 ## Message contracts

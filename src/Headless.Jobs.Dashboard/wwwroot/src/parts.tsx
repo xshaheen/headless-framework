@@ -444,6 +444,25 @@ export function RunFields({ run }: { run: Run }) {
         <Optional label="Skipped because" span={2} value={run.skippedReason} />
         <Optional label="Failure" span={2} value={run.exceptionMessage ? firstLine(run.exceptionMessage) : undefined} />
       </FieldGrid>
+      {run.signalName ? (
+        <FieldGrid label="Wait">
+          <GridField label="Signal" span={2}>
+            <Mono preserveWhitespace>{run.signalName}</Mono>
+          </GridField>
+          <Optional
+            label="Occurrence"
+            span={2}
+            value={run.signalOccurrence ? <Mono preserveWhitespace>{run.signalOccurrence}</Mono> : undefined}
+          />
+          <Optional label="Wait outcome" span={2} value={run.waitOutcome} />
+          <GridField label="Armed" span={2}>
+            <Timestamp value={run.waitArmedAt} missing={isFinished(run.status) ? 'Never armed' : 'Not armed yet'} />
+          </GridField>
+          <GridField label="Wait due" span={2}>
+            <Timestamp value={run.waitDueAt} missing={isFinished(run.status) ? 'Not set' : 'After parent settles'} />
+          </GridField>
+        </FieldGrid>
+      ) : null}
       <FieldGrid label="Schedule">
         <GridField label="Kind">{kindLabel(run.kind)}</GridField>
         <GridField label="Due" span={2}>
@@ -727,7 +746,7 @@ interface PayloadAnswer {
  * shows only for a run that stored some: the server answers 404 for one that stored none. A user without the payload
  * permission sends no read, because the server would refuse it.
  */
-function useRunPayload(runId: string) {
+function useRunPayload(runId: string, enabled = true) {
   const { api } = useDashboard()
   const module = useModule()
 
@@ -739,7 +758,7 @@ function useRunPayload(runId: string) {
         path: 'payload',
         query: { module: module.id, kind: 'run', id: runId },
       }),
-    enabled: module.canReadPayload,
+    enabled: enabled && module.canReadPayload,
     retry: false,
   })
 }
@@ -865,9 +884,12 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
   // The row carries no chain children and no arguments: both are read once the panel opens, and their tabs show
   // only when the run has them. A step always has its parent, so its Chain tab needs no wait.
   const detail = useDashboardObject({ topic: runsTopic, id: run.id, fetch: () => fetchRun(api, run.id) })
-  const payload = useRunPayload(run.id)
+  // Wait payloads are hidden in the dashboard; skip the payload query for wait runs so no Arguments tab appears.
+  const isWait = Boolean(run.signalName)
+  const payload = useRunPayload(run.id, !isWait)
   // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
-  const withheld = !canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403)
+  const withheld =
+    !isWait && (!canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403))
   const chain = run.parentId !== undefined || (detail.data?.children.length ?? 0) > 0
 
   return (
@@ -898,7 +920,11 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
         {
           id: 'arguments',
           label: 'Arguments',
-          content: withheld ? <ArgumentsWithheld /> : payload.isSuccess ? <RunPayload runId={run.id} /> : null,
+          content: isWait ? null : withheld ? (
+            <ArgumentsWithheld />
+          ) : payload.isSuccess ? (
+            <RunPayload runId={run.id} />
+          ) : null,
         },
         {
           id: 'chain',

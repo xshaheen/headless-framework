@@ -39,4 +39,10 @@ public readonly record struct TimeJobDueTimeSeedResult
 
     /// <summary>Rows written, counting inserted children as well as roots.</summary>
     public int AffectedRows { get; init; }
+
+    /// <summary>
+    /// Expired unmatched early signal replies removed or replaced during workflow reservation, so callers can report
+    /// expiry telemetry after commit.
+    /// </summary>
+    public IReadOnlyList<ExpiredUnmatchedSignalReply>? ReplacedExpiredSignalReplies { get; init; }
 }
