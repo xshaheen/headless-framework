@@ -66,6 +66,7 @@ public static class SetupMinimalApi
     public static IServiceCollection ConfigureHeadlessMinimalApi(this IServiceCollection services)
     {
         services.ConfigureOptions<ConfigureMinimalApiJsonOptions>();
+        services.AddEnumNamingBinding();
 
         return services;
     }
@@ -79,6 +80,6 @@ public static class SetupMinimalApi
     /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
     public static void ConfigureHeadlessMinimalApi(this WebApplicationBuilder builder)
     {
-        builder.Services.ConfigureOptions<ConfigureMinimalApiJsonOptions>();
+        builder.Services.ConfigureHeadlessMinimalApi();
     }
 }

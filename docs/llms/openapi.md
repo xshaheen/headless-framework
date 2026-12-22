@@ -93,7 +93,7 @@ app.MapScalarOpenApi();
 | Operation | `tenantRequired` 403 example on endpoints that require a tenant |
 | Operation | Under tenant catalog resolution: the tenant header, and the 400, 404, and (with detailed errors) 403 rejections with their examples and `Cache-Control` header |
 | Operation | `4XX` and `5XX` range responses typed with `HeadlessProblemDetails` on every operation, last, so they cover only the statuses the operation does not list |
-| Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header |
+| Operation | Every header parameter's schema typed `{ "type": "string" }`, after every transformer that declares a header. When the host sets an [enum naming](serialization.md#enum-naming), an enum header also lists its names |
 | Document | Title `{Application assembly product} API` and the framework response-conventions description |
 | Document | Every configured security scheme, and one per credential of each authentication scheme that describes its credentials, under `components.securitySchemes` |
 | Document | A `servers` entry with a `tenant` variable per tenant host template |
@@ -106,7 +106,7 @@ app.MapScalarOpenApi();
 
 An endpoint that answers 404 in the current host environment, because its `IEnvironmentRestrictionMetadata` (`Headless.Api.Abstractions`, for example `[RequireEnvironment]` or `[BlockInEnvironment]`) says so, is left out of every Headless document, path and schemas alike.
 
-**What the native generator already does.** Response content types come from API Explorer's supported formats, parameter defaults and `required` come from binding metadata, inheritance is flattened, and string enums list their names. The transformers do not repeat that work.
+**What the native generator already does.** Response content types come from API Explorer's supported formats, parameter defaults and `required` come from binding metadata, inheritance is flattened, and string enums list their names, in the host's [enum naming](serialization.md#enum-naming) when it sets one. The transformers do not repeat that work.
 
 **A `MapControllers()` convention documents a controller action.** A convention on `MapControllers()` (`RequireAuthorization(...)`, `RequireRateLimiting(...)`, `WithMetadata(...)`, `RequireIdempotencyKey()`) documents the action the way the matching attribute or Minimal API call does. `AddHeadlessOpenApi()`, `AddHeadlessApiSurfaceDocuments()`, and `ConfigureHeadlessOpenApi(...)` turn this on. A document built with native `AddOpenApi()` and only `AddHeadlessTransformers()` reads the controller and action attributes alone. The native generator's own parameters and responses still come from the action attributes.
 

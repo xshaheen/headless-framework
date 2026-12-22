@@ -30,13 +30,15 @@ namespace Headless.Blobs.FileSystem;
 /// creates the intermediate path directories inherent to writing a blob.
 /// </para>
 /// </remarks>
-internal sealed class FileSystemBlobStorage : IBlobStorage
+internal sealed class FileSystemBlobStorage : IBlobStorage, IStorageJsonOptionsSource
 {
     private readonly string _basePath;
     private readonly IJsonSerializer _serializer;
     private readonly IBlobNamingNormalizer _normalizer;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
+
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
 
     public FileSystemBlobStorage(
         IOptions<FileSystemBlobStorageOptions> optionsAccessor,

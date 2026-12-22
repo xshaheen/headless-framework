@@ -26,6 +26,7 @@ Both providers can coexist. Register `IJsonSerializer` and `IBinarySerializer` s
 - Never mutate a `JsonConstants.Default*` preset. They are frozen and throw `InvalidOperationException`. Start from the matching `Create*JsonOptions()` factory.
 - Do not add `JsonStringEnumConverter` or `IpAddressJsonConverter` to options built from a `JsonConstants` factory or `Configure*` helper. Every preset already has both, and a duplicate converter changes behavior.
 - For a wire contract shared with a non-.NET producer (for example snake_case), call `JsonConstants.CreateInternalJsonOptions(JsonNamingPolicy.SnakeCaseLower)`. The naming policy renames property names and enum values together. Do not set `PropertyNamingPolicy` on a copy by hand, because the enum converter keeps the old naming.
+- To change how every enum is spelled across the host, call `AddHeadlessEnumNaming(...)` once. Do not add an enum converter to each `JsonSerializerOptions`, a parameter wrapper type, an OpenAPI transformer, and an EF Core conversion. See [Enum naming](#enum-naming).
 - To hash JSON for a fingerprint, idempotency key, or signature, call `JsonCanonicalizer.Hash` (RFC 8785). Never hash `JsonSerializer` output or a hand-sorted `Utf8JsonWriter` copy: their escaping is .NET-specific, so another language cannot reproduce the bytes.
 - Keep `MessagePackBinarySerializer` on its default `MessagePackSecurity.UntrustedData`. Pass `untrustedData: false` only for payloads from inside your trust boundary. When you pass your own `MessagePackSerializerOptions`, set `Security` on them: the `untrustedData` switch is ignored.
 - To serialize a generated primitive (`IPrimitive<T>`) with MessagePack, set `<PrimitiveMessagePackFormatters>true</PrimitiveMessagePackFormatters>` in the primitive's project. Without it the primitive writes an empty map and reads back uninitialized, with no error.
@@ -217,6 +218,54 @@ public static class OrderWireJson
 
 A `[JsonExtensionData]` member absorbs unknown properties, so the internal preset's refusal of unknown members never fires on a type that has one.
 
+#### Enum naming
+
+Without a naming, each layer keeps its own spelling of an enum value: HTTP JSON writes the member name (`InProgress`), stored JSON writes camelCase (`inProgress`), and an EF Core column holds the member name. `AddHeadlessEnumNaming` gives the host one spelling, set once:
+
+```csharp
+builder.Services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy);
+
+// Or on the service defaults:
+builder.AddHeadless(configureServices: options =>
+    options.UseEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.SamePolicy)
+);
+```
+
+The place of the call among the registrations does not matter. A second call with the same policy instance and storage choice does nothing, and a different one throws `InvalidOperationException`.
+
+| Layer | With `SnakeCaseLower` |
+| --- | --- |
+| HTTP JSON bodies, MVC and Minimal API | `in_progress` |
+| Route, query, header, and form values, MVC and Minimal API | `in_progress`. An unknown name or a number answers 400 |
+| OpenAPI document | The enum list holds `in_progress`, for bodies and parameters, with no transformer |
+| Application JSON the framework stores or sends: message payloads, job requests, cache entries, JSON blobs and blob metadata, typed settings and features, notification parameters, EF Core JSON value converters | `in_progress` |
+| EF Core enum columns, enum collections, and enums inside `ToJson()` types | `in_progress` under `EnumStorageNaming.SamePolicy`, unchanged under `EnumStorageNaming.MemberName`: `InProgress`, or numbers in an enum collection |
+| Enums a Headless package declares, in stored data | Unchanged, because the framework's own tables and queries name them |
+
+- **Reading.** A parameter accepts the names a JSON body accepts: the exact name, or the C# member name in any casing when the policy renamed that member. `[JsonStringEnumMemberName]` wins over the policy, and then only that name reads. A `[Flags]` combination is a comma-separated list. For an enum without `[Flags]`, a parameter refuses a comma-separated list, which System.Text.Json combines into one value in a body.
+- **Request values the handler sees.** In a Minimal API handler, `request.Query`, `Headers`, `RouteValues`, and `Form` hold the C# member name of a bound enum. `request.QueryString` keeps the client's text. Pass `naming.GetName(value)` as the route value when you generate a link, because an ambient route value holds the member name too.
+- **Recursive form types.** In a Minimal API form type that contains itself, the enums of the inner levels still read the C# member name.
+- **Stored data.** Choose `SamePolicy` for a new database. For a database that already holds rows, choose `MemberName`, or rewrite the rows first, together with every filter, default, and check constraint that names a value: `UPDATE orders SET status = 'in_progress' WHERE status = 'InProgress'`. A column under `SamePolicy` holding any other spelling throws when it is read.
+- **Rolling out on a live host.** A host with the naming still reads the messages, cache entries, and JSON rows written before it. An instance or service without the naming cannot read the new ones, so give every consumer the naming before a producer writes with it. A database query that compares text inside a JSON column misses the old rows until you rewrite them.
+- **Values without a name.** An undeclared value, such as an unset enum with no zero member, throws when a `SamePolicy` column is saved.
+- **Your own options win.** An `IJsonOptionsProvider`, a policy you pass to `JsonConstants.ConfigureInternalJsonOptions`, a `[JsonConverter]` on a property, an explicit EF Core conversion, or a `[ModelBinder]` you set stays in charge. A `[JsonConverter]` on the enum type does not, because System.Text.Json prefers the converter in the options. A `[JsonConverter]` never changes how a parameter reads. Options you build from a `JsonConstants` factory ignore the host's naming: pass it, as in `JsonConstants.CreateStorageJsonOptions(naming)`.
+- **A decorator over a Headless blob store, settings manager, or features manager** implements `IStorageJsonOptionsSource` and returns `StorageJson.For(inner)`. Without it the typed helpers fall back to the preset spelling.
+
+Inject `EnumNaming` to spell or read a value yourself, for example in a link, a raw SQL filter, or an export. Do not call `ToString()` or `Enum.Parse` there, because they use the member name:
+
+```csharp
+public sealed class OrderLinks(EnumNaming naming)
+{
+    public string ByStatus(OrderStatus status) => $"/orders?status={naming.GetName(status)}";
+
+    public OrderStatus? Read(string text) => naming.TryParse(text, out OrderStatus status) ? status : null;
+}
+```
+
+A test or a tool without a host builds one with `new EnumNaming(JsonNamingPolicy.SnakeCaseLower)`.
+
+**Verify:** `GET /openapi/v1.json` lists the enum as `["not_started","in_progress"]`, `?status=in_progress` binds, and `?status=1` answers 400.
+
 #### Converters
 
 The converters live in namespace `Headless.Serializer.Converters`. Add them to your options when needed.
@@ -263,7 +312,7 @@ The framework uses one preset for HTTP and another for everything stored.
 Two rules follow:
 
 - Never store with the HTTP preset. It reads leniently and names members for a client, so another node reading the value back can see something different.
-- A framework-owned record ignores your `IJsonOptionsProvider`. Every node and every storage provider writes the same JSON for the same value, so a stored definition compares equal to the declared one and an audit entry reads back the same on every provider.
+- A framework-owned record ignores your `IJsonOptionsProvider`. The application enums inside typed settings and features, JSON blobs, EF Core JSON columns, and message payloads still follow the host's [enum naming](#enum-naming). Every node and every storage provider writes the same JSON for the same value, so a stored definition compares equal to the declared one and an audit entry reads back the same on every provider.
 
 A stored `object` value comes back in the shape JSON can express, not as the CLR type written: `string`, `bool`, `long`, `decimal`, or `JsonElement`. Read it with `GetProperty<T>(name)` on an `ExtraProperties` owner, or with the `JsonElement` API. To compare a value built in code with a stored one, pass it through `options.RoundTrip(value)` first (`JsonOptionsExtensions.RoundTrip<T>`, namespace `Headless.Serializer`): under the storage preset an `int` in an `object` slot reads back as `long` and an enum as its name. The definition seeders do this, so re-seeding unchanged definitions writes nothing and `seed verify` reports the store current.
 
@@ -271,7 +320,7 @@ The storage preset skips unknown members, so during a rolling deploy an older no
 
 Every preset refuses duplicate properties, because parsers disagree on which copy wins and a proxy could vet a different payload than the app binds. Every preset accepts the `$type` discriminator after ordinary properties, because PostgreSQL `jsonb` reorders keys.
 
-The web preset writes string dictionary keys as given, because they are data, not member names. A response that wants camelCase keys names them itself: validation errors key each field by its camelCase path, and `ErrorDescriptor.Params` stores its keys camelCase (`minLength`). The web preset writes enums under their member names, so a value a client copies from a response or the OpenAPI document binds back in a route, query, or header without a rewrite. A reference cycle in a response throws `JsonException`; return a DTO, not an entity graph.
+The web preset writes string dictionary keys as given, because they are data, not member names. A response that wants camelCase keys names them itself: validation errors key each field by its camelCase path, and `ErrorDescriptor.Params` stores its keys camelCase (`minLength`). Without an [enum naming](#enum-naming), the web preset writes enums under their member names, so a value a client copies from a response or the OpenAPI document binds back in a route, query, or header without a rewrite. A reference cycle in a response throws `JsonException`; return a DTO, not an entity graph.
 
 #### `SystemJsonSerializer`
 

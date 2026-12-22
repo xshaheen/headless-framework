@@ -25,6 +25,7 @@ public static class SetupMvc
     {
         services.ConfigureOptions<ConfigureMvcJsonOptions>();
         services.ConfigureOptions<ConfigureMvcApiOptions>();
+        services.AddEnumNamingBinding();
 
         return services;
     }
@@ -37,8 +38,7 @@ public static class SetupMvc
     /// <returns><paramref name="builder"/> for chaining.</returns>
     public static WebApplicationBuilder ConfigureHeadlessMvc(this WebApplicationBuilder builder)
     {
-        builder.Services.ConfigureOptions<ConfigureMvcJsonOptions>();
-        builder.Services.ConfigureOptions<ConfigureMvcApiOptions>();
+        builder.Services.ConfigureHeadlessMvc();
 
         return builder;
     }

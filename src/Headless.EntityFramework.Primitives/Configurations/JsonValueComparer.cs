@@ -25,11 +25,17 @@ public sealed class JsonValueComparer<T>(JsonSerializerOptions options)
         (left, right) => _AreEqual(left, right, options),
         value => _GetHashCode(value, options),
         value => _Snapshot(value, options)
-    )
+    ),
+        IStorageJsonValueComparer
 {
     /// <summary>Creates a comparer that serializes with the options the Headless JSON value converters use.</summary>
     public JsonValueComparer()
         : this(JsonConstants.DefaultStorageJsonOptions) { }
+
+    ValueComparer? IStorageJsonValueComparer.WithEnumNaming(EnumNaming naming) =>
+        ReferenceEquals(options, JsonConstants.DefaultStorageJsonOptions)
+            ? new JsonValueComparer<T>(naming.StorageJsonOptions)
+            : null;
 
     private static bool _AreEqual(T? left, T? right, JsonSerializerOptions options)
     {
@@ -57,4 +63,16 @@ public sealed class JsonValueComparer<T>(JsonSerializerOptions options)
             ? value!
             : JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, options), options)!;
     }
+}
+
+/// <summary>
+/// A comparer that compares the storage preset's JSON and can compare the JSON a host's enum naming writes instead.
+/// </summary>
+internal interface IStorageJsonValueComparer
+{
+    /// <summary>
+    /// The same comparer with <paramref name="naming"/>, or <see langword="null"/> when its options are the
+    /// application's own.
+    /// </summary>
+    ValueComparer? WithEnumNaming(EnumNaming naming);
 }

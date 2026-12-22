@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text.Json.Serialization;
 using Headless.Api;
 using Headless.Context;
+using Headless.Serializer;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -168,6 +169,60 @@ public sealed class RequestValueBindingTests : TestBase
         status.Should().Be("OnHold");
     }
 
+    [Theory]
+    [InlineData("query?status=INACTIVE", "Inactive")]
+    [InlineData("query?status=on-hold", "OnHold")]
+    [InlineData("query", "none")]
+    [InlineData("query?status=", "none")]
+    [InlineData("access?access=read,WRITE", "Read, Write")]
+    [InlineData("list?status=ACTIVE&status=on-hold", "Active|OnHold")]
+    [InlineData("route/on-hold", "OnHold")]
+    // An explicit [ModelBinder] wins over the naming too.
+    [InlineData("custom?status=anything", "OnHold")]
+    public async Task should_bind_the_spelling_of_the_host_naming(string url, string expected)
+    {
+        await using var app = await _StartAsync(JsonNamingPolicy.SnakeCaseUpper);
+
+        (await app.GetTestClient().GetStringAsync($"/bindings/{url}", AbortToken)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("query?status=1", "status")]
+    [InlineData("query?status=bogus", "status")]
+    // The naming spells this member on-hold.
+    [InlineData("query?status=OnHold", "status")]
+    [InlineData("access?access=read,2", "access")]
+    [InlineData("route/3", "status")]
+    public async Task should_answer_400_for_a_value_the_host_naming_does_not_know(string url, string parameter)
+    {
+        await using var app = await _StartAsync(JsonNamingPolicy.SnakeCaseUpper);
+
+        using var response = await app.GetTestClient().GetAsync($"/bindings/{url}", AbortToken);
+
+        await _ShouldBeInvalidParameterAsync(response, parameter);
+    }
+
+    [Fact]
+    public async Task should_bind_a_form_field_and_a_header_by_the_host_naming()
+    {
+        await using var app = await _StartAsync(JsonNamingPolicy.SnakeCaseUpper);
+        var client = app.GetTestClient();
+
+        using var form = new FormUrlEncodedContent([new("Status", "on-hold")]);
+        using var posted = await client.PostAsync("/bindings/form", form, AbortToken);
+        (await posted.Content.ReadAsStringAsync(AbortToken)).Should().Be("OnHold");
+
+        using var named = new HttpRequestMessage(HttpMethod.Get, "/bindings/header");
+        named.Headers.Add("X-Status", "on-hold");
+        using var bound = await client.SendAsync(named, AbortToken);
+        (await bound.Content.ReadAsStringAsync(AbortToken)).Should().Be("OnHold");
+
+        using var numbered = new HttpRequestMessage(HttpMethod.Get, "/bindings/header");
+        numbered.Headers.Add("X-Status", "3");
+        using var refused = await client.SendAsync(numbered, AbortToken);
+        await _ShouldBeInvalidParameterAsync(refused, "X-Status");
+    }
+
     private static async Task _ShouldBeInvalidParameterAsync(HttpResponseMessage response, string parameter)
     {
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -177,7 +232,7 @@ public sealed class RequestValueBindingTests : TestBase
         error.GetProperty("params").GetProperty("parameter").GetString().Should().Be(parameter);
     }
 
-    private static async Task<WebApplication> _StartAsync()
+    private static async Task<WebApplication> _StartAsync(JsonNamingPolicy? enumNaming = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -194,6 +249,11 @@ public sealed class RequestValueBindingTests : TestBase
                 manager.FeatureProviders.Add(new BindingsControllerFeature());
             });
         builder.Services.ConfigureHeadlessMvc();
+
+        if (enumNaming is not null)
+        {
+            builder.Services.AddHeadlessEnumNaming(enumNaming, EnumStorageNaming.MemberName);
+        }
 
         var app = builder.Build();
         app.MapControllers();
@@ -245,6 +305,9 @@ public sealed class BindingsController : ControllerBase
 
     [HttpGet("access")]
     public string Flags([FromQuery] Access access) => access.ToString();
+
+    [HttpGet("list")]
+    public string List([FromQuery] MemberStatus[] status) => string.Join('|', status);
 
     [HttpGet("page")]
     public string Page([FromQuery] int index) => index.ToString(CultureInfo.InvariantCulture);

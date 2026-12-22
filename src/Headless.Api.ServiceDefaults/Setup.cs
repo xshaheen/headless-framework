@@ -170,12 +170,30 @@ public static class SetupApi
             }
 
             builder.Services.AddValidation();
-            builder.Services.Configure<MvcJsonOptions>(jsonOptions =>
-                JsonConstants.ConfigureWebJsonOptions(jsonOptions.JsonSerializerOptions)
-            );
-            builder.Services.Configure<HttpJsonOptions>(jsonOptions =>
-                JsonConstants.ConfigureWebJsonOptions(jsonOptions.SerializerOptions)
-            );
+            if (options.EnumNaming is { } enumNaming)
+            {
+                builder.Services.AddHeadlessEnumNaming(enumNaming.Policy, enumNaming.Storage);
+            }
+
+            builder.Services.AddEnumNamingBinding();
+            builder
+                .Services.AddOptions<MvcJsonOptions>()
+                .Configure<IServiceProvider>(
+                    static (jsonOptions, services) =>
+                        JsonConstants.ConfigureWebJsonOptions(
+                            jsonOptions.JsonSerializerOptions,
+                            services.GetService<EnumNaming>()
+                        )
+                );
+            builder
+                .Services.AddOptions<HttpJsonOptions>()
+                .Configure<IServiceProvider>(
+                    static (jsonOptions, services) =>
+                        JsonConstants.ConfigureWebJsonOptions(
+                            jsonOptions.SerializerOptions,
+                            services.GetService<EnumNaming>()
+                        )
+                );
 
             builder.Services.AddHeadlessGuidGenerator();
             builder.Services.AddHeadlessHostIdentity();

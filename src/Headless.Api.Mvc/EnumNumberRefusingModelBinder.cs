@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Serializer;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Binders;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,6 +70,8 @@ internal sealed class EnumNumberRefusingModelBinderProvider : IModelBinderProvid
             || source == BindingSource.Body
             || source == BindingSource.Header
             || context.BindingInfo.BinderType is not null
+            // The host's enum naming has its own binder, which refuses a number too.
+            || context.Services.GetService<EnumNaming>() is not null
         )
         {
             return null;

@@ -66,7 +66,7 @@ public static class ExtraPropertyExtensions
 
             // Do not write the parsed value back into the dictionary: ToEnum is a read accessor and a write here is not
             // thread-safe and throws "collection modified" if the bag is being enumerated concurrently.
-            return (T)Enum.Parse(typeof(T), text, ignoreCase: true);
+            return (T)ExtraPropertyEnum.Parse(typeof(T), text);
         }
 
         /// <summary>
@@ -249,9 +249,8 @@ public static class HasExtraPropertiesExtensions
 
         if (conversionType.IsEnum)
         {
-            // Name matching ignores case because JSON options commonly write enum names camelCase.
             return value is string text
-                ? Enum.Parse(conversionType, text, ignoreCase: true)
+                ? ExtraPropertyEnum.Parse(conversionType, text)
                 : Enum.ToObject(conversionType, value);
         }
 

@@ -5,6 +5,7 @@ using Headless.Blobs.Azure;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.IO;
+using Headless.Serializer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -174,7 +175,10 @@ public static class SetupAzureBlob
                 options,
                 new AzureBlobNamingNormalizer(),
                 logger
-            );
+            )
+            {
+                StorageJsonOptions = StorageJson.ForHost(sp),
+            };
         });
 
         // Container lifecycle is a separately-resolved capability (not a cast from IBlobStorage), so the Azure
@@ -223,7 +227,10 @@ public static class SetupAzureBlob
                 options,
                 new AzureBlobNamingNormalizer(),
                 logger
-            );
+            )
+            {
+                StorageJsonOptions = StorageJson.ForHost(sp),
+            };
         });
 
         services.AddKeyedSingleton<IPresignedUrlBlobStorage>(name, (sp, _) =>

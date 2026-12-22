@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Text.Json;
 using Headless.Logging;
+using Headless.Serializer;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.OpenApi;
 using OpenTelemetry.Instrumentation.AspNetCore;
@@ -37,6 +39,22 @@ public sealed class HeadlessServiceDefaultsOptions
 
     /// <summary>Antiforgery defaults. Opt-in: most APIs use bearer-token auth and don't need CSRF protection.</summary>
     public HeadlessServiceDefaultsAntiforgeryOptions Antiforgery { get; } = new();
+
+    internal EnumNaming? EnumNaming { get; private set; }
+
+    /// <summary>
+    /// Gives the host one spelling for its enum values, as
+    /// <see cref="SetupEnumNaming.AddHeadlessEnumNaming"/> on the service collection does. Use either one; setting both to
+    /// different values fails at registration.
+    /// </summary>
+    /// <param name="policy">The policy, such as <see cref="JsonNamingPolicy.SnakeCaseLower"/>.</param>
+    /// <param name="storage">How EF Core stores the application's enum columns.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="policy"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="storage"/> is not a declared value.</exception>
+    public void UseEnumNaming(JsonNamingPolicy policy, EnumStorageNaming storage)
+    {
+        EnumNaming = new EnumNaming(policy, storage);
+    }
 }
 
 /// <summary>Startup validation defaults.</summary>

@@ -74,7 +74,7 @@ public sealed class UnitOfWorkSettings
         CancellationToken cancellationToken = default
     )
     {
-        var valueJson = JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions);
+        var valueJson = JsonSerializer.Serialize(value, StorageJson.For(_settings));
 
         return SetAsync(settingName, valueJson, providerName, providerKey, forceToSet, cancellationToken);
     }

@@ -7,6 +7,7 @@ using Headless.Blobs.S3;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.IO;
+using Headless.Serializer;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -189,11 +190,13 @@ public static class SetupCloudflareR2Blob
             {
                 OwnsClient = false,
                 SupportsSourcePreconditions = false,
+                StorageJsonOptions = StorageJson.ForHost(serviceProvider),
             }
             : new S3BlobStorage(s3Client, mimeTypeProvider, timeProvider, wrappedOptions, _Normalizer, logger)
             {
                 OwnsClient = false,
                 SupportsSourcePreconditions = false,
+                StorageJsonOptions = StorageJson.ForHost(serviceProvider),
             };
     }
 

@@ -11,6 +11,7 @@ using Amazon.Util;
 using Headless.Checks;
 using Headless.IO;
 using Headless.Primitives;
+using Headless.Serializer;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -34,8 +35,10 @@ internal class S3BlobStorage(
     IOptions<S3BlobStorageOptions> optionsAccessor,
     IBlobNamingNormalizer normalizer,
     ILogger<S3BlobStorage>? logger = null
-) : IBlobStorage, IPresignedUrlBlobStorage
+) : IBlobStorage, IPresignedUrlBlobStorage, IStorageJsonOptionsSource
 {
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
+
     private const string _MetaDataHeaderPrefix = "x-amz-meta-";
     private const int _MaxDeleteObjectsBatchSize = 1000;
 

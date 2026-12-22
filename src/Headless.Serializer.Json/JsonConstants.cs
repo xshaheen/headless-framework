@@ -46,7 +46,10 @@ namespace Headless.Serializer;
 /// disallowed, and <see cref="Converters.IpAddressJsonConverter"/>, via the shared
 /// <see cref="ConfigureWebJsonOptions"/> / <see cref="ConfigureInternalJsonOptions"/> helpers. The web and pretty
 /// presets write an enum under its member name as declared (<c>Active</c>, or a <c>[JsonStringEnumMemberName]</c>
-/// alias); the internal preset writes it camelCase unless given a naming policy.
+/// alias); the internal preset writes it camelCase unless given a naming policy. The factories take an
+/// <see cref="EnumNaming"/>, which decides the enum spelling instead: a host that registers one through
+/// <c>AddHeadlessEnumNaming</c> gets it in its HTTP JSON and in the application JSON the framework stores and sends.
+/// The shared presets never change, because the records the framework owns are read by every host on the same database.
 /// </para>
 /// <para>
 /// The shared presets are frozen (<see cref="JsonSerializerOptions.IsReadOnly"/> is <see langword="true"/>)
@@ -87,19 +90,21 @@ public static class JsonConstants
     public static readonly JsonSerializerOptions DefaultPrettyJsonOptions = _Freeze(CreatePrettyJsonOptions());
 
     /// <summary>Creates a new <see cref="JsonSerializerOptions"/> instance configured for public-facing HTTP APIs.</summary>
+    /// <param name="enumNaming">How enum values are spelled; <see langword="null"/> writes the member name.</param>
     /// <returns>A new, mutable options instance with the web preset applied.</returns>
-    public static JsonSerializerOptions CreateWebJsonOptions()
+    public static JsonSerializerOptions CreateWebJsonOptions(EnumNaming? enumNaming = null)
     {
-        return ConfigureWebJsonOptions(new JsonSerializerOptions());
+        return ConfigureWebJsonOptions(new JsonSerializerOptions(), enumNaming);
     }
 
     /// <summary>
     /// Creates a new <see cref="JsonSerializerOptions"/> instance configured for human-readable (indented) output.
     /// </summary>
+    /// <param name="enumNaming">How enum values are spelled; <see langword="null"/> writes the member name.</param>
     /// <returns>A new, mutable options instance based on the web preset with <see cref="JsonSerializerOptions.WriteIndented"/> enabled.</returns>
-    public static JsonSerializerOptions CreatePrettyJsonOptions()
+    public static JsonSerializerOptions CreatePrettyJsonOptions(EnumNaming? enumNaming = null)
     {
-        var webJsonOptions = CreateWebJsonOptions();
+        var webJsonOptions = CreateWebJsonOptions(enumNaming);
         webJsonOptions.WriteIndented = true;
 
         return webJsonOptions;
@@ -121,6 +126,10 @@ public static class JsonConstants
     /// back itself: the internal preset with unknown members skipped and <see cref="ObjectToInferredTypesJsonConverter"/>
     /// added.
     /// </summary>
+    /// <param name="enumNaming">
+    /// How the application's enum values are spelled; <see langword="null"/> writes them camelCase. An enum the framework
+    /// declares is camelCase either way, so a stored value that carries one reads the same on every host.
+    /// </param>
     /// <returns>A new, mutable options instance with the storage preset applied.</returns>
     [UnconditionalSuppressMessage(
         "Trimming",
@@ -132,13 +141,14 @@ public static class JsonConstants
         "IL3050:RequiresDynamicCode",
         Justification = "Presets use the reflection-based serializer by default; consumers should use source generation for AOT scenarios."
     )]
-    public static JsonSerializerOptions CreateStorageJsonOptions()
+    public static JsonSerializerOptions CreateStorageJsonOptions(EnumNaming? enumNaming = null)
     {
         var options = CreateInternalJsonOptions();
         // Stored JSON outlives the code that wrote it: during a rolling deploy an older node reads what a newer node
         // wrote, so a member it does not know is skipped rather than failing the read.
         options.UnmappedMemberHandling = JsonUnmappedMemberHandling.Skip;
         options.Converters.Add(new ObjectToInferredTypesJsonConverter());
+        enumNaming?.ApplyToStorage(options);
 
         return options;
     }
@@ -147,8 +157,12 @@ public static class JsonConstants
     /// Applies the web-API preset to an existing <paramref name="options"/> instance.
     /// </summary>
     /// <param name="options">The options instance to configure. Must not be read-only.</param>
+    /// <param name="enumNaming">How enum values are spelled; <see langword="null"/> writes the member name.</param>
     /// <returns>The same <paramref name="options"/> instance, to support a fluent call style.</returns>
-    public static JsonSerializerOptions ConfigureWebJsonOptions(JsonSerializerOptions options)
+    public static JsonSerializerOptions ConfigureWebJsonOptions(
+        JsonSerializerOptions options,
+        EnumNaming? enumNaming = null
+    )
     {
         options.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
         options.PropertyNameCaseInsensitive = true;
@@ -176,7 +190,7 @@ public static class JsonConstants
         options.DictionaryKeyPolicy = null;
         // Enums go out under their member names, so a route, query, or header value a client copies from a response or
         // the OpenAPI document is the text Enum.TryParse already reads, and binding it needs no rewrite or allocation.
-        _AddDefaultConverters(options, enumNamingPolicy: null);
+        _AddDefaultConverters(options, enumNaming?.Policy, isChosen: enumNaming is not null);
 
         return options;
     }
@@ -222,7 +236,8 @@ public static class JsonConstants
         options.RespectRequiredConstructorParameters = true;
         options.AllowTrailingCommas = false;
         options.ReferenceHandler = null;
-        _AddDefaultConverters(options, namingPolicy ?? JsonNamingPolicy.CamelCase);
+        // A policy the caller passed is the caller's choice, which a host's enum naming leaves alone.
+        _AddDefaultConverters(options, namingPolicy ?? JsonNamingPolicy.CamelCase, isChosen: namingPolicy is not null);
 
         return options;
     }
@@ -251,7 +266,11 @@ public static class JsonConstants
         "IL3050:RequiresDynamicCode",
         Justification = "JsonStringEnumConverter is used for serialization options and consumers should use source generation for AOT scenarios."
     )]
-    private static void _AddDefaultConverters(JsonSerializerOptions options, JsonNamingPolicy? enumNamingPolicy)
+    private static void _AddDefaultConverters(
+        JsonSerializerOptions options,
+        JsonNamingPolicy? enumNamingPolicy,
+        bool isChosen
+    )
     {
         var enumConverter = options.Converters.FirstOrDefault(x => x is JsonStringEnumConverter);
 
@@ -260,7 +279,11 @@ public static class JsonConstants
             options.Converters.Remove(enumConverter);
         }
 
-        options.Converters.Add(new JsonStringEnumConverter(enumNamingPolicy, allowIntegerValues: false));
+        options.Converters.Add(
+            isChosen
+                ? new JsonStringEnumConverter(enumNamingPolicy, allowIntegerValues: false)
+                : new PresetEnumJsonConverter(enumNamingPolicy)
+        );
         options.Converters.Add(new IpAddressJsonConverter());
     }
 }

@@ -93,7 +93,7 @@ internal sealed class NotificationDispatchCore(
 
         var tenantId = resolver.ResolveTenantId(request.TenantId, nameof(request.TenantId));
         var publicTenantId = string.IsNullOrEmpty(tenantId) ? null : tenantId;
-        var parametersJson = NotificationRequestResolver.SerializeParameters(request.Parameters);
+        var parametersJson = resolver.SerializeParameters(request.Parameters);
         var candidateChannels = request.Channels ?? [];
         var requestLocale = request.Locale is not null
             ? NotificationRequestResolver.ValidateLocale(request.Locale, nameof(request.Locale))

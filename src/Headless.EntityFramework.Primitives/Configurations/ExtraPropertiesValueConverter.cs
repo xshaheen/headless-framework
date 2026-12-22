@@ -13,21 +13,28 @@ namespace Headless.EntityFramework;
 /// <c>ExtraProperties</c> instance.
 /// </summary>
 [PublicAPI]
-public sealed class ExtraPropertiesValueConverter()
-    : ValueConverter<ExtraProperties, string>(x => _Serialize(x), x => _Deserialize(x))
+public sealed class ExtraPropertiesValueConverter : ValueConverter<ExtraProperties, string>, IStorageJsonValueConverter
 {
-    private static readonly JsonSerializerOptions _Options = JsonConstants.DefaultStorageJsonOptions;
+    /// <summary>Creates a converter that serializes with the storage preset.</summary>
+    public ExtraPropertiesValueConverter()
+        : this(JsonConstants.DefaultStorageJsonOptions) { }
 
-    private static string _Serialize(ExtraProperties? extraProperties)
+    private ExtraPropertiesValueConverter(JsonSerializerOptions options)
+        : base(x => _Serialize(x, options), x => _Deserialize(x, options)) { }
+
+    ValueConverter IStorageJsonValueConverter.WithEnumNaming(EnumNaming naming) =>
+        new ExtraPropertiesValueConverter(naming.StorageJsonOptions);
+
+    private static string _Serialize(ExtraProperties? extraProperties, JsonSerializerOptions options)
     {
-        return JsonSerializer.Serialize(extraProperties, _Options);
+        return JsonSerializer.Serialize(extraProperties, options);
     }
 
-    private static ExtraProperties _Deserialize(string? json)
+    private static ExtraProperties _Deserialize(string? json, JsonSerializerOptions options)
     {
         return string.IsNullOrEmpty(json) || string.Equals(json, "{}", StringComparison.Ordinal)
             ? []
-            : JsonSerializer.Deserialize<ExtraProperties>(json, _Options) ?? [];
+            : JsonSerializer.Deserialize<ExtraProperties>(json, options) ?? [];
     }
 }
 
@@ -37,20 +44,29 @@ public sealed class ExtraPropertiesValueConverter()
 /// changed. The snapshot copies the bag, and copies any value that is not a simple immutable value.
 /// </summary>
 [PublicAPI]
-public sealed class ExtraPropertiesValueComparer()
-    : ValueComparer<ExtraProperties>(
-        equalsExpression: (a, b) => HeadlessJsonValueEquality.AreEqual(a, b),
-        hashCodeExpression: dictionary => HeadlessJsonValueEquality.GetHashCode(dictionary),
-        snapshotExpression: d => _Snapshot(d)
-    )
+public sealed class ExtraPropertiesValueComparer : ValueComparer<ExtraProperties>, IStorageJsonValueComparer
 {
-    private static ExtraProperties _Snapshot(ExtraProperties extraProperties)
+    /// <summary>Creates a comparer that serializes with the storage preset.</summary>
+    public ExtraPropertiesValueComparer()
+        : this(JsonConstants.DefaultStorageJsonOptions) { }
+
+    private ExtraPropertiesValueComparer(JsonSerializerOptions options)
+        : base(
+            equalsExpression: (a, b) => HeadlessJsonValueEquality.AreEqual(a, b, options),
+            hashCodeExpression: dictionary => HeadlessJsonValueEquality.GetHashCode(dictionary),
+            snapshotExpression: d => _Snapshot(d, options)
+        ) { }
+
+    ValueComparer IStorageJsonValueComparer.WithEnumNaming(EnumNaming naming) =>
+        new ExtraPropertiesValueComparer(naming.StorageJsonOptions);
+
+    private static ExtraProperties _Snapshot(ExtraProperties extraProperties, JsonSerializerOptions options)
     {
         var snapshot = new ExtraProperties();
 
         foreach (var (key, value) in extraProperties)
         {
-            snapshot[key] = HeadlessJsonValueEquality.Snapshot(value);
+            snapshot[key] = HeadlessJsonValueEquality.Snapshot(value, options);
         }
 
         return snapshot;

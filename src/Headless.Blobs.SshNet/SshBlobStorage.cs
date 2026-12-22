@@ -44,8 +44,10 @@ internal sealed partial class SshBlobStorage(
     IOptionsMonitor<SshBlobStorageOptions> options,
     TimeProvider timeProvider,
     ILogger<SshBlobStorage> logger
-) : IBlobStorage
+) : IBlobStorage, IStorageJsonOptionsSource
 {
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
+
     // Writes create only container-relative parent directories; a missing top-level container directory throws.
     public bool RequiresContainerProvisioning => true;
 

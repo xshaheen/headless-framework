@@ -41,7 +41,9 @@ public static class SetupApiServices
         /// <returns>The same service collection.</returns>
         public IServiceCollection AddHeadlessJsonService()
         {
-            services.TryAddSingleton<IJsonOptionsProvider>(new DefaultJsonOptionsProvider());
+            services.TryAddSingleton<IJsonOptionsProvider>(sp => new DefaultJsonOptionsProvider(
+                sp.GetService<EnumNaming>()
+            ));
             services.TryAddSingleton<IJsonSerializer>(sp => new SystemJsonSerializer(
                 sp.GetRequiredService<IJsonOptionsProvider>()
             ));
