@@ -1130,21 +1130,30 @@ public static class JobsStepValuesScenarios
         afterCancel.Authorized.Should().BeTrue();
         afterCancel.Payload.Should().NotBeNull("cancelling a workflow must preserve predecessor step results");
 
-        // Complete workflow instance, then delete it -> now JobValues is cleaned up atomically.
-        await store.ReleaseWorkflowCompletionAsync(wfId, ct);
-        var peeked = await store.GetEarliestTimeJobsAsync(ct);
-        var completionCandidate = peeked.Jobs.Single(x =>
-            x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
-        );
-        var claimedCompletion = await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct);
-        var completionRow = claimedCompletion.Single();
-        var completed = await store.CompleteWorkflowAsync(
-            JobsLeaseTables.TimeJob(completionRow.Id, completionRow.Lease.Generation),
-            wfId,
-            ct
-        );
-        completed.InstanceTransitioned.Should().BeTrue();
-        completed.FinalStatus.Should().Be(JobWorkflowStatus.Cancelled);
+        // Cancelling an already-drained workflow with no armed undos transitions directly to Cancelled; if a store
+        // deferred adjudication to the completion row, settle it now before deleting.
+        var afterCancelRun = await scheduler.GetWorkflowAsync(wfId, ct);
+        if (afterCancelRun?.Status == JobWorkflowStatus.Running)
+        {
+            await store.ReleaseWorkflowCompletionAsync(wfId, ct);
+            var peeked = await store.GetEarliestTimeJobsAsync(ct);
+            var completionCandidate = peeked.Jobs.Single(x =>
+                x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+            );
+            var claimedCompletion = await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct);
+            var completionRow = claimedCompletion.Single();
+            var completed = await store.CompleteWorkflowAsync(
+                JobsLeaseTables.TimeJob(completionRow.Id, completionRow.Lease.Generation),
+                wfId,
+                ct
+            );
+            completed.InstanceTransitioned.Should().BeTrue();
+            completed.FinalStatus.Should().Be(JobWorkflowStatus.Cancelled);
+        }
+        else
+        {
+            afterCancelRun!.Status.Should().Be(JobWorkflowStatus.Cancelled);
+        }
         (await store.RemoveTimeJobsAsync([wfId], ct)).Should().BePositive();
         (
             await store.ReadWorkflowStepResultAsync(

@@ -355,10 +355,21 @@ public sealed class JobsModuleSourcesTests : TestBase
         // then
         counts
             .Keys.Should()
-            .BeEquivalentTo("Idle", "Queued", "InProgress", "Succeeded", "DueDone", "Failed", "Cancelled", "Skipped");
+            .BeEquivalentTo(
+                "Idle",
+                "Queued",
+                "InProgress",
+                "Succeeded",
+                "DueDone",
+                "Failed",
+                "Cancelled",
+                "Skipped",
+                "WorkflowsCompensationFailed"
+            );
         counts["Failed"].Should().Be(new DashboardCount { Count = JobRunCount.DefaultCap, Capped = true });
         counts["Idle"].Should().Be(new DashboardCount { Count = 1, Capped = false });
         counts["Succeeded"].Should().Be(new DashboardCount { Count = 0, Capped = false });
+        counts["WorkflowsCompensationFailed"].Should().Be(new DashboardCount { Count = 0, Capped = false });
         counted.Select(query => query.Statuses?.Count).Should().HaveCount(8).And.OnlyContain(count => count == 1);
     }
 
