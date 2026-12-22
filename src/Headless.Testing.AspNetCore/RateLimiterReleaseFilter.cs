@@ -6,7 +6,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Testing.AspNetCore;
@@ -39,16 +38,6 @@ internal sealed partial class RateLimiterReleaseFilter(ILogger<RateLimiterReleas
         ?.GetField("_endpointLimiter", _InstanceFields);
 
     private RequestDelegate? _pipeline;
-
-    /// <summary>
-    /// Registers the filter ahead of every other startup filter, so the pipeline it captures includes the middleware
-    /// they add. The container creates it, and so disposes it with the host.
-    /// </summary>
-    /// <param name="services">The host's services.</param>
-    public static void AddTo(IServiceCollection services)
-    {
-        services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter, RateLimiterReleaseFilter>());
-    }
 
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
     {
