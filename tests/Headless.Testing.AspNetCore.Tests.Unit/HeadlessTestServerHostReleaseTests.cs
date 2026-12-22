@@ -7,6 +7,7 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -19,9 +20,11 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
     [InlineData(RateLimiterPlacement.Application)]
     [InlineData(RateLimiterPlacement.StartupFilter)]
     [InlineData(RateLimiterPlacement.BehindInjectedMiddleware)]
+    [InlineData(RateLimiterPlacement.BehindWrappingMiddleware)]
     [InlineData(RateLimiterPlacement.MapBranch)]
     [InlineData(RateLimiterPlacement.MapWhenBranch)]
     [InlineData(RateLimiterPlacement.UseWhenBranch)]
+    [InlineData(RateLimiterPlacement.ExceptionHandlerBranch)]
     public async Task should_free_a_derived_host_once_it_is_disposed(RateLimiterPlacement placement)
     {
         // given
@@ -44,26 +47,32 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
             hosts.Add(await _StartAndDisposeVariantAsync(server));
         }
 
-        for (var i = 0; i < 20 && hosts.Exists(host => host.IsAlive); i++)
-        {
-            // Leaves the stack that disposed the host, which would otherwise keep it reachable.
-            await Task.Yield();
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-        }
-
         // then
-        hosts.Count(host => host.IsAlive).Should().Be(0);
+        (await _CountAliveAsync(hosts)).Should().Be(0);
     }
 
-    [Fact]
-    public void should_find_the_private_limiter_field_of_the_rate_limiting_middleware()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_stop_and_free_the_host_when_its_limiters_were_used(bool failsToDispose)
     {
-        // A null field means this ASP.NET Core version renamed it or its type, so disposed hosts leak again.
-        var field = RateLimiterReleaseFilter.EndpointLimiterField;
+        // given - two rate limiters, each holding the partition limiter of a served request
+        await using var server = new HeadlessTestServer<Program>(services =>
+        {
+            services.AddRateLimiter(options =>
+                options.AddPolicy(PartitionLimiter.Policy, _ =>
+                    RateLimitPartition.Get("all", _ => (RateLimiter)new PartitionLimiter(failsToDispose))
+                )
+            );
+            services.AddSingleton<IStartupFilter, LimitedEndpointFilter>();
+        });
+        await server.InitializeAsync();
 
-        field.Should().NotBeNull();
-        field!.FieldType.Should().Be<PartitionedRateLimiter<HttpContext>>();
+        // when
+        var host = await _StartAndDisposeVariantAsync(server);
+
+        // then
+        (await _CountAliveAsync([host])).Should().Be(0);
     }
 
     [Fact]
@@ -88,6 +97,25 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
         (await client.GetStringAsync("/", AbortToken)).Should().Be("ok");
     }
 
+    private static async Task<int> _CountAliveAsync(List<WeakReference> hosts)
+    {
+        for (var attempt = 0; attempt < 500; attempt++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+
+            if (!hosts.Exists(host => host.IsAlive))
+            {
+                break;
+            }
+
+            // real-wait: the runtime's file watcher thread for the host's settings files holds the host until it exits
+            await Task.Delay(20, AbortToken);
+        }
+
+        return hosts.Count(host => host.IsAlive);
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<WeakReference> _StartAndDisposeVariantAsync(HeadlessTestServer<Program> server)
     {
@@ -104,9 +132,11 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
         Application,
         StartupFilter,
         BehindInjectedMiddleware,
+        BehindWrappingMiddleware,
         MapBranch,
         MapWhenBranch,
         UseWhenBranch,
+        ExceptionHandlerBranch,
     }
 
     private sealed class PlacementFilter(RateLimiterPlacement placement) : IStartupFilter
@@ -123,6 +153,13 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
                     case RateLimiterPlacement.BehindInjectedMiddleware:
                         app.UseMiddleware<InjectedMiddleware>();
                         app.UseRateLimiter();
+                        break;
+                    case RateLimiterPlacement.BehindWrappingMiddleware:
+                        app.UseMiddleware<WrappingMiddleware>();
+                        app.UseRateLimiter();
+                        break;
+                    case RateLimiterPlacement.ExceptionHandlerBranch:
+                        app.UseExceptionHandler(branch => branch.UseRateLimiter());
                         break;
                     case RateLimiterPlacement.MapBranch:
                         app.Map("/branch", branch => branch.UseRateLimiter());
@@ -152,4 +189,72 @@ public sealed class HeadlessTestServerHostReleaseTests : TestBase
     }
 
     private sealed record Greeting(string Text);
+
+    // Keeps the next middleware only inside a helper object, as ASP.NET Core's public diagnostics middleware does.
+    private sealed class WrappingMiddleware(RequestDelegate next)
+    {
+        private readonly Inner _inner = new(next);
+
+        public Task InvokeAsync(HttpContext context) => _inner.InvokeAsync(context);
+
+        private sealed class Inner(RequestDelegate next)
+        {
+            public Task InvokeAsync(HttpContext context) => next(context);
+        }
+    }
+
+    private sealed class LimitedEndpointFilter : IStartupFilter
+    {
+        private static readonly Endpoint _Endpoint = new(
+            context => context.Response.WriteAsync("ok", context.RequestAborted),
+            new EndpointMetadataCollection(new EnableRateLimitingAttribute(PartitionLimiter.Policy)),
+            "limited"
+        );
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+        {
+            return app =>
+            {
+                app.Use(
+                    (context, following) =>
+                    {
+                        context.SetEndpoint(_Endpoint);
+
+                        return following(context);
+                    }
+                );
+                app.UseRateLimiter();
+                app.UseRateLimiter();
+                next(app);
+            };
+        }
+    }
+
+    private sealed class PartitionLimiter(bool failsToDispose) : RateLimiter
+    {
+        public const string Policy = "limited";
+
+        private readonly RateLimiter _inner = RateLimitPartition.GetNoLimiter("all").Factory("all");
+
+        public override TimeSpan? IdleDuration => null;
+
+        public override RateLimiterStatistics? GetStatistics() => _inner.GetStatistics();
+
+        protected override RateLimitLease AttemptAcquireCore(int permitCount) => _inner.AttemptAcquire(permitCount);
+
+        protected override ValueTask<RateLimitLease> AcquireAsyncCore(
+            int permitCount,
+            CancellationToken cancellationToken
+        ) => _inner.AcquireAsync(permitCount, cancellationToken);
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+
+            if (failsToDispose)
+            {
+                throw new InvalidOperationException("The limiter failed to dispose.");
+            }
+        }
+    }
 }
