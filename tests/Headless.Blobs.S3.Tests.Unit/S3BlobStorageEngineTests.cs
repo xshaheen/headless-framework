@@ -791,11 +791,23 @@ public sealed class S3BlobStorageEngineTests : TestBase
         var download = await sut.GetPresignedDownloadUrlWithExpiryAsync(
             location,
             expiry,
-            cancellationToken: AbortToken
+            new PresignedDownloadOptions { FileName = "invoice.pdf" },
+            AbortToken
         );
-        var upload = await sut.GetPresignedUploadUrlWithExpiryAsync(location, expiry, cancellationToken: AbortToken);
+        var upload = await sut.GetPresignedUploadUrlWithExpiryAsync(
+            location,
+            expiry,
+            new PresignedUploadConstraints { ContentType = "application/pdf" },
+            AbortToken
+        );
 
         // then
+        HttpUtility
+            .ParseQueryString(download.Url.Query)["response-content-disposition"]
+            .Should()
+            .Contain("invoice.pdf");
+        HttpUtility.ParseQueryString(upload.Url.Query)["X-Amz-SignedHeaders"].Should().Contain("content-type");
+
         foreach (var presigned in new[] { download, upload })
         {
             var query = HttpUtility.ParseQueryString(presigned.Url.Query);
@@ -838,6 +850,7 @@ public sealed class S3BlobStorageEngineTests : TestBase
     [InlineData("?X-Amz-Date=yesterday&X-Amz-Expires=900")]
     [InlineData("?X-Amz-Date=20260101T000000Z&X-Amz-Expires=-900")]
     [InlineData("?X-Amz-Date=20260101T000000Z&X-Amz-Expires=9223372036854775807")]
+    [InlineData("?X-Amz-Date=20260101T000000Z&X-Amz-Expires=251635075200")]
     [InlineData("?Expires=1766424000000")]
     public async Task presigned_expiry_throws_without_the_url_when_the_client_signs_no_readable_expiry(string query)
     {

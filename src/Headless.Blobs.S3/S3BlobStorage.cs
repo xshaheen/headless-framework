@@ -1625,7 +1625,7 @@ internal class S3BlobStorage(
                 CultureInfo.InvariantCulture,
                 out var lifetimeSeconds
             )
-            && lifetimeSeconds <= (DateTimeOffset.MaxValue - signedAt).TotalSeconds
+            && lifetimeSeconds <= (DateTimeOffset.MaxValue - signedAt).Ticks / TimeSpan.TicksPerSecond
         )
         {
             return signedAt.AddSeconds(lifetimeSeconds);

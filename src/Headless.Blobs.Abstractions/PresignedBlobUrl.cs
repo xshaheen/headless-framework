@@ -13,4 +13,12 @@ namespace Headless.Blobs;
 /// the credentials that signed it can expire or be revoked first.
 /// </param>
 [PublicAPI]
-public sealed record PresignedBlobUrl(Uri Url, DateTimeOffset ExpiresAt);
+public sealed record PresignedBlobUrl(Uri Url, DateTimeOffset ExpiresAt)
+{
+    /// <summary>Returns the deadline with the URL redacted, so logging the value does not leak a working link.</summary>
+    /// <returns>The text form of this value without its URL.</returns>
+    public override string ToString()
+    {
+        return $"{nameof(PresignedBlobUrl)} {{ Url = [redacted], ExpiresAt = {ExpiresAt:O} }}";
+    }
+}

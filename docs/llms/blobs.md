@@ -132,7 +132,7 @@ var url = await presigned.GetPresignedDownloadUrlAsync(
 );
 ```
 
-To tell a client when a URL expires, call `GetPresignedDownloadUrlWithExpiryAsync` or `GetPresignedUploadUrlWithExpiryAsync`. They take the same arguments, mint the same URL, and return a `PresignedBlobUrl` with `Url` and `ExpiresAt`, the deadline the backend signed.
+To tell a client when a URL expires, call `GetPresignedDownloadUrlWithExpiryAsync` or `GetPresignedUploadUrlWithExpiryAsync`. They take the same arguments, mint the same URL, and return a `PresignedBlobUrl` with `Url` and `ExpiresAt`, the deadline the backend signed. Its `ToString()` redacts the URL. Structured logging that destructures the value, such as `{@Link}`, still writes the URL, so log `ExpiresAt` alone.
 
 ```csharp
 var download = await presigned.GetPresignedDownloadUrlWithExpiryAsync(
