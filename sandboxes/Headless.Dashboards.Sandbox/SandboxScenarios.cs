@@ -352,7 +352,8 @@ public static class SandboxScenarios
             .Named("order-payment-wait")
             .Start(new WorkflowQuoteStepArgs(OrderId: 9701), _NoRetries);
         workflow
-            .Root.WaitFor(SandboxWorkflowKeys.PaymentCaptured, armedOccurrence, TimeSpan.FromMinutes(30))
+            .Root.Named(SandboxWorkflowKeys.Quote)
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, armedOccurrence, TimeSpan.FromMinutes(30))
             .Named("await-payment")
             .Then(new WorkflowPostPaymentStepArgs(OrderId: 9701), _NoRetries);
 
