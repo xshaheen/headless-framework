@@ -25,6 +25,8 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
     private const string _JobValuesTable = "JobValues";
     private const string _JobSignalKeysTable = "JobSignalKeys";
     private const string _JobSignalQuotaBucketsTable = "JobSignalQuotaBuckets";
+    private const string _JobCompensationDescriptorsTable = "JobCompensationDescriptors";
+    private const string _JobWorkflowEventsTable = "JobWorkflowEvents";
 
     [Fact]
     public virtual async Task configured_schema_holds_every_jobs_table_including_the_reservation_table()
@@ -66,6 +68,12 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
             (await fixture.TableExistsAsync(_Schema, _JobSignalQuotaBucketsTable, ct))
                 .Should()
                 .BeTrue("the signal quota buckets table follows the same option as every other Jobs table");
+            (await fixture.TableExistsAsync(_Schema, _JobCompensationDescriptorsTable, ct))
+                .Should()
+                .BeTrue("the compensation descriptors table follows the same option as every other Jobs table");
+            (await fixture.TableExistsAsync(_Schema, _JobWorkflowEventsTable, ct))
+                .Should()
+                .BeTrue("the workflow events table follows the same option as every other Jobs table");
 
             (await fixture.TableExistsAsync(_DefaultSchema, _TimeJobsTable, ct))
                 .Should()
@@ -85,6 +93,14 @@ public abstract class JobsCustomSchemaConformanceTests<TFixture>(TFixture fixtur
             (await fixture.TableExistsAsync(_DefaultSchema, _JobSignalQuotaBucketsTable, ct))
                 .Should()
                 .BeFalse("a signal quota buckets table in the default schema is the exact split this option prevents");
+            (await fixture.TableExistsAsync(_DefaultSchema, _JobCompensationDescriptorsTable, ct))
+                .Should()
+                .BeFalse(
+                    "a compensation descriptors table in the default schema is the exact split this option prevents"
+                );
+            (await fixture.TableExistsAsync(_DefaultSchema, _JobWorkflowEventsTable, ct))
+                .Should()
+                .BeFalse("a workflow events table in the default schema is the exact split this option prevents");
 
             // Existence alone would also pass if the runtime wrote nowhere, so assert the rows landed in the moved
             // tables: two enqueues, one of which reserved its key.
