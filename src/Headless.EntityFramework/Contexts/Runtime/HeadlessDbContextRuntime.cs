@@ -326,8 +326,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         }
 
         var property = entry.Property(plan.TenantProperty!);
-        var suppliedTenantId = (string?)property.CurrentValue;
-        if (!string.IsNullOrWhiteSpace(suppliedTenantId))
+        if (!string.IsNullOrWhiteSpace(plan.TenantKey!.ToTenantId(property.CurrentValue)))
         {
             return;
         }
@@ -341,7 +340,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
         }
 
         // Required alternate keys enter EF's identity map during tracking, before Tracked/StateChanged fire.
-        property.CurrentValue = tenantId;
+        property.CurrentValue = plan.TenantKey.ToKey(tenantId);
     }
 
     // Retry classification: CrossTenantWriteException is non-transient. Callers wrapping

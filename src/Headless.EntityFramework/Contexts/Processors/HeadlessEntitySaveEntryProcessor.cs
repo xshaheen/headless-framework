@@ -89,12 +89,16 @@ public sealed class HeadlessEntitySaveEntryProcessor(
             return;
         }
 
-        var currentTenantId = _ReadTenantId(context.TenantId);
+        var currentTenantId = _NormalizeTenantId(context.TenantId);
         var root = plan.IsOwnedType ? _ResolveOwner(entry, context) : entry;
         // The plan's tenant property is on the owning hierarchy's root, so it belongs to the resolved owner's type.
         var tenantProperty = root.Property(plan.TenantProperty!);
-        var entityTenantId = _ReadTenantId(tenantProperty.CurrentValue);
-        var originalTenantId = root.State == EntityState.Added ? null : _ReadTenantId(tenantProperty.OriginalValue);
+        var tenantKey = plan.TenantKey!;
+        var entityTenantId = _NormalizeTenantId(tenantKey.ToTenantId(tenantProperty.CurrentValue));
+        var originalTenantId =
+            root.State == EntityState.Added
+                ? null
+                : _NormalizeTenantId(tenantKey.ToTenantId(tenantProperty.OriginalValue));
 
         if (currentTenantId is null)
         {
@@ -163,9 +167,8 @@ public sealed class HeadlessEntitySaveEntryProcessor(
         return current;
     }
 
-    private static string? _ReadTenantId(object? value)
+    private static string? _NormalizeTenantId(string? tenantId)
     {
-        var tenantId = (string?)value;
         return string.IsNullOrWhiteSpace(tenantId) ? null : tenantId;
     }
 
@@ -189,9 +192,16 @@ public sealed class HeadlessEntitySaveEntryProcessor(
 
         // The mapped owner is also the property the query filter reads and SQL fences.
         var owner = entry.Property(plan.TenantProperty!);
-        if (owner.CurrentValue is null or "")
+        var tenantKey = plan.TenantKey!;
+        if (!string.IsNullOrEmpty(tenantKey.ToTenantId(owner.CurrentValue)))
         {
-            owner.CurrentValue = tenantId;
+            return;
+        }
+
+        // Without a tenant the row is a host row. A non-nullable struct key cannot hold null, so it stays unset.
+        if (tenantId is not null || plan.TenantProperty!.ClrType.IsNullableType())
+        {
+            owner.CurrentValue = tenantKey.ToKey(tenantId);
         }
     }
 

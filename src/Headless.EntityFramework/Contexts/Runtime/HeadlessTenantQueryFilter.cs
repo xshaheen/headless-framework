@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using Headless.MultiTenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -17,17 +18,48 @@ internal static class HeadlessTenantQueryFilter
 {
     private static readonly MethodInfo _GetTenantIdMethod = ((Func<DbContext, bool, string?>)GetTenantId).Method;
 
+    private static readonly MethodInfo _GetTenantKeyMethod = typeof(HeadlessTenantQueryFilter).GetMethod(
+        nameof(GetTenantKey),
+        BindingFlags.NonPublic | BindingFlags.Static
+    )!;
+
     /// <summary>
-    /// Builds the filter expression that yields the executing context's tenant. The model is cached per context
-    /// type, so only <paramref name="required"/> is baked in; the guard state is read on every execution.
+    /// Builds the filter expression that yields the executing context's tenant, as the CLR type of
+    /// <paramref name="property"/> with null allowed. The model is cached per context type, so only
+    /// <paramref name="required"/> is baked in; the guard state is read on every execution.
     /// </summary>
     /// <param name="db">
     /// The context the model is being built for. EF replaces this constant with the executing context and
     /// evaluates the call client-side as a query parameter, so a guard failure surfaces when the query runs.
     /// </param>
+    /// <param name="property">The tenant property the filter compares with the tenant.</param>
     /// <param name="required">Whether the tenant column is required, which makes a missing tenant a guard failure.</param>
-    public static Expression CreateTenantAccess(DbContext db, bool required) =>
-        Expression.Call(_GetTenantIdMethod, Expression.Constant(db), Expression.Constant(required));
+    public static Expression CreateTenantAccess(DbContext db, IReadOnlyProperty property, bool required)
+    {
+        if (property.ClrType == typeof(string))
+        {
+            return Expression.Call(_GetTenantIdMethod, Expression.Constant(db), Expression.Constant(required));
+        }
+
+        return Expression.Call(
+            _GetTenantKeyMethod.MakeGenericMethod(HeadlessTenantKey.GetNullableKeyType(property)),
+            Expression.Constant(db),
+            Expression.Constant(property.DeclaringType.Name),
+            Expression.Constant(required)
+        );
+    }
+
+    /// <summary>
+    /// The executing context's tenant as a typed key. The converter is read from the finished model, because the
+    /// model being built has no type mappings yet.
+    /// </summary>
+    internal static TKey? GetTenantKey<TKey>(DbContext db, string entityTypeName, bool required)
+    {
+        var tenantId = GetTenantId(db, required);
+        var entityType = db.Model.FindEntityType(entityTypeName)!;
+
+        return (TKey?)HeadlessTenantPlan.For(entityType).TenantKey!.ToKey(tenantId);
+    }
 
     internal static string? GetTenantId(DbContext db, bool required)
     {
