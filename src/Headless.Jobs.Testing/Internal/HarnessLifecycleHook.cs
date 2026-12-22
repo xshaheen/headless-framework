@@ -19,7 +19,97 @@ internal sealed class HarnessLifecycleHook : IJobsExecutionLifecycleHook
     private readonly Dictionary<Guid, TimeSpan> _pendingRenewalDelays = [];
     private readonly Dictionary<Guid, DateTimeOffset> _armedRenewalWakeAt = [];
     private readonly List<Task> _activeTasks = [];
+    private readonly List<CrashScript> _crashScripts = [];
+    private Action<JobContext>? _crashCallback;
     private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal void AttachCrashCallback(Action<JobContext> crashCallback)
+    {
+        lock (_gate)
+        {
+            _crashCallback = crashCallback;
+        }
+    }
+
+    internal void AddCrashScript(
+        HarnessCrashPoint point,
+        Guid? jobId,
+        string? label,
+        string? functionName,
+        int onAttempt
+    )
+    {
+        lock (_gate)
+        {
+            _crashScripts.Add(new CrashScript(point, jobId, label, functionName, onAttempt));
+        }
+    }
+
+    internal void ClearCrashScripts()
+    {
+        lock (_gate)
+        {
+            _crashScripts.Clear();
+        }
+    }
+
+    public void OnBeforeStaticCompensationArm(JobContext context) =>
+        _TriggerMatchingCrash(HarnessCrashPoint.BeforeArming, context);
+
+    public void OnAfterStaticCompensationArm(JobContext context) =>
+        _TriggerMatchingCrash(HarnessCrashPoint.AfterArming, context);
+
+    internal void CheckCrashAfterEffect(JobContext context) =>
+        _TriggerMatchingCrash(HarnessCrashPoint.AfterEffect, context);
+
+    private void _TriggerMatchingCrash(HarnessCrashPoint point, JobContext context)
+    {
+        Action<JobContext>? trigger = null;
+
+        lock (_gate)
+        {
+            for (var i = 0; i < _crashScripts.Count; i++)
+            {
+                var script = _crashScripts[i];
+                if (script.Point != point || script.OnAttempt != context.RetryCount)
+                {
+                    continue;
+                }
+
+                var matched =
+                    (script.JobId is { } id && id == context.Id)
+                    || (script.Label is { } lbl && string.Equals(lbl, context.StepName, StringComparison.Ordinal))
+                    || (
+                        script.FunctionName is { } fn
+                        && string.Equals(fn, context.FunctionName, StringComparison.Ordinal)
+                    );
+
+                if (matched)
+                {
+                    _crashScripts.RemoveAt(i);
+                    trigger = _crashCallback;
+                    break;
+                }
+            }
+        }
+
+        trigger?.Invoke(context);
+    }
+
+    internal enum HarnessCrashPoint
+    {
+        BeforeArming,
+        AfterArming,
+        AfterEffect,
+    }
+
+    private sealed record CrashScript(
+        HarnessCrashPoint Point,
+        Guid? JobId,
+        string? Label,
+        string? FunctionName,
+        int OnAttempt
+    );
 
     public void TrackExecution(Guid rootJobId, Task executionTask)
     {

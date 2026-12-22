@@ -15,6 +15,12 @@ public sealed record JobWorkflowInvocation
     /// <summary>Identifier of the workflow instance, or <see langword="null"/> for standalone/cron runs.</summary>
     public Guid? WorkflowId { get; init; }
 
+    /// <summary>Identifier of the forward workflow step this compensation attempt undoes, or <see langword="null"/> for forward steps.</summary>
+    public Guid? CompensationForStepId { get; init; }
+
+    /// <summary><see langword="true"/> when this invocation ran as a workflow compensation undo job.</summary>
+    public bool IsCompensation => CompensationForStepId is not null;
+
     /// <summary>Registered durable function name executed by this attempt.</summary>
     public required string FunctionName { get; init; }
 

@@ -51,6 +51,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         TimeJobs = _serviceProvider.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
         CronJobs = _serviceProvider.GetRequiredService<ICronJobManager<CronJobEntity>>();
         StateObserver = _serviceProvider.GetRequiredService<JobStateObserver>();
+        _lifecycleHook.AttachCrashCallback(SimulateCrash);
     }
 
     /// <summary>Starts building a new <see cref="JobWorkflowTestHarness"/>.</summary>
@@ -76,6 +77,21 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
 
     /// <summary>Chronological snapshot of every recorded attempt invocation.</summary>
     public IReadOnlyList<JobWorkflowInvocation> Invocations => _stubRegistry.Invocations;
+
+    /// <summary>Chronological snapshot of every recorded compensation undo invocation.</summary>
+    public IReadOnlyList<JobWorkflowInvocation> CompensationInvocations =>
+        [.. _stubRegistry.Invocations.Where(static i => i.IsCompensation)];
+
+    /// <summary>
+    /// Returns the chronological sequence of compensation undo function names invoked (optionally scoped to
+    /// <paramref name="workflowId"/>), suitable for asserting reverse rollback order.
+    /// </summary>
+    public IReadOnlyList<string> GetCompensationOrder(Guid? workflowId = null) =>
+        [
+            .. _stubRegistry
+                .Invocations.Where(i => i.IsCompensation && (workflowId is null || i.WorkflowId == workflowId))
+                .Select(static i => i.FunctionName),
+        ];
 
     /// <summary>Returns the number of recorded attempts for the step or fan-out group bound to <paramref name="key"/>.</summary>
     public int InvocationCount<T>(JobStepKey<T> key)
@@ -250,6 +266,174 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     /// <summary>Removes all registered step stubs.</summary>
     public void ClearStubs() => _stubRegistry.ClearStubs();
 
+    /// <summary>Stubs the step carrying display label <paramref name="label"/> to fail.</summary>
+    public void StubFail(string label, string? reason = null, bool permanent = true)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        _stubRegistry.StubByLabel(label, _CreateFailStub(reason, permanent));
+    }
+
+    /// <summary>Stubs the step bound to <paramref name="key"/> to fail.</summary>
+    public void StubFail<T>(JobStepKey<T> key, string? reason = null, bool permanent = true)
+    {
+        Argument.IsNotNull(key);
+        _stubRegistry.StubByKey(key.Name, key.Version, _CreateFailStub(reason, permanent));
+    }
+
+    /// <summary>Stubs job row <paramref name="jobId"/> to fail.</summary>
+    public void StubFailById(Guid jobId, string? reason = null, bool permanent = true)
+    {
+        _stubRegistry.StubById(jobId, _CreateFailStub(reason, permanent));
+    }
+
+    /// <summary>Stubs any execution of <paramref name="functionName"/> to fail.</summary>
+    public void StubFailFunction(string functionName, string? reason = null, bool permanent = true)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        _stubRegistry.StubByFunction(functionName, _CreateFailStub(reason, permanent));
+    }
+
+    private static Func<JobContext, CancellationToken, ValueTask> _CreateFailStub(string? reason, bool permanent)
+    {
+        var message = reason ?? "Simulated step failure.";
+        return (context, _) =>
+        {
+            if (permanent)
+            {
+                context.Fail(message);
+                return ValueTask.CompletedTask;
+            }
+
+            throw new InvalidOperationException(message);
+        };
+    }
+
+    /// <summary>Scripts a one-shot worker crash immediately BEFORE static compensation arming on the step carrying <paramref name="label"/>.</summary>
+    public void CrashBeforeArming(string label, int onAttempt = 0)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.BeforeArming,
+            jobId: null,
+            label,
+            functionName: null,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash immediately BEFORE static compensation arming on job row <paramref name="jobId"/>.</summary>
+    public void CrashBeforeArmingById(Guid jobId, int onAttempt = 0)
+    {
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.BeforeArming,
+            jobId,
+            label: null,
+            functionName: null,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash immediately BEFORE static compensation arming on <paramref name="functionName"/>.</summary>
+    public void CrashBeforeArmingFunction(string functionName, int onAttempt = 0)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.BeforeArming,
+            jobId: null,
+            label: null,
+            functionName,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash AFTER static compensation arming commits and BEFORE the step handler runs.</summary>
+    public void CrashAfterArming(string label, int onAttempt = 0)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.AfterArming,
+            jobId: null,
+            label,
+            functionName: null,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash AFTER static compensation arming commits and BEFORE job row <paramref name="jobId"/> runs.</summary>
+    public void CrashAfterArmingById(Guid jobId, int onAttempt = 0)
+    {
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.AfterArming,
+            jobId,
+            label: null,
+            functionName: null,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash AFTER static compensation arming commits and BEFORE <paramref name="functionName"/> runs.</summary>
+    public void CrashAfterArmingFunction(string functionName, int onAttempt = 0)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.AfterArming,
+            jobId: null,
+            label: null,
+            functionName,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash AFTER the step's handler finishes its effect and BEFORE terminal settlement commits.</summary>
+    public void CrashAfterEffect(string label, int onAttempt = 0)
+    {
+        Argument.IsNotNullOrWhiteSpace(label);
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.AfterEffect,
+            jobId: null,
+            label,
+            functionName: null,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash AFTER job row <paramref name="jobId"/> finishes its effect and BEFORE terminal settlement commits.</summary>
+    public void CrashAfterEffectById(Guid jobId, int onAttempt = 0)
+    {
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.AfterEffect,
+            jobId,
+            label: null,
+            functionName: null,
+            onAttempt
+        );
+    }
+
+    /// <summary>Scripts a one-shot worker crash AFTER <paramref name="functionName"/> finishes its effect and BEFORE terminal settlement commits.</summary>
+    public void CrashAfterEffectFunction(string functionName, int onAttempt = 0)
+    {
+        Argument.IsNotNullOrWhiteSpace(functionName);
+        Argument.IsPositiveOrZero(onAttempt);
+        _lifecycleHook.AddCrashScript(
+            HarnessLifecycleHook.HarnessCrashPoint.AfterEffect,
+            jobId: null,
+            label: null,
+            functionName,
+            onAttempt
+        );
+    }
+
+    /// <summary>Removes all pending crash scripts.</summary>
+    public void ClearCrashScripts() => _lifecycleHook.ClearCrashScripts();
+
     /// <summary>
     /// Simulates a worker crash mid-attempt: signals lease loss on the running job and aborts the handler without
     /// writing a terminal status, leaving the row <see cref="JobStatus.InProgress"/> (with any already-saved
@@ -380,6 +564,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         // their retry schedules run at their true starting timestamps rather than being shifted to the end of delta.
         await _lifecycleHook.WaitForActiveProgressToSettleAsync(() => Clock.GetUtcNow(), token).ConfigureAwait(false);
         await _internalJobManager.ReclaimStalledResources(token).ConfigureAwait(false);
+        await _internalJobManager.SweepExpiredDispatchGraceAsync(token).ConfigureAwait(false);
         if (runUntilIdle)
         {
             totalSteps += await _RunUntilIdleCoreAsync(maxSteps, token).ConfigureAwait(false);
@@ -412,6 +597,7 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
                 .ConfigureAwait(false);
 
             await _internalJobManager.ReclaimStalledResources(token).ConfigureAwait(false);
+            await _internalJobManager.SweepExpiredDispatchGraceAsync(token).ConfigureAwait(false);
 
             if (runUntilIdle)
             {
@@ -442,6 +628,77 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
     {
         Ensure.NotDisposed(_disposed, this);
         return _internalJobManager.ReclaimStalledResources(cancellationToken);
+    }
+
+    /// <summary>Runs the workflow dispatch-grace expiry sweep at the current <see cref="Clock"/> instant.</summary>
+    public Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default)
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return _internalJobManager.SweepExpiredDispatchGraceAsync(cancellationToken);
+    }
+
+    /// <summary>Resets failed undo jobs in place and returns a <see cref="JobWorkflowStatus.CompensationFailed"/> workflow to <see cref="JobWorkflowStatus.Compensating"/>.</summary>
+    public Task<bool> ResumeCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return Scheduler.ResumeCompensationAsync(workflowId, repair, cancellationToken);
+    }
+
+    /// <summary>Waives a single failed undo job on a <see cref="JobWorkflowStatus.CompensationFailed"/> workflow.</summary>
+    public Task<bool> SkipCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return Scheduler.SkipCompensationAsync(workflowId, compensationJobId, repair, cancellationToken);
+    }
+
+    /// <summary>Accepts outstanding rollback risk and marks a <see cref="JobWorkflowStatus.CompensationFailed"/> workflow as <see cref="JobWorkflowStatus.Resolved"/>.</summary>
+    public Task<bool> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return Scheduler.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
+    }
+
+    /// <summary>Reads append-only workflow lifecycle events in ascending revision order.</summary>
+    public Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision = null,
+        int limit = 100,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return Scheduler.GetWorkflowEventsAsync(workflowId, afterRevision, limit, cancellationToken);
+    }
+
+    /// <summary>Reads compensation descriptors and linked undo job status for workflow <paramref name="workflowId"/>.</summary>
+    public Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly = false,
+        int limit = 200,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        var provider = _serviceProvider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        return provider.GetWorkflowCompensationsAsync(
+            workflowId,
+            failedOnly,
+            limit,
+            cancellationToken: cancellationToken
+        );
     }
 
     /// <summary>Reads the current durable state of workflow <paramref name="workflowId"/>.</summary>

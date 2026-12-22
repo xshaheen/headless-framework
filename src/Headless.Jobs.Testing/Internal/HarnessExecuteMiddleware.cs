@@ -8,8 +8,11 @@ namespace Headless.Jobs.Testing.Internal;
 /// Innermost execute middleware installed by <see cref="JobWorkflowTestHarness"/> so stubs replace only the handler
 /// invocation inside a real attempt while receiving the real <see cref="JobContext"/> and recording every attempt.
 /// </summary>
-internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, TimeProvider timeProvider)
-    : IJobExecuteMiddleware
+internal sealed class HarnessExecuteMiddleware(
+    HarnessStubRegistry registry,
+    HarnessLifecycleHook lifecycleHook,
+    TimeProvider timeProvider
+) : IJobExecuteMiddleware
 {
     public async Task InvokeAsync(
         JobExecuteContext context,
@@ -35,6 +38,8 @@ internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, Tim
             {
                 await next(cancellationToken).ConfigureAwait(false);
             }
+
+            lifecycleHook.CheckCrashAfterEffect(jobContext);
         }
         catch (Exception exception)
         {
@@ -48,6 +53,7 @@ internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, Tim
                 {
                     JobId = jobContext.Id,
                     WorkflowId = jobContext.WorkflowId,
+                    CompensationForStepId = jobContext.CompensationForStepId,
                     FunctionName = jobContext.FunctionName,
                     StepName = jobContext.StepName,
                     ResultName = jobContext.ResultName,
