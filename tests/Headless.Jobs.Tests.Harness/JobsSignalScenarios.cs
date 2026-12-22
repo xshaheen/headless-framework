@@ -466,6 +466,61 @@ public static class JobsSignalScenarios
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
         var timeProvider = services.GetRequiredService<TimeProvider>();
 
+        // 0. Timeout on a claimed wait with CancelRequested skips timed descendants and releases completion.
+        // Run first against an empty store so GetEarliestTimeJobsAsync observes this workflow's completion row
+        // without being shadowed by earlier idle rows, then complete it to keep the store clean.
+        {
+            var corr = Guid.NewGuid().ToString("N");
+            var occurrence = $"cancel-timeout-{corr}";
+            var builder = JobWorkflow.Named("cancel-claimed-wait-timeout").Start(new SignalStepArgs(corr, "start"));
+            builder
+                .Root.Named("start")
+                .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(50))
+                .Named("wait")
+                .Then(new SignalStepArgs(corr, "timed-after"), timeProvider.GetUtcNow().AddMinutes(5))
+                .Named("timed-after");
+
+            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var claimedRoot = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
+            await SettleSucceededAsync(store, claimedRoot, timeProvider, ct);
+
+            // real-wait: wait for the 50ms real-database-clock wait timeout to lapse so the wait can be claimed.
+            await Task.Delay(120, ct);
+
+            var steps = await LoadWorkflowStepsAsync(store, wfId, ct);
+            var waitStep = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
+            var afterStep = steps.Single(s => string.Equals(s.StepName, "timed-after", StringComparison.Ordinal));
+
+            var claimedWait = (await store.AcquireImmediateTimeJobsAsync([waitStep.Id], ct)).Single();
+            var waitFenced = JobsLeaseTables.TimeJob(claimedWait.Id, claimedWait.Lease.Generation);
+
+            (await store.RequestTimeJobCancellationAsync(waitStep.Id, ct)).Should().BeTrue();
+
+            var timeoutResult = await store.TimeoutWorkflowWaitAsync(waitFenced, ct);
+            timeoutResult.Outcome.Should().Be(WorkflowWaitTimeoutOutcome.Cancelled);
+
+            var waitAfter = (await store.GetTimeJobByIdAsync(waitStep.Id, ct))!;
+            waitAfter.Status.Should().Be(JobStatus.Cancelled);
+            var childAfter = (await store.GetTimeJobByIdAsync(afterStep.Id, ct))!;
+            childAfter.Status.Should().Be(JobStatus.Skipped);
+
+            var peeked = await store.GetEarliestTimeJobsAsync(ct);
+            var completionCandidate = peeked.Jobs.Single(x =>
+                x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+            );
+            completionCandidate.ExecutionTime.Should().NotBeNull();
+            completionCandidate
+                .ExecutionTime!.Value.Should()
+                .BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
+
+            var claimedComp = (await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct)).Single();
+            await store.CompleteWorkflowAsync(
+                JobsLeaseTables.TimeJob(claimedComp.Id, claimedComp.Lease.Generation),
+                wfId,
+                ct
+            );
+        }
+
         // 1. Stranded wait without and with held reply: parent Succeeded (ExecutedAt set), wait still Idle with null
         // ExecutionTime and Reserved key -> ReclaimStalledTimeJobsAsync arms wait with WaitArmedAt == parent.ExecutedAt
         // (or immediately consumes the held reply).
@@ -553,52 +608,6 @@ public static class JobsSignalScenarios
 
             var wakeUtc = await store.ApplyParentTerminalRunConditionsAsync(wfId, ct);
             wakeUtc.Should().NotBeNull("early-reply auto-settled wait must surface released successor wake time");
-        }
-
-        // 4. Timeout on a claimed InProgress wait with CancelRequested skips timed descendants and releases completion.
-        {
-            var corr = Guid.NewGuid().ToString("N");
-            var occurrence = $"cancel-timeout-{corr}";
-            var builder = JobWorkflow.Named("cancel-claimed-wait-timeout").Start(new SignalStepArgs(corr, "start"));
-            builder
-                .Root.Named("start")
-                .WaitFor(PaymentKeyV1, occurrence, TimeSpan.FromMilliseconds(50))
-                .Named("wait")
-                .Then(new SignalStepArgs(corr, "timed-after"), timeProvider.GetUtcNow().AddMinutes(5))
-                .Named("timed-after");
-
-            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
-            var claimedRoot = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
-            await SettleSucceededAsync(store, claimedRoot, timeProvider, ct);
-
-            // real-wait: wait for the 50ms real-database-clock wait timeout to lapse so the wait can be claimed.
-            await Task.Delay(120, ct);
-
-            var steps = await LoadWorkflowStepsAsync(store, wfId, ct);
-            var waitStep = steps.Single(s => string.Equals(s.StepName, "wait", StringComparison.Ordinal));
-            var afterStep = steps.Single(s => string.Equals(s.StepName, "timed-after", StringComparison.Ordinal));
-
-            var claimedWait = (await store.AcquireImmediateTimeJobsAsync([waitStep.Id], ct)).Single();
-            var waitFenced = JobsLeaseTables.TimeJob(claimedWait.Id, claimedWait.Lease.Generation);
-
-            (await store.RequestTimeJobCancellationAsync(waitStep.Id, ct)).Should().BeTrue();
-
-            var timeoutResult = await store.TimeoutWorkflowWaitAsync(waitFenced, ct);
-            timeoutResult.Outcome.Should().Be(WorkflowWaitTimeoutOutcome.Cancelled);
-
-            var waitAfter = (await store.GetTimeJobByIdAsync(waitStep.Id, ct))!;
-            waitAfter.Status.Should().Be(JobStatus.Cancelled);
-            var childAfter = (await store.GetTimeJobByIdAsync(afterStep.Id, ct))!;
-            childAfter.Status.Should().Be(JobStatus.Skipped);
-
-            var peeked = await store.GetEarliestTimeJobsAsync(ct);
-            var completionCandidate = peeked.Jobs.Single(x =>
-                x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
-            );
-            completionCandidate.ExecutionTime.Should().NotBeNull();
-            completionCandidate
-                .ExecutionTime!.Value.Should()
-                .BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
         }
     }
 
@@ -1049,8 +1058,8 @@ public static class JobsSignalScenarios
         var exceedCap = () => scheduler.SignalAsync(PaymentKeyV1, capOcc4, new PaymentReceipt("u4", 4m), ct);
         await exceedCap.Should().ThrowAsync<InvalidOperationException>().WithMessage("*unmatched*");
 
-        // real-wait: lets the real database clock advance past the 200ms early-reply lifetime.
-        await Task.Delay(TimeSpan.FromMilliseconds(350), ct);
+        // real-wait: lets the real database clock advance past the 1.5s early-reply lifetime.
+        await Task.Delay(TimeSpan.FromMilliseconds(1800), ct);
 
         // Expired unmatched replies do not count toward the cap and can be overwritten in place.
         (await scheduler.SignalAsync(PaymentKeyV1, capOcc1, new PaymentReceipt("u1-fresh", 10m), ct))
@@ -1120,8 +1129,8 @@ public static class JobsSignalScenarios
         );
 
         (await manager.DeleteAsync(wfId, ct)).IsSucceeded.Should().BeTrue();
-        // real-wait: lets the real database clock advance past the 200ms detached tombstone retention window.
-        await Task.Delay(TimeSpan.FromMilliseconds(350), ct);
+        // real-wait: lets the real database clock advance past the 1.5s detached tombstone retention window.
+        await Task.Delay(TimeSpan.FromMilliseconds(1800), ct);
 
         var tombstoneSweep = await store.SweepExpiredSignalKeysAsync(maxBatchSize: 10, ct);
         tombstoneSweep.DeletedTombstones.Should().BeGreaterThanOrEqualTo(1);

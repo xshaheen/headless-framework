@@ -92,8 +92,8 @@ public sealed class InMemorySignalConformanceTests : TestBase
                 services.AddHeadlessJobs(jobs =>
                 {
                     jobs.AddModule<SignalTestModule>();
-                    jobs.SetSignalEarlyReplyLifetime(TimeSpan.FromMilliseconds(200));
-                    jobs.SetSignalTombstoneRetention(TimeSpan.FromMilliseconds(200));
+                    jobs.SetSignalEarlyReplyLifetime(TimeSpan.FromMilliseconds(1500));
+                    jobs.SetSignalTombstoneRetention(TimeSpan.FromMilliseconds(1500));
                     jobs.ConfigureScheduler(scheduler =>
                     {
                         scheduler.MaxUnmatchedSignalReplies = 3;

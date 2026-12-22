@@ -2190,35 +2190,71 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         )
         {
             var jobs = probeContext.Set<TTimeJob>();
-            var baseProbe = _TimedChildReconcileCandidates(jobs).AsNoTracking();
-            var probe = parentId is { } target
-                ? baseProbe.Where(x => x.ParentId == target)
-                : baseProbe.Where(x =>
-                    jobs.Any(parent =>
-                        parent.Id == x.ParentId
+            if (parentId is { } target)
+            {
+                // Single indexed seek on IX_TimeJobs_ParentId: checks for any Idle reconcile candidate OR any
+                // Succeeded workflow wait child (whose held early reply auto-settled inside the parent's transaction),
+                // so a childless parent still executes strictly one non-transactional probe query.
+                var childStatuses = await jobs.AsNoTracking()
+                    .Where(x =>
+                        x.ParentId == target
                         && (
-                            parent.Status == JobStatus.Succeeded
-                            || parent.Status == JobStatus.DueDone
-                            || parent.Status == JobStatus.Failed
-                            || parent.Status == JobStatus.Cancelled
-                            || (x.WorkflowId == null && parent.Status == JobStatus.Skipped)
+                            (
+                                x.Status == JobStatus.Idle
+                                && (x.ExecutionTime != null || x.Function == JobContract.WorkflowWaitFunction)
+                                && (
+                                    x.RunCondition == RunCondition.OnSuccess
+                                    || x.RunCondition == RunCondition.OnFailure
+                                    || x.RunCondition == RunCondition.OnCancelled
+                                    || x.RunCondition == RunCondition.OnFailureOrCancelled
+                                    || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                                    || x.RunCondition == RunCondition.OnDecision
+                                )
+                            ) || (x.Status == JobStatus.Succeeded && x.Function == JobContract.WorkflowWaitFunction)
                         )
                     )
-                );
+                    .Select(x => x.Status)
+                    .ToArrayAsync(cancellationToken)
+                    .ConfigureAwait(false);
 
-            if (!await probe.AnyAsync(cancellationToken).ConfigureAwait(false))
-            {
-                // A wait child that consumed a held early reply inside the parent's settlement transaction is
-                // already Succeeded, so no Idle child exists under target — still surface its released successors'
-                // earliest wake time so the scheduler wakes immediately without waiting for the fallback timer.
-                return parentId is { } targetForWait
-                    ? await _FindEarliestWakeUnderSucceededWaitChildrenAsync(
+                if (childStatuses.Length == 0)
+                {
+                    return null;
+                }
+
+                if (!Array.Exists(childStatuses, static s => s == JobStatus.Idle))
+                {
+                    return await _FindEarliestWakeUnderSucceededWaitChildrenAsync(
                             probeContext,
-                            targetForWait,
+                            target,
                             cancellationToken
                         )
-                        .ConfigureAwait(false)
-                    : null;
+                        .ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                var hasAny = await _TimedChildReconcileCandidates(jobs)
+                    .AsNoTracking()
+                    .Where(x =>
+                        jobs.Any(parent =>
+                            parent.Id == x.ParentId
+                            && (
+                                parent.Status == JobStatus.Succeeded
+                                || parent.Status == JobStatus.DueDone
+                                || parent.Status == JobStatus.Failed
+                                || parent.Status == JobStatus.Cancelled
+                                || (x.WorkflowId == null && parent.Status == JobStatus.Skipped)
+                            )
+                        )
+                    )
+                    .AnyAsync(cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (!hasAny)
+                {
+                    return null;
+                }
             }
         }
 
