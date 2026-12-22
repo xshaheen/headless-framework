@@ -45,8 +45,9 @@ public static class SetupDevEmail
         /// sending to real recipients.
         /// </summary>
         /// <param name="filePath">
-        /// The absolute or relative path to the file where outgoing emails are recorded. The file is created
-        /// when it does not exist; existing content is preserved and new entries are appended.
+        /// The absolute or relative path to the file where outgoing emails are recorded. The first send creates
+        /// the file and its parent folders when they do not exist; existing content is preserved and new entries
+        /// are appended.
         /// </param>
         /// <returns>The builder instance.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="filePath"/> is <see langword="null"/>.</exception>
@@ -174,8 +175,9 @@ public static class SetupDevEmailNamed
         /// <paramref name="filePath"/>, instead of sending to real recipients.
         /// </summary>
         /// <param name="filePath">
-        /// The absolute or relative path to the file where outgoing emails are recorded. The file is created
-        /// when it does not exist; existing content is preserved and new entries are appended.
+        /// The absolute or relative path to the file where outgoing emails are recorded. The first send creates
+        /// the file and its parent folders when they do not exist; existing content is preserved and new entries
+        /// are appended.
         /// </param>
         /// <returns>The instance builder instance.</returns>
         /// <exception cref="ArgumentNullException"><paramref name="filePath"/> is <see langword="null"/>.</exception>

@@ -101,18 +101,55 @@ public sealed class DevSmsSenderCaptureTests : TestBase
     [Fact]
     public async Task should_capture_a_file_write_failure_and_return_a_failed_response()
     {
-        // given: a file inside a directory that does not exist cannot be appended to
-        var path = Path.Combine(Path.GetTempPath(), $"sms-dev-{Guid.NewGuid():N}", "out.txt");
-        using var sender = new DevSmsSender(new DevSmsOptions { FilePath = path }, _store);
+        // given: the parent of the path is a file, so the folder cannot be created
+        var parent = Path.Combine(Path.GetTempPath(), $"sms-dev-{Guid.NewGuid():N}");
+        await File.WriteAllTextAsync(parent, "", AbortToken);
+        using var sender = new DevSmsSender(new DevSmsOptions { FilePath = Path.Combine(parent, "out.txt") }, _store);
 
-        // when
-        var response = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+        try
+        {
+            // when
+            var response = await sender.SendAsync(SmsRequests.Single(), AbortToken);
 
-        // then
-        response.Success.Should().BeFalse();
-        var captured = _store.Query(new()).Should().ContainSingle().Subject;
-        captured.Succeeded.Should().BeFalse();
-        captured.FailureError.Should().Be(response.FailureError);
+            // then
+            response.Success.Should().BeFalse();
+            var captured = _store.Query(new()).Should().ContainSingle().Subject;
+            captured.Succeeded.Should().BeFalse();
+            captured.FailureError.Should().Be(response.FailureError);
+        }
+        finally
+        {
+            File.Delete(parent);
+        }
+    }
+
+    [Fact]
+    public async Task should_not_create_a_folder_when_the_path_names_no_file()
+    {
+        // given
+        var folder = Path.Combine(Path.GetTempPath(), $"sms-dev-{Guid.NewGuid():N}");
+        using var sender = new DevSmsSender(
+            new DevSmsOptions { FilePath = folder + Path.DirectorySeparatorChar },
+            _store
+        );
+
+        try
+        {
+            // when
+            var response = await sender.SendAsync(SmsRequests.Single(), AbortToken);
+
+            // then
+            response.Success.Should().BeFalse();
+            _store.Query(new()).Should().ContainSingle().Which.Succeeded.Should().BeFalse();
+            Directory.Exists(folder).Should().BeFalse();
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder);
+            }
+        }
     }
 
     [Fact]
