@@ -126,12 +126,34 @@ public sealed class InMemoryTestBlobStorage : IBlobStorage, IPresignedUrlBlobSto
             new Uri($"https://blobs.test/{location.Container}/{location.Path}?expires={(int)expiry.TotalSeconds}")
         );
 
+    public async ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        new(
+            await GetPresignedDownloadUrlAsync(location, expiry, options, cancellationToken),
+            DateTimeOffset.UnixEpoch.Add(expiry)
+        );
+
     public ValueTask<Uri> GetPresignedUploadUrlAsync(
         BlobLocation location,
         TimeSpan expiry,
         PresignedUploadConstraints? constraints = null,
         CancellationToken cancellationToken = default
     ) => ValueTask.FromResult(new Uri($"https://blobs.test/upload/{location.Container}/{location.Path}"));
+
+    public async ValueTask<PresignedBlobUrl> GetPresignedUploadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        new(
+            await GetPresignedUploadUrlAsync(location, expiry, constraints, cancellationToken),
+            DateTimeOffset.UnixEpoch.Add(expiry)
+        );
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
