@@ -981,6 +981,9 @@ public sealed class HeadlessTestServer<TProgram>(
             // the recorder.
             builder.ConfigureServices(_startupFault.AddTo);
 
+            // Last for the same reason: it goes ahead of every startup filter registered so far.
+            builder.ConfigureServices(RateLimiterReleaseFilter.AddTo);
+
             return _startupFault.CreateHost(() => base.CreateHost(builder));
         }
 
