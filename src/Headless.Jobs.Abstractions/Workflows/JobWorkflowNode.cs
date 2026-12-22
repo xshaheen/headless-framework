@@ -34,7 +34,8 @@ public sealed class JobWorkflowNode
         string? signalName = null,
         string? signalVersion = null,
         string? signalOccurrence = null,
-        TimeSpan? waitTimeout = null
+        TimeSpan? waitTimeout = null,
+        JobWorkflowStaticCompensation? staticCompensation = null
     )
     {
         JobType = jobType;
@@ -55,6 +56,7 @@ public sealed class JobWorkflowNode
         SignalVersion = signalVersion;
         SignalOccurrence = signalOccurrence;
         WaitTimeout = waitTimeout;
+        StaticCompensation = staticCompensation;
     }
 
     /// <summary>
@@ -140,4 +142,10 @@ public sealed class JobWorkflowNode
 
     /// <summary>Declared wait timeout when this node is a wait, or <see langword="null"/> otherwise.</summary>
     public TimeSpan? WaitTimeout { get; }
+
+    /// <summary>
+    /// Static compensation declared on this node via <c>CompensateWith</c>, or <see langword="null"/> when none was
+    /// declared.
+    /// </summary>
+    public JobWorkflowStaticCompensation? StaticCompensation { get; }
 }

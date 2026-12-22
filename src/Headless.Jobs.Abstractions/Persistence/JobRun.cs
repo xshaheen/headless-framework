@@ -242,6 +242,18 @@ public sealed record JobRunSummary
 
     /// <summary>Gets a value indicating whether cancellation of a time job was requested.</summary>
     public bool CancelRequested { get; init; }
+
+    /// <summary>Gets the compensated forward step identifier when this run is an undo job, or <see langword="null"/>.</summary>
+    public Guid? CompensationForStepId { get; init; }
+
+    /// <summary>Gets the per-step descriptor ordinal when this run is an undo job, or <see langword="null"/>.</summary>
+    public int? CompensationOrdinal { get; init; }
+
+    /// <summary>Gets the rollback round number when this run is an undo job, or <see langword="null"/>.</summary>
+    public int? CompensationRound { get; init; }
+
+    /// <summary>Gets a value indicating whether this run is a materialized workflow compensation undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
 }
 
 /// <summary>One run that carries a correlation id, as the correlation read returns it.</summary>

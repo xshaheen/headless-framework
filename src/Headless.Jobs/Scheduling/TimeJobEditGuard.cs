@@ -32,6 +32,10 @@ internal static class TimeJobEditGuard
         nameof(TimeJobEntity.ProgressMessage),
         nameof(TimeJobEntity.ProgressUpdatedAt),
         nameof(TimeJobEntity.CancelRequested),
+        nameof(TimeJobEntity.CancelRequestedAt),
+        nameof(TimeJobEntity.EligibleAt),
+        nameof(TimeJobEntity.IncompatibleBackoffUntil),
+        nameof(TimeJobEntity.AttemptStartedAt),
         nameof(TimeJobEntity.SelectedDecisionPath),
         nameof(TimeJobEntity.WaitArmedAt),
     ];
@@ -114,7 +118,14 @@ internal static class TimeJobEditGuard
         );
 
     internal static InvalidOperationException WorkflowRunningDeleteRefused() =>
-        new("A running workflow cannot be deleted; cancel or wait for the workflow to finish first.");
+        new(
+            "A workflow that is running, compensating, or awaiting compensation repair cannot be deleted; cancel, finish rollback, or resolve it first."
+        );
+
+    internal static InvalidOperationException CompensationJobMutationRefused() =>
+        new(
+            "A workflow compensation undo job cannot be cancelled, edited, requeued, or deleted individually; use the workflow repair commands instead."
+        );
 
     internal static InvalidOperationException WorkflowCompletionRowRefused() =>
         new("Internal workflow completion rows cannot be edited, cancelled, requeued, or deleted directly.");
@@ -139,6 +150,11 @@ internal static class TimeJobEditGuard
         || job.SignalOccurrence is not null
         || job.WaitTimeoutTicks is not null
         || job.HasDirectWaitChild
+        || job.HasStaticCompensation
+        || job.CompensationForStepId is not null
+        || job.CompensationOrdinal is not null
+        || job.CompensationRound is not null
+        || job.CompensationAttemptTimeoutTicks is not null
         || job.RunCondition == RunCondition.OnDecision
         || JobContract.IsWorkflowWaitFunction(job.Function);
 

@@ -27,11 +27,21 @@ public static class JobWorkflowOutcomeEvaluator
     /// <param name="cancelRequested">Whether workflow cancellation was recorded on the instance row.</param>
     /// <param name="members">All non-completion member projections of the workflow.</param>
     /// <returns>The workflow's terminal status.</returns>
-    public static JobWorkflowStatus Evaluate(bool cancelRequested, IReadOnlyList<WorkflowMemberProjection> members)
+    public static JobWorkflowStatus Evaluate(bool cancelRequested, IReadOnlyList<WorkflowMemberProjection> members) =>
+        Evaluate(cancelRequested ? JobWorkflowEndReason.Cancellation : null, members);
+
+    /// <summary>Computes the workflow's forward outcome from <paramref name="recordedEndReason"/> and its terminal forward members.</summary>
+    /// <param name="recordedEndReason">The end reason already recorded on the workflow instance, if any.</param>
+    /// <param name="members">All non-completion forward member projections of the workflow.</param>
+    /// <returns>The ordinary forward outcome (<see cref="JobWorkflowStatus.Succeeded"/>, <see cref="JobWorkflowStatus.Failed"/>, or <see cref="JobWorkflowStatus.Cancelled"/>).</returns>
+    public static JobWorkflowStatus Evaluate(
+        JobWorkflowEndReason? recordedEndReason,
+        IReadOnlyList<WorkflowMemberProjection> members
+    )
     {
         Argument.IsNotNull(members);
 
-        if (cancelRequested)
+        if (recordedEndReason == JobWorkflowEndReason.Cancellation)
         {
             return JobWorkflowStatus.Cancelled;
         }

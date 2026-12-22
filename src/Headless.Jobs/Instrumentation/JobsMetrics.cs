@@ -121,8 +121,15 @@ internal sealed class JobsMetrics
     /// <summary>Unmatched early workflow signal replies that expired before any wait claimed them.</summary>
     internal const string UnmatchedSignalRepliesExpiredName = "headless.jobs.signals.early_replies.expired";
 
-    /// <summary>The workflow's terminal outcome: <c>succeeded</c>, <c>failed</c>, or <c>cancelled</c>.</summary>
+    /// <summary>
+    /// The workflow's terminal outcome: <c>succeeded</c>, <c>failed</c>, <c>cancelled</c>, <c>compensated</c>, or
+    /// <c>resolved</c>.
+    /// </summary>
     internal const string TagWorkflowOutcome = "headless.jobs.workflow.outcome";
+
+    internal const string OutcomeCompensated = "compensated";
+
+    internal const string OutcomeResolved = "resolved";
 
     internal const string OutcomeSucceeded = "succeeded";
 
@@ -497,6 +504,8 @@ internal sealed class JobsMetrics
             JobWorkflowStatus.Succeeded => OutcomeSucceeded,
             JobWorkflowStatus.Failed => OutcomeFailed,
             JobWorkflowStatus.Cancelled => OutcomeCancelled,
+            JobWorkflowStatus.Compensated => OutcomeCompensated,
+            JobWorkflowStatus.Resolved => OutcomeResolved,
             _ => null,
         };
 

@@ -90,4 +90,21 @@ public static class JobFailureFingerprints
     /// A durable workflow wait reached its due time on the store clock without receiving a matching signal.
     /// </summary>
     public const string WaitTimedOut = VersionPrefix + "wait-timed-out";
+
+    /// <summary>
+    /// A compensation undo attempt exceeded its bounded <c>AttemptTimeout</c> on the store clock and spent its retry
+    /// budget on reclaim.
+    /// </summary>
+    public const string CompensationAttemptTimedOut = VersionPrefix + "compensation-attempt-timed-out";
+
+    /// <summary>
+    /// A runnable workflow member (forward step or undo job) went unclaimed past the configured workflow dispatch
+    /// grace, indicating no compatible host claimed it in time.
+    /// </summary>
+    public const string DispatchGraceExpired = VersionPrefix + "dispatch-grace-expired";
+
+    /// <summary>
+    /// Pending armed compensation descriptors existed, but reverse-graph traversal could not schedule any next round.
+    /// </summary>
+    public const string CompensationInvariantViolation = VersionPrefix + "compensation-invariant-violation";
 }

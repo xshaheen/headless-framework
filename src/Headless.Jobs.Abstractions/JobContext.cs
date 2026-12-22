@@ -68,6 +68,7 @@ public class JobContext
         ResultName = other.ResultName;
         ResultVersion = other.ResultVersion;
         DecisionPath = other.DecisionPath;
+        CompensationForStepId = other.CompensationForStepId;
         AttemptState = other.AttemptState;
     }
 
@@ -100,6 +101,15 @@ public class JobContext
     /// otherwise.
     /// </summary>
     public string? DecisionPath { get; internal set; }
+
+    /// <summary>
+    /// Identifier of the forward workflow step this job compensates when executing a rollback undo job, or
+    /// <see langword="null"/> for forward steps and ordinary jobs.
+    /// </summary>
+    public Guid? CompensationForStepId { get; internal set; }
+
+    /// <summary><see langword="true"/> when this execution is a workflow compensation undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
 
     /// <summary>Payload schema version selected before deserialization.</summary>
     public string ContractVersion { get; internal set; } = JobContract.InitialVersion;
@@ -470,6 +480,122 @@ public class JobContext
         return attemptState.ExecuteSerializedWriteAsync(
             ct => manager.SaveCheckpointAsync(ownerKind, Id, generation, key.Name, key.Version, payload, ct),
             cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Durably registers an armed compensation undo for this forward workflow step before performing the external
+    /// effect it undoes. Commits in its own fenced transaction; identical replays match idempotently, conflicting
+    /// payload/policy for the same identity throws, and fence loss aborts the attempt.
+    /// </summary>
+    /// <typeparam name="TRequest">The undo request payload type.</typeparam>
+    /// <param name="payload">The undo request payload.</param>
+    /// <param name="cancellationToken">Cancels the durable registration.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="payload"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Called outside a forward workflow step, on a stale attempt context, when a conflicting registration already
+    /// exists for the same identity, or when descriptor count or byte bounds are exceeded.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="cancellationToken"/> is cancelled, or the attempt lost its lease fence.
+    /// </exception>
+    public Task RegisterCompensationAsync<TRequest>(TRequest payload, CancellationToken cancellationToken = default)
+        where TRequest : notnull => RegisterCompensationAsync(payload, options: null, cancellationToken);
+
+    /// <inheritdoc cref="RegisterCompensationAsync{TRequest}(TRequest, CancellationToken)"/>
+    /// <param name="options">Optional compensation policy overrides, operation key, and attempt timeout.</param>
+    public Task RegisterCompensationAsync<TRequest>(
+        TRequest payload,
+        JobCompensationOptions? options,
+        CancellationToken cancellationToken = default
+    )
+        where TRequest : notnull
+    {
+        Argument.IsNotNull(payload);
+        JobWorkflowNodeBuilder.ValidateCompensationOptions(options);
+
+        if (
+            AttemptState is not { } attemptState
+            || attemptState.ClaimGeneration is not { } generation
+            || WorkflowId is not { } workflowId
+            || Type != JobType.TimeJob
+            || IsCompensationJob
+        )
+        {
+            throw new InvalidOperationException("Compensations can only be registered inside a forward workflow step.");
+        }
+
+        attemptState.EnsureForwardWorkflowStep("Compensations can only be registered inside a forward workflow step.");
+        var manager = ServiceScope.ServiceProvider.GetRequiredService<IInternalJobManager>();
+
+        return attemptState.ExecuteSerializedWriteAsync(
+            ct =>
+                manager.RegisterCompensationAsync(
+                    workflowId,
+                    Id,
+                    generation,
+                    typeof(TRequest),
+                    payload,
+                    jobType: null,
+                    options,
+                    Culture,
+                    UICulture,
+                    ct
+                ),
+            cancellationToken,
+            "The job attempt lost its lease fence while registering a compensation."
+        );
+    }
+
+    /// <summary>
+    /// Durably registers an armed no-argument compensation undo for this forward workflow step before performing the
+    /// external effect it undoes.
+    /// </summary>
+    /// <typeparam name="TJob">The no-arg <c>[Job]</c> class to run during rollback.</typeparam>
+    /// <param name="cancellationToken">Cancels the durable registration.</param>
+    public Task RegisterCompensationAsync<TJob>(CancellationToken cancellationToken = default)
+        where TJob : IJob => RegisterCompensationAsync<TJob>(options: null, cancellationToken);
+
+    /// <inheritdoc cref="RegisterCompensationAsync{TJob}(CancellationToken)"/>
+    /// <param name="options">Optional compensation policy overrides, operation key, and attempt timeout.</param>
+    public Task RegisterCompensationAsync<TJob>(
+        JobCompensationOptions? options,
+        CancellationToken cancellationToken = default
+    )
+        where TJob : IJob
+    {
+        JobWorkflowNodeBuilder.ValidateCompensationOptions(options);
+
+        if (
+            AttemptState is not { } attemptState
+            || attemptState.ClaimGeneration is not { } generation
+            || WorkflowId is not { } workflowId
+            || Type != JobType.TimeJob
+            || IsCompensationJob
+        )
+        {
+            throw new InvalidOperationException("Compensations can only be registered inside a forward workflow step.");
+        }
+
+        attemptState.EnsureForwardWorkflowStep("Compensations can only be registered inside a forward workflow step.");
+        var manager = ServiceScope.ServiceProvider.GetRequiredService<IInternalJobManager>();
+
+        return attemptState.ExecuteSerializedWriteAsync(
+            ct =>
+                manager.RegisterCompensationAsync(
+                    workflowId,
+                    Id,
+                    generation,
+                    payloadType: null,
+                    payload: null,
+                    typeof(TJob),
+                    options,
+                    Culture,
+                    UICulture,
+                    ct
+                ),
+            cancellationToken,
+            "The job attempt lost its lease fence while registering a compensation."
         );
     }
 

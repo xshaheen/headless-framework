@@ -73,6 +73,37 @@ internal sealed class JobSchedulingPolicies
         );
 
     /// <summary>
+    /// Resolves frozen execution policy for a static or dynamic compensation undo registration.
+    /// Rejects per-function incompatible node-death policies (anything other than <see cref="NodeDeathPolicy.Retry"/>)
+    /// and always freezes <see cref="NodeDeathPolicy.Retry"/>.
+    /// </summary>
+    internal JobOptions ResolveCompensation(JobFunctionDescriptor descriptor, JobCompensationOptions? call)
+    {
+        var function = _byFunction.GetValueOrDefault(descriptor.FunctionName)
+            ?? (descriptor.RequestType is { } requestType ? _byRequest.GetValueOrDefault(requestType) : null);
+
+        if (function?.OnNodeDeath is { } configuredPolicy && configuredPolicy != NodeDeathPolicy.Retry)
+        {
+            throw new InvalidOperationException(
+                $"Compensation undo job '{descriptor.FunctionName}' configures incompatible node-death policy '{configuredPolicy}'; undo jobs require NodeDeathPolicy.Retry."
+            );
+        }
+
+        return Resolve(
+            descriptor,
+            new JobOptions
+            {
+                Description = call?.Description,
+                Retries = call?.Retries,
+                RetryIntervals = call?.RetryIntervals,
+                Culture = call?.Culture,
+                UICulture = call?.UICulture,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+            }
+        );
+    }
+
+    /// <summary>
     /// Resolves the options a scheduling call stores. A call that supplies a retry count keeps it, with only its own
     /// intervals; otherwise the job's failure policy is flattened into the stored count and intervals, and a call's own
     /// intervals, when supplied, replace the flattened ones.

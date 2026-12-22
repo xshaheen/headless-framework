@@ -318,6 +318,7 @@ internal sealed class JobsFallbackBackgroundService(
         {
             var reclaimed = await internalJobsManager.ReclaimStalledResources(cancellationToken).ConfigureAwait(false);
             _metrics.Reclaims(JobsMetrics.ReclaimReasonLeaseExpired, reclaimed);
+            await internalJobsManager.SweepExpiredDispatchGraceAsync(cancellationToken).ConfigureAwait(false);
             _stallDuty?.RecordProgress();
         }
         catch (JobReclaimException exception)

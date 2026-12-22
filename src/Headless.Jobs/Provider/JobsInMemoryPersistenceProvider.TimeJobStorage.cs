@@ -116,6 +116,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             _RemoveAllOwnerValuesLocked(JobValueOwnerKind.TimeJob, id);
+            _SyncDispatchGraceIndex(job: null, id);
         }
 
         // Outside the keyed lock: the attempt lock is never taken while holding it.
@@ -143,6 +144,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             _RemoveAllOwnerValuesLocked(JobValueOwnerKind.TimeJob, expected.Key);
+            _SyncDispatchGraceIndex(job: null, expected.Key);
         }
 
         _RemoveAttempts(_timeJobAttempts, expected.Key);

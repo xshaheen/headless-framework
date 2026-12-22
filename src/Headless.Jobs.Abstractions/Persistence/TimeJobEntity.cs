@@ -90,6 +90,35 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     public virtual bool CancelRequested { get; internal set; }
 
     /// <summary>
+    /// Store-clock UTC instant when <see cref="CancelRequested"/> flipped from <see langword="false"/> to
+    /// <see langword="true"/>, used by the store to enforce workflow cancellation grace on lease renewal and reclaim.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? CancelRequestedAt { get; set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when a workflow member (forward or undo; never waits, completion rows, standalone jobs,
+    /// or cron occurrences) became runnable, counted from by the workflow dispatch-grace sweep. <see langword="null"/>
+    /// while gated behind an unfinished parent, join, or wait.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? EligibleAt { get; set; }
+
+    /// <summary>
+    /// Separate store-clock UTC instant until which a workflow member is backed off after an incompatible host
+    /// encountered it, kept apart from retry backoff and without modifying <see cref="EligibleAt"/>.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? IncompatibleBackoffUntil { get; set; }
+
+    /// <summary>
+    /// Store-clock UTC instant when the current execution attempt was claimed/started, used by the store to enforce
+    /// bounded undo attempt lifetimes on lease renewal and reclaim.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can stamp and copy the column.</remarks>
+    public virtual DateTimeOffset? AttemptStartedAt { get; set; }
+
+    /// <summary>
     /// Policy applied to a started run whose owning node dies or stops renewing its lease: it drives the dead-node
     /// and stalled-lease sweeps' transitions. It does not affect reclaiming a row that never started. Defaults to
     /// <see cref="NodeDeathPolicy.Retry"/>.
@@ -263,4 +292,41 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// </summary>
     /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
     public virtual bool HasDirectWaitChild { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> when this forward workflow step has a static <c>CompensateWith</c> descriptor that must
+    /// be armed durably immediately before handler invocation.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual bool HasStaticCompensation { get; set; }
+
+    /// <summary>
+    /// Identifier of the forward workflow step this row compensates when this row is a materialized undo job, or
+    /// <see langword="null"/> for forward steps and ordinary jobs.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual Guid? CompensationForStepId { get; set; }
+
+    /// <summary>
+    /// Per-step descriptor ordinal when this row is a materialized undo job, or <see langword="null"/> otherwise.
+    /// Unique together with <see cref="CompensationForStepId"/>.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual int? CompensationOrdinal { get; set; }
+
+    /// <summary>
+    /// Rollback round number in which this undo job was published, or <see langword="null"/> for non-undo rows.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual int? CompensationRound { get; set; }
+
+    /// <summary>
+    /// Frozen per-attempt lifetime in <see cref="TimeSpan.Ticks"/> for a materialized undo job, enforced on the store
+    /// clock during claim, lease renewal, and reclaim.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual long? CompensationAttemptTimeoutTicks { get; set; }
+
+    /// <summary><see langword="true"/> when this row is a materialized workflow compensation undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
 }

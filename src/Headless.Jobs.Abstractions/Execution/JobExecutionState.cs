@@ -121,6 +121,32 @@ public class JobExecutionState
     public bool? HasDirectWaitChild { get; set; }
 
     /// <summary>
+    /// <see langword="true"/> when this forward workflow step has a static <c>CompensateWith</c> descriptor that must
+    /// be durably armed immediately before handler invocation.
+    /// </summary>
+    public bool HasStaticCompensation { get; set; }
+
+    /// <summary>
+    /// Identifier of the forward workflow step this row compensates when executing a materialized undo job, or
+    /// <see langword="null"/> for forward steps and ordinary jobs.
+    /// </summary>
+    public Guid? CompensationForStepId { get; set; }
+
+    /// <summary>
+    /// Per-step descriptor ordinal when executing a materialized undo job, or <see langword="null"/> otherwise.
+    /// </summary>
+    public int? CompensationOrdinal { get; set; }
+
+    /// <summary>
+    /// Frozen per-attempt timeout in <see cref="TimeSpan.Ticks"/> when executing a materialized undo job, or
+    /// <see langword="null"/> otherwise.
+    /// </summary>
+    public long? CompensationAttemptTimeoutTicks { get; set; }
+
+    /// <summary><see langword="true"/> when this execution state represents a materialized workflow undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
+
+    /// <summary>
     /// Buffered step output produced by this attempt and persisted atomically only on a fresh fenced
     /// <see cref="JobStatus.Succeeded"/> or <see cref="JobStatus.DueDone"/> transition. Never persisted on any other
     /// status or on a replayed settlement.

@@ -20,4 +20,8 @@ internal interface IJobsExecutionLifecycleHook
     void OnLeaseRenewalWaiting(Guid jobId, TimeSpan delay);
 
     void OnLeaseRenewalStopped(Guid jobId);
+
+    void OnBeforeStaticCompensationArm(JobContext context) { }
+
+    void OnAfterStaticCompensationArm(JobContext context) { }
 }

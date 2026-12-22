@@ -1064,5 +1064,41 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         );
     }
 
+    /// <summary>
+    /// Lists persisted workflow instances for dashboard views, optionally filtered by <paramref name="status"/>, ordered
+    /// by <c>(CreatedAt DESC, Id DESC)</c> strictly after <paramref name="afterCreatedAt"/> / <paramref name="afterId"/>.
+    /// Never returns payload bytes.
+    /// </summary>
+    Task<IReadOnlyList<JobWorkflowListItem>> GetWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt = null,
+        Guid? afterId = null,
+        CancellationToken cancellationToken = default
+    ) => Task.FromResult<IReadOnlyList<JobWorkflowListItem>>([]);
+
+    /// <summary>
+    /// Counts persisted workflow instances currently in <paramref name="status"/>, capped at <paramref name="cap"/>.
+    /// </summary>
+    Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap = JobRunCount.DefaultCap,
+        CancellationToken cancellationToken = default
+    ) => Task.FromResult(JobRunCount.Of(0, cap));
+
+    /// <summary>
+    /// Lists compensation descriptors (and their materialized undo jobs, if any) for <paramref name="workflowId"/>,
+    /// ordered by <c>(StepId ASC, Ordinal ASC)</c> strictly after (<paramref name="afterStepId"/>,
+    /// <paramref name="afterOrdinal"/>). Never returns payload bytes.
+    /// </summary>
+    Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId = null,
+        int? afterOrdinal = null,
+        CancellationToken cancellationToken = default
+    ) => Task.FromResult<IReadOnlyList<JobWorkflowCompensationItem>>([]);
+
     #endregion
 }

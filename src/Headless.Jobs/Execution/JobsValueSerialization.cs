@@ -28,6 +28,21 @@ internal static class JobsValueSerialization
         int maxUncompressedBytes
     )
     {
+        var (stored, digest, _) = SerializeWithDigestAndLength(value, declaredType, options, maxUncompressedBytes);
+        return (stored, digest);
+    }
+
+    internal static (
+        byte[] StoredPayload,
+        string UncompressedSha256Hex,
+        int UncompressedBytes
+    ) SerializeWithDigestAndLength(
+        object? value,
+        Type declaredType,
+        JobsRequestSerializationOptions options,
+        int maxUncompressedBytes
+    )
+    {
         Argument.IsNotNull(declaredType);
         Argument.IsNotNull(options);
         Argument.IsPositive(maxUncompressedBytes);
@@ -46,7 +61,7 @@ internal static class JobsValueSerialization
 
         var digest = Convert.ToHexStringLower(SHA256.HashData(jsonBytes));
         var stored = options.UseGZipCompression ? JobsHelper.CompressUtf8Bytes(jsonBytes) : jsonBytes;
-        return (stored, digest);
+        return (stored, digest, jsonBytes.Length);
     }
 
     internal static T? Deserialize<T>(byte[] payload, JobsRequestSerializationOptions options, int maxDecompressedBytes)
