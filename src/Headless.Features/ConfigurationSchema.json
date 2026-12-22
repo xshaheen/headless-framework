@@ -11,19 +11,19 @@
           "properties": {
             "ApplicationSaveLockAcquireTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Maximum time to wait when acquiring the per-application save lock. Default: 5 minutes.",
               "default": "00:05:00"
             },
             "ApplicationSaveLockExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the per-application save lock may be held before it expires. Default: 10 minutes.",
               "default": "00:10:00"
             },
             "CommonFeaturesUpdatedStampCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the shared \"features updated\" stamp is retained in the distributed cache. Default: 30 days.",
               "default": "30.00:00:00"
             },
@@ -34,13 +34,13 @@
             },
             "CrossApplicationsCommonLockAcquireTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Maximum time to wait when acquiring the cross-application common lock. Default: 5 minutes.",
               "default": "00:05:00"
             },
             "CrossApplicationsCommonLockExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the cross-application common lock may be held before it expires. Default: 10 minutes.",
               "default": "00:10:00"
             },
@@ -51,7 +51,7 @@
             },
             "DynamicDefinitionsMemoryCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long dynamic feature definitions are held in the in-process memory cache before the distributed cache stamp is re-checked. Default: 30 seconds.",
               "default": "00:00:30"
             },
@@ -64,7 +64,7 @@
             },
             "FeaturesHashCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "How long the per-application feature hash is cached in the distributed cache. Default: 30 days.",
               "default": "30.00:00:00"
             },

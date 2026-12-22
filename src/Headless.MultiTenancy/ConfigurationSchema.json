@@ -15,7 +15,7 @@
               "properties": {
                 "CacheExpiration": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a resolved identifier→id mapping and an id→TenantInfo entry stay cached before the catalog service re-reads the store. Bounds staleness: a disable or metadata change propagates within this window. Default: 5 minutes.",
                   "default": "00:05:00"
                 },
@@ -38,7 +38,7 @@
                 },
                 "UnknownIdentifierCacheExpiration": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long an unknown identifier is cached as a negative entry, so repeated probes of the same unknown identifier do not reach the store. A newly created tenant becomes resolvable within this window. TimeSpan.Zero disables negative caching. Default: 30 seconds.",
                   "default": "00:00:30"
                 }

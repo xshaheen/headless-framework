@@ -16,7 +16,7 @@
             },
             "DisposeTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Upper bound on how long DisposeAsync on a disposable lock waits for the release pipeline to drain when the storage backend is unreachable.",
               "default": "00:00:10"
             },
@@ -65,7 +65,7 @@
             },
             "WriterWaitingMarkerTtl": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "TTL applied to the reader-writer writer-waiting marker planted by a queued writer (reader-writer locks only).",
               "default": "00:00:30"
             }

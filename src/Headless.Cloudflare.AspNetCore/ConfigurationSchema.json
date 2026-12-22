@@ -31,7 +31,7 @@
         },
         "ClockSkew": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes.",
           "default": "00:02:00"
         },
@@ -79,13 +79,13 @@
         },
         "JwksAutomaticRefreshInterval": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days.",
           "default": "12:00:00"
         },
         "JwksRefreshCooldown": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval.",
           "default": "00:00:30"
         },
@@ -158,7 +158,7 @@
                 },
                 "ClockSkew": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets how far the token's expiry may lag behind this host's clock. Defaults to CloudflareAccessOptions.DefaultClockSkew; at most 15 minutes.",
                   "default": "00:02:00"
                 },
@@ -206,13 +206,13 @@
                 },
                 "JwksAutomaticRefreshInterval": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets how long the scheme uses the signing keys it fetched before it fetches them again. A token signed with a key the scheme has not seen fetches them at once, so this only bounds how long a removed key is still trusted. Defaults to CloudflareAccessOptions.DefaultJwksAutomaticRefreshInterval; between 5 minutes and 30 days.",
                   "default": "12:00:00"
                 },
                 "JwksRefreshCooldown": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets the shortest time between two fetches of the signing keys, successful or not, so a burst of tokens with unknown keys sends one request to Cloudflare, not one each. Defaults to CloudflareAccessOptions.DefaultJwksRefreshCooldown; between 1 second and 1 hour, and at most JwksAutomaticRefreshInterval.",
                   "default": "00:00:30"
                 },

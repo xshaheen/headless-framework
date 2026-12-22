@@ -78,6 +78,25 @@ public sealed class AzureServiceBusConfigurationSchemaTests : TestBase
             .Should()
             .BeEmpty();
 
+        // The emitted defaults are TimeSpan.MaxValue, so writing them out explicitly must stay valid.
+        schema
+            .Validate(
+                """
+                {
+                  "Headless": {
+                    "Messaging": {
+                      "AzureServiceBus": {
+                        "SubscriptionAutoDeleteOnIdle": "10675199.02:48:05.4775807",
+                        "SubscriptionDefaultMessageTimeToLive": "10675199.02:48:05.4775807"
+                      }
+                    }
+                  }
+                }
+                """
+            )
+            .Should()
+            .BeEmpty();
+
         schema
             .Validate("""{ "Headless": { "Messaging": { "AzureServiceBus": { "TopicPathh": "orders" } } } }""")
             .Should()

@@ -33,7 +33,7 @@
                     },
                     "TokenRefreshBuffer": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Controls how long the cached access token is considered valid before a refresh is triggered. Must be positive and at most 60 minutes. Defaults to 10 minutes.",
                       "default": "00:10:00"
                     },

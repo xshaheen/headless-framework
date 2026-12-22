@@ -95,7 +95,7 @@
                     "string",
                     "null"
                   ],
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "The retention the database enforces whatever period a caller asks for: the owner's purge function and the partition drop function refuse a cutoff newer than now minus this period. Default: null, no floor."
                 },
                 "PartitionMonthsAhead": {

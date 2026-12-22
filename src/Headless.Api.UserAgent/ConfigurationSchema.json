@@ -14,7 +14,7 @@
               "properties": {
                 "Duration": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Absolute cap on a memoized entry regardless of how often it is read. Default 24 hours.",
                   "default": "1.00:00:00"
                 },
@@ -30,7 +30,7 @@
                 },
                 "SlidingExpiration": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Sliding lifetime of a memoized entry: each hit extends it, so hot agents stay cached while rare or rotated ones fall out. Default 6 hours. Must not exceed Duration.",
                   "default": "06:00:00"
                 }

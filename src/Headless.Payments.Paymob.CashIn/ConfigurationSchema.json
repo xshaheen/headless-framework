@@ -54,7 +54,7 @@
                     },
                     "TokenRefreshBuffer": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Controls how early the cached authentication token is refreshed before it expires. Must be positive and less than 60 minutes. Defaults to 55 minutes, which renews the token 5 minutes before Paymob's 60-minute token lifetime ends.",
                       "default": "00:55:00"
                     },

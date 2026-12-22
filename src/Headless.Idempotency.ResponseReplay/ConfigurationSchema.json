@@ -19,13 +19,13 @@
                 },
                 "InFlightLease": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long the admitted attempt owns its key unless renewed. The middleware renews the lease every third of this duration while the handler runs, so it only bounds how long a crashed attempt blocks its key before the next request takes it over. Defaults to 1 minute; must be between 1 second and 1 hour.",
                   "default": "00:01:00"
                 },
                 "InFlightLockTimeout": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a request waits for the running attempt when InFlightStrategy is InFlightStrategy.WaitAndReplay, before it gives up with 409 g:idempotency_in_flight_timeout. Defaults to 30 seconds. Capped at 1 minute by validation: each waiting request holds its connection and polls the store for this long, so high concurrency with a long wait multiplies both.",
                   "default": "00:00:30"
                 },
@@ -97,7 +97,7 @@
                 },
                 "Retention": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a completed response replays, and how long a released key's record is kept, in the durable store. Defaults to 24 hours.",
                   "default": "1.00:00:00"
                 }
