@@ -775,4 +775,87 @@ public sealed class S3BlobStorageEngineTests : TestBase
             expiresSeconds.Should().BeInRange((long)expiry.TotalSeconds - 5, (long)expiry.TotalSeconds);
         }
     }
+
+    [Theory]
+    [InlineData(2000)]
+    [InlineData(2099)]
+    public async Task presigned_expiry_matches_the_signed_url_when_time_provider_is_skewed(int fakeYear)
+    {
+        // given
+        var fakeTimeProvider = new FakeTimeProvider(new DateTimeOffset(fakeYear, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await using var sut = _CreateSigningSut(fakeTimeProvider, authenticationRegion: "eu-central-1");
+        var location = new BlobLocation("bucket", "report.pdf");
+        var expiry = TimeSpan.FromMinutes(15);
+
+        // when
+        var download = await sut.GetPresignedDownloadUrlWithExpiryAsync(
+            location,
+            expiry,
+            cancellationToken: AbortToken
+        );
+        var upload = await sut.GetPresignedUploadUrlWithExpiryAsync(location, expiry, cancellationToken: AbortToken);
+
+        // then
+        foreach (var presigned in new[] { download, upload })
+        {
+            var query = HttpUtility.ParseQueryString(presigned.Url.Query);
+            var signedAt = DateTimeOffset.ParseExact(
+                query["X-Amz-Date"]!,
+                "yyyyMMdd'T'HHmmss'Z'",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal
+            );
+            var lifetime = long.Parse(query["X-Amz-Expires"]!, CultureInfo.InvariantCulture);
+            presigned.ExpiresAt.Should().Be(signedAt.AddSeconds(lifetime));
+            presigned.ExpiresAt.Offset.Should().Be(TimeSpan.Zero);
+        }
+    }
+
+    [Fact]
+    public async Task presigned_expiry_matches_the_signed_url_when_the_sdk_falls_back_to_signature_v2()
+    {
+        // given: SigV4 caps a URL at 7 days, so the SDK signs a longer one with SigV2 where the region allows it.
+        await using var sut = _CreateSigningSut(authenticationRegion: "us-east-1");
+
+        // when
+        var presigned = await sut.GetPresignedDownloadUrlWithExpiryAsync(
+            new BlobLocation("bucket", "report.pdf"),
+            TimeSpan.FromDays(8),
+            cancellationToken: AbortToken
+        );
+
+        // then
+        var query = HttpUtility.ParseQueryString(presigned.Url.Query);
+        query.AllKeys.Should().NotContain("X-Amz-Date");
+        var expires = long.Parse(query["Expires"]!, CultureInfo.InvariantCulture);
+        presigned.ExpiresAt.Should().Be(DateTimeOffset.FromUnixTimeSeconds(expires));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("?X-Amz-Expires=900")]
+    [InlineData("?X-Amz-Date=20260101T000000Z")]
+    [InlineData("?X-Amz-Date=yesterday&X-Amz-Expires=900")]
+    [InlineData("?X-Amz-Date=20260101T000000Z&X-Amz-Expires=-900")]
+    [InlineData("?X-Amz-Date=20260101T000000Z&X-Amz-Expires=9223372036854775807")]
+    [InlineData("?Expires=1766424000000")]
+    public async Task presigned_expiry_throws_without_the_url_when_the_client_signs_no_readable_expiry(string query)
+    {
+        // given
+        var signedUrl = "https://example.com/signed-url" + query;
+        _s3.GetPreSignedURLAsync(Arg.Any<GetPreSignedUrlRequest>()).Returns(signedUrl);
+        var sut = _CreateSut();
+        var location = new BlobLocation("bucket", "report.pdf");
+        var expiry = TimeSpan.FromMinutes(15);
+
+        // when
+        var url = await sut.GetPresignedDownloadUrlAsync(location, expiry, cancellationToken: AbortToken);
+        var withExpiry = () =>
+            sut.GetPresignedDownloadUrlWithExpiryAsync(location, expiry, cancellationToken: AbortToken).AsTask();
+
+        // then
+        url.Should().Be(new Uri(signedUrl));
+        var exception = (await withExpiry.Should().ThrowAsync<InvalidOperationException>()).Which;
+        exception.Message.Should().NotContain("example.com");
+    }
 }

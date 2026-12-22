@@ -262,6 +262,21 @@ internal class TenantScopedPresignedBlobStorage(IBlobStorage inner, TenantBlobSc
         return PresignedInner.GetPresignedDownloadUrlAsync(Scope.Apply(location), expiry, options, cancellationToken);
     }
 
+    public ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return PresignedInner.GetPresignedDownloadUrlWithExpiryAsync(
+            Scope.Apply(location),
+            expiry,
+            options,
+            cancellationToken
+        );
+    }
+
     public ValueTask<Uri> GetPresignedUploadUrlAsync(
         BlobLocation location,
         TimeSpan expiry,
@@ -270,6 +285,21 @@ internal class TenantScopedPresignedBlobStorage(IBlobStorage inner, TenantBlobSc
     )
     {
         return PresignedInner.GetPresignedUploadUrlAsync(Scope.Apply(location), expiry, constraints, cancellationToken);
+    }
+
+    public ValueTask<PresignedBlobUrl> GetPresignedUploadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return PresignedInner.GetPresignedUploadUrlWithExpiryAsync(
+            Scope.Apply(location),
+            expiry,
+            constraints,
+            cancellationToken
+        );
     }
 }
 

@@ -45,6 +45,7 @@ The default store resolves as plain `IBlobStorage`. A named store resolves as ke
 - Detect presigned support with a cast on the store: `storage is IPresignedUrlBlobStorage presigned`. For a named store you can also inject keyed `IPresignedUrlBlobStorage`. There is no unkeyed `IPresignedUrlBlobStorage` registration, so never inject it without a key.
 - Check `IPresignedUrlBlobStorage.SupportedUploadConstraints` before you rely on an upload URL's `MaxLength` or `ContentType`. A backend silently ignores a constraint it cannot enforce. Validate the uploaded blob yourself for any constraint not in the flags.
 - Pass the cancellation token by name to the presign methods: `GetPresignedDownloadUrlAsync(location, expiry, cancellationToken: ct)`. The third positional parameter is the options object.
+- Call `GetPresignedDownloadUrlWithExpiryAsync` or `GetPresignedUploadUrlWithExpiryAsync` when a client needs to know when the URL expires. Never add the lifetime to your own clock, and never parse the URL's query: the backend may sign with another clock, and each one encodes the expiry differently.
 - Pass the content type in the `contentType` argument of `UploadAsync` or `BlobUploadRequest.ContentType`. Never put a `content-type` key in metadata: S3 stores it as the user header `x-amz-meta-content-type` and still serves the type it derives from the key.
 - Dispose every `BlobDownloadResult` from `OpenReadStreamAsync` with `await using`, promptly. An undisposed result holds a connection, and on SFTP it blocks later downloads once the read-stream pool is used up.
 - Treat a continuation token as opaque. Never parse, compare, or store it across a provider change. A malformed or forged token throws `ArgumentException`.
@@ -130,6 +131,29 @@ var url = await presigned.GetPresignedDownloadUrlAsync(
     ct
 );
 ```
+
+To tell a client when a URL expires, call `GetPresignedDownloadUrlWithExpiryAsync` or `GetPresignedUploadUrlWithExpiryAsync`. They take the same arguments, mint the same URL, and return a `PresignedBlobUrl` with `Url` and `ExpiresAt`, the deadline the backend signed.
+
+```csharp
+var download = await presigned.GetPresignedDownloadUrlWithExpiryAsync(
+    location,
+    TimeSpan.FromMinutes(15),
+    cancellationToken: ct
+);
+
+return new DownloadLink(download.Url, download.ExpiresAt);
+
+// Wrong: this clock is not the one S3 signs with, and it ignores the backend's rounding.
+// return new DownloadLink(url, timeProvider.GetUtcNow().AddMinutes(15));
+```
+
+| Backend | Signing clock | `ExpiresAt` precision |
+| --- | --- | --- |
+| AWS S3, S3-compatible, Cloudflare R2 | The AWS SDK's clock | Whole seconds |
+| Azure | The registered `TimeProvider` | Whole seconds, rounded down |
+| `Headless.Blobs.SignedUrlEndpoint` | The registered `TimeProvider` | Whole milliseconds, rounded down |
+
+`ExpiresAt` is the latest moment the URL can work, not a guarantee that it works until then. A URL stops working earlier when the credentials that signed it expire or are revoked. For example, a URL signed with temporary AWS credentials, such as an assumed role's, ends with that session, and an Azure SAS ends when its account key is rotated or its user-delegation key is revoked. Keep the client able to request a new URL when a request is refused before `ExpiresAt`.
 
 **Public URLs.** `IPublicUrlBlobStorage` builds direct, unauthenticated read URLs synchronously (`Uri? GetPublicUrl(BlobLocation location)`) for containers mapped to a custom domain or CDN base URL. A store implements `IPublicUrlBlobStorage` only when at least one container is mapped in `PublicContainerBaseUrls`, so `storage is IPublicUrlBlobStorage` stays honest and unmapped containers return `null`:
 
@@ -263,7 +287,7 @@ A backend with no native metadata stores it in a sidecar beside each blob, as Fi
 ### Add capabilities
 
 - **Container management.** Implement `IBlobContainerManager` (`EnsureContainerAsync`, `ContainerExistsAsync`, `DeleteContainerAsync`) as a separate type and register it beside the store. Leave it unregistered when your credentials cannot manage containers; callers then get `null`.
-- **Presigned URLs.** Implement `IPresignedUrlBlobStorage` on the storage type itself, so `storage is IPresignedUrlBlobStorage` holds. Report only the constraints your backend enforces in `SupportedUploadConstraints`. Honor both `PresignedDownloadOptions` members; build the `Content-Disposition` value with `BlobStorageHelpers.BuildAttachmentContentDisposition(fileName)`. Without native presigning, implement nothing: `UseSignedUrlEndpoint` wraps your store.
+- **Presigned URLs.** Implement `IPresignedUrlBlobStorage` on the storage type itself, so `storage is IPresignedUrlBlobStorage` holds. Report only the constraints your backend enforces in `SupportedUploadConstraints`. Honor both `PresignedDownloadOptions` members; build the `Content-Disposition` value with `BlobStorageHelpers.BuildAttachmentContentDisposition(fileName)`. From the `WithExpiry` methods, return the deadline your backend enforces, after its clock and rounding, not the value you asked it for. When the signed URL carries a deadline you cannot compute in advance, read it back from the URL, and never put the URL in an exception message. Without native presigning, implement nothing: `UseSignedUrlEndpoint` wraps your store.
 
 ### Register the provider
 
@@ -665,7 +689,7 @@ Inside `AddHeadlessBlobs`, call `blobs.AddS3BucketProvisioner("assets", createOn
 - **Copy and move.** `CopyAsync` and `MoveAsync` read the source with one HEAD first. A source up to 5 GiB is one `CopyObject`. A larger source, up to the 5 TiB S3 maximum, is a multipart copy of `UploadPartCopy` ranges: parts are 5 MiB, or `ceil(size / 10,000)` bytes when that is larger, so no copy needs more than 10,000 parts. The destination keeps the source's user metadata (including `uploadDate`), `Content-Type`, `Cache-Control`, `Content-Disposition`, `Content-Encoding`, and `Content-Language`, as a single copy does. Object tags, which a single copy keeps, are not copied by a multipart copy. A failed or cancelled multipart copy is aborted. A source deleted during the copy makes the call return `false`.
 - **Source changed mid-copy.** Each part copy is pinned to the version the HEAD read: by version ID in a versioned bucket, otherwise by an `x-amz-copy-source-if-match` ETag check. A source overwritten during a multipart copy fails the copy with an `AmazonS3Exception` (412) instead of producing a destination that mixes two versions. `MoveAsync` deletes the source with `If-Match` on the copied ETag, so a source overwritten after the copy is kept, the copy is deleted, and the move throws the 412. Both checks need server support: AWS S3 enforces both; MinIO enforces the part check and ignores the delete check; LocalStack ignores both. On a server that ignores them, a source overwritten during a move can be deleted after its older version was copied.
 - **Metadata.** `GetBlobInfoAsync` reads metadata from the HEAD response. In listings, `Created` is the object's `LastModified`.
-- **Presigned URLs.** An upload `ContentType` constraint is signed into the URL. `MaxLength` is ignored, because a presigned PUT cannot bound its size. `PresignedDownloadOptions` are signed in as `response-content-disposition` and `response-content-type`. SigV4 expiry is computed against the AWS SDK's UTC clock (`AWSSDKUtils.CorrectedUtcNow`) rather than the DI `TimeProvider`, matching how `AWSSDK.S3` stamps `X-Amz-Date` and `X-Amz-Expires`.
+- **Presigned URLs.** An upload `ContentType` constraint is signed into the URL. `MaxLength` is ignored, because a presigned PUT cannot bound its size. `PresignedDownloadOptions` are signed in as `response-content-disposition` and `response-content-type`. SigV4 expiry is computed against the AWS SDK's UTC clock (`AWSSDKUtils.CorrectedUtcNow`) rather than the DI `TimeProvider`, matching how `AWSSDK.S3` stamps `X-Amz-Date` and `X-Amz-Expires`. The `WithExpiry` methods read `ExpiresAt` from the signed URL, and throw `InvalidOperationException` when a custom `IAmazonS3` returns a URL without a signed expiry.
 - **Containers.** `EnsureContainerAsync` remembers the buckets it ensured for the life of the store.
 - **Health check permissions.** The probe uses the store's own client and credentials. By default it lists one page of buckets, so the credentials need `s3:ListAllMyBuckets`. A bucket-scoped IAM policy usually lacks it and makes the check report `Unhealthy`: set `HealthCheckContainerName`, and the probe lists one key of that bucket, which needs only `s3:ListBucket` on it and also proves the bucket exists. To drop the check, set `Headless:HealthChecks:blobs-s3:Enabled` to `false`.
 

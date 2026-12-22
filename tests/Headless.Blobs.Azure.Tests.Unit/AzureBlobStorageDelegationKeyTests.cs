@@ -101,6 +101,25 @@ public sealed class AzureBlobStorageDelegationKeyTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_the_signed_expiry_when_signing_with_a_delegation_key()
+    {
+        // given
+        var sut = _CreateStorage();
+        _timeProvider.Advance(TimeSpan.FromMilliseconds(999));
+
+        // when
+        var presigned = await sut.GetPresignedDownloadUrlWithExpiryAsync(
+            new BlobLocation("mycontainer", "a.png"),
+            TimeSpan.FromMinutes(5),
+            cancellationToken: AbortToken
+        );
+
+        // then
+        System.Web.HttpUtility.ParseQueryString(presigned.Url.Query)["se"].Should().Be("2026-01-01T00:05:00Z");
+        presigned.ExpiresAt.Should().Be(new DateTimeOffset(2026, 1, 1, 0, 5, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
     public async Task should_request_a_new_key_when_the_requested_expiry_outlives_the_cached_key()
     {
         // given

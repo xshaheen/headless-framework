@@ -62,6 +62,29 @@ public interface IPresignedUrlBlobStorage
     );
 
     /// <summary>
+    /// Creates the same URL as <see cref="GetPresignedDownloadUrlAsync"/> and returns it with the deadline the backend
+    /// signed into it.
+    /// </summary>
+    /// <remarks>
+    /// Use it to tell a client when the URL expires. Adding <paramref name="expiry"/> to the application's clock can give
+    /// a different instant, because the backend may sign with another clock and round the value.
+    /// </remarks>
+    /// <param name="location">The blob the URL grants read access to.</param>
+    /// <param name="expiry">How long the URL remains valid, measured from now.</param>
+    /// <param name="options">
+    /// The file name and content type the download response carries, or <see langword="null"/> to keep the backend's
+    /// defaults.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The signed URL and its deadline.</returns>
+    ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Creates a pre-authenticated URL that allows uploading (HTTP PUT) to the specified blob key until it expires.
     /// </summary>
     /// <param name="location">The blob the URL grants write access to.</param>
@@ -74,6 +97,29 @@ public interface IPresignedUrlBlobStorage
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A signed, time-limited URL for uploading the blob.</returns>
     ValueTask<Uri> GetPresignedUploadUrlAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Creates the same URL as <see cref="GetPresignedUploadUrlAsync"/> and returns it with the deadline the backend
+    /// signed into it.
+    /// </summary>
+    /// <remarks>
+    /// Use it to tell a client when the URL expires. Adding <paramref name="expiry"/> to the application's clock can give
+    /// a different instant, because the backend may sign with another clock and round the value.
+    /// </remarks>
+    /// <param name="location">The blob the URL grants write access to.</param>
+    /// <param name="expiry">How long the URL remains valid, measured from now.</param>
+    /// <param name="constraints">
+    /// Restrictions the upload request must satisfy, or <see langword="null"/> for none. Only the members in
+    /// <see cref="SupportedUploadConstraints"/> are enforced; the rest are ignored.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>The signed URL and its deadline.</returns>
+    ValueTask<PresignedBlobUrl> GetPresignedUploadUrlWithExpiryAsync(
         BlobLocation location,
         TimeSpan expiry,
         PresignedUploadConstraints? constraints = null,
