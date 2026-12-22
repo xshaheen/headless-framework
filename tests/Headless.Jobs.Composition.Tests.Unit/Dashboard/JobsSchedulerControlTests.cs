@@ -562,6 +562,10 @@ public sealed class JobsSchedulerControlTests : TestBase
                 {
                     forwarding.Key = _ForwardingSecret;
                     forwarding.ForwardedAccess = DashboardForwardedAccess.Operate;
+
+                    // The wait is real time: a loaded machine can take longer than the product's 3 seconds to serve an
+                    // in-process peer, which reads as a peer that did not answer. No test here waits for it to run out.
+                    forwarding.ReadTimeout = TimeSpan.FromSeconds(20);
                 })
         );
     }
