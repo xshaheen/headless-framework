@@ -6,6 +6,8 @@ Core sign-in engine for Headless: hashed purpose-bound challenges, encrypted TOT
 
 Owns the hard authentication invariants while letting your application own HTTP endpoints and sign-in flows. Enable only challenges and verifiers on OpenIddict hosts, or enable the full session and JWT stack on self-issuing hosts.
 
+Issuing and revoking challenges, and issuing, re-scoping, and revoking sessions, can commit with your own rows through `unit.Challenges` and `unit.Sessions`. Everything else, verification and refresh included, always commits on its own.
+
 ## Install
 
 ```bash
@@ -16,4 +18,5 @@ dotnet add package Headless.Authentication
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
 - [Authentication guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#headlessauthentication)
+- [Writing challenges and sessions inside a unit of work](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#writing-challenges-and-sessions-inside-a-unit-of-work)
 - [Where Headless fits with OAuth 2.0 and OIDC](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/authentication.md#where-headless-fits-with-oauth-20-and-oidc)

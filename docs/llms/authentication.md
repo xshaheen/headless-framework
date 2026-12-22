@@ -45,6 +45,7 @@ When a host uses ASP.NET Core Identity (`AddIdentityCore<TUser>()` and optionall
 - Never auto-link an external OIDC login by email address alone, and never blindly import upstream roles or assurance levels into local claims. Bind external logins by `(issuer, sub)` and require explicit authenticated linking.
 - Never set `JwtBearerOptions.EventsType` on a scheme registered with `AddHeadlessJwtBearer(...)`: ASP.NET Core replaces `options.Events` and would bypass liveness checks, so Headless fails fast at configuration time. Attach callbacks on `options.Events` instead.
 - Put `UseAuthentication()` and `UseAuthorization()` after `UseRouting()` when using `[RequiresStepUp]`, `[DisallowImpersonation]`, `.RequireStepUp(...)`, or `.RequireNonImpersonatedSession()`.
+- To commit a challenge or session write with your own rows, call `unit.Challenges` or `unit.Sessions`, not `IChallengeService` or `ISessionManager`, which commit on their own inside your unit. See [Writing challenges and sessions inside a unit of work](#writing-challenges-and-sessions-inside-a-unit-of-work).
 - Run `resources provision` as a deploy step when using `UsePostgreSql` or `UseSqlServer`. Host startup verifies the tables and does not create them.
 
 ## Core Concepts
@@ -233,6 +234,59 @@ builder.Services
 - **JWKS without OIDC discovery:** `MapHeadlessJwks()` publishes RFC 7517 `application/jwk-set+json` only (not `/.well-known/openid-configuration`). Point your resource server at the JWKS URL directly or host a discovery document if external OIDC clients require one.
 - **Zero-downtime key rotation:** follow publish-before-sign: (1) add the new key with `IsActive = false` so JWKS publishes it and wait at least the JWKS `Cache-Control` `max-age` (default 300s) + refresher interval; (2) switch `IsActive = true` on the new key (`IOptionsMonitor` reloads live without restarting); (3) retain the old key with `IsActive = false` for at least `AccessTokenLifetime + ClockSkew + JWKS cache` before removing it.
 - **Offline revocation & `amr` notes:** offline JWT validation cannot see mid-lifetime session revocations until `exp` (keep `AccessTokenLifetime` short, or check `ISessionStore` when immediate revocation is required). Note that `pwd`, `otp`, `hwk`, `swk`, `mfa`, `sms` are RFC 8176 values, whereas `totp`, `link`, `fido`, `email`, and `ext` are Headless-defined `amr` identifiers. OIDC `auth_time`/`max_age` reflects the latest authentication event overall, not per-factor freshness; use store-backed `StepUpValidationMode.StoreWhenAvailable` whenever per-factor `MaxAge` matters.
+
+## Writing challenges and sessions inside a unit of work
+
+`IChallengeService` and `ISessionManager` commit each call on their own connection, even while you hold a unit of work. When a challenge or session write must commit or roll back with your own rows, make it through the unit: `unit.Challenges` and `unit.Sessions` (namespace `Headless.UnitOfWork`, added by `Headless.Authentication.Abstractions`, registered by `AddChallenges` and `AddSessions`).
+
+```csharp
+// Suspend a user: the status change and the revocation commit together.
+await factory.RunAsync(db, async (unit, ct) =>
+{
+    user.Suspend();
+    await db.SaveChangesAsync(ct);
+    await unit.Sessions.RevokeAllForSubjectAsync(user.Id, reason: SessionRevocationReason.AdminRevoked, cancellationToken: ct);
+}, ct);
+```
+
+**Verify:** in a test, throw after the `unit.Sessions` call inside `RunAsync` and assert `ISessionManager.IsActiveAsync` still returns `true`.
+
+| Operation | Joins a unit through | Always commits on its own |
+| --- | --- | --- |
+| Issue a challenge | `unit.Challenges.IssueAsync` | |
+| Revoke challenges | `unit.Challenges.RevokeByTargetAsync`, `RevokeBySubjectAsync` | |
+| Verify or peek a challenge, acquire a replay marker | | `IChallengeService`, `IChallengeStore`: a failed attempt stays counted when you roll back |
+| Issue a session | `unit.Sessions.IssueAsync` | |
+| Update a session's scope or metadata | `unit.Sessions.UpdateScopeAsync` | |
+| Revoke one session, or all of a subject's sessions | `unit.Sessions.RevokeAsync`, `RevokeAllForSubjectAsync` | |
+| Refresh a session | | `ISessionManager.RefreshAsync`: a reuse revocation holds when you roll back |
+| Step up, replace factor proofs, start or stop impersonation | | `ISessionManager`, `IImpersonationManager` |
+| Enroll, confirm, or disable TOTP; use or regenerate recovery codes | | `ITotpService`, `ICredentialVerifier<T>` |
+
+- **Verify before the unit.** Verification consumes the challenge at once. If your later write fails, the code is spent and the user needs a new one.
+- **Deliver a challenge secret only once the unit commits.** Send it after `RunAsync` returns, or publish it through `unit.Outbox`. The challenge's lifetime starts at the `IssueAsync` call, not at the commit.
+- **Mint the access token after the commit.** `unit.Sessions.IssueAsync` returns the session and its refresh token but no access token, because a signed token stays valid after a rollback. `SessionIssueRequest.AccessTokenLifetime` and `AdditionalClaims`, and `MintAccessToken` on a scope update, have no effect in a unit: pass them to `IAccessTokenIssuer` instead.
+
+  ```csharp
+  var issued = await factory.RunAsync(db, async (unit, ct) =>
+  {
+      db.Users.Add(user);
+      await db.SaveChangesAsync(ct);
+      return await unit.Sessions.IssueAsync(new SessionIssueRequest { Subject = subject }, ct);
+  }, ct);
+
+  var accessToken = await accessTokenIssuer.IssueAsync(
+      new AccessTokenIssueRequest { Session = issued.Session, Subject = subject, Realm = issued.Session.Realm },
+      ct
+  );
+  ```
+
+- **Keep the unit short.** The rows it wrote stay locked until it ends. Do not call `IChallengeService` or `ISessionManager` on a row the same live unit wrote: the call uses another connection, so it misses the change or waits for a unit that is waiting for it, until the command timeout.
+- **Revoking all sessions does not stop a concurrent sign-in.** A session another transaction creates after the revoke stays active. On a password change or suspension, also reject the old security stamp or status in an `ISessionRefreshValidator`.
+- **Lifecycle hooks run after the commit.** `ISessionLifecycleHook.OnIssuedAsync` and `OnRevokedAsync` run in a new service scope once the unit commits, and never after a rollback. A process that dies between the commit and the hook loses the call, so publish work that must happen through `unit.Outbox`. As with `ISessionManager`, revoking all sessions and updating a scope call no hook.
+- **Which unit joins.** With PostgreSQL and SQL Server: a unit with a live transaction on the database the store is configured for, whether from EF (`RunAsync(db, …)`) or raw ADO.NET (`BeginAsync(connection)`). With `UseInMemory`: a unit without a database (`BeginAsync()`), whose writes apply at the commit. Any other unit throws `InvalidOperationException` before a write, and stays usable.
+- **Replay.** Inside an owned `RunAsync` block the writes replay with the block. In an observed unit, such as a domain-event handler during a `HeadlessDbContext` save, the first write calls `IUnitOfWork.PreventRetry(reason)`.
+- **Custom stores.** A custom `IChallengeStore` or `ISessionStore` joins a unit by also implementing `IEnlistableChallengeStore` or `IEnlistableSessionStore`. `ValidateEnlistment` refuses an unusable unit, and each `*EnlistedAsync` member writes only on the unit's connection and transaction and never commits. Without the interface, calls on `unit.Challenges` and `unit.Sessions` throw `InvalidOperationException` naming it. Register an enlistable store as a singleton: with a scoped or transient `ISessionStore`, `ISessionManager` works and `unit.Sessions` throws `InvalidOperationException` naming the lifetime.
 
 ## Choosing a Provider
 

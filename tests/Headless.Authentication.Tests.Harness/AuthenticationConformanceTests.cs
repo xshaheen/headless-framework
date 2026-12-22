@@ -12,7 +12,7 @@ namespace Tests;
 /// Shared provider conformance suite for Headless authentication challenge and session stores. Inherited by InMemory,
 /// PostgreSQL, and SQL Server test suites so every provider proves identical semantics.
 /// </summary>
-public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture) : TestBase
+public abstract partial class AuthenticationConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IAuthenticationFixture
 {
     private const string _ActiveChallengePepper = "challenge-active-pepper-at-least-32-chars-long-001";
@@ -26,7 +26,8 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
         Action<SessionOptions>? configureSessions = null,
         Action<ChallengeOptions>? configureChallenges = null,
         Action<HeadlessAuthenticationSetupBuilder>? configureExtra = null,
-        FakeTimeProvider? clock = null
+        FakeTimeProvider? clock = null,
+        Action<IServiceCollection>? configureServices = null
     )
     {
         var suffix = Guid.NewGuid().ToString("N")[..12];
@@ -88,6 +89,7 @@ public abstract class AuthenticationConformanceTests<TFixture>(TFixture fixture)
             });
             configureExtra?.Invoke(auth);
         });
+        configureServices?.Invoke(services);
 
         var provider = services.BuildServiceProvider();
         await Fixture.ProvisionSchemaAsync(provider, AbortToken);

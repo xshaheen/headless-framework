@@ -2,19 +2,25 @@
 
 using System.Security.Cryptography;
 using Headless.Checks;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication.InMemory;
 
-internal sealed class InMemoryChallengeStore(
-    TimeProvider timeProvider,
-    IOptions<InMemoryAuthenticationOptions> optionsAccessor
-) : IChallengeStore
+internal sealed class InMemoryChallengeStore : IEnlistableChallengeStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, StoredChallenge> _challenges = [];
-    private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
-    private readonly InMemoryAuthenticationOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly CommittedRows<StoredChallenge> _committed;
+    private readonly TimeProvider _timeProvider;
+    private readonly InMemoryAuthenticationOptions _options;
+
+    public InMemoryChallengeStore(TimeProvider timeProvider, IOptions<InMemoryAuthenticationOptions> optionsAccessor)
+    {
+        _timeProvider = Argument.IsNotNull(timeProvider);
+        _options = Argument.IsNotNull(optionsAccessor).Value;
+        _committed = new(_challenges, () => _EvictIfAtCapacityLocked(_timeProvider.GetUtcNow()));
+    }
 
     public Task<ChallengeRecord> CreateAsync(ChallengeStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -23,36 +29,7 @@ internal sealed class InMemoryChallengeStore(
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-
-            if (request.InvalidateExistingForTarget)
-            {
-                _InvalidateExactTargetLocked(request.Purpose, request.Target, request.TenantId, now);
-            }
-
-            _EvictIfAtCapacityLocked(now);
-
-            var record = new ChallengeRecord
-            {
-                ChallengeId = request.ChallengeId,
-                TenantId = request.TenantId,
-                Purpose = request.Purpose,
-                Target = request.Target,
-                SubjectId = request.SubjectId,
-                Attempts = 0,
-                MaxAttempts = request.MaxAttempts,
-                CreatedAt = now,
-                ExpiresAt = now + request.TimeToLive,
-                ConsumedAt = null,
-                RevokedAt = null,
-                Metadata = request.Metadata is null
-                    ? null
-                    : new Dictionary<string, string>(request.Metadata, StringComparer.Ordinal),
-            };
-
-            _challenges[request.ChallengeId] = new StoredChallenge(record, request.SecretHash.ToArray(), request.KeyId);
-
-            return Task.FromResult(record);
+            return Task.FromResult(_CreateLocked(_committed, request));
         }
     }
 
@@ -212,27 +189,7 @@ internal sealed class InMemoryChallengeStore(
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-            var count = 0;
-
-            foreach (var entry in _challenges.Values)
-            {
-                var r = entry.Record;
-
-                if (
-                    r.ConsumedAt is null
-                    && r.RevokedAt is null
-                    && string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
-                    && string.Equals(r.Target, target, StringComparison.Ordinal)
-                    && (tenantId is null || string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
-                )
-                {
-                    entry.Record = r with { RevokedAt = now };
-                    count++;
-                }
-            }
-
-            return Task.FromResult(count);
+            return Task.FromResult(_RevokeByTargetLocked(_committed, purpose, target, tenantId));
         }
     }
 
@@ -247,27 +204,7 @@ internal sealed class InMemoryChallengeStore(
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-            var count = 0;
-
-            foreach (var entry in _challenges.Values)
-            {
-                var r = entry.Record;
-
-                if (
-                    r.ConsumedAt is null
-                    && r.RevokedAt is null
-                    && string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
-                    && string.Equals(r.SubjectId, subjectId, StringComparison.Ordinal)
-                    && (tenantId is null || string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
-                )
-                {
-                    entry.Record = r with { RevokedAt = now };
-                    count++;
-                }
-            }
-
-            return Task.FromResult(count);
+            return Task.FromResult(_RevokeBySubjectLocked(_committed, purpose, subjectId, tenantId));
         }
     }
 
@@ -356,6 +293,67 @@ internal sealed class InMemoryChallengeStore(
         }
     }
 
+    public void ValidateEnlistment(IUnitOfWork unitOfWork)
+    {
+        InMemoryEnlistment.Validate(unitOfWork, nameof(IChallengeService));
+    }
+
+    public Task<ChallengeRecord> CreateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+
+        return _RunEnlisted(unitOfWork, rows => _CreateLocked(rows, request), cancellationToken);
+    }
+
+    public Task<int> RevokeByTargetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string purpose,
+        string target,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunEnlisted(
+            unitOfWork,
+            rows => _RevokeByTargetLocked(rows, purpose, target, tenantId),
+            cancellationToken
+        );
+    }
+
+    public Task<int> RevokeBySubjectEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string purpose,
+        string subjectId,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunEnlisted(
+            unitOfWork,
+            rows => _RevokeBySubjectLocked(rows, purpose, subjectId, tenantId),
+            cancellationToken
+        );
+    }
+
+    private Task<T> _RunEnlisted<T>(
+        IUnitOfWork unitOfWork,
+        Func<IRowView<StoredChallenge>, T> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var staged = StagedRows<StoredChallenge>.Join(unitOfWork, _committed, _gate);
+
+        lock (_gate)
+        {
+            return Task.FromResult(operation(staged));
+        }
+    }
+
     private ChallengeVerifyResult _VerifyCoreLocked(
         Guid challengeId,
         string purpose,
@@ -433,7 +431,7 @@ internal sealed class InMemoryChallengeStore(
         }
 
         var updated = record with { Attempts = record.Attempts + 1, ConsumedAt = matched ? now : null };
-        entry.Record = updated;
+        _challenges[challengeId] = entry with { Record = updated };
 
         return matched
             ? ChallengeVerifyResult.Success(updated)
@@ -443,24 +441,90 @@ internal sealed class InMemoryChallengeStore(
             );
     }
 
-    private void _InvalidateExactTargetLocked(string purpose, string target, string? tenantId, DateTimeOffset now)
+    private ChallengeRecord _CreateLocked(IRowView<StoredChallenge> rows, ChallengeStoreCreateRequest request)
     {
-        foreach (var entry in _challenges.Values)
-        {
-            var r = entry.Record;
+        var now = _timeProvider.GetUtcNow();
 
-            if (
-                r.ConsumedAt is null
-                && r.RevokedAt is null
-                && string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
-                && string.Equals(r.Target, target, StringComparison.Ordinal)
-                && string.Equals(r.TenantId, tenantId, StringComparison.Ordinal)
-            )
-            {
-                entry.Record = r with { RevokedAt = now };
-            }
+        if (request.InvalidateExistingForTarget)
+        {
+            _RevokeLocked(rows, r =>
+                string.Equals(r.Purpose, request.Purpose, StringComparison.Ordinal)
+                && string.Equals(r.Target, request.Target, StringComparison.Ordinal)
+                && string.Equals(r.TenantId, request.TenantId, StringComparison.Ordinal)
+            );
         }
+
+        var record = new ChallengeRecord
+        {
+            ChallengeId = request.ChallengeId,
+            TenantId = request.TenantId,
+            Purpose = request.Purpose,
+            Target = request.Target,
+            SubjectId = request.SubjectId,
+            Attempts = 0,
+            MaxAttempts = request.MaxAttempts,
+            CreatedAt = now,
+            ExpiresAt = now + request.TimeToLive,
+            ConsumedAt = null,
+            RevokedAt = null,
+            Metadata = request.Metadata is null
+                ? null
+                : new Dictionary<string, string>(request.Metadata, StringComparer.Ordinal),
+        };
+
+        var stored = new StoredChallenge(record, request.SecretHash.ToArray(), request.KeyId);
+        rows.Write(request.ChallengeId, _ => stored);
+
+        return record;
     }
+
+    private int _RevokeByTargetLocked(IRowView<StoredChallenge> rows, string purpose, string target, string? tenantId)
+    {
+        return _RevokeLocked(rows, r =>
+            string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
+            && string.Equals(r.Target, target, StringComparison.Ordinal)
+            && (tenantId is null || string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
+        );
+    }
+
+    private int _RevokeBySubjectLocked(
+        IRowView<StoredChallenge> rows,
+        string purpose,
+        string subjectId,
+        string? tenantId
+    )
+    {
+        return _RevokeLocked(rows, r =>
+            string.Equals(r.Purpose, purpose, StringComparison.Ordinal)
+            && string.Equals(r.SubjectId, subjectId, StringComparison.Ordinal)
+            && (tenantId is null || string.Equals(r.TenantId, tenantId, StringComparison.Ordinal))
+        );
+    }
+
+    private int _RevokeLocked(IRowView<StoredChallenge> rows, Func<ChallengeRecord, bool> matches)
+    {
+        var now = _timeProvider.GetUtcNow();
+        var active = rows.Rows.Where(entry => _IsUnsettled(entry.Record) && matches(entry.Record)).ToList();
+
+        foreach (var entry in active)
+        {
+            rows.Write(
+                entry.Record.ChallengeId,
+                // A unit applies this at commit, when the challenge may have been consumed or purged since.
+                current =>
+                    current is not null && _IsUnsettled(current.Record)
+                        ? current with
+                        {
+                            Record = current.Record with { RevokedAt = now },
+                        }
+                        : null
+            );
+        }
+
+        return active.Count;
+    }
+
+    private static bool _IsUnsettled(ChallengeRecord record) => record.ConsumedAt is null && record.RevokedAt is null;
 
     private void _EvictIfAtCapacityLocked(DateTimeOffset now)
     {
@@ -490,10 +554,5 @@ internal sealed class InMemoryChallengeStore(
         }
     }
 
-    private sealed class StoredChallenge(ChallengeRecord record, byte[] secretHash, string keyId)
-    {
-        public ChallengeRecord Record { get; set; } = record;
-        public byte[] SecretHash { get; } = secretHash;
-        public string KeyId { get; } = keyId;
-    }
+    private sealed record StoredChallenge(ChallengeRecord Record, byte[] SecretHash, string KeyId);
 }
