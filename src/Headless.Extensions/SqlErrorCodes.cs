@@ -61,7 +61,7 @@ public static class SqlErrorCodes
         /// <summary>duplicate_object (raised for a concurrently created index, constraint, or other named object).</summary>
         public const string DuplicateObject = "42710";
 
-        /// <summary>lock_timeout.</summary>
+        /// <summary>lock_not_available: a lock request exceeded <c>lock_timeout</c>, or <c>NOWAIT</c> met a locked row.</summary>
         public const string LockTimeout = "55P03";
 
         /// <summary>in_failed_sql_transaction: a statement ran after an error aborted the transaction.</summary>
@@ -94,6 +94,9 @@ public static class SqlErrorCodes
 
         /// <summary>The transaction was chosen as the deadlock victim and rolled back by the engine.</summary>
         public const int DeadlockVictim = 1205;
+
+        /// <summary>A lock request exceeded the lock timeout, or a <c>NOWAIT</c> hint met a locked row.</summary>
+        public const int LockTimeout = 1222;
 
         /// <summary>Cannot insert duplicate key row in an object with a unique index.</summary>
         public const int DuplicateKeyUniqueIndex = 2601;
