@@ -23,7 +23,8 @@ public sealed class DevEmailOptions
 
     /// <summary>
     /// Gets or sets the file to append a plain-text copy of each email to, or <see langword="null"/> to keep emails in
-    /// the capture store only. The file is created when missing; existing content is preserved.
+    /// the capture store only. The first send creates the file and its parent folders when they are
+    /// missing; existing content is preserved.
     /// </summary>
     public string? FilePath { get; set; }
 
