@@ -99,7 +99,8 @@ public static class CoordinationFixtureExtensions
 
     /// <summary>
     /// Creates a node whose membership tables live in <paramref name="schema"/> instead of the default. The
-    /// caller asserts through the provider's own catalog that the objects landed there.
+    /// caller asserts through the provider's own catalog that the objects landed there. Its thresholds are long, so
+    /// the node stays alive without beats however slowly the host runs the test.
     /// </summary>
     public static ValueTask<CoordinationNodeHandle> CreateNodeInSchemaAsync(
         this ICoordinationFixture fixture,
@@ -114,6 +115,13 @@ public static class CoordinationFixtureExtensions
             nodeId,
             MembershipLostBehavior.StopMembershipOnly,
             schema,
+            static options =>
+            {
+                options.HeartbeatInterval = TimeSpan.FromSeconds(5);
+                options.SuspicionThreshold = TimeSpan.FromMinutes(1);
+                options.DeadThreshold = TimeSpan.FromMinutes(2);
+                options.DeadRetentionWindow = TimeSpan.FromMinutes(2);
+            },
             cancellationToken
         );
     }
