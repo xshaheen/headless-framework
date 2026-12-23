@@ -115,9 +115,7 @@ internal static class SqlServerIdempotencySchemaContribution
                     {t.TenantId} nvarchar({IdempotencyFieldLimits.TenantIdMaxLength}) COLLATE {collation} NOT NULL,
                     {t.Key} nvarchar({IdempotencyFieldLimits.KeyMaxLength}) COLLATE {collation} NOT NULL,
                     {t.Tag} nvarchar({IdempotencyFieldLimits.TagMaxLength}) COLLATE {collation} NOT NULL,
-                    CONSTRAINT {name(
-                "PK_IdempotencyRecordTags"
-            )} PRIMARY KEY NONCLUSTERED ({t.TenantId} ASC, {t.Tag} ASC, {t.Key} ASC),
+                    CONSTRAINT {t.TagsKeyIndex.Name} PRIMARY KEY NONCLUSTERED ({t.TenantId} ASC, {t.Tag} ASC, {t.Key} ASC),
                     CONSTRAINT {name("FK_IdempotencyRecordTags_Record")} FOREIGN KEY ({t.TenantId}, {t.Key})
                         REFERENCES {t.Table} ({t.TenantId}, {t.Key}) ON DELETE CASCADE
                 );

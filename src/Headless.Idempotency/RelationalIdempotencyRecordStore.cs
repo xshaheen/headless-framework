@@ -58,6 +58,8 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     // insert's own row lock so the admitted attempt always receives a full post-wait lease.
     private static readonly TimeSpan _MaxUnrefreshedInsertWait = TimeSpan.FromMilliseconds(50);
 
+    private static readonly SqlColumnType _TagType = SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength);
+
     private readonly RelationalIdempotencyStorage _storage;
     private readonly ISqlDialect _dialect;
     private readonly IdempotencyTable _t;
@@ -76,7 +78,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
     private readonly string _resultSql;
     private readonly string _inspectSql;
     private readonly string _purgeSql;
-    private readonly string _insertTagIfAbsentSql;
+    private readonly string _insertTagsIfAbsentSql;
     private readonly string _deleteTagsForRecordSql;
     private readonly string _replaceResultSql;
     private readonly string _replaceResultWithContractSql;
@@ -260,15 +262,10 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
 
         var settled = IdempotencyTable.StateLiteral(RowLeaseState.Settled);
 
-        // Inserts a tag row idempotently without raising a duplicate-key error inside a caller's transaction.
-        _insertTagIfAbsentSql = _dialect.Render(
-            new SqlInsertIfAbsent(
-                t.TagsTable,
-                [new(t.TenantId, "TenantId"), new(t.Tag, "Tag"), new(t.Key, "IdempotencyKey")],
-                [],
-                [],
-                [t.Tag]
-            )
+        // Inserts every tag of a call in one round trip, because the caller's transaction holds the record row meanwhile,
+        // and without raising a duplicate-key error inside that transaction.
+        _insertTagsIfAbsentSql = _dialect.Render(
+            new SqlInsertListIfAbsent(t.TagsTable, t.KeyColumns, new(t.Tag, "Tags"), _TagType, t.TagsKeyIndex)
         );
 
         _deleteTagsForRecordSql =
@@ -926,13 +923,9 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             throw new StaleAdmissionException(key.ToKey(), generation, status);
         }
 
-        foreach (var tag in tags)
-        {
-            await using var command = _Command(_insertTagIfAbsentSql, connection, transaction, key);
-            _dialect.AddParameter(command, "Tag", SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength), tag);
-            _ = await _ExecuteAsync(command, static (_, _) => ValueTask.FromResult(true), cancellationToken)
-                .ConfigureAwait(false);
-        }
+        await using var command = _Command(_insertTagsIfAbsentSql, connection, transaction, key);
+        _dialect.AddListParameter(command, "Tags", _TagType, tags);
+        _ = await _NonQueryAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<bool> ReplaceResultAsync(
@@ -993,7 +986,7 @@ internal sealed class RelationalIdempotencyRecordStore : IIdempotencyRecordStore
             SqlColumnType.KeyText(IdempotencyFieldLimits.TenantIdMaxLength),
             tenantId
         );
-        _dialect.AddParameter(command, "Tag", SqlColumnType.KeyText(IdempotencyFieldLimits.TagMaxLength), tag);
+        _dialect.AddParameter(command, "Tag", _TagType, tag);
         _dialect.AddParameter(command, "Result", SqlColumnType.Binary, result);
         _dialect.AddParameter(
             command,

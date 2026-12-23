@@ -29,6 +29,7 @@ namespace Headless.Sql.SqlServer;
 public sealed class SqlServerDialect : ISqlDialect
 {
     private const string _Clock = "DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);";
+    private const string _KeyCollation = "Latin1_General_100_BIN2";
     private const string _SkipLocked = "UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK";
 
     private SqlServerDialect() { }
@@ -307,6 +308,39 @@ public sealed class SqlServerDialect : ISqlDialect
             )}{_And(statement.KeyPredicate)}
             );
             {_AppliedAndReturning(statement.Table, statement.Key, statement.Returning, statement.KeyPredicate)}
+            """;
+    }
+
+    public string Render(SqlInsertListIfAbsent statement)
+    {
+        var columns = string.Join(
+            ", ",
+            statement.SharedKey.Select(static k => k.Column).Append(statement.ListKey.Column)
+        );
+        var shared = string.Concat(statement.SharedKey.Select(static k => $"@{k.Parameter}, "));
+        var sharedKey = string.Concat(statement.SharedKey.Select(static k => $"t.{k.Column} = @{k.Parameter} AND "));
+
+        // OPENJSON text takes the database's default collation, under which DISTINCT would drop a key that differs from
+        // another only by case.
+        var collation = statement.ListType.Kind is SqlColumnKind.KeyText ? $" COLLATE {_KeyCollation}" : "";
+
+        var keyIndex = $"{statement.KeyIndex.Name}({string.Join(", ", statement.KeyIndex.Columns)})";
+
+        // The existence check locks each key's range as the single-row insert does. The hints make it seek the whole key
+        // once per element: another index, or a hash or merge join, would read, and so lock, keys outside the list, and
+        // inserts of unrelated keys would wait for each other.
+        return $"""
+            INSERT INTO {statement.Table} ({columns})
+            SELECT {shared}item.[value]
+            FROM (
+                SELECT DISTINCT [value]{collation} AS [value]
+                FROM OPENJSON(@{statement.ListKey.Parameter}) WITH ([value] {_ListElementType(statement.ListType)} '$')
+            ) AS item
+            WHERE NOT EXISTS (
+                SELECT 1 FROM {statement.Table} AS t WITH (UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK({keyIndex}))
+                WHERE {sharedKey}t.{statement.ListKey.Column} = item.[value]
+            )
+            OPTION (LOOP JOIN);
             """;
     }
 

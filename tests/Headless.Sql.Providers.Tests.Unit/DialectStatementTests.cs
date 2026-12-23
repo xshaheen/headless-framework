@@ -85,6 +85,7 @@ public sealed class DialectStatementTests : TestBase
         yield return dialect.Render(_Transition(dialect, set: $"{dialect.Quote("v")} = {SqlDialectTokens.Now}"));
         yield return dialect.Render(_Transition(dialect, set: null));
         yield return dialect.Render(_Insert(dialect));
+        yield return dialect.Render(_InsertList(dialect, SqlColumnType.KeyText(64)));
         yield return dialect.Render(_Claim(dialect));
         yield return dialect.Render(_Delete(dialect));
         yield return dialect.Render(_Claim(dialect) with { BatchSizeParameter = "Batch" });
@@ -190,6 +191,36 @@ public sealed class DialectStatementTests : TestBase
         sqlServer.Split("THROW").Should().HaveCount(3, "every refused lock ends the batch");
     }
 
+    [Fact]
+    public void should_seek_and_lock_only_the_listed_keys_when_inserting_a_list_on_sql_server()
+    {
+        var dialect = SqlServerDialect.Instance;
+
+        dialect
+            .Render(_InsertList(dialect, SqlColumnType.KeyText(64)))
+            .Should()
+            .Contain("UPDLOCK, HOLDLOCK, ROWLOCK, FORCESEEK([PK_t]([p], [k]))")
+            .And.Contain("SELECT DISTINCT [value] COLLATE Latin1_General_100_BIN2");
+        dialect
+            .Render(_InsertList(dialect, SqlColumnType.Int64))
+            .Should()
+            .NotContain("COLLATE", "only text has a collation");
+    }
+
+    [Theory]
+    [MemberData(nameof(Dialects))]
+    public void should_refuse_to_insert_a_binary_or_json_list(string name)
+    {
+        var dialect = _Dialect(name);
+
+        foreach (var type in new[] { SqlColumnType.Binary, SqlColumnType.Json })
+        {
+            var act = () => dialect.Render(_InsertList(dialect, type));
+
+            act.Should().Throw<ArgumentException>();
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Dialects))]
     public void should_refuse_a_transaction_lock_without_a_name(string name)
@@ -237,6 +268,15 @@ public sealed class DialectStatementTests : TestBase
 
     private static SqlInsertIfAbsent _Insert(ISqlDialect d) =>
         new(d.Qualify("s", "t"), [new(d.Quote("k"), "K")], [d.Quote("v")], [SqlDialectTokens.Now], [d.Quote("v")]);
+
+    private static SqlInsertListIfAbsent _InsertList(ISqlDialect d, SqlColumnType type) =>
+        new(
+            d.Qualify("s", "t"),
+            [new(d.Quote("p"), "P")],
+            new(d.Quote("k"), "Keys"),
+            type,
+            new(d.Quote("PK_t"), [d.Quote("p"), d.Quote("k")])
+        );
 
     private static SqlClaimNext _Claim(ISqlDialect d) =>
         new(

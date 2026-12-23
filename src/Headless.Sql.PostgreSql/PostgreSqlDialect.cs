@@ -287,6 +287,24 @@ public sealed class PostgreSqlDialect : ISqlDialect
             """;
     }
 
+    public string Render(SqlInsertListIfAbsent statement)
+    {
+        _EnsureListable(statement.ListType);
+        var columns = string.Join(
+            ", ",
+            statement.SharedKey.Select(static k => k.Column).Append(statement.ListKey.Column)
+        );
+        var shared = string.Concat(statement.SharedKey.Select(static k => $"@{k.Parameter}, "));
+
+        // ON CONFLICT DO NOTHING also skips a key an earlier row of this same statement inserted.
+        return $"""
+            INSERT INTO {statement.Table} ({columns})
+            SELECT {shared}item
+            FROM unnest(@{statement.ListKey.Parameter}) AS item
+            ON CONFLICT ({columns}) DO NOTHING;
+            """;
+    }
+
     public string Render(SqlClaimNext statement)
     {
         return $"""

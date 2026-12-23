@@ -2037,6 +2037,36 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         }
     }
 
+    [Fact]
+    public virtual async Task should_add_only_the_missing_tags_when_a_call_mixes_new_existing_and_repeated_ones()
+    {
+        var key = CreateKey();
+        var existing = $"order:{Guid.NewGuid():N}";
+        var added = $"customer:{Guid.NewGuid():N}";
+        var otherCase = existing.ToUpperInvariant();
+        await using var host = await Fixture.CreateHostAsync(cancellationToken: AbortToken);
+
+        var admitted = await AdmitAsync(host, key);
+        await host.Operations.AddTagsAsync(admitted, [existing], AbortToken);
+        await host.Operations.AddTagsAsync(admitted, [added, existing, added, otherCase], AbortToken);
+        await host.Operations.AddTagsAsync(admitted, [existing, added], AbortToken);
+        await host.Operations.CompleteAsync(admitted, Payload("done"), Contract, cancellationToken: AbortToken);
+
+        foreach (var tag in new[] { existing, added, otherCase })
+        {
+            (
+                await host.Operations.ReplaceResultsByTagAsync(
+                    tag,
+                    Payload("replaced"),
+                    Contract,
+                    cancellationToken: AbortToken
+                )
+            )
+                .Should()
+                .Be(1, "the record carries the tag {0} once", tag);
+        }
+    }
+
     public virtual async Task should_commit_and_roll_back_enlisted_tag_and_result_replacement_atomically()
     {
         var key = CreateKey();

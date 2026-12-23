@@ -56,6 +56,7 @@ internal sealed class IdempotencyTable
         // case-insensitively, and @key is too likely a name for one.
         KeyColumns = [new(TenantId, "TenantId"), new(Key, "IdempotencyKey")];
         KeyColumnNames = [TenantId, Key];
+        TagsKeyIndex = new(column("PK_IdempotencyRecordTags"), [TenantId, Tag, Key]);
         LeaseKey = FencedRowKey<IdempotencyRecordKey>.Composite(
             [
                 new(
@@ -128,6 +129,9 @@ internal sealed class IdempotencyTable
     public IReadOnlyList<SqlKeyColumn> KeyColumns { get; }
 
     public IReadOnlyList<string> KeyColumnNames { get; }
+
+    /// <summary>The tags table's primary key, by the name and column order each provider's schema gives it.</summary>
+    public SqlKeyIndex TagsKeyIndex { get; }
 
     /// <summary>
     /// Describes the record table to <see cref="FencedRows" />, drawing generations from the store-wide sequence:
