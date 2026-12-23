@@ -551,6 +551,7 @@ public void should_bind_every_endpoint_as_declared()
 | `IEnumerable<T>` without a source attribute | An empty sequence, resolved from the services | `T[]` |
 | An array of simple values without a source attribute on POST, PUT, or PATCH | The JSON body, and never the query string | `[FromQuery] T[]`, or `[FromBody]` when the body is the array |
 | A `required` nullable member of a form type | 400 when the field is missing | The nullable member without `required` |
+| A nullable or defaulted constructor parameter of a form type: `record Profile(string Name, string? Nickname)` | 400 when the field is missing | A nullable property: `record Profile(string Name) { public string? Nickname { get; init; } }` |
 
 A member of an `[AsParameters]` type of type `List<T>`, `IReadOnlyList<T>`, or `IReadOnlyCollection<T>` makes ASP.NET Core refuse to build its endpoints, so the assertion fails with ASP.NET Core's own exception, one member at a time. An `[AsParameters]` type whose constructor throws is reported as unchecked.
 

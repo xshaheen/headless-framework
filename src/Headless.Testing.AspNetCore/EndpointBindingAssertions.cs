@@ -41,7 +41,12 @@ namespace Headless.Testing.AspNetCore;
 ///     body and ignores the query string;
 ///   </description></item>
 ///   <item><description>
-///     a <see langword="required"/> nullable member of a form type, which answers 400 when the field is not sent.
+///     a <see langword="required"/> nullable member of a form type, which answers 400 when the field is not sent;
+///   </description></item>
+///   <item><description>
+///     a constructor parameter of a form type that is nullable or has a default, such as the members of
+///     <c>record Profile(string Name, string? Nickname)</c>. ASP.NET Core requires every constructor parameter of a form
+///     type, so a form without the field answers 400.
 ///   </description></item>
 /// </list>
 /// <para>
@@ -258,9 +263,32 @@ public static class EndpointBindingAssertions
             yield break;
         }
 
+        var parameters = AsParametersMembers.IsConstructed(type) ? type.GetConstructors()[0].GetParameters() : [];
+
+        foreach (var parameter in parameters)
+        {
+            if (parameter.HasDefaultValue || _IsNullable(parameter))
+            {
+                yield return $"'{_NameOf(type)}.{parameter.Name}' is an optional constructor parameter of a form type, which "
+                    + "ASP.NET Core requires, so a form without the field answers 400. Declare it as a nullable property "
+                    + "with a setter, and apply a default where the value is read.";
+            }
+
+            foreach (var finding in _InspectForm(parameter.ParameterType, visited))
+            {
+                yield return finding;
+            }
+        }
+
         foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
-            if (!AsParametersMembers.IsSettable(property))
+            // Binding treats a property that a constructor parameter initializes as that parameter.
+            if (
+                !AsParametersMembers.IsSettable(property)
+                || Array.Exists(parameters, x =>
+                    string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)
+                )
+            )
             {
                 continue;
             }
@@ -308,6 +336,13 @@ public static class EndpointBindingAssertions
         return property.PropertyType.IsValueType
             ? Nullable.GetUnderlyingType(property.PropertyType) is not null
             : new NullabilityInfoContext().Create(property).WriteState is NullabilityState.Nullable;
+    }
+
+    private static bool _IsNullable(ParameterInfo parameter)
+    {
+        return parameter.ParameterType.IsValueType
+            ? Nullable.GetUnderlyingType(parameter.ParameterType) is not null
+            : new NullabilityInfoContext().Create(parameter).WriteState is NullabilityState.Nullable;
     }
 
     private static bool _IsFromServices(PropertyInfo property, Type type, IServiceProviderIsService? isService)

@@ -139,6 +139,24 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_an_optional_constructor_parameter_of_a_form_once_at_any_depth()
+    {
+        await using var app = await _StartAsync(static app =>
+            app.MapPost("/visit", ([FromForm] VisitForm visit) => visit.Name)
+        );
+
+        _Failure(app)
+            .Should()
+            .Contain("4 declaration(s)")
+            .And.Contain("'VisitForm.Nickname' is an optional constructor parameter of a form type")
+            .And.Contain("'VisitForm.Guests' is an optional constructor parameter of a form type")
+            .And.Contain("'VisitStop.Note' is an optional constructor parameter of a form type")
+            .And.Contain("'VisitGuide.phone' is an optional constructor parameter of a form type")
+            .And.Contain("Declare it as a nullable property")
+            .And.Contain("Used by POST /visit.");
+    }
+
+    [Fact]
     public async Task should_pass_types_that_bind_as_declared()
     {
         await using var app = await _StartAsync(static app =>
@@ -147,6 +165,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
             app.MapGet("/positional", ([AsParameters] PositionalPage page) => page.Size);
             app.MapGet("/services", ([AsParameters] ServicePage page) => page.Greeter.GetType().Name);
             app.MapPost("/body", (DefaultedPage page) => page.Size);
+            app.MapPost("/form", ([FromForm] RequiredForm form) => form.Name);
             app.MapGet("/raw", static (HttpContext context) => context.Response.WriteAsync("ok"));
         });
 
@@ -281,6 +300,20 @@ public sealed class EndpointBindingAssertionsTests : TestBase
         public string? Street { get; init; }
 
         public ProfileAddress? Billing { get; init; }
+    }
+
+    private sealed record VisitForm(string Name, string? Nickname, VisitStop[] Stops, VisitGuide Guide, int Guests = 1);
+
+    private sealed record VisitStop(string City, string? Note);
+
+    private sealed class VisitGuide(string? phone)
+    {
+        public string? Contact => phone;
+    }
+
+    private sealed record RequiredForm(string Name, int Count)
+    {
+        public string? Note { get; init; }
     }
 
     private sealed class OptionalPage

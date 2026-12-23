@@ -341,6 +341,32 @@ public sealed class BlankFormValuesTests : TestBase
             .Be("""{"firstName":"Ada","middleName":"","address":null,"size":null}""");
     }
 
+    [Theory]
+    [InlineData("Nickname", HttpStatusCode.BadRequest)]
+    [InlineData("Note", HttpStatusCode.OK)]
+    public async Task should_require_a_blank_constructor_parameter_and_bind_null_to_a_blank_property(
+        string blank,
+        HttpStatusCode expected
+    )
+    {
+        // given
+        await using var app = await _StartAsync();
+        var other = blank is "Note" ? "Nickname" : "Note";
+
+        // when
+        using var response = await _PostAsync(
+            app,
+            "/forms/visitor",
+            multipart: false,
+            ("Name", "Ada"),
+            (other, "sent"),
+            (blank, "")
+        );
+
+        // then
+        response.StatusCode.Should().Be(expected);
+    }
+
     [Fact]
     public async Task should_show_the_original_form_again_after_the_endpoint_ran()
     {
@@ -448,6 +474,7 @@ public sealed class BlankFormValuesTests : TestBase
         group = group.MapGroup("").DisableAntiforgery();
         group.MapPost("/profile", ([FromForm] Profile profile, HandlerCalls calls) => calls.Ran(profile));
         group.MapPost("/name", ([FromForm] string name, HandlerCalls calls) => calls.Ran(name));
+        group.MapPost("/visitor", ([FromForm] Visitor visitor) => $"{visitor.Nickname} {visitor.Note ?? "none"}");
         group.MapPost("/member", ([AsParameters] ProfileForm form, HandlerCalls calls) => calls.Ran(form.Name));
         group.MapPost("/optional", ([FromForm] Profile? profile) => profile?.FirstName ?? "none");
         group.MapPost("/size", ([FromForm] Size? size) => size?.ToString() ?? "none");
@@ -487,6 +514,11 @@ public sealed class BlankFormValuesTests : TestBase
         public Address? Address { get; init; }
 
         public Size? Size { get; init; }
+    }
+
+    public sealed record Visitor(string Name, string? Nickname)
+    {
+        public string? Note { get; init; }
     }
 
     public sealed class Address

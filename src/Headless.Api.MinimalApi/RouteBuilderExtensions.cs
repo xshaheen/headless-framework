@@ -218,6 +218,11 @@ public static class RouteBuilderExtensions
     /// its first missing index, so removing <c>Phones[0]</c> would lose <c>Phones[1]</c>. A form with no field left for a
     /// form parameter the handler declares non-nullable answers 400 without running the handler.
     /// </para>
+    /// <para>
+    /// ASP.NET Core requires every constructor parameter of a form type, even a nullable one or one with a default, so a
+    /// blank one answers 400. Declare the optional fields of a positional record as properties:
+    /// <c>record Profile(string Name) { public string? Nickname { get; init; } }</c>.
+    /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
     /// <param name="builder">The builder to configure.</param>
