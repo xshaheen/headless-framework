@@ -69,6 +69,8 @@ public static class SandboxScenarios
             "Workflow whose decider selects the approve path, running its continuation while durably pruning the review path and its descendants.",
         ["workflow-waits"] =
             "Workflow parked on an armed external payment-capture wait (30-minute timeout) beside an unmatched early reply so both the wait inspector and unmatched signals list are populated.",
+        ["workflow-compensation"] =
+            "Two saga workflows whose shipping step fails: one rolls back cleanly into Compensated, and one fails its refund undo into CompensationFailed for operator repair.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -176,6 +178,7 @@ public static class SandboxScenarios
             "fan-out-join" => [_Id(await jobs.EnqueueAsync(_FanOutJoin(), cancellationToken))],
             "workflow-decision" => [_Id(await jobs.EnqueueAsync(_WorkflowDecision(), cancellationToken))],
             "workflow-waits" => await _RunWorkflowWaitsAsync(jobs, cancellationToken),
+            "workflow-compensation" => await _RunWorkflowCompensationAsync(jobs, cancellationToken),
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -366,6 +369,39 @@ public static class SandboxScenarios
         );
 
         return [_Id(workflowId), unmatchedOccurrence];
+    }
+
+    private static async Task<IReadOnlyList<string>> _RunWorkflowCompensationAsync(
+        IJobScheduler jobs,
+        CancellationToken cancellationToken
+    )
+    {
+        var compensated = JobWorkflow
+            .Named("order-checkout-compensated")
+            .Start(new WorkflowReserveStockArgs(OrderId: 9801), _NoRetries);
+        compensated
+            .Root.Named("reserve-stock")
+            .CompensateWith(new WorkflowReleaseStockArgs(OrderId: 9801), new JobCompensationOptions { Retries = 0 })
+            .Then(new WorkflowCapturePaymentArgs(OrderId: 9801, RefundShouldFail: false), _NoRetries)
+            .Named("capture-payment")
+            .Then(new WorkflowShipOrderFailsArgs(OrderId: 9801), _NoRetries)
+            .Named("ship-order");
+
+        var needsRepair = JobWorkflow
+            .Named("order-checkout-needs-repair")
+            .Start(new WorkflowReserveStockArgs(OrderId: 9802), _NoRetries);
+        needsRepair
+            .Root.Named("reserve-stock")
+            .CompensateWith(new WorkflowReleaseStockArgs(OrderId: 9802), new JobCompensationOptions { Retries = 0 })
+            .Then(new WorkflowCapturePaymentArgs(OrderId: 9802, RefundShouldFail: true), _NoRetries)
+            .Named("capture-payment")
+            .Then(new WorkflowShipOrderFailsArgs(OrderId: 9802), _NoRetries)
+            .Named("ship-order");
+
+        var compensatedId = await jobs.EnqueueAsync(compensated.Build(), cancellationToken);
+        var needsRepairId = await jobs.EnqueueAsync(needsRepair.Build(), cancellationToken);
+
+        return [_Id(compensatedId), _Id(needsRepairId)];
     }
 
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which

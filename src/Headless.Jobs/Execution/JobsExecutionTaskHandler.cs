@@ -738,13 +738,33 @@ internal sealed class JobsExecutionTaskHandler
                 // so a compatible node can execute; a version absent from every node requires operator action.
                 _logger.LogJobContractVersionNotRegisteredOnNode(context.JobId, context.ContractVersionError);
                 jobActivity?.SetTag("headless.job.contract_version_error", context.ContractVersionError);
-                await _ReleaseUnregisteredExecutionAsync(
-                        context,
-                        "Job was cancelled before a compatible node could execute it.",
-                        jobActivity,
-                        stopRenewalAsync
-                    )
-                    .ConfigureAwait(false);
+                if (context.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(context.FunctionName))
+                {
+                    var backedOff = await _internalJobsManager
+                        .BackoffIncompatibleWorkflowMemberAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    if (!backedOff)
+                    {
+                        await _TrySettleRefusedWriteAsCancelledAsync(
+                                context,
+                                "Job was cancelled before a compatible node could execute it.",
+                                jobActivity,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await _ReleaseUnregisteredExecutionAsync(
+                            context,
+                            "Job was cancelled before a compatible node could execute it.",
+                            jobActivity,
+                            stopRenewalAsync
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 context.ResetUpdateProps();
                 return;
             }
@@ -757,13 +777,33 @@ internal sealed class JobsExecutionTaskHandler
                 }
 
                 _logger.LogJobFunctionNotRegisteredOnNode(context.JobId, context.FunctionName);
-                await _ReleaseUnregisteredExecutionAsync(
-                        context,
-                        "Job was cancelled before a node with its handler could execute it.",
-                        jobActivity,
-                        stopRenewalAsync
-                    )
-                    .ConfigureAwait(false);
+                if (context.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(context.FunctionName))
+                {
+                    var backedOff = await _internalJobsManager
+                        .BackoffIncompatibleWorkflowMemberAsync(context, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    if (!backedOff)
+                    {
+                        await _TrySettleRefusedWriteAsCancelledAsync(
+                                context,
+                                "Job was cancelled before a node with its handler could execute it.",
+                                jobActivity,
+                                stopRenewalAsync
+                            )
+                            .ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await _ReleaseUnregisteredExecutionAsync(
+                            context,
+                            "Job was cancelled before a node with its handler could execute it.",
+                            jobActivity,
+                            stopRenewalAsync
+                        )
+                        .ConfigureAwait(false);
+                }
+
                 context.ResetUpdateProps();
                 return;
             }
@@ -1126,6 +1166,41 @@ internal sealed class JobsExecutionTaskHandler
                             if (retryCount > 0)
                             {
                                 _lifecycleHook?.OnRetryDelayCompleted(context.JobId);
+
+                                // Each in-process retry of a compensation undo starts a fresh attempt lifetime on the
+                                // store clock so earlier failed retries do not consume the next retry's AttemptTimeout.
+                                if (context.IsCompensationJob)
+                                {
+                                    context.ResetAttemptStartedAt = true;
+                                    int resetAffected;
+                                    try
+                                    {
+                                        resetAffected = await _internalJobsManager
+                                            .UpdateTickerAsync(context, attemptToken)
+                                            .ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        context.ResetAttemptStartedAt = false;
+                                    }
+
+                                    if (resetAffected == 0)
+                                    {
+                                        context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                        _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
+
+                                    var renewal = await _internalJobsManager
+                                        .RenewLeaseAsync(context, attemptToken)
+                                        .ConfigureAwait(false);
+                                    if (!renewal.Renewed)
+                                    {
+                                        context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                        _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
+                                }
                             }
 
                             // Each attempt gets its own JobContext and JobAttemptState so a stale captured context
@@ -1153,7 +1228,8 @@ internal sealed class JobsExecutionTaskHandler
                                     context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
                                     _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
                                 },
-                                declaredDecisionPaths: context.DeclaredDecisionPaths
+                                declaredDecisionPaths: context.DeclaredDecisionPaths,
+                                isCompensationJob: context.IsCompensationJob
                             );
                             lastAttemptState = attemptState;
 
@@ -1178,6 +1254,7 @@ internal sealed class JobsExecutionTaskHandler
                                 ResultName = context.ResultName,
                                 ResultVersion = context.ResultVersion,
                                 DecisionPath = context.DecisionPath,
+                                CompensationForStepId = context.CompensationForStepId,
                                 Lateness = queueLateness,
                                 ProgressSink = progressReporter,
                                 AttemptState = attemptState,
@@ -1207,6 +1284,43 @@ internal sealed class JobsExecutionTaskHandler
                                     runId,
                                     JobTraceParent.GetTraceId(context.TraceParent)
                                 );
+                                var armingRefused = false;
+                                async Task<bool> armBeforeInvokeAsync(CancellationToken token)
+                                {
+                                    if (!context.HasStaticCompensation || context.IsCompensationJob)
+                                    {
+                                        return true;
+                                    }
+
+                                    _lifecycleHook?.OnBeforeStaticCompensationArm(attemptContext);
+                                    var armed = await _internalJobsManager
+                                        .ArmStaticCompensationAsync(context, token)
+                                        .ConfigureAwait(false);
+                                    if (!armed)
+                                    {
+                                        armingRefused = true;
+                                        var cancelRequested = await _internalJobsManager
+                                            .IsTimeJobCancellationRequestedAsync(context.JobId, CancellationToken.None)
+                                            .ConfigureAwait(false);
+                                        if (cancelRequested == true)
+                                        {
+                                            _cancellationRegistry.TrySignalDurableCancellation(
+                                                cancellationRegistration
+                                            );
+                                        }
+                                        else
+                                        {
+                                            context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        }
+
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
+
+                                    _lifecycleHook?.OnAfterStaticCompensationArm(attemptContext);
+                                    return true;
+                                }
+
                                 await using (var scope = _serviceProvider.CreateAsyncScope())
                                 {
                                     attemptContext.SetServiceScope(scope);
@@ -1217,8 +1331,27 @@ internal sealed class JobsExecutionTaskHandler
                                         )
                                     )
                                     {
-                                        Task terminal(CancellationToken token) =>
-                                            context.CachedDelegate(scope.ServiceProvider, attemptContext, token);
+                                        async Task terminal(CancellationToken token)
+                                        {
+                                            if (!await armBeforeInvokeAsync(token).ConfigureAwait(false))
+                                            {
+                                                return;
+                                            }
+
+                                            if (
+                                                _lifecycleHook?.TryResolveHandlerOverride(attemptContext) is
+                                                { } handlerOverride
+                                            )
+                                            {
+                                                await handlerOverride(attemptContext, token).ConfigureAwait(false);
+                                                return;
+                                            }
+
+                                            await context
+                                                .CachedDelegate(scope.ServiceProvider, attemptContext, token)
+                                                .ConfigureAwait(false);
+                                        }
+
                                         await _functionRegistry
                                             .Middleware.DispatchExecuteAsync(
                                                 new(
@@ -1236,16 +1369,24 @@ internal sealed class JobsExecutionTaskHandler
                                     else
                                     {
                                         // Older generated assemblies can still supply a cached registration without descriptor
-                                        // metadata. Preserve tenant restoration even though this compatibility path cannot use
-                                        // execute middleware.
+                                        // metadata. Preserve tenant restoration and durable arming even though this
+                                        // compatibility path cannot use execute middleware.
                                         using (_EnterTenantScope(context))
                                         using (_EnterCultureScope(context))
                                         {
-                                            await context
-                                                .CachedDelegate(scope.ServiceProvider, attemptContext, attemptToken)
-                                                .ConfigureAwait(false);
+                                            if (await armBeforeInvokeAsync(attemptToken).ConfigureAwait(false))
+                                            {
+                                                await context
+                                                    .CachedDelegate(scope.ServiceProvider, attemptContext, attemptToken)
+                                                    .ConfigureAwait(false);
+                                            }
                                         }
                                     }
+                                }
+
+                                if (armingRefused)
+                                {
+                                    throw new OperationCanceledException(cancellationTokenSource.Token);
                                 }
 
                                 // A fatal verdict recorded via JobContext.Fail, invalid SetResult, or invalid Decide

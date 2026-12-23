@@ -75,6 +75,43 @@ internal interface IJobsDashboardReader
     /// <summary>Returns the workflow instance's current status, or <see langword="null"/> when no instance exists.</summary>
     Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken);
 
+    /// <summary>Returns the full durable workflow summary, or <see langword="null"/> when no instance exists.</summary>
+    Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken);
+
+    /// <summary>Lists persisted workflow instances newest first with keyset pagination.</summary>
+    Task<IReadOnlyList<JobWorkflowListItem>> ListWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt,
+        Guid? afterId,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Counts workflow instances currently in <paramref name="status"/>, capped at <paramref name="cap"/>.</summary>
+    Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Lists compensation descriptors and linked undo job status for one workflow without payloads.</summary>
+    Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId,
+        int? afterOrdinal,
+        CancellationToken cancellationToken
+    );
+
+    /// <summary>Lists append-only workflow lifecycle events in ascending revision order.</summary>
+    Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>
     /// Returns active unmatched early signal replies, newest first, up to <paramref name="limit"/>, starting strictly
     /// after <paramref name="after"/> when supplied, without payloads.

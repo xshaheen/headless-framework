@@ -76,13 +76,15 @@ internal interface ICoordinatedJobWriter<in TTimeJob, in TCronJob>
     );
 
     /// <summary>
-    /// Writes a workflow instance, its time-job tree, and its hidden completion row inside the caller's active
-    /// relational transaction, resolving any relative due times against the store's statement clock.
+    /// Writes a workflow instance, its time-job tree, its static unarmed compensation descriptors, and its hidden
+    /// completion row inside the caller's active relational transaction, resolving any relative due times against the
+    /// store's statement clock.
     /// </summary>
     Task<TimeJobDueTimeSeedResult> WriteWorkflowAsync(
         JobWorkflowInstanceEntity instance,
         TTimeJob root,
         TTimeJob completionJob,
+        IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
         TimeJobDueTimeSeeder? seeder,
         IRelationalUnitOfWorkResource relationalResource,
         CancellationToken cancellationToken = default

@@ -8,8 +8,11 @@ namespace Headless.Jobs.Testing.Internal;
 /// Innermost execute middleware installed by <see cref="JobWorkflowTestHarness"/> so stubs replace only the handler
 /// invocation inside a real attempt while receiving the real <see cref="JobContext"/> and recording every attempt.
 /// </summary>
-internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, TimeProvider timeProvider)
-    : IJobExecuteMiddleware
+internal sealed class HarnessExecuteMiddleware(
+    HarnessStubRegistry registry,
+    HarnessLifecycleHook lifecycleHook,
+    TimeProvider timeProvider
+) : IJobExecuteMiddleware
 {
     public async Task InvokeAsync(
         JobExecuteContext context,
@@ -21,20 +24,36 @@ internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, Tim
         Argument.IsNotNull(next);
 
         var jobContext = context.FunctionContext;
+        var sequence = registry.NextSequence();
         var startedAt = timeProvider.GetUtcNow();
-        var wasStubbed = registry.TryResolve(jobContext, out var stub);
+        var wasStubbed = registry.TryResolve(jobContext, out _);
         Exception? thrown = null;
 
         try
         {
-            if (wasStubbed)
+            // Always flow into next(cancellationToken) so durable static compensation arming (and BeforeArming /
+            // AfterArming crash scripts) runs inside JobsExecutionTaskHandler before invoking the stub or handler.
+            await next(cancellationToken).ConfigureAwait(false);
+
+            lifecycleHook.CheckCrashAfterEffect(jobContext);
+        }
+        catch (TerminateExecutionException terminate)
+            when (terminate.Status is JobStatus.Succeeded or JobStatus.DueDone)
+        {
+            // Explicit successful termination still represents a completed effect; run CrashAfterEffect before
+            // allowing settlement so tests can simulate crashes after explicit Succeeded/DueDone exits too.
+            try
             {
-                await stub(jobContext, cancellationToken).ConfigureAwait(false);
+                lifecycleHook.CheckCrashAfterEffect(jobContext);
             }
-            else
+            catch (Exception crashException)
             {
-                await next(cancellationToken).ConfigureAwait(false);
+                thrown = crashException;
+                throw;
             }
+
+            thrown = terminate;
+            throw;
         }
         catch (Exception exception)
         {
@@ -44,10 +63,12 @@ internal sealed class HarnessExecuteMiddleware(HarnessStubRegistry registry, Tim
         finally
         {
             registry.Record(
+                sequence,
                 new JobWorkflowInvocation
                 {
                     JobId = jobContext.Id,
                     WorkflowId = jobContext.WorkflowId,
+                    CompensationForStepId = jobContext.CompensationForStepId,
                     FunctionName = jobContext.FunctionName,
                     StepName = jobContext.StepName,
                     ResultName = jobContext.ResultName,

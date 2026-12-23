@@ -690,8 +690,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(JobStoredSignalValue.Missing);
             }
 
-            // Walk the ancestor chain to find the one wait with this signal name.
-            var currentParentId = reader.ParentId;
+            // Walk the ancestor chain to find the one wait with this signal name. An undo job anchors at the forward
+            // step it compensates so it can read signals on that step's ancestor chain.
+            var anchor = reader;
+            if (reader.CompensationForStepId is { } compStepId)
+            {
+                if (
+                    !_timeJobs.TryGetValue(compStepId, out var compensatedStep)
+                    || compensatedStep.WorkflowId != workflowId
+                )
+                {
+                    return Task.FromResult(JobStoredSignalValue.Missing);
+                }
+
+                anchor = compensatedStep;
+            }
+
+            var currentParentId = anchor.ParentId;
             for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && currentParentId is { } parentId; hop++)
             {
                 if (!_timeJobs.TryGetValue(parentId, out var ancestor) || ancestor.WorkflowId != workflowId)
@@ -1425,6 +1440,15 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         var released = _CloneTicker(child);
         released.ExecutionTime = targetDue;
+        if (
+            released.WorkflowId is not null
+            && !JobContract.IsReservedWorkflowFunction(released.Function)
+            && released.JoinPolicy is null
+        )
+        {
+            released.EligibleAt = _ComputeEligibleAt(released, now);
+        }
+
         released.Lease = _Revoked(child.Lease);
         released.UpdatedAt = now;
         released.ChangedAt = _NextChangeMarker();

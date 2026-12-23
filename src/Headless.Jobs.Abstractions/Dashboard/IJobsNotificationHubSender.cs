@@ -28,4 +28,7 @@ internal interface IJobsNotificationHubSender
 
     /// <summary>Pushes a running job's stored progress so an open dashboard moves its bar without reloading.</summary>
     void UpdateJobProgress(JobExecutionState executionState, JobProgress progress);
+
+    /// <summary>Notifies dashboard streams that a workflow instance transitioned or was repaired.</summary>
+    Task WorkflowChangedNotifyAsync(Guid workflowId) => Task.CompletedTask;
 }

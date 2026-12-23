@@ -159,6 +159,12 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         {mapping.ExecutionTime} IS NOT NULL
                           AND {mapping.ExecutionTime} <= DATEADD(second, -1, {SqlDialectTokens.Now})
                           AND {AcquirePredicateSql.Fallback(mapping.Status, mapping.Lease, reclaimOwn: true)}
+                          AND {AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)}
+                          AND {AcquirePredicateSql.NotWorkflowCancelRequested(
+                            mapping.WorkflowId,
+                            mapping.CancelRequested,
+                            "Microsoft.EntityFrameworkCore.SqlServer"
+                        )}
                           {TimedChildGateSql.Build(mapping)}
                           {JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))}
                           {WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping))}
@@ -778,6 +784,14 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         return SqlServerDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
             + AcquirePredicateSql.Build(mapping.Status, mapping.Lease)
+            + " AND "
+            + AcquirePredicateSql.NotIncompatibleBackedOff(mapping.IncompatibleBackoffUntil)
+            + " AND "
+            + AcquirePredicateSql.NotWorkflowCancelRequested(
+                mapping.WorkflowId,
+                mapping.CancelRequested,
+                "Microsoft.EntityFrameworkCore.SqlServer"
+            )
             + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
             + " "
             + TimedChildGateSql.Build(mapping)
@@ -898,6 +912,13 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     {
         var dialect = SqlServerDialect.Instance;
         var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var baseDeadline = dialect.ShiftByDuration(SqlDialectTokens.Now, $"{scope.Prefix}Duration");
+        var clampedDeadline = AcquirePredicateSql.ClampedUndoDeadline(
+            mapping.CompensationForStepId,
+            mapping.CompensationAttemptTimeoutTicks,
+            baseDeadline,
+            "Microsoft.EntityFrameworkCore.SqlServer"
+        );
         await using var command = _CreateCommand(dbContext, transaction);
         // SQL structure contains only provider-delimited EF metadata identifiers and fixed clauses;
         // every runtime value remains a command parameter. Each root takes its own generation and a deadline from the
@@ -910,7 +931,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 filter,
                 orderBy,
                 $"""
-                {scope.Assignments()},
+                {scope.Assignments(clampedDeadline)},
                     {mapping.UpdatedAt} = {SqlDialectTokens.Now},
                     {mapping.ChangedAt} = {_NextChangedAt(mapping.ChangedAt)},
                     {mapping.Status} = @queuedStatus

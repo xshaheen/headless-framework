@@ -34,6 +34,46 @@ internal static class JobValueLimits
     /// <summary>Default maximum total payload bytes read by a single <c>GetJoinBranchResultsAsync</c> call: 8 MiB.</summary>
     internal const int DefaultMaxGroupReadBytes = 8 * 1024 * 1024;
 
+    /// <summary>Default bounded lifetime for a single compensation undo attempt: 5 minutes.</summary>
+    internal static readonly TimeSpan DefaultCompensationAttemptTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>Default workflow cancellation grace period enforced on the store clock: 2 minutes.</summary>
+    internal static readonly TimeSpan DefaultWorkflowCancellationGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>Default workflow dispatch grace period before an unclaimed workflow member fails: 10 minutes.</summary>
+    internal static readonly TimeSpan DefaultWorkflowDispatchGrace = TimeSpan.FromMinutes(10);
+
+    /// <summary>Default maximum compensation descriptors allowed per workflow step: 32.</summary>
+    internal const int DefaultMaxCompensationsPerStep = 32;
+
+    /// <summary>Default maximum compensation descriptors allowed per workflow instance: 512.</summary>
+    internal const int DefaultMaxCompensationsPerWorkflow = 512;
+
+    /// <summary>Default maximum uncompressed UTF-8 payload bytes for a single compensation descriptor: 64 KiB.</summary>
+    internal const int DefaultMaxCompensationPayloadBytes = 64 * 1024;
+
+    /// <summary>Default maximum total uncompressed payload bytes across all descriptors in one workflow: 8 MiB.</summary>
+    internal const int DefaultMaxWorkflowCompensationBytes = 8 * 1024 * 1024;
+
+    /// <summary>Maximum failed undo job IDs embedded in a single <see cref="JobWorkflowRun"/> summary.</summary>
+    internal const int DefaultMaxFailedCompensationsInSummary = 50;
+
+    /// <summary>Default page limit for <see cref="IJobScheduler.GetWorkflowEventsAsync"/>.</summary>
+    internal const int DefaultWorkflowEventPageLimit = 100;
+
+    /// <summary>Maximum page limit for <see cref="IJobScheduler.GetWorkflowEventsAsync"/>.</summary>
+    internal const int MaxWorkflowEventPageLimit = 200;
+
+    /// <summary>Default batch size for the workflow dispatch-grace expiry sweep.</summary>
+    internal const int DefaultDispatchGraceSweepBatchSize = 100;
+
+    /// <summary>Fixed backoff applied when an incompatible host releases a workflow member without touching <c>EligibleAt</c>.</summary>
+    internal static readonly TimeSpan DefaultIncompatibleHostBackoff = TimeSpan.FromSeconds(5);
+
+    /// <summary>Sentinel digest stored when a compensation undo job takes no arguments.</summary>
+    internal const string EmptyCompensationRequestDigest =
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
     /// <summary>
     /// Maximum number of parent-link hops walked when resolving workflow predecessor access, matching
     /// <see cref="JobWorkflow.MaxStructuralDepth"/>.

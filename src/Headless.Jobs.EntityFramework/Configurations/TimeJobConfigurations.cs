@@ -3,9 +3,11 @@
 using Headless.Context;
 using Headless.EntityFramework;
 using Headless.Hosting;
+using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Headless.Jobs;
 
@@ -17,10 +19,20 @@ namespace Headless.Jobs;
 /// so the model matches the names the Jobs runtime expects on that database.
 /// </param>
 /// <param name="contractCollation">The ordinal collation for the identity columns, or <see langword="null"/>.</param>
-public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle style, string? contractCollation = null)
-    : IEntityTypeConfiguration<TTimeJob>
+/// <param name="providerName">Optional EF Core provider name for provider-specific value conversions.</param>
+public class TimeJobConfigurations<TTimeJob>(
+    string schema,
+    StorageNamingStyle style,
+    string? contractCollation = null,
+    string? providerName = null
+) : IEntityTypeConfiguration<TTimeJob>
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
 {
+    internal static readonly ValueConverter<DateTimeOffset?, long?> SqliteNullableUtcTicksConverter = new(
+        static value => value.HasValue ? value.Value.UtcTicks : null,
+        static ticks => ticks.HasValue ? new DateTimeOffset(ticks.Value, TimeSpan.Zero) : null
+    );
+
     public void Configure(EntityTypeBuilder<TTimeJob> builder)
     {
         // Scheduler bookkeeping, not business data: an application context that audits by default would otherwise
@@ -71,10 +83,22 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
             builder.Property(x => x.TenantId).UseCollation(contractCollation);
         }
 
-        // Transient schedule-time authorization flag: never a column.
+        // Transient schedule-time and computed flags: never columns.
         builder.Ignore(x => x.IsSystemJob);
+        builder.Ignore(x => x.IsCompensationJob);
 
         builder.Property(x => x.CancelRequested).IsRequired().HasDefaultValue(value: false);
+        var cancelRequestedAt = builder.Property(x => x.CancelRequestedAt).IsRequired(false);
+        var eligibleAt = builder.Property(x => x.EligibleAt).IsRequired(false);
+        var incompatibleBackoffUntil = builder.Property(x => x.IncompatibleBackoffUntil).IsRequired(false);
+        var attemptStartedAt = builder.Property(x => x.AttemptStartedAt).IsRequired(false);
+        if (string.Equals(providerName, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+        {
+            cancelRequestedAt.HasConversion(SqliteNullableUtcTicksConverter);
+            eligibleAt.HasConversion(SqliteNullableUtcTicksConverter);
+            incompatibleBackoffUntil.HasConversion(SqliteNullableUtcTicksConverter);
+            attemptStartedAt.HasConversion(SqliteNullableUtcTicksConverter);
+        }
 
         // Persist enums by name (not ordinal) so the stored value is stable and self-describing, and reordering
         // an enum never silently remaps existing rows. Matches Headless.Messaging's StatusName-as-string storage.
@@ -95,6 +119,11 @@ public class TimeJobConfigurations<TTimeJob>(string schema, StorageNamingStyle s
         builder.Property(x => x.WaitTimeoutTicks).IsRequired(false);
         builder.Property(x => x.WaitArmedAt).IsRequired(false);
         builder.Property(x => x.HasDirectWaitChild).IsRequired().HasDefaultValue(value: false);
+        builder.Property(x => x.HasStaticCompensation).IsRequired().HasDefaultValue(value: false);
+        builder.Property(x => x.CompensationForStepId).IsRequired(false);
+        builder.Property(x => x.CompensationOrdinal).IsRequired(false);
+        builder.Property(x => x.CompensationRound).IsRequired(false);
+        builder.Property(x => x.CompensationAttemptTimeoutTicks).IsRequired(false);
         if (contractCollation is not null)
         {
             builder.Property(x => x.StepName).UseCollation(contractCollation);

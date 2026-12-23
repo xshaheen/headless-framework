@@ -127,7 +127,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .Set<TTimeJob>()
                     .AsNoTracking()
                     .Where(x => x.Id == readerJobId && x.WorkflowId != null && x.WorkflowId == workflowId)
-                    .Select(x => new { x.ParentId, x.TenantId })
+                    .Select(x => new
+                    {
+                        x.ParentId,
+                        x.TenantId,
+                        x.CompensationForStepId,
+                    })
                     .FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
 
@@ -139,8 +144,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return JobStoredSignalValue.Missing;
                 }
 
-                // Walk the ancestor chain in bounded hops to locate the one wait with this signal name.
-                var currentId = reader.ParentId;
+                // Walk the ancestor chain (starting at the compensated step for an undo job, or ParentId for a forward
+                // step) in bounded hops to locate the one wait with this signal name.
+                var currentId = reader.CompensationForStepId ?? reader.ParentId;
                 Guid? waitId = null;
 
                 for (var hop = 0; hop < JobValueLimits.MaxPredecessorWalkHops && currentId is { } targetId; hop++)
@@ -2940,6 +2946,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         setters
                             .SetChangedAt()
                             .SetProperty(x => x.ExecutionTime, nowUtc)
+                            .SetProperty(
+                                x => x.EligibleAt,
+                                x =>
+                                    x.WorkflowId != null
+                                    && x.JoinPolicy == null
+                                    && x.Function != JobContract.WorkflowWaitFunction
+                                    && x.Function != JobContract.WorkflowCompletionFunction
+                                        ? (DateTimeOffset?)now
+                                        : x.EligibleAt
+                            )
                             .EndLease(RowLeaseState.Revoked)
                             .SetProperty(x => x.UpdatedAt, now),
                     cancellationToken
@@ -2947,14 +2963,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
         }
 
-        foreach (var chunk in futureIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        foreach (var child in children.Where(c => futureIds.Contains(c.Id)))
         {
+            var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(child.ExecutionTime!.Value, DateTimeKind.Utc));
+            if (eligibleAt < now)
+            {
+                eligibleAt = now;
+            }
+
             await dbContext
                 .Set<TTimeJob>()
-                .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id) && x.Status == JobStatus.Idle)
+                .Where(x => x.Id == child.Id && x.Status == JobStatus.Idle)
                 .ExecuteUpdateAsync(
                     setters =>
-                        setters.SetChangedAt().EndLease(RowLeaseState.Revoked).SetProperty(x => x.UpdatedAt, now),
+                        setters
+                            .SetChangedAt()
+                            .SetProperty(
+                                x => x.EligibleAt,
+                                x =>
+                                    x.WorkflowId != null
+                                    && x.JoinPolicy == null
+                                    && x.Function != JobContract.WorkflowWaitFunction
+                                    && x.Function != JobContract.WorkflowCompletionFunction
+                                        ? (DateTimeOffset?)eligibleAt
+                                        : x.EligibleAt
+                            )
+                            .EndLease(RowLeaseState.Revoked)
+                            .SetProperty(x => x.UpdatedAt, now),
                     cancellationToken
                 )
                 .ConfigureAwait(false);

@@ -1320,7 +1320,7 @@ public static class JobsSignalScenarios
             Status = JobWorkflowStatus.Running,
         };
 
-        await store.AddWorkflowAsync(instance, root, completion, seeder: null, ct);
+        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
 
         // Stranded recovery runs inside ReclaimStalledTimeJobsAsync.
         await store.ReclaimStalledTimeJobsAsync(ct);

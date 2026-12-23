@@ -2,6 +2,7 @@
 
 using System.Linq.Expressions;
 using Headless.Fencing;
+using Headless.Jobs.Internal;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Query;
 
@@ -91,6 +92,15 @@ internal static class MappingExtensions
             WaitTimeoutTicks = e.WaitTimeoutTicks,
             WaitArmedAt = e.WaitArmedAt,
             HasDirectWaitChild = e.HasDirectWaitChild,
+            HasStaticCompensation = e.HasStaticCompensation,
+            CompensationForStepId = e.CompensationForStepId,
+            CompensationOrdinal = e.CompensationOrdinal,
+            CompensationRound = e.CompensationRound,
+            CompensationAttemptTimeoutTicks = e.CompensationAttemptTimeoutTicks,
+            CancelRequestedAt = e.CancelRequestedAt,
+            EligibleAt = e.EligibleAt,
+            IncompatibleBackoffUntil = e.IncompatibleBackoffUntil,
+            AttemptStartedAt = e.AttemptStartedAt,
             OnNodeDeath = e.OnNodeDeath,
             // The run fences its settling writes on the generation its claim granted each node, so the lease must
             // survive the reload, children included.
@@ -438,6 +448,18 @@ internal static class MappingExtensions
         {
             set.Value(nameof(TimeJobEntity.Status), functionContext.Status);
 
+            if (functionContext.Status == JobStatus.InProgress)
+            {
+                set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
+            }
+            else if (
+                ChainRunConditionRules.IsTerminal(functionContext.Status)
+                || functionContext.Status == JobStatus.Idle
+            )
+            {
+                set.Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+            }
+
             if (functionContext.Status == JobStatus.Skipped)
             {
                 set.Value(nameof(TimeJobEntity.SkippedReason), functionContext.ExceptionDetails);
@@ -450,6 +472,10 @@ internal static class MappingExtensions
             {
                 set.Value(nameof(TimeJobEntity.SelectedDecisionPath), functionContext.SelectedDecisionPath);
             }
+        }
+        else if (functionContext.ResetAttemptStartedAt)
+        {
+            set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
         }
 
         _RenderCommon(set, functionContext);

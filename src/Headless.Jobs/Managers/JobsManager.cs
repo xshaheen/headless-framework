@@ -47,6 +47,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
     private readonly JobsPostCommitSignalService _postCommitSignals = Argument.IsNotNull(postCommitSignals);
     private readonly ILogger<JobsManager<TTimeJob, TCronJob>> _logger = Argument.IsNotNull(logger);
     private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
+    private readonly JobsFunctionTagBound _functionTags = new(Argument.IsNotNull(functionRegistry));
 
     // Read at chain-walk time for the ambient tenant used by the descendant escalation rule. Null in the unit
     // path (no DI registration) and in standalone hosts with no tenancy, where it is treated as no ambient tenant.
@@ -1256,6 +1257,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
             DeclaredDecisionPaths = job.DeclaredDecisionPaths,
             SelectedDecisionPath = job.SelectedDecisionPath,
             HasDirectWaitChild = job.HasDirectWaitChild,
+            HasStaticCompensation = job.HasStaticCompensation,
+            CompensationForStepId = job.CompensationForStepId,
+            CompensationOrdinal = job.CompensationOrdinal,
+            CompensationAttemptTimeoutTicks = job.CompensationAttemptTimeoutTicks,
             ExecutionTime = job.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             RunCondition = job.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,

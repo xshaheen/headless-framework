@@ -25,14 +25,34 @@ public class JobWorkflowInstanceEntity
     /// <summary>Current lifecycle status of the workflow instance.</summary>
     public virtual JobWorkflowStatus Status { get; set; }
 
+    /// <summary>
+    /// Monotonic workflow revision starting at <c>1</c> on enqueue and incremented atomically on every instance
+    /// transition. Serves both as the optimistic concurrency token for repair commands and as the event sequence.
+    /// </summary>
+    public virtual long Revision { get; set; } = 1;
+
+    /// <summary>
+    /// Stored cause explaining why the workflow ended abnormally or entered compensation, or <see langword="null"/>
+    /// while undecided or after normal success.
+    /// </summary>
+    public virtual JobWorkflowEndReason? EndReason { get; set; }
+
+    /// <summary>
+    /// Current rollback round number (<c>1, 2, ...</c>) once compensation has started, or <c>0</c> otherwise.
+    /// </summary>
+    public virtual int CurrentCompensationRound { get; set; }
+
     /// <summary>Tenant that owns the workflow, or <see langword="null"/> for system scope.</summary>
     public virtual string? TenantId { get; set; }
 
     /// <summary>Root business correlation identifier, or <see langword="null"/>.</summary>
     public virtual string? CorrelationId { get; set; }
 
-    /// <summary>Whether workflow cancellation was durably requested while members were unfinished.</summary>
-    public virtual bool CancelRequested { get; set; }
+    /// <summary>
+    /// Derived cancellation flag computed from <see cref="EndReason"/> (<see langword="true"/> when
+    /// <see cref="JobWorkflowEndReason.Cancellation"/> is recorded). Not persisted as a separate column.
+    /// </summary>
+    public bool CancelRequested => EndReason == JobWorkflowEndReason.Cancellation;
 
     /// <summary>
     /// Enqueuing host's configured retention duration in whole seconds, or <see langword="null"/> when retention

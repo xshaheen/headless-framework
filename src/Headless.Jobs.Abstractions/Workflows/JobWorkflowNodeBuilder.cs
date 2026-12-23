@@ -263,6 +263,118 @@ public sealed class JobWorkflowNodeBuilder
         );
 
     /// <summary>
+    /// Attaches one static compensation undo to this workflow step using a request payload resolved at enqueue.
+    /// The undo starts unarmed and is armed durably immediately before this step's handler runs.
+    /// </summary>
+    /// <typeparam name="TRequest">The undo request payload type.</typeparam>
+    /// <param name="payload">The undo request payload.</param>
+    /// <param name="options">Optional compensation policy overrides, operation key, and attempt timeout.</param>
+    /// <returns>This node handle for fluent chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="payload"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="options"/> carries an invalid operation key.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> carries an invalid attempt timeout or retry count.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node is a wait node, already has a static compensation, or the owning workflow has already been built.
+    /// </exception>
+    public JobWorkflowNodeBuilder CompensateWith<TRequest>(TRequest payload, JobCompensationOptions? options = null)
+        where TRequest : notnull
+    {
+        Argument.IsNotNull(payload);
+        return _SetStaticCompensation(jobType: null, payload, typeof(TRequest), options);
+    }
+
+    /// <summary>
+    /// Attaches one static compensation undo to this workflow step using a job that takes no arguments.
+    /// The undo starts unarmed and is armed durably immediately before this step's handler runs.
+    /// </summary>
+    /// <typeparam name="TJob">The no-arg <c>[Job]</c> class to run during rollback.</typeparam>
+    /// <param name="options">Optional compensation policy overrides, operation key, and attempt timeout.</param>
+    /// <returns>This node handle for fluent chaining.</returns>
+    /// <exception cref="ArgumentException"><paramref name="options"/> carries an invalid operation key.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="options"/> carries an invalid attempt timeout or retry count.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// This node is a wait node, already has a static compensation, or the owning workflow has already been built.
+    /// </exception>
+    public JobWorkflowNodeBuilder CompensateWith<TJob>(JobCompensationOptions? options = null)
+        where TJob : IJob
+    {
+        return _SetStaticCompensation(typeof(TJob), payload: null, payloadType: null, options);
+    }
+
+    private JobWorkflowNodeBuilder _SetStaticCompensation(
+        Type? jobType,
+        object? payload,
+        Type? payloadType,
+        JobCompensationOptions? options
+    )
+    {
+        _owner.EnsureNotBuilt();
+
+        if (IsWait)
+        {
+            throw new InvalidOperationException(
+                "A wait node has no handler or side effect to undo; CompensateWith is not allowed on a wait."
+            );
+        }
+
+        if (StaticCompensation is not null)
+        {
+            throw new InvalidOperationException(
+                "This workflow node already has a static compensation; CompensateWith may be called at most once per node."
+            );
+        }
+
+        _ValidateCompensationOptions(options);
+        StaticCompensation = new JobWorkflowStaticCompensation(jobType, payload, payloadType, options);
+        return this;
+    }
+
+    internal static void ValidateCompensationOptions(JobCompensationOptions? options) =>
+        _ValidateCompensationOptions(options);
+
+    private static void _ValidateCompensationOptions(JobCompensationOptions? options)
+    {
+        if (options is null)
+        {
+            return;
+        }
+
+        if (options.Retries is < 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                options.Retries,
+                "JobCompensationOptions.Retries must be non-negative."
+            );
+        }
+
+        if (options.RetryIntervals is { } intervals)
+        {
+            for (var i = 0; i < intervals.Length; i++)
+            {
+                if (intervals[i] < 0)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(options),
+                        intervals[i],
+                        "JobCompensationOptions.RetryIntervals entries must be non-negative."
+                    );
+                }
+            }
+        }
+
+        if (options.OperationKey is { } operationKey)
+        {
+            _ = JobContract.ValidateName(operationKey);
+        }
+
+        if (options.AttemptTimeout is { } attemptTimeout)
+        {
+            _ = JobContract.ValidateWaitTimeout(attemptTimeout, nameof(options));
+        }
+    }
+
+    /// <summary>
     /// Assigns a display label to this step, validated against <see cref="JobContract"/> name rules. Independent of
     /// any output key bound via <see cref="Named{T}(JobStepKey{T})"/>.
     /// </summary>
@@ -476,6 +588,8 @@ public sealed class JobWorkflowNodeBuilder
 
     internal IReadOnlyList<(JobDecisionPath Path, JobWorkflowNodeBuilder? Root)> DecisionPaths { get; private set; } =
     [];
+
+    internal JobWorkflowStaticCompensation? StaticCompensation { get; private set; }
 
     internal JoinPolicy? JoinPolicy { get; private set; }
 

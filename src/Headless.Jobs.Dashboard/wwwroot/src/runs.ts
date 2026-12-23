@@ -73,6 +73,11 @@ export interface Run {
   description?: string
   cronJobId?: string
   parentId?: string
+  workflowId?: string
+  /** Forward step identifier when this run is a workflow compensation undo job. */
+  compensationForStepId?: string
+  compensationOrdinal?: number
+  compensationRound?: number
   /** The join a fan-out branch belongs to. */
   joinId?: string
   /** Set only on a fan-out join. */

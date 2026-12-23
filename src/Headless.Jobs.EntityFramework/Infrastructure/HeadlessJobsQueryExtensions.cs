@@ -70,6 +70,19 @@ public static class HeadlessJobsQueryExtensions
     }
 
     /// <summary>
+    /// Excludes workflow members currently inside an incompatibility backoff window so an incompatible host does not
+    /// spin on rows another host can run, while keeping non-backed-off and standalone rows eligible.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereNotIncompatibleBackedOff<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        DateTimeOffset storeNow
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return q.Where(e => e.IncompatibleBackoffUntil == null || e.IncompatibleBackoffUntil <= storeNow);
+    }
+
+    /// <summary>
     /// Selects the rows a claim by <paramref name="ownerId"/> may take: non-terminal, not yet running, and either
     /// already leased to that owner (a crashed node re-picking its own rows) or with no live lease, judged by the
     /// database clock inside the statement.
@@ -88,6 +101,7 @@ public static class HeadlessJobsQueryExtensions
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
                 (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
+                && !(e.WorkflowId != null && e.CancelRequested)
                 && (
                     (e.Lease.State == RowLeaseState.Active && e.Lease.Holder == ownerId)
                     || !JobsLeaseExpressions.IsLive(e.Lease)
@@ -125,7 +139,9 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
-                (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued) && !JobsLeaseExpressions.IsLive(e.Lease)
+                (e.Status == JobStatus.Idle || e.Status == JobStatus.Queued)
+                && !JobsLeaseExpressions.IsLive(e.Lease)
+                && !(e.WorkflowId != null && e.CancelRequested)
             )
         );
     }
@@ -156,7 +172,8 @@ public static class HeadlessJobsQueryExtensions
     {
         return q.Where(
             JobsLeaseExpressions.Expand<TTimeJob>(e =>
-                e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease))
+                (e.Status == JobStatus.Idle || (e.Status == JobStatus.Queued && !JobsLeaseExpressions.IsLive(e.Lease)))
+                && !(e.WorkflowId != null && e.CancelRequested)
             )
         );
     }

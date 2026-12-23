@@ -1126,6 +1126,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             x.Function,
                             x.ParentId,
                             x.WorkflowId,
+                            x.CompensationForStepId,
                         })
                         .ToArrayAsync(cancellationToken)
                         .ConfigureAwait(false);
@@ -1151,6 +1152,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         }
 
                         throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                    }
+
+                    if (Array.Exists(requestedWorkflowRows, static x => x.CompensationForStepId is not null))
+                    {
+                        if (rootGuard is not null)
+                        {
+                            return 0;
+                        }
+
+                        throw TimeJobEditGuard.CompensationJobMutationRefused();
                     }
 
                     if (
@@ -1184,7 +1195,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     cancellationToken
                                 )
                                 .ConfigureAwait(false);
-                            if (lockedInstance is { Status: JobWorkflowStatus.Running })
+                            if (lockedInstance is not null && !lockedInstance.Status.IsFinal())
                             {
                                 if (rootGuard is not null)
                                 {
@@ -1363,6 +1374,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         await _DetachSignalKeysForDeletedWorkflowsInTxAsync(dbContext, workflowIds, cancellationToken)
                             .ConfigureAwait(false);
+
+                        if (_IsCompensationDescriptorsMapped(dbContext))
+                        {
+                            await dbContext
+                                .Set<JobCompensationDescriptorEntity>()
+                                .Where(x => workflowIds.Contains(x.WorkflowId))
+                                .ExecuteDeleteAsync(cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+
+                        if (_IsWorkflowEventsMapped(dbContext))
+                        {
+                            await dbContext
+                                .Set<JobWorkflowEventEntity>()
+                                .Where(x => workflowIds.Contains(x.WorkflowId))
+                                .ExecuteDeleteAsync(cancellationToken)
+                                .ConfigureAwait(false);
+                        }
                     }
 
                     if (workflowIds.Length > 0 && _IsWorkflowInstanceMapped(dbContext))

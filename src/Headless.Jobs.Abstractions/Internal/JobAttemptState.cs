@@ -38,7 +38,8 @@ internal sealed class JobAttemptState : IDisposable
         int maxValueBytes,
         Func<object?, Type, byte[]> serializeValue,
         Action? onLeaseLost = null,
-        IReadOnlyCollection<string>? declaredDecisionPaths = null
+        IReadOnlyCollection<string>? declaredDecisionPaths = null,
+        bool isCompensationJob = false
     )
     {
         JobId = jobId;
@@ -53,6 +54,7 @@ internal sealed class JobAttemptState : IDisposable
         _declaredDecisionPaths = declaredDecisionPaths is { Count: > 0 }
             ? new HashSet<string>(declaredDecisionPaths, StringComparer.Ordinal)
             : null;
+        IsCompensationJob = isCompensationJob;
     }
 
     internal Guid JobId { get; }
@@ -60,6 +62,8 @@ internal sealed class JobAttemptState : IDisposable
     internal JobType JobType { get; }
 
     internal Guid? WorkflowId { get; }
+
+    internal bool IsCompensationJob { get; }
 
     internal long? ClaimGeneration { get; }
 
@@ -128,7 +132,7 @@ internal sealed class JobAttemptState : IDisposable
         {
             _EnsureMutableLocked();
 
-            if (WorkflowId is null || JobType != JobType.TimeJob)
+            if (WorkflowId is null || JobType != JobType.TimeJob || IsCompensationJob)
             {
                 throw _RecordInvalidOutputLocked("Step results can only be set inside a forward workflow step.");
             }
@@ -208,7 +212,7 @@ internal sealed class JobAttemptState : IDisposable
         {
             _EnsureMutableLocked();
 
-            if (WorkflowId is null || JobType != JobType.TimeJob)
+            if (WorkflowId is null || JobType != JobType.TimeJob || IsCompensationJob)
             {
                 throw _RecordInvalidDecisionLocked(
                     "Decisions can only be recorded inside a forward workflow decider step."
@@ -285,13 +289,27 @@ internal sealed class JobAttemptState : IDisposable
         }
     }
 
+    internal void EnsureForwardWorkflowStep(string errorMessage)
+    {
+        lock (_stateLock)
+        {
+            _EnsureMutableLocked();
+            if (WorkflowId is null || JobType != JobType.TimeJob || IsCompensationJob)
+            {
+                throw new InvalidOperationException(errorMessage);
+            }
+        }
+    }
+
     /// <summary>
-    /// Runs an asynchronous attempt-scoped write (such as <c>SaveCheckpointAsync</c>) strictly serialized under the
-    /// attempt write gate, refusing stale captured contexts both before and after acquiring the gate.
+    /// Runs an asynchronous attempt-scoped write (such as <c>SaveCheckpointAsync</c> or
+    /// <c>RegisterCompensationAsync</c>) strictly serialized under the attempt write gate, refusing stale captured
+    /// contexts both before and after acquiring the gate.
     /// </summary>
     internal async Task ExecuteSerializedWriteAsync(
         Func<CancellationToken, Task<bool>> write,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        string fenceLostMessage = "The job attempt lost its lease fence while saving a checkpoint."
     )
     {
         EnsureMutable();
@@ -313,7 +331,7 @@ internal sealed class JobAttemptState : IDisposable
                 }
 
                 _onLeaseLost?.Invoke();
-                throw new OperationCanceledException("The job attempt lost its lease fence while saving a checkpoint.");
+                throw new OperationCanceledException(fenceLostMessage);
             }
         }
         catch (ObjectDisposedException)

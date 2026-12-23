@@ -35,4 +35,10 @@ public readonly record struct WorkflowCompletionResult
 
     /// <summary>Gets the workflow's root function name when <see cref="InstanceTransitioned"/> is <see langword="true"/>.</summary>
     public string? RootFunction { get; init; }
+
+    /// <summary>Gets the compensation round number published during this pass, if any.</summary>
+    public int? PublishedCompensationRound { get; init; }
+
+    /// <summary>Gets a value indicating whether the scheduler should wake to claim newly published undo rows or re-armed completion.</summary>
+    public bool WakeScheduler { get; init; }
 }

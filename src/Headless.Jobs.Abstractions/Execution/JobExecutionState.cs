@@ -75,6 +75,13 @@ public class JobExecutionState
     public bool RequireNotCancelRequested { get; set; }
 
     /// <summary>
+    /// When <see langword="true"/>, the store refreshes <see cref="TimeJobEntity{TTicker}.AttemptStartedAt"/> to the
+    /// store clock on an already-<see cref="JobStatus.InProgress"/> row so an in-process retry starts a fresh undo
+    /// attempt timeout window without re-entering the initial start guard.
+    /// </summary>
+    public bool ResetAttemptStartedAt { get; set; }
+
+    /// <summary>
     /// Identifier of the join this row is a fan-out branch of, or <see langword="null"/> when it is not a branch. A
     /// branch's terminal write is followed by a release of its join.
     /// </summary>
@@ -119,6 +126,32 @@ public class JobExecutionState
     /// preserves the fallback probe when a caller constructs state without hydrating the hint.
     /// </summary>
     public bool? HasDirectWaitChild { get; set; }
+
+    /// <summary>
+    /// <see langword="true"/> when this forward workflow step has a static <c>CompensateWith</c> descriptor that must
+    /// be durably armed immediately before handler invocation.
+    /// </summary>
+    public bool HasStaticCompensation { get; set; }
+
+    /// <summary>
+    /// Identifier of the forward workflow step this row compensates when executing a materialized undo job, or
+    /// <see langword="null"/> for forward steps and ordinary jobs.
+    /// </summary>
+    public Guid? CompensationForStepId { get; set; }
+
+    /// <summary>
+    /// Per-step descriptor ordinal when executing a materialized undo job, or <see langword="null"/> otherwise.
+    /// </summary>
+    public int? CompensationOrdinal { get; set; }
+
+    /// <summary>
+    /// Frozen per-attempt timeout in <see cref="TimeSpan.Ticks"/> when executing a materialized undo job, or
+    /// <see langword="null"/> otherwise.
+    /// </summary>
+    public long? CompensationAttemptTimeoutTicks { get; set; }
+
+    /// <summary><see langword="true"/> when this execution state represents a materialized workflow undo job.</summary>
+    public bool IsCompensationJob => CompensationForStepId is not null;
 
     /// <summary>
     /// Buffered step output produced by this attempt and persisted atomically only on a fresh fenced

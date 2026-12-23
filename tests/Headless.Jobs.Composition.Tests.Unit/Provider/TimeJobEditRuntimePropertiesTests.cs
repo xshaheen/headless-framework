@@ -60,6 +60,11 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.SignalOccurrence),
         nameof(TimeJobEntity.WaitTimeoutTicks),
         nameof(TimeJobEntity.HasDirectWaitChild),
+        nameof(TimeJobEntity.HasStaticCompensation),
+        nameof(TimeJobEntity.CompensationForStepId),
+        nameof(TimeJobEntity.CompensationOrdinal),
+        nameof(TimeJobEntity.CompensationRound),
+        nameof(TimeJobEntity.CompensationAttemptTimeoutTicks),
         nameof(TimeJobEntity.Parent),
         nameof(TimeJobEntity.Children),
         nameof(TimeJobEntity.Request),
@@ -125,6 +130,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         object candidate = target switch
         {
             _ when target == typeof(string) => "changed",
+            _ when target == typeof(Guid) => Guid.NewGuid(),
             _ when target == typeof(int) => 7,
             _ when target == typeof(long) => 7L,
             _ when target == typeof(double) => 42.5,

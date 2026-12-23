@@ -224,6 +224,13 @@ public sealed class JobWorkflowBuilder
                 throw new InvalidOperationException("A wait node cannot declare decision paths.");
             }
 
+            if (node.StaticCompensation is not null)
+            {
+                throw new InvalidOperationException(
+                    "A wait node has no handler or side effect to undo; CompensateWith is not allowed on a wait."
+                );
+            }
+
             if (!ancestorSignalNames.Add(node.SignalName!))
             {
                 throw new InvalidOperationException(
@@ -326,7 +333,8 @@ public sealed class JobWorkflowBuilder
             node.SignalName,
             node.SignalVersion,
             node.SignalOccurrence,
-            node.WaitTimeout
+            node.WaitTimeout,
+            node.StaticCompensation
         );
     }
 }

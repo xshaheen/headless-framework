@@ -381,6 +381,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DeclaredDecisionPaths = timeJob.DeclaredDecisionPaths,
             SelectedDecisionPath = timeJob.SelectedDecisionPath,
             HasDirectWaitChild = timeJob.HasDirectWaitChild,
+            HasStaticCompensation = timeJob.HasStaticCompensation,
+            CompensationForStepId = timeJob.CompensationForStepId,
+            CompensationOrdinal = timeJob.CompensationOrdinal,
+            CompensationAttemptTimeoutTicks = timeJob.CompensationAttemptTimeoutTicks,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -425,6 +429,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DeclaredDecisionPaths = child.DeclaredDecisionPaths,
             SelectedDecisionPath = child.SelectedDecisionPath,
             HasDirectWaitChild = child.HasDirectWaitChild,
+            HasStaticCompensation = child.HasStaticCompensation,
+            CompensationForStepId = child.CompensationForStepId,
+            CompensationOrdinal = child.CompensationOrdinal,
+            CompensationAttemptTimeoutTicks = child.CompensationAttemptTimeoutTicks,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -2524,17 +2532,41 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         _WakeSchedulerFor(earliest);
     }
 
-    public Task<WorkflowCompletionResult> CompleteWorkflowAsync(
+    public async Task<WorkflowCompletionResult> CompleteWorkflowAsync(
         JobExecutionState context,
         CancellationToken cancellationToken = default
     )
     {
         if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
         {
-            return Task.FromResult(WorkflowCompletionResult.Lost);
+            return WorkflowCompletionResult.Lost;
         }
 
-        return persistenceProvider.CompleteWorkflowAsync(row, workflowId, cancellationToken);
+        var result = await persistenceProvider
+            .CompleteWorkflowAsync(row, workflowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.Settled || result.InstanceTransitioned || result.PublishedCompensationRound is > 0)
+        {
+            try
+            {
+                await notificationHubSender.WorkflowChangedNotifyAsync(workflowId).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Notification failure must never abort workflow completion; change readers recover.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                // Swallowed intentionally: the workflow transition already committed and change readers deliver it.
+                _ = exception;
+            }
+        }
+
+        if (result.WakeScheduler)
+        {
+            _WakeSchedulerFor(timeProvider.GetUtcNow().UtcDateTime);
+        }
+
+        return result;
     }
 
     public async Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(
@@ -2837,6 +2869,176 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             JobValueLimits.MaxCheckpointsPerRow,
             cancellationToken
         );
+    }
+
+    public async Task<bool> RegisterCompensationAsync(
+        Guid workflowId,
+        Guid stepId,
+        long claimGeneration,
+        Type? payloadType,
+        object? payload,
+        Type? jobType,
+        JobCompensationOptions? options,
+        string? stepCulture,
+        string? stepUICulture,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var functionRegistry = serviceProvider.GetRequiredService<JobFunctionRegistry>();
+        var policies = serviceProvider.GetService<JobSchedulingPolicies>() ?? JobSchedulingPolicies.Empty;
+
+        JobFunctionDescriptor undoDescriptor;
+        if (jobType is not null)
+        {
+            if (!functionRegistry.DescriptorsByJobType.TryGetValue(jobType, out undoDescriptor!))
+            {
+                throw new JobFunctionNotFoundException(
+                    $"No registered job matches compensation job type '{jobType.FullName ?? jobType.Name}'."
+                );
+            }
+        }
+        else if (payloadType is not null)
+        {
+            if (!functionRegistry.DescriptorsByRequestType.TryGetValue(payloadType, out undoDescriptor!))
+            {
+                throw new JobFunctionNotFoundException(
+                    $"No registered job handles compensation request type '{payloadType.FullName ?? payloadType.Name}'."
+                );
+            }
+        }
+        else
+        {
+            throw new InvalidOperationException("Compensation registration requires either a job type or a payload.");
+        }
+
+        var resolvedOptions = policies.ResolveCompensation(undoDescriptor, options);
+        byte[]? undoPayload = null;
+        string undoDigest = JobValueLimits.EmptyCompensationRequestDigest;
+        var undoBytes = 0;
+
+        if (undoDescriptor.RequestType is not null)
+        {
+            (undoPayload, undoDigest, undoBytes) = JobsValueSerialization.SerializeWithDigestAndLength(
+                payload!,
+                undoDescriptor.RequestType,
+                serializationOptions,
+                schedulerOptions.MaxCompensationPayloadBytes
+            );
+        }
+
+        var explicitKey = options?.OperationKey;
+        var attemptTimeout = options?.AttemptTimeout ?? schedulerOptions.DefaultCompensationAttemptTimeout;
+        var culture = resolvedOptions.Culture ?? stepCulture;
+        var uiCulture = resolvedOptions.UICulture ?? stepUICulture;
+
+        var request = new JobCompensationRegistrationRequest
+        {
+            WorkflowId = workflowId,
+            StepId = stepId,
+            ClaimGeneration = claimGeneration,
+            ClaimOwner = null,
+            Function = undoDescriptor.FunctionName,
+            ContractVersion = undoDescriptor.ContractVersion,
+            HasExplicitOperationKey = explicitKey is not null,
+            OperationKey = explicitKey ?? undoDigest,
+            Request = undoPayload,
+            RequestDigest = undoDigest,
+            RequestPayloadBytes = undoBytes,
+            Description = resolvedOptions.Description,
+            Retries = resolvedOptions.Retries ?? 0,
+            RetryIntervals = resolvedOptions.RetryIntervals,
+            Culture = culture,
+            UICulture = uiCulture,
+            AttemptTimeoutTicks = attemptTimeout.Ticks,
+            MaxCompensationsPerStep = schedulerOptions.MaxCompensationsPerStep,
+            MaxCompensationsPerWorkflow = schedulerOptions.MaxCompensationsPerWorkflow,
+            MaxWorkflowCompensationBytes = schedulerOptions.MaxWorkflowCompensationBytes,
+        };
+
+        var result = await persistenceProvider
+            .RegisterWorkflowCompensationAsync(request, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.Outcome switch
+        {
+            JobCompensationRegistrationOutcome.Registered or JobCompensationRegistrationOutcome.Replayed => true,
+            JobCompensationRegistrationOutcome.FenceLost => false,
+            JobCompensationRegistrationOutcome.Conflict => throw new InvalidOperationException(
+                result.Message
+                    ?? $"Conflicting compensation registration for function '{undoDescriptor.FunctionName}': payload or frozen policy differs from the existing registration."
+            ),
+            JobCompensationRegistrationOutcome.LimitExceeded => throw new InvalidOperationException(
+                result.Message ?? "Workflow compensation descriptor limit exceeded."
+            ),
+            _ => false,
+        };
+    }
+
+    public async Task<bool> ArmStaticCompensationAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
+        {
+            return false;
+        }
+
+        var outcome = await persistenceProvider
+            .ArmStaticCompensationAsync(row, workflowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return outcome is JobCompensationArmOutcome.Armed or JobCompensationArmOutcome.AlreadyArmed;
+    }
+
+    public Task<bool> BackoffIncompatibleWorkflowMemberAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row)
+        {
+            return Task.FromResult(false);
+        }
+
+        return persistenceProvider.BackoffIncompatibleWorkflowMemberAsync(
+            row,
+            JobValueLimits.DefaultIncompatibleHostBackoff,
+            cancellationToken
+        );
+    }
+
+    public async Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await persistenceProvider
+            .SweepExpiredWorkflowDispatchGraceAsync(
+                schedulerOptions.WorkflowDispatchGrace,
+                JobValueLimits.DefaultDispatchGraceSweepBatchSize,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.FailedCount == 0)
+        {
+            return 0;
+        }
+
+        foreach (var memberId in result.FailedMemberIds)
+        {
+            await _ApplyTerminalRunConditionsAndWakeAsync(memberId, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var fanOutId in result.AffectedJoinFanOutIds)
+        {
+            await ReleaseCompletedJoinAsync(fanOutId, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var workflowId in result.AffectedWorkflowIds)
+        {
+            await ReleaseWorkflowCompletionAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result.FailedCount;
     }
 
     private async Task _ReconcileAllTerminalTimedChildrenAsync(CancellationToken cancellationToken)

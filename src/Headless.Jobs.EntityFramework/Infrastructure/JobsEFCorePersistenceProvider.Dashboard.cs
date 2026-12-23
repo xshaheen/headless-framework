@@ -773,18 +773,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             JobOperationKind.Requeue => rows.Where(x => x.ChangedAt <= highWater)
                 .Where(JobRequeueRules.RequeueableTimeJob(dbContext.Set<TTimeJob>())),
             // A running job keeps advancing its marker as it reports progress, so cancel freezes on creation.
+            // Undo jobs are immutable to individual operator cancel/delete commands.
             JobOperationKind.Cancel => rows.Where(x =>
                 x.CreatedAt <= confirmedAt
                 && (x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
                 && !x.CancelRequested
+                && x.CompensationForStepId == null
             ),
             // Keyed generations are retained, so a delete refuses them. A workflow deletes only through its root once
-            // finished, and only when both the root and the workflow instance changed at or before the high-water mark.
+            // in a final status (never Running, Compensating, or CompensationFailed), and only when both the root and
+            // the workflow instance changed at or before the high-water mark.
             JobOperationKind.Delete => _IsWorkflowInstanceMapped(dbContext)
                 ? rows.Where(x =>
                     x.ChangedAt <= highWater
                     && x.Status != JobStatus.InProgress
                     && x.BusinessKey == null
+                    && x.CompensationForStepId == null
                     && (
                         x.WorkflowId == null
                         || (
@@ -793,7 +797,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 .Set<JobWorkflowInstanceEntity>()
                                 .Any(instance =>
                                     instance.Id == x.WorkflowId
-                                    && instance.Status != JobWorkflowStatus.Running
+                                    && (
+                                        instance.Status == JobWorkflowStatus.Succeeded
+                                        || instance.Status == JobWorkflowStatus.Failed
+                                        || instance.Status == JobWorkflowStatus.Cancelled
+                                        || instance.Status == JobWorkflowStatus.Compensated
+                                        || instance.Status == JobWorkflowStatus.Resolved
+                                    )
                                     && instance.ChangedAt <= highWater
                                 )
                         )
@@ -803,6 +813,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     x.ChangedAt <= highWater
                     && x.Status != JobStatus.InProgress
                     && x.BusinessKey == null
+                    && x.CompensationForStepId == null
                     && x.WorkflowId == null
                 ),
             _ => throw new ArgumentOutOfRangeException(nameof(scope), scope.Kind, "Unknown operation kind."),
@@ -980,6 +991,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             SignalOccurrence = x.SignalOccurrence,
             WaitTimeoutTicks = x.WaitTimeoutTicks,
             WaitArmedAt = x.WaitArmedAt,
+            CompensationForStepId = x.CompensationForStepId,
+            CompensationOrdinal = x.CompensationOrdinal,
+            CompensationRound = x.CompensationRound,
             BusinessKey = x.BusinessKey,
             CancelRequested = x.CancelRequested,
         });

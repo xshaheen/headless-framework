@@ -45,12 +45,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(JobStoredStepResult.Unauthorized);
             }
 
-            // A branch of a typed FanOut(key, ...) may read its own row via scalar GetStepResultAsync(key).
-            // Future undo-step authorization (allowing an undo to read the step it compensates and that step's
-            // predecessors) will hook into this resolution once compensation metadata is added.
-            if (reader.JoinId is not null && string.Equals(reader.ResultName, resultName, StringComparison.Ordinal))
+            // Resolve graph anchor: an undo job reads on behalf of the forward step it compensates (inclusive of that
+            // step itself and all its predecessors, including reading its own branch group key when compensating a
+            // typed fan-out branch).
+            var isUndo = reader.CompensationForStepId is not null;
+            var anchor = reader;
+            if (reader.CompensationForStepId is { } compStepId)
             {
-                return Task.FromResult(_ReadAuthorizedStepResultLocked(reader, resultName));
+                if (
+                    !_timeJobs.TryGetValue(compStepId, out var compensatedStep)
+                    || compensatedStep.WorkflowId != workflowId
+                )
+                {
+                    return Task.FromResult(JobStoredStepResult.Unauthorized);
+                }
+
+                anchor = compensatedStep;
+            }
+
+            // A branch of a typed FanOut(key, ...) — or that branch's own undo — reads its own row via scalar GetStepResultAsync(key).
+            if (anchor.JoinId is not null && string.Equals(anchor.ResultName, resultName, StringComparison.Ordinal))
+            {
+                return Task.FromResult(_ReadAuthorizedStepResultLocked(anchor, resultName));
             }
 
             // Otherwise, find a unique scalar producer (JoinId == null) with this ResultName.
@@ -60,12 +76,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (
                     _timeJobs.TryGetValue(memberId, out var member)
                     && !JobContract.IsWorkflowCompletionFunction(member.Function)
+                    && !member.IsCompensationJob
                     && string.Equals(member.ResultName, resultName, StringComparison.Ordinal)
                 )
                 {
                     if (member.JoinId is not null)
                     {
-                        // Scalar reads cannot select a fan-out group (outside a branch reading its own row above).
+                        // Scalar reads cannot select a fan-out group (outside a branch/branch-undo reading its own row above).
                         return Task.FromResult(JobStoredStepResult.Unauthorized);
                     }
 
@@ -74,12 +91,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
             }
 
-            if (producer is null || !_IsStrictPredecessorLocked(workflowId, reader, producer.Id))
+            var authorized =
+                producer is not null
+                && (
+                    (isUndo && producer.Id == anchor.Id) || _IsStrictPredecessorLocked(workflowId, anchor, producer.Id)
+                );
+
+            if (!authorized)
             {
                 return Task.FromResult(JobStoredStepResult.Unauthorized);
             }
 
-            return Task.FromResult(_ReadAuthorizedStepResultLocked(producer, resultName));
+            return Task.FromResult(_ReadAuthorizedStepResultLocked(producer!, resultName));
         }
     }
 
@@ -139,8 +162,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult<IReadOnlyList<JobStoredJoinBranchResult>>([]);
             }
 
-            // Authorized for the join itself and any strict descendant of the join (undo hook added with compensation).
-            if (reader.Id != targetJoinId && !_IsStrictPredecessorLocked(workflowId, reader, targetJoinId))
+            // Authorized for the join itself, any strict descendant of the join, and their authorized undos.
+            var anchor = reader;
+            if (reader.CompensationForStepId is { } compStepId)
+            {
+                if (
+                    !_timeJobs.TryGetValue(compStepId, out var compensatedStep)
+                    || compensatedStep.WorkflowId != workflowId
+                )
+                {
+                    return Task.FromResult<IReadOnlyList<JobStoredJoinBranchResult>>([]);
+                }
+
+                anchor = compensatedStep;
+            }
+
+            if (anchor.Id != targetJoinId && !_IsStrictPredecessorLocked(workflowId, anchor, targetJoinId))
             {
                 return Task.FromResult<IReadOnlyList<JobStoredJoinBranchResult>>([]);
             }
@@ -319,6 +356,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _Consider(ref earliest, new DateTimeOffset(DateTime.SpecifyKind(due, DateTimeKind.Utc)), now);
             }
 
+            if (job.Status == JobStatus.Idle && job.IncompatibleBackoffUntil is { } backoffUntil)
+            {
+                _Consider(ref earliest, backoffUntil, now);
+            }
+
             if (
                 job.Status is JobStatus.Queued or JobStatus.InProgress
                 && job.Lease.State == RowLeaseState.Active
@@ -327,6 +369,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 _Consider(ref earliest, jobLeaseExpiresAt, now);
             }
+        }
+
+        if (_GetEarliestDispatchGraceDeadline(now) is { } dispatchGraceDeadline)
+        {
+            _Consider(ref earliest, dispatchGraceDeadline, now);
         }
 
         foreach (var occurrence in _cronOccurrences.Values)

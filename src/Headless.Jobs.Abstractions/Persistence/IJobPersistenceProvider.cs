@@ -1467,6 +1467,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="instance">The workflow instance row whose <see cref="JobWorkflowInstanceEntity.Id"/> matches <paramref name="root"/>.</param>
     /// <param name="root">The workflow's root time job with its child tree attached and <c>WorkflowId</c> stamped.</param>
     /// <param name="completionJob">The hidden completion time-job row for the workflow.</param>
+    /// <param name="staticCompensations">Static unarmed compensation descriptors declared via <c>CompensateWith</c> on workflow steps.</param>
     /// <param name="seeder">Optional store-clock due-time seeder for run-now / delayed roots and completion rows.</param>
     /// <param name="cancellationToken">Token that aborts the write.</param>
     /// <returns>The store anchor used and the number of time-job rows written (excluding the instance row).</returns>
@@ -1474,6 +1475,7 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         JobWorkflowInstanceEntity instance,
         TTimeJob root,
         TTimeJob completionJob,
+        IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
         TimeJobDueTimeSeeder? seeder,
         CancellationToken cancellationToken = default
     );
@@ -1714,6 +1716,106 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         JobUnmatchedSignalCursor? after,
         CancellationToken cancellationToken = default
     ) => Task.FromResult<IReadOnlyList<JobUnmatchedSignalReply>>([]);
+
+    /// <summary>
+    /// Durably arms the static compensation descriptor of <paramref name="stepRow"/> under its active lease fence,
+    /// <c>Status == InProgress</c>, and <c>!CancelRequested</c>, immediately before handler invocation.
+    /// </summary>
+    Task<JobCompensationArmOutcome> ArmStaticCompensationAsync(
+        FencedRow<Guid> stepRow,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Durably registers an armed dynamic compensation descriptor for a forward workflow step under its active lease
+    /// fence, enforcing idempotent replay matching, conflict rejection, and per-step / per-workflow bounds.
+    /// </summary>
+    Task<JobCompensationRegistrationResult> RegisterWorkflowCompensationAsync(
+        JobCompensationRegistrationRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Resets failed undo jobs of <paramref name="workflowId"/> in place and returns the workflow from
+    /// <see cref="JobWorkflowStatus.CompensationFailed"/> to <see cref="JobWorkflowStatus.Compensating"/>.
+    /// </summary>
+    Task<WorkflowRepairResult> ResumeWorkflowCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Waives a single failed undo job of <paramref name="workflowId"/>. When this clears the last failure, returns the
+    /// workflow to <see cref="JobWorkflowStatus.Compensating"/> and re-arms completion.
+    /// </summary>
+    Task<WorkflowRepairResult> SkipWorkflowCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Accepts outstanding rollback risk for <paramref name="workflowId"/> in
+    /// <see cref="JobWorkflowStatus.CompensationFailed"/>, stamps <c>CompletedAt</c> / <c>PurgeAfter</c>, settles
+    /// completion, and transitions the workflow to <see cref="JobWorkflowStatus.Resolved"/>.
+    /// </summary>
+    Task<WorkflowRepairResult> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Reads an ordered, bounded page of persisted workflow transition events strictly after
+    /// <paramref name="afterRevision"/>, returning <see langword="null"/> when missing or tenant access is refused.
+    /// </summary>
+    Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Releases a claimed workflow member back to <see cref="JobStatus.Idle"/> with
+    /// <c>IncompatibleBackoffUntil = storeNow + backoff</c> without modifying <c>EligibleAt</c> or retry count.
+    /// </summary>
+    Task<bool> BackoffIncompatibleWorkflowMemberAsync(
+        FencedRow<Guid> row,
+        TimeSpan backoff,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded sweep failing unclaimed, unleased, non-retry-backoff workflow members (forward and undo; waits and
+    /// completion rows excluded) whose <c>EligibleAt + dispatchGrace</c> has passed on the store clock.
+    /// </summary>
+    Task<WorkflowDispatchGraceSweepResult> SweepExpiredWorkflowDispatchGraceAsync(
+        TimeSpan dispatchGrace,
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Bounded retention purge deleting up to <paramref name="maxBatchSize"/> workflows in final statuses whose
+    /// <c>PurgeAfter &lt;= storeNow</c>, rechecking status, revision, and expiry under lock and refusing active
+    /// rollbacks or pending repairs.
+    /// </summary>
+    Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Overwrites the schedulable fields of existing time jobs and their child chains, refusing any job a node has
@@ -2578,7 +2680,13 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
         CancellationToken cancellationToken
     )
     {
-        JobChangeKind[] kinds = [JobChangeKind.TimeJob, JobChangeKind.CronJob, JobChangeKind.CronJobOccurrence];
+        JobChangeKind[] kinds =
+        [
+            JobChangeKind.TimeJob,
+            JobChangeKind.CronJob,
+            JobChangeKind.CronJobOccurrence,
+            JobChangeKind.Workflow,
+        ];
         var read = new List<JobChange>();
         var exhausted = true;
 

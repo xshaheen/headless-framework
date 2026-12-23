@@ -22,14 +22,19 @@ public class JobsDbContext<TTimeJob, TCronJob> : DbContext
         var contractCollation = JobsContractCollation.TryResolve(Database.ProviderName);
         var style = JobsStorageNaming.StyleOf(this);
 
-        modelBuilder.ApplyConfiguration(new TimeJobConfigurations<TTimeJob>(schema, style, contractCollation));
+        var providerName = Database.ProviderName;
+        modelBuilder.ApplyConfiguration(
+            new TimeJobConfigurations<TTimeJob>(schema, style, contractCollation, providerName)
+        );
         modelBuilder.ApplyConfiguration(new CronJobConfigurations<TCronJob>(schema, style, contractCollation));
         modelBuilder.ApplyConfiguration(
             new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation)
         );
-        WorkflowInstanceConfigurations.Configure(modelBuilder, schema, style, contractCollation);
+        WorkflowInstanceConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
         JobValueConfigurations.Configure(modelBuilder, schema, style, contractCollation);
-        JobSignalKeyConfigurations.Configure(modelBuilder, schema, style, contractCollation, Database.ProviderName);
+        JobSignalKeyConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
+        JobCompensationDescriptorConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
+        JobWorkflowEventConfigurations.Configure(modelBuilder, schema, style, contractCollation, providerName);
         base.OnModelCreating(modelBuilder);
         JobsKeyedModelConfiguration.Configure<TTimeJob>(modelBuilder, this);
         JobsOccurrenceModelConfiguration.Configure(modelBuilder, typeof(CronJobOccurrenceEntity<TCronJob>), this);

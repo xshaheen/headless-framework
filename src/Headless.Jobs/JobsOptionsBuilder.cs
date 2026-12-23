@@ -274,6 +274,48 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
         return this;
     }
 
+    /// <summary>
+    /// Sets the default maximum lifetime of a single compensation undo execution attempt when a registration does not
+    /// specify <see cref="JobCompensationOptions.AttemptTimeout"/>. Enforced on the store clock during claim, lease
+    /// renewal, and reclaim. Defaults to 5 minutes.
+    /// </summary>
+    /// <param name="timeout">Positive, finite, non-overflowing timeout duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetDefaultCompensationAttemptTimeout(TimeSpan timeout)
+    {
+        SchedulerOptions.DefaultCompensationAttemptTimeout = JobContract.ValidateWaitTimeout(timeout, nameof(timeout));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the grace period an active workflow step has after durable cancellation is stamped
+    /// (<c>CancelRequestedAt</c>) before the store refuses lease renewals and reclaims the attempt as
+    /// <see cref="JobStatus.Cancelled"/>. Defaults to 2 minutes.
+    /// </summary>
+    /// <param name="grace">Positive, finite, non-overflowing grace duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="grace"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowCancellationGrace(TimeSpan grace)
+    {
+        SchedulerOptions.WorkflowCancellationGrace = JobContract.ValidateWaitTimeout(grace, nameof(grace));
+        return this;
+    }
+
+    /// <summary>
+    /// Sets how long an un-gated, unclaimed workflow member (forward step or undo job; waits and standalone jobs are
+    /// exempt) may remain unleased past its stored <c>EligibleAt</c> before the dispatch-grace sweep fails it with a
+    /// dispatch diagnostic. Defaults to 10 minutes.
+    /// </summary>
+    /// <param name="grace">Positive, finite, non-overflowing grace duration.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="grace"/> is not positive, finite, or overflows.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> SetWorkflowDispatchGrace(TimeSpan grace)
+    {
+        SchedulerOptions.WorkflowDispatchGrace = JobContract.ValidateWaitTimeout(grace, nameof(grace));
+        return this;
+    }
+
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
 
@@ -971,6 +1013,63 @@ public sealed class SchedulerOptionsBuilder
     /// <see cref="DefaultMaxUnmatchedSignalReplies"/>.
     /// </summary>
     public int MaxUnmatchedSignalReplies { get; set; } = DefaultMaxUnmatchedSignalReplies;
+
+    /// <summary>The default value for <see cref="MaxCompensationsPerStep"/> (32).</summary>
+    public const int DefaultMaxCompensationsPerStep = JobValueLimits.DefaultMaxCompensationsPerStep;
+
+    /// <summary>
+    /// Maximum number of distinct compensation descriptors (static + dynamic) allowed per workflow step. Must be at
+    /// least <c>1</c>. Defaults to <see cref="DefaultMaxCompensationsPerStep"/>.
+    /// </summary>
+    public int MaxCompensationsPerStep { get; set; } = DefaultMaxCompensationsPerStep;
+
+    /// <summary>The default value for <see cref="MaxCompensationsPerWorkflow"/> (512).</summary>
+    public const int DefaultMaxCompensationsPerWorkflow = JobValueLimits.DefaultMaxCompensationsPerWorkflow;
+
+    /// <summary>
+    /// Maximum total number of compensation descriptors allowed across one workflow instance. Must be at least
+    /// <c>1</c>. Defaults to <see cref="DefaultMaxCompensationsPerWorkflow"/>.
+    /// </summary>
+    public int MaxCompensationsPerWorkflow { get; set; } = DefaultMaxCompensationsPerWorkflow;
+
+    /// <summary>The default value for <see cref="MaxCompensationPayloadBytes"/> (64 KiB).</summary>
+    public const int DefaultMaxCompensationPayloadBytes = JobValueLimits.DefaultMaxCompensationPayloadBytes;
+
+    /// <summary>
+    /// Maximum uncompressed UTF-8 request payload bytes allowed for a single compensation descriptor. Must be at least
+    /// <c>1</c>. Defaults to <see cref="DefaultMaxCompensationPayloadBytes"/>.
+    /// </summary>
+    public int MaxCompensationPayloadBytes { get; set; } = DefaultMaxCompensationPayloadBytes;
+
+    /// <summary>The default value for <see cref="MaxWorkflowCompensationBytes"/> (8 MiB).</summary>
+    public const int DefaultMaxWorkflowCompensationBytes = JobValueLimits.DefaultMaxWorkflowCompensationBytes;
+
+    /// <summary>
+    /// Maximum total uncompressed UTF-8 payload bytes allowed across all compensation descriptors in one workflow. Must
+    /// be at least <c>1</c>. Defaults to <see cref="DefaultMaxWorkflowCompensationBytes"/>.
+    /// </summary>
+    public int MaxWorkflowCompensationBytes { get; set; } = DefaultMaxWorkflowCompensationBytes;
+
+    /// <summary>
+    /// Default bounded lifetime for a single compensation undo attempt. Defaults to 5 minutes. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetDefaultCompensationAttemptTimeout"/>.
+    /// </summary>
+    internal TimeSpan DefaultCompensationAttemptTimeout { get; set; } =
+        JobValueLimits.DefaultCompensationAttemptTimeout;
+
+    /// <summary>
+    /// Grace period enforced on the store clock after <c>CancelRequestedAt</c> before lease renewal is refused and the
+    /// attempt is reclaimed as <see cref="JobStatus.Cancelled"/>. Defaults to 2 minutes. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowCancellationGrace"/>.
+    /// </summary>
+    internal TimeSpan WorkflowCancellationGrace { get; set; } = JobValueLimits.DefaultWorkflowCancellationGrace;
+
+    /// <summary>
+    /// Dispatch grace enforced on the store clock after <c>EligibleAt</c> for unclaimed workflow members (forward and
+    /// undo; waits exempt). Defaults to 10 minutes. Configured through
+    /// <see cref="JobsOptionsBuilder{TTimeJob,TCronJob}.SetWorkflowDispatchGrace"/>.
+    /// </summary>
+    internal TimeSpan WorkflowDispatchGrace { get; set; } = JobValueLimits.DefaultWorkflowDispatchGrace;
 
     /// <summary>
     /// Lifetime of an unmatched early signal reply before expiry. Defaults to 24 hours. Configured through

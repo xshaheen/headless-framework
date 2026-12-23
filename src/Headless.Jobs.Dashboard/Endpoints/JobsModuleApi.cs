@@ -60,6 +60,10 @@ internal sealed class JobsModuleApi(
         routes.MapGet("/functions", _ListFunctionsAsync);
         routes.MapGet("/nodes", _ListNodesAsync);
         routes.MapGet("/signals/unmatched", _ListUnmatchedSignalsAsync);
+        routes.MapGet("/workflows", _ListWorkflowsAsync);
+        routes.MapGet("/workflows/{workflowId}", _GetWorkflowAsync);
+        routes.MapGet("/workflows/{workflowId}/compensations", _ListWorkflowCompensationsAsync);
+        routes.MapGet("/workflows/{workflowId}/events", _ListWorkflowEventsAsync);
         routes.MapGet("/series/daily", _DailySeriesAsync);
         JobsPeerEndpoints.Map(routes, _scheduler);
     }
@@ -280,6 +284,270 @@ internal sealed class JobsModuleApi(
             ),
             JobsDashboardJsonContext.Default.JobsUnmatchedSignalList
         );
+    }
+
+    private async Task<Results<JsonHttpResult<JobsWorkflowList>, ValidationProblem>> _ListWorkflowsAsync(
+        string? status,
+        int? limit,
+        string? after,
+        CancellationToken cancellationToken
+    )
+    {
+        JobWorkflowStatus? parsedStatus = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (!Enum.TryParse<JobWorkflowStatus>(status, ignoreCase: true, out var s) || !Enum.IsDefined(s))
+            {
+                return DashboardValidation.Problem(
+                    "status",
+                    DashboardValidation.InvalidRule,
+                    $"'{status}' is not a recognized workflow status."
+                );
+            }
+
+            parsedStatus = s;
+        }
+
+        JobsWorkflowCursor? cursor = null;
+        if (!string.IsNullOrEmpty(after))
+        {
+            if (!_TryDecodeWorkflowCursor(after, out cursor))
+            {
+                return DashboardValidation.Problem(
+                    "after",
+                    DashboardValidation.InvalidRule,
+                    "after is not a valid workflow cursor; read the first page again."
+                );
+            }
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var items = await _reader
+            .ListWorkflowsAsync(parsedStatus, take + 1, cursor?.CreatedAt, cursor?.Id, cancellationToken)
+            .ConfigureAwait(false);
+
+        string? nextCursor = null;
+        IReadOnlyList<JobWorkflowListItem> page = items;
+        if (items.Count > take)
+        {
+            page = [.. items.Take(take)];
+            var last = page[^1];
+            nextCursor = _EncodeWorkflowCursor(new JobsWorkflowCursor(last.CreatedAt, last.Id));
+        }
+
+        int? count = null;
+        bool? countCapped = null;
+        if (cursor is null && parsedStatus is { } statusFilter)
+        {
+            var counted = await _reader
+                .CountWorkflowsByStatusAsync(statusFilter, JobRunCount.DefaultCap, cancellationToken)
+                .ConfigureAwait(false);
+            count = counted.Count;
+            countCapped = counted.Capped;
+        }
+
+        return TypedResults.Json(
+            new JobsWorkflowList(
+                [.. page.Select(JobsWorkflowListItemView.From)],
+                count,
+                countCapped,
+                nextCursor,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsWorkflowList
+        );
+    }
+
+    private async Task<Results<JsonHttpResult<JobsWorkflowDetailView>, NotFound>> _GetWorkflowAsync(
+        string workflowId,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !Guid.TryParse(workflowId, out var id)
+            || await _reader.GetWorkflowAsync(id, cancellationToken).ConfigureAwait(false) is not { } run
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        return TypedResults.Json(
+            JobsWorkflowDetailView.From(run),
+            JobsDashboardJsonContext.Default.JobsWorkflowDetailView
+        );
+    }
+
+    private async Task<
+        Results<JsonHttpResult<JobsWorkflowCompensationList>, NotFound, ValidationProblem>
+    > _ListWorkflowCompensationsAsync(
+        string workflowId,
+        bool? failedOnly,
+        int? limit,
+        string? after,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !Guid.TryParse(workflowId, out var id)
+            || await _reader.GetWorkflowStatusAsync(id, cancellationToken).ConfigureAwait(false) is null
+        )
+        {
+            return TypedResults.NotFound();
+        }
+
+        JobsWorkflowCompensationCursor? cursor = null;
+        if (!string.IsNullOrEmpty(after))
+        {
+            if (!_TryDecodeCompensationCursor(after, out cursor))
+            {
+                return DashboardValidation.Problem(
+                    "after",
+                    DashboardValidation.InvalidRule,
+                    "after is not a valid compensation cursor; read the first page again."
+                );
+            }
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var items = await _reader
+            .GetWorkflowCompensationsAsync(
+                id,
+                failedOnly ?? false,
+                take + 1,
+                cursor?.StepId,
+                cursor?.Ordinal,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        string? nextCursor = null;
+        IReadOnlyList<JobWorkflowCompensationItem> page = items;
+        if (items.Count > take)
+        {
+            page = [.. items.Take(take)];
+            var last = page[^1];
+            nextCursor = _EncodeCompensationCursor(new JobsWorkflowCompensationCursor(last.StepId, last.Ordinal));
+        }
+
+        return TypedResults.Json(
+            new JobsWorkflowCompensationList(
+                [.. page.Select(JobsWorkflowCompensationView.From)],
+                nextCursor,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsWorkflowCompensationList
+        );
+    }
+
+    private async Task<
+        Results<JsonHttpResult<JobsWorkflowEventList>, NotFound, ValidationProblem>
+    > _ListWorkflowEventsAsync(string workflowId, long? afterRevision, int? limit, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(workflowId, out var id))
+        {
+            return TypedResults.NotFound();
+        }
+
+        if (afterRevision is < 0)
+        {
+            return DashboardValidation.Problem(
+                "afterRevision",
+                DashboardValidation.InvalidRule,
+                "afterRevision must be non-negative."
+            );
+        }
+
+        var take = Math.Clamp(limit ?? _DefaultListLimit, 1, MaxListLimit);
+        var events = await _reader
+            .GetWorkflowEventsAsync(id, afterRevision, take + 1, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (events is null)
+        {
+            return TypedResults.NotFound();
+        }
+
+        var hasMore = events.Count > take;
+        IReadOnlyList<JobWorkflowEvent> page = hasMore ? [.. events.Take(take)] : events;
+        long? nextAfterRevision = hasMore && page.Count > 0 ? page[^1].Revision : null;
+
+        return TypedResults.Json(
+            new JobsWorkflowEventList(
+                [.. page.Select(JobsWorkflowEventView.From)],
+                nextAfterRevision,
+                hasMore,
+                _timeProvider.GetUtcNow()
+            ),
+            JobsDashboardJsonContext.Default.JobsWorkflowEventList
+        );
+    }
+
+    private static string _EncodeWorkflowCursor(JobsWorkflowCursor cursor)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(cursor, JobsDashboardJsonContext.Default.JobsWorkflowCursor);
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+    }
+
+    private static bool _TryDecodeWorkflowCursor(string token, out JobsWorkflowCursor? cursor)
+    {
+        cursor = null;
+        try
+        {
+            var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(token);
+            var parsed = JsonSerializer.Deserialize(bytes, JobsDashboardJsonContext.Default.JobsWorkflowCursor);
+            if (parsed is null || parsed.Id == Guid.Empty)
+            {
+                return false;
+            }
+
+            cursor = parsed;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string _EncodeCompensationCursor(JobsWorkflowCompensationCursor cursor)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(
+            cursor,
+            JobsDashboardJsonContext.Default.JobsWorkflowCompensationCursor
+        );
+        return System.Buffers.Text.Base64Url.EncodeToString(bytes);
+    }
+
+    private static bool _TryDecodeCompensationCursor(string token, out JobsWorkflowCompensationCursor? cursor)
+    {
+        cursor = null;
+        try
+        {
+            var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(token);
+            var parsed = JsonSerializer.Deserialize(
+                bytes,
+                JobsDashboardJsonContext.Default.JobsWorkflowCompensationCursor
+            );
+            if (parsed is null || parsed.StepId == Guid.Empty || parsed.Ordinal < 0)
+            {
+                return false;
+            }
+
+            cursor = parsed;
+            return true;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static string _EncodeUnmatchedCursor(JobUnmatchedSignalCursor cursor)

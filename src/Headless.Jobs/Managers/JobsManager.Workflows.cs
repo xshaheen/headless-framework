@@ -15,15 +15,17 @@ internal partial class JobsManager<TTimeJob, TCronJob>
     internal Task<TTimeJob> AddWorkflowAsync(
         TTimeJob root,
         string? workflowName,
+        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(root);
+        Argument.IsNotNull(staticCompensations);
         JobIntentFingerprint.RejectOrdinaryMutation(root);
         _RejectReservedWorkflowFieldsOnTree(root, allowStepMetadata: true);
 
-        return _AddWorkflowCoreAsync(root, workflowName, unitOfWork, cancellationToken);
+        return _AddWorkflowCoreAsync(root, workflowName, staticCompensations, unitOfWork, cancellationToken);
     }
 
     internal async Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken)
@@ -37,6 +39,112 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         return JobContract.IsWorkflowTenantAllowed(run.TenantId, _currentTenant?.Id, _rejectCrossTenant) ? run : null;
     }
 
+    internal Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        CancellationToken cancellationToken
+    )
+    {
+        return persistenceProvider.GetWorkflowEventsAsync(
+            workflowId,
+            afterRevision,
+            limit,
+            _currentTenant?.Id,
+            _rejectCrossTenant,
+            cancellationToken
+        );
+    }
+
+    internal async Task<bool> ResumeCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await persistenceProvider
+            .ResumeWorkflowCompensationAsync(
+                workflowId,
+                repair,
+                _currentTenant?.Id,
+                _rejectCrossTenant,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!result.Accepted)
+        {
+            return false;
+        }
+
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
+        if (result.WakeScheduler)
+        {
+            _jobsHostScheduler.Restart();
+        }
+
+        return true;
+    }
+
+    internal async Task<bool> SkipCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await persistenceProvider
+            .SkipWorkflowCompensationAsync(
+                workflowId,
+                compensationJobId,
+                repair,
+                _currentTenant?.Id,
+                _rejectCrossTenant,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!result.Accepted)
+        {
+            return false;
+        }
+
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
+        if (result.WakeScheduler)
+        {
+            _jobsHostScheduler.Restart();
+        }
+
+        return true;
+    }
+
+    internal async Task<bool> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await persistenceProvider
+            .ResolveWorkflowAsync(workflowId, repair, _currentTenant?.Id, _rejectCrossTenant, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!result.Accepted)
+        {
+            return false;
+        }
+
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
+        if (result.FinalStatus is { } finalStatus && result.RootFunction is { } rootFunction)
+        {
+            _metrics.WorkflowCompleted(_functionTags, rootFunction, finalStatus);
+        }
+
+        return true;
+    }
+
     internal async Task<bool> CancelWorkflowAsync(Guid workflowId, CancellationToken cancellationToken)
     {
         var result = await persistenceProvider
@@ -46,6 +154,17 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         if (!result.Accepted)
         {
             return false;
+        }
+
+        await _TryNotifyWorkflowChangedAsync(workflowId).ConfigureAwait(false);
+
+        if (
+            result.InstanceTransitioned
+            && result.FinalStatus is { } finalStatus
+            && result.RootFunction is { } rootFunction
+        )
+        {
+            _metrics.WorkflowCompleted(_functionTags, rootFunction, finalStatus);
         }
 
         foreach (var cancelledId in result.CancelledIds)
@@ -60,21 +179,28 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             }
         }
 
-        // Committed already: re-stamp a ready completion row promptly (even if scheduled in the future), leaving a
-        // missed release to the overdue fallback because the cancel transaction already brought future due times forward.
-        try
+        if (result.WakeScheduler)
         {
-            var earliest = await persistenceProvider
-                .ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (earliest is not null)
-            {
-                _jobsHostScheduler.RestartIfNeeded(earliest);
-            }
+            _jobsHostScheduler.Restart();
         }
-        catch (Exception exception)
+        else if (!result.InstanceTransitioned)
         {
-            _logger.LogRemovalNotificationFailed(exception, "Workflow completion release", workflowId);
+            // Committed already: re-stamp a ready completion row promptly (even if scheduled in the future), leaving a
+            // missed release to the overdue fallback because the cancel transaction already brought future due times forward.
+            try
+            {
+                var earliest = await persistenceProvider
+                    .ReleaseWorkflowCompletionAsync(workflowId, CancellationToken.None)
+                    .ConfigureAwait(false);
+                if (earliest is not null)
+                {
+                    _jobsHostScheduler.RestartIfNeeded(earliest);
+                }
+            }
+            catch (Exception exception)
+            {
+                _logger.LogRemovalNotificationFailed(exception, "Workflow completion release", workflowId);
+            }
         }
 
         return true;
@@ -260,6 +386,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
     private async Task<TTimeJob> _AddWorkflowCoreAsync(
         TTimeJob root,
         string? workflowName,
+        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -306,14 +433,30 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 Name = workflowName ?? root.Function,
                 RootFunction = root.Function,
                 Status = JobWorkflowStatus.Running,
+                Revision = 1,
+                EndReason = null,
+                CurrentCompensationRound = 0,
                 TenantId = root.TenantId,
                 CorrelationId = root.CorrelationId,
-                CancelRequested = false,
                 RetentionSeconds = _workflowRetentionSeconds,
                 PurgeAfter = null,
                 CreatedAt = now,
                 CompletedAt = null,
             };
+
+            var descriptors = new List<JobCompensationDescriptorEntity>(staticCompensations.Count);
+            for (var i = 0; i < staticCompensations.Count; i++)
+            {
+                var entry = staticCompensations[i];
+                var descriptor = entry.Descriptor;
+                descriptor.Id = guidGenerator.Create();
+                descriptor.WorkflowId = workflowId;
+                descriptor.StepId = entry.Step.Id;
+                descriptor.Culture ??= entry.Step.Culture;
+                descriptor.UICulture ??= entry.Step.UICulture;
+                descriptor.CreatedAt = now;
+                descriptors.Add(descriptor);
+            }
 
             var completionJob = new TTimeJob
             {
@@ -349,6 +492,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                         instance,
                         root,
                         completionJob,
+                        descriptors,
                         seeder,
                         context.Relational,
                         cancellationToken
@@ -378,7 +522,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             }
 
             var directSeedResult = await persistenceProvider
-                .AddWorkflowAsync(instance, root, completionJob, seeder, cancellationToken)
+                .AddWorkflowAsync(instance, root, completionJob, descriptors, seeder, cancellationToken)
                 .ConfigureAwait(false);
 
             persisted = true;
@@ -396,6 +540,20 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             {
                 _RestoreTreeTenants(tenantSnapshot);
             }
+        }
+    }
+
+    private async Task _TryNotifyWorkflowChangedAsync(Guid workflowId)
+    {
+        try
+        {
+            await notificationHubSender.WorkflowChangedNotifyAsync(workflowId).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // Notification failure must never abort a committed workflow change; change readers recover.
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            _logger.LogRemovalNotificationFailed(exception, "Workflow change", workflowId);
         }
     }
 

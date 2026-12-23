@@ -434,6 +434,98 @@ public static class PaymentWaitWorkflowFactory
 - **Retention and bounds.** `options.SetSignalEarlyReplyLifetime(TimeSpan)` (default 24 hours), `options.SetSignalTombstoneRetention(TimeSpan)` (default 30 days from the later of closing and workflow deletion), and `scheduler.MaxUnmatchedSignalReplies` (default 1,000 active unmatched early replies per scope and signal name). A wait skipped because its parent failed keeps its key `Reserved` (with any held reply) until the workflow is deleted or ends in a non-retryable status (`Succeeded` or `Cancelled`).
 - **Reading signals.** `context.GetSignalAsync(key, ct)` reads the one ancestor wait with that key on the caller's chain and returns `JobValue<T>` (`Missing` on a `Catch` path after timeout or for non-descendants).
 
+#### Saga compensation and operator repair
+
+Attach undo actions to workflow steps so an unhandled failure or explicit cancellation drains forward work and runs armed undos in reverse graph order (`Compensating` -> `Compensated`). Declare a static undo at build time with `CompensateWith`, or register one or more dynamic undos inside a forward step with `context.RegisterCompensationAsync`.
+
+```csharp
+using Headless.Jobs;
+
+public sealed record ReleaseStockArgs(string OrderId, string ReservationOperationId);
+public sealed record CapturePaymentStepArgs(string OrderId, string ChargeOperationId);
+public sealed record RefundPaymentOperationArgs(string OrderId, string ChargeOperationId);
+
+[Job("orders.capture-payment")]
+public sealed class CapturePaymentStepJob : IJob<CapturePaymentStepArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<CapturePaymentStepArgs> context, CancellationToken ct)
+    {
+        // Register and await the undo BEFORE dispatching the idempotent external effect under the same OperationKey.
+        await context.RegisterCompensationAsync(
+            new RefundPaymentOperationArgs(context.Request.OrderId, context.Request.ChargeOperationId),
+            new JobCompensationOptions
+            {
+                OperationKey = context.Request.ChargeOperationId,
+                Retries = 3,
+                AttemptTimeout = TimeSpan.FromMinutes(2),
+            },
+            ct
+        );
+    }
+}
+
+public static class SagaWorkflowExample
+{
+    public static async Task<Guid> StartAndRepairAsync(IJobScheduler scheduler, string orderId, CancellationToken ct)
+    {
+        var workflow = JobWorkflow
+            .Named("order-checkout")
+            .Start(new ReserveStock(orderId));
+
+        workflow
+            .Root.Named("reserve-stock")
+            .CompensateWith(
+                new ReleaseStockArgs(orderId, $"reserve-{orderId}"),
+                new JobCompensationOptions { Retries = 2 }
+            )
+            .Then(new CapturePaymentStepArgs(orderId, $"charge-{orderId}"))
+            .Named("capture-payment")
+            .Then(new ShipOrder(orderId))
+            .Named("ship-order");
+
+        var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
+
+        // When an undo exhausts its retries, the workflow halts in CompensationFailed for operator repair:
+        var run = await scheduler.GetWorkflowAsync(workflowId, ct);
+        if (run is { Status: JobWorkflowStatus.CompensationFailed })
+        {
+            await scheduler.ResumeCompensationAsync(
+                workflowId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = run.Revision,
+                    Actor = "ops@example.com",
+                    Reason = "Payment gateway recovered",
+                },
+                ct
+            );
+        }
+
+        return workflowId;
+    }
+}
+```
+
+- **Effect-owner contract (required).** The framework enforces durable arming, lease fencing, and reverse-order scheduling inside the Jobs store, but it cannot enforce atomicity at another service. Every compensated external effect must follow three rules:
+  1. **One stable operation ID per effect.** Key both the forward side effect and its undo with one deterministic business operation identity passed in both payloads (never `JobContext.Id`, because the materialized undo job has its own distinct job ID), and await `RegisterCompensationAsync` before invoking the external service so a crash never leaves an uncompensated effect.
+  2. **Undos that are harmless when the effect never happened.** A static undo is durably armed immediately before the forward handler runs, and a dynamic undo is registered before the remote call. If the worker crashes before the remote service sees the request, the undo still runs during rollback and must treat "not found / already released" as success.
+  3. **A cancellation record that rejects a late effect.** If a step is cancelled or times out past `WorkflowCancellationGrace` while an outbound call is still in flight, the undo may run before that remote request arrives. The downstream service must record the cancellation/void against the operation ID and reject any late forward request with the same ID; if a downstream system cannot reject late effects, the effect owner must reconcile asynchronously.
+- **Static vs. dynamic registration.**
+  - `CompensateWith(payload, options?)` or `CompensateWith<TJob>(options?)` attaches at most one static undo per non-wait node (rejected on wait nodes at build time). It starts unarmed and is armed durably immediately before handler invocation on every execution path; if the store refuses arming (lease lost or cancellation requested), the handler does not run.
+  - `context.RegisterCompensationAsync(...)` requires a forward workflow step (refused on standalone jobs, cron jobs, and undo jobs). Repeating the same `(StepId, Function, OperationKey)` with identical contract version, payload digest, and frozen policy is idempotent (`Replayed`); repeating it with a different payload or policy throws `InvalidOperationException`.
+  - `JobCompensationOptions` freezes `OperationKey`, `Retries`, `RetryIntervals`, `Description`, `Culture`, `UICulture`, and `AttemptTimeout` (defaults to `SetDefaultCompensationAttemptTimeout`, 5 minutes). Limits default to 32 per step (`MaxCompensationsPerStep`), 512 per workflow (`MaxCompensationsPerWorkflow`), 64 KiB per undo payload (`MaxCompensationPayloadBytes`), and 8 MiB cumulative per workflow (`MaxWorkflowCompensationBytes`).
+- **Rollback rounds and read visibility.** When forward work drains with an unhandled failure or cancellation (a failure handled by `Catch` runs no undo), the completion transaction closes open signal keys and publishes undo rounds in reverse graph order (within a step, descending registration ordinal). Undos may read step results and signals on their forward step's ancestor chain, a branch undo may read its own branch value, and a join undo may read branch results; undos cannot call `SetResult`, `Decide`, or `RegisterCompensationAsync`.
+- **Attempt timeout, cancellation drain/grace, and dispatch grace.**
+  - Undo attempts are bounded on the store clock by `AttemptTimeout` (enforced on lease renewal and reclaim).
+  - `CancelWorkflowAsync` stamps `EndReason = JobWorkflowEndReason.Cancellation`, cancels idle members, closes waits and signal keys, and marks active members `CancelRequested` with store-clock `CancelRequestedAt`. Any active member that ignores cancellation past `SetWorkflowCancellationGrace` (default 2 minutes) loses its lease on renewal and is force-terminated on reclaim so rollback can begin.
+  - Workflow members (forward and undo, never waits or standalone jobs) carry `EligibleAt`. Hosts that cannot run a member's function or contract version record a short incompatibility backoff (5 s), and an indexed sweep fails members unclaimed past `SetWorkflowDispatchGrace` (default 10 minutes) with `JobFailureFingerprints.DispatchGraceExpired`.
+- **Operator repair and audit trail.** If an undo fails permanently, the workflow halts in `CompensationFailed` and exposes `JobWorkflowRun.AvailableActions`, `FailedCompensationJobIds` (bounded to 50 with `TotalFailedCompensationCount` and `HasMoreFailedCompensations`), and `WaivedCompensations`. Operators act with optimistic concurrency (`ExpectedRevision`), `Actor`, and `Reason`:
+  - `ResumeCompensationAsync`: resets failed undo jobs in place and returns to `Compensating`.
+  - `SkipCompensationAsync`: waives one failed undo job; when the last failed undo in the round is waived, rollback continues to prior rounds.
+  - `ResolveWorkflowAsync`: accepts outstanding rollback risk (requiring no active rollback leases) and ends the workflow in `Resolved`.
+  - `GetWorkflowEventsAsync`: reads the append-only transition log (`JobWorkflowEvent`) committed in the same transaction as each workflow revision.
+- **Immutability, deletion, and retention.** Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted individually. Workflows can be deleted only in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`); deletion cascades to descriptors, undo jobs, events, values, and detaches signal keys. `CompletedAt` and `PurgeAfter` are stamped on final statuses when `SetWorkflowRetention` is configured. Call `IJobPersistenceProvider.PurgeExpiredWorkflowsAsync(maxBatchSize, ct)` to purge expired final workflows in bounded batches (no automatic scheduled purge loop is enabled by default).
+
 #### Fan out and join
 
 Run steps in parallel after one node succeeds, then continue once they all end. `FanOut(...)` adds the parallel branches, and `Join(...)` adds the step that runs after them. Pass a `JobStepKey<T>` to `FanOut(key, branches => ...)` to bind one output contract to every branch; branch labels (`b => b.Named("...")`) stay independent of the group key. A fan-out without a join throws `InvalidOperationException` at `Build()`.

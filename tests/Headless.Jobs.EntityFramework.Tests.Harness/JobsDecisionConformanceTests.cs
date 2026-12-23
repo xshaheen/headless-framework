@@ -398,6 +398,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             ct
         );

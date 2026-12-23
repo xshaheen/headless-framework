@@ -289,6 +289,7 @@ public sealed class JobSignalTests : TestBase
                         Function = JobContract.WorkflowCompletionFunction,
                         Status = JobStatus.Idle,
                     },
+                    [],
                     seeder: null,
                     AbortToken
                 );
@@ -338,6 +339,7 @@ public sealed class JobSignalTests : TestBase
                         Function = JobContract.WorkflowCompletionFunction,
                         Status = JobStatus.Idle,
                     },
+                    [],
                     seeder: null,
                     AbortToken
                 );
@@ -635,6 +637,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -695,6 +698,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -855,6 +859,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -889,6 +894,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );

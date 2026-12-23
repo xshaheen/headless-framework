@@ -49,6 +49,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // How long detached signal tombstones survive after closing and workflow deletion.
     protected TimeSpan SignalTombstoneRetention { get; } = optionsBuilder.SignalTombstoneRetention;
 
+    // Grace period after workflow cancellation is requested before an active step's renewal is refused.
+    protected TimeSpan WorkflowCancellationGrace { get; } = optionsBuilder.WorkflowCancellationGrace;
+
+    // Dispatch grace before an unclaimable workflow member fails with DispatchGraceExpired.
+    protected TimeSpan WorkflowDispatchGrace { get; } = optionsBuilder.WorkflowDispatchGrace;
+
+    private const string _CompensationAttemptTimedOutReason =
+        "Compensation attempt exceeded its configured attempt timeout.";
+
     // The maximum number of nodes on a root-to-leaf path that hydration traverses (root = depth 1). A timed
     // descendant is a boundary — excluded from the in-tree walk, claimed independently.
     protected int MaxChainDepth { get; } = optionsBuilder.MaxChainDepth;
@@ -814,6 +823,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // the sweep, the claim's compare-and-swap still lets only one of them take the row. The earlier bound is
         // written as one lower bound rather than an OR of two, so the store can start its ordered execution-time index
         // scan at the window instead of filtering every older row on the way there.
+        var storeNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
         var nodeWindowStart = TimeProvider.GetUtcNow().UtcDateTime.AddSeconds(-1);
         var baseQuery = peekable
             .Where(x => x.ExecutionTime != null)
@@ -822,6 +832,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 >= (DateTime.UtcNow.AddSeconds(-1) < nodeWindowStart ? DateTime.UtcNow.AddSeconds(-1) : nodeWindowStart)
             )
             .WhereRunnable(RunFilter)
+            .WhereNotIncompatibleBackedOff(storeNow)
             .WhereCanPeekUsingDatabaseClock()
             // A timed descendant surfaces here as its own candidate (excluded from the in-tree walk); the
             // parent gate keeps it out of the peek until its parent reached its matching terminal state.
@@ -961,8 +972,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         await PreLockCancellationSubtreeAsync(dbContext, [jobId], ct).ConfigureAwait(false);
                     }
 
+                    var storeNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
                     var affected = await _RequestCancellationAsync(
                             dbContext.Set<TTimeJob>().Where(x => x.Id == jobId),
+                            storeNow,
                             ct
                         )
                         .ConfigureAwait(false);
@@ -984,6 +997,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         })
                         .SingleAsync(ct)
                         .ConfigureAwait(false);
+                    if (row.WorkflowId is not null && row.Status is JobStatus.Queued or JobStatus.InProgress)
+                    {
+                        await CapWorkflowMemberLeasesForCancellationAsync(
+                                dbContext,
+                                [jobId],
+                                WorkflowCancellationGrace,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+                    }
                     var keysToClose = new List<Guid>();
                     if (row.Status == JobStatus.Cancelled)
                     {
@@ -1031,12 +1054,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     }
 
     // The single-row cancel transition: an Idle row ends Cancelled and gives up any lease on it, and a claimed row keeps
-    // its status with the request recorded. Matches only visible rows still waiting or running with no request recorded.
+    // its status with the request recorded. Matches only visible non-compensation rows still waiting or running with no
+    // request recorded.
     private static Task<int> _RequestCancellationAsync(
         IQueryable<TTimeJob> rows,
+        DateTimeOffset storeNow,
         CancellationToken cancellationToken
     ) =>
         rows.WhereVisibleTimeJob()
+            .Where(x => x.CompensationForStepId == null)
             .Where(x => !x.CancelRequested)
             .Where(x => x.Status == JobStatus.Idle || x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
             .ExecuteUpdateAsync(
@@ -1044,6 +1070,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     setters
                         .SetChangedAt()
                         .SetProperty(x => x.CancelRequested, valueExpression: true)
+                        .SetProperty(x => x.CancelRequestedAt, storeNow)
                         .SetProperty(
                             x => x.Status,
                             x =>
@@ -1059,6 +1086,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
                                     ? DateTime.UtcNow
                                     : x.ExecutedAt
+                        )
+                        .SetProperty(
+                            x => x.AttemptStartedAt,
+                            x =>
+                                x.Status == JobStatus.Idle
+                                && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
+                                    ? (DateTimeOffset?)null
+                                    : x.AttemptStartedAt
                         )
                         // A cancel that terminalizes the row revokes any lease on it in the same
                         // statement, so an attempt still holding it is refused at its next write. Both
@@ -1084,6 +1119,76 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 cancellationToken
             );
+
+    /// <summary>
+    /// Caps active lease expiry on cancelled workflow members at the recorded <c>CancelRequestedAt + cancellationGrace</c>
+    /// on the database clock so even a worker that never calls renew loses its lease at the exact grace deadline.
+    /// </summary>
+    protected static async Task CapWorkflowMemberLeasesForCancellationAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> jobIds,
+        TimeSpan cancellationGrace,
+        CancellationToken cancellationToken
+    )
+    {
+        if (jobIds.Count == 0)
+        {
+            return;
+        }
+
+        var columns = JobsLeaseGrant.Columns<TTimeJob>(dbContext);
+        var dialect = JobsSqlDialects.Resolve(dbContext);
+        var provider = dbContext.Database.ProviderName;
+        var activeLiteral = ((short)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
+        var graceTicks = cancellationGrace.Ticks;
+
+        foreach (var chunk in jobIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+        {
+            var set = JobsRowSet.For<TTimeJob>(dbContext);
+            var inIds = set.InIds(nameof(TimeJobEntity.Id), chunk);
+            var cancelAtCol = set.Column(nameof(TimeJobEntity.CancelRequestedAt));
+
+            string cutoffSql;
+            string capExpr;
+            if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
+            {
+                cutoffSql =
+                    $"({cancelAtCol} + ({graceTicks.ToString(CultureInfo.InvariantCulture)} / 10.0) * INTERVAL '1 microsecond')";
+                capExpr = $"LEAST({columns.ExpiresAt}, {cutoffSql})";
+            }
+            else if (string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
+            {
+                var graceDays = (graceTicks / TimeSpan.TicksPerDay).ToString(CultureInfo.InvariantCulture);
+                var graceRemMs = (graceTicks % TimeSpan.TicksPerDay / TimeSpan.TicksPerMillisecond).ToString(
+                    CultureInfo.InvariantCulture
+                );
+                var graceRemNs = (graceTicks % TimeSpan.TicksPerMillisecond * 100).ToString(
+                    CultureInfo.InvariantCulture
+                );
+                cutoffSql =
+                    $"DATEADD(nanosecond, {graceRemNs}, DATEADD(millisecond, {graceRemMs}, DATEADD(day, {graceDays}, {cancelAtCol})))";
+                capExpr = $"CASE WHEN {cutoffSql} < {columns.ExpiresAt} THEN {cutoffSql} ELSE {columns.ExpiresAt} END";
+            }
+            else
+            {
+                var cancelCutoffTicks = $"({cancelAtCol} + {graceTicks.ToString(CultureInfo.InvariantCulture)})";
+                cutoffSql =
+                    $"(strftime('%Y-%m-%d %H:%M:%f', ({cancelCutoffTicks} - 621355968000000000) / 10000000.0, 'unixepoch') || '000+00:00')";
+                capExpr = $"MIN({columns.ExpiresAt}, {cutoffSql})";
+            }
+
+            var sql =
+                $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {capExpr} WHERE {inIds} AND {cancelAtCol} IS NOT NULL AND {columns.State} = {activeLiteral} AND {columns.ExpiresAt} IS NOT NULL;";
+
+            await using var command = JobsLeaseRows.Connection(dbContext).CreateCommand();
+            command.Transaction = JobsLeaseRows.Transaction(dbContext);
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+            command.CommandText = dialect.Render(new SqlClockedStatement(sql));
+#pragma warning restore CA2100
+            set.ToWrite().Bind?.Invoke(command);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     public async Task<JoinGroupCancellation> RequestJoinGroupCancellationAsync(
         Guid fanOutId,
@@ -1160,13 +1265,33 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     // The join's row lock is taken before any branch's, so this never waits on a branch write that
                     // waits on the join.
-                    var affected = await _RequestCancellationAsync(jobs.Where(x => x.Id == join), ct)
+                    var storeNow = await GetStoreUtcNowAsync(attempt.DbContext, ct).ConfigureAwait(false);
+                    var affected = await _RequestCancellationAsync(jobs.Where(x => x.Id == join), storeNow, ct)
                         .ConfigureAwait(false);
-                    affected += await _RequestCancellationAsync(jobs.Where(x => x.JoinId == join), ct)
+                    affected += await _RequestCancellationAsync(jobs.Where(x => x.JoinId == join), storeNow, ct)
                         .ConfigureAwait(false);
                     if (affected == 0)
                     {
                         return JoinGroupCancellation.Refused;
+                    }
+
+                    if (fanOut.WorkflowId is not null)
+                    {
+                        var activeGroupIds = await jobs.AsNoTracking()
+                            .Where(x =>
+                                (x.Id == join || x.JoinId == join)
+                                && (x.Status == JobStatus.Queued || x.Status == JobStatus.InProgress)
+                            )
+                            .Select(x => x.Id)
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+                        await CapWorkflowMemberLeasesForCancellationAsync(
+                                attempt.DbContext,
+                                activeGroupIds,
+                                WorkflowCancellationGrace,
+                                ct
+                            )
+                            .ConfigureAwait(false);
                     }
 
                     var cancelledIds = await jobs.AsNoTracking()
@@ -1467,6 +1592,12 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // timed-child reconcile releases it when the parent's state matches its run condition and skips its subtree when
     // it does not. A child the gate does not hold (no run condition, or one that runs alongside the parent) would run
     // without waiting, so it is skipped with its subtree, as the executor skips it after a terminal parent.
+    protected Task SettleUntimedChildrenOfEndedRowsAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> endedIds,
+        List<Guid>? deferredSkippedCollector = null
+    ) => _SettleUntimedChildrenOfEndedRowsAsync(dbContext, [.. endedIds], deferredSkippedCollector);
+
     private async Task _SettleUntimedChildrenOfEndedRowsAsync(
         TDbContext dbContext,
         List<Guid> endedIds,
@@ -1603,6 +1734,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 )
             );
 
+        var strandedNow = await GetStoreUtcNowAsync(dbContext, CancellationToken.None).ConfigureAwait(false);
         await stranded
             .Where(x =>
                 x.RunCondition == RunCondition.OnSuccess
@@ -1617,6 +1749,15 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     setters
                         .SetChangedAt()
                         .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(
+                            x => x.EligibleAt,
+                            x =>
+                                x.WorkflowId != null
+                                && x.Function != JobContract.WorkflowCompletionFunction
+                                && x.Function != JobContract.WorkflowWaitFunction
+                                    ? (DateTimeOffset?)strandedNow
+                                    : x.EligibleAt
+                        )
                         .EndLease(RowLeaseState.Abandoned)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 CancellationToken.None
@@ -2293,17 +2434,40 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         // One statement, so the group check and the re-stamp see the same rows. DateTime.UtcNow translates to the
         // database clock.
+        var joinNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
         await join.Where(x => x.ExecutionTime <= DateTime.UtcNow)
             .ExecuteUpdateAsync(
                 setters =>
                     setters
                         .SetChangedAt()
                         .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(
+                            x => x.EligibleAt,
+                            x => x.WorkflowId != null ? (DateTimeOffset?)joinNow : x.EligibleAt
+                        )
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        var futureJoin = await join.AsNoTracking()
+            .Where(x => x.WorkflowId != null && x.EligibleAt == null && x.ExecutionTime != null)
+            .Select(x => new { x.Id, x.ExecutionTime })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (futureJoin is { ExecutionTime: { } futureJoinDue })
+        {
+            var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(futureJoinDue, DateTimeKind.Utc));
+            if (eligibleAt < joinNow)
+            {
+                eligibleAt = joinNow;
+            }
+
+            await jobs.Where(x => x.Id == futureJoin.Id && x.EligibleAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         return await join.AsNoTracking()
             .Select(x => x.ExecutionTime)
@@ -2916,16 +3080,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // staleness-filtered main peek claims them promptly instead of the slow fallback. Future-dated matching
         // children keep their scheduled time (the gate already makes them claimable then). Armed waits keep their
         // exact due time (parentTerminalAt + timeout) without re-stamping.
-        // A fan-out row is released only by the reconcile of its own fan-out node, and a join only once its group is
-        // complete; the all-parents pass leaves fan-out rows to the fallback claim, as it never knows which group a
-        // sweep just finished.
+        // A fan-out branch row is released only by the reconcile of its own fan-out node, whereas a completed join is
+        // also reconciled on the all-parents pass so a crash between the last branch commit and ReleaseCompletedJoinAsync
+        // cannot strand the join with null EligibleAt. Existing EligibleAt values are always preserved so fallback
+        // reconciles never reset a workflow member's dispatch-grace clock.
         var releasable = candidates.Where(x =>
             ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id) && x.ExecutionTime != null
         );
         releasable = parentId is null
-            ? releasable.Where(x => x.JoinId == null && x.JoinPolicy == null)
+            ? releasable.Where(x => x.JoinId == null).WhereJoinGroupComplete(jobs)
             : releasable.WhereJoinGroupComplete(jobs);
 
+        var releaseNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
         await releasable
             .Where(x => x.ExecutionTime <= DateTime.UtcNow && x.Function != JobContract.WorkflowWaitFunction)
             .ExecuteUpdateAsync(
@@ -2933,11 +3099,87 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     setters
                         .SetChangedAt()
                         .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(
+                            x => x.EligibleAt,
+                            x =>
+                                x.WorkflowId != null
+                                && x.EligibleAt == null
+                                && x.Function != JobContract.WorkflowCompletionFunction
+                                    ? (DateTimeOffset?)releaseNow
+                                    : x.EligibleAt
+                        )
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                 cancellationToken
             )
             .ConfigureAwait(false);
+
+        // Future-dated workflow members keep their scheduled ExecutionTime, and take EligibleAt = ExecutionTime so
+        // dispatch grace counts from when they actually became claimable.
+        var futureReleasable = await releasable
+            .AsNoTracking()
+            .Where(x =>
+                x.WorkflowId != null
+                && x.EligibleAt == null
+                && x.ExecutionTime != null
+                && x.Function != JobContract.WorkflowWaitFunction
+                && x.Function != JobContract.WorkflowCompletionFunction
+            )
+            .Select(x => new { x.Id, x.ExecutionTime })
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var futureRow in futureReleasable)
+        {
+            var eligibleAt = new DateTimeOffset(DateTime.SpecifyKind(futureRow.ExecutionTime!.Value, DateTimeKind.Utc));
+            if (eligibleAt < releaseNow)
+            {
+                eligibleAt = releaseNow;
+            }
+
+            await jobs.Where(x => x.Id == futureRow.Id && x.EligibleAt == null)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Recover missing EligibleAt on timed fan-out branches during all-parent reconciliation if a worker crashed
+        // after committing the fan-out parent and before its release callback ran. Preserve existing stamps and leave
+        // ExecutionTime untouched so fan-out scheduling semantics stay intact.
+        if (parentId is null)
+        {
+            var strandedBranches = await candidates
+                .AsNoTracking()
+                .Where(x =>
+                    ((IEnumerable<Guid>)matchingChildIds).Contains(x.Id)
+                    && x.JoinId != null
+                    && x.WorkflowId != null
+                    && x.EligibleAt == null
+                    && x.ExecutionTime != null
+                    && x.Function != JobContract.WorkflowWaitFunction
+                    && x.Function != JobContract.WorkflowCompletionFunction
+                )
+                .WhereJoinGroupComplete(jobs)
+                .Select(x => new { x.Id, x.ExecutionTime })
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+
+            foreach (var branchRow in strandedBranches)
+            {
+                var eligibleAt = new DateTimeOffset(
+                    DateTime.SpecifyKind(branchRow.ExecutionTime!.Value, DateTimeKind.Utc)
+                );
+                if (eligibleAt < releaseNow)
+                {
+                    eligibleAt = releaseNow;
+                }
+
+                await jobs.Where(x => x.Id == branchRow.Id && x.EligibleAt == null)
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetChangedAt().SetProperty(x => x.EligibleAt, eligibleAt),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
 
         // Arm any matching unarmed workflow wait rows AND close any deferred closing-skipped rows in ONE
         // ordinal-ordered Level 4 pass (after all Level 2 and Level 3 locks).
@@ -3063,6 +3305,36 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
     // Brings a future-dated completion row forward to the database clock inside the caller's cancel transaction, so a
     // crash between commit and the post-commit release re-stamp cannot strand a cancelled future workflow.
+    protected static Task BringFutureWorkflowCompletionsForwardAsync(
+        TDbContext dbContext,
+        IReadOnlyCollection<Guid> workflowIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (workflowIds.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        return dbContext
+            .Set<TTimeJob>()
+            .Where(x =>
+                x.WorkflowId != null
+                && ((IEnumerable<Guid>)workflowIds).Contains(x.WorkflowId.Value)
+                && x.Function == JobContract.WorkflowCompletionFunction
+                && x.Status == JobStatus.Idle
+                && (x.ExecutionTime == null || x.ExecutionTime > DateTime.UtcNow)
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetChangedAt()
+                        .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
+                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                cancellationToken
+            );
+    }
+
     protected static Task BringFutureWorkflowCompletionForwardAsync(
         TDbContext dbContext,
         Guid workflowId,
@@ -3188,6 +3460,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         ended.AddRange(notStartedCancelledIds);
                     }
 
+                    var deadNodeNow = await GetStoreUtcNowAsync(dbContext, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    var (undoReleasedDead, undoFailedDead) = await _ReclaimExpiredUndoAttemptsAsync(
+                            dbContext,
+                            instanceIdentifier,
+                            RowLeaseState.Revoked,
+                            _NodeNotAliveReason,
+                            deadNodeNow,
+                            ended,
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+
                     var releasedNotStarted = await dbContext
                         .Set<TTimeJob>()
                         .WhereOwnedBy(instanceIdentifier)
@@ -3199,6 +3484,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     .SetChangedAt()
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.Status, JobStatus.Idle)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .StampUntimedChainDescendant()
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                             CancellationToken.None
@@ -3210,7 +3496,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             dbContext
                                 .Set<TTimeJob>()
                                 .WhereOwnedBy(instanceIdentifier)
-                                .Where(x => x.Status == JobStatus.InProgress && x.OnNodeDeath == NodeDeathPolicy.Retry)
+                                .Where(x =>
+                                    x.Status == JobStatus.InProgress
+                                    && x.OnNodeDeath == NodeDeathPolicy.Retry
+                                    && x.CompensationForStepId == null
+                                )
                                 .WhereLeaseExpiredUsingDatabaseClock()
                                 .WhereNotCancelledWorkflowOrGroupMember(),
                             setter =>
@@ -3218,44 +3508,57 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     .SetChangedAt()
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.Status, JobStatus.Idle)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .StampUntimedChainDescendant()
+                                    .SetProperty(
+                                        x => x.EligibleAt,
+                                        x =>
+                                            x.WorkflowId != null
+                                            && x.Function != JobContract.WorkflowCompletionFunction
+                                            && x.Function != JobContract.WorkflowWaitFunction
+                                                ? (DateTimeOffset?)deadNodeNow
+                                                : x.EligibleAt
+                                    )
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
                             StoreAttemptEnd(JobAttemptOutcome.Lost, _NodeNotAliveReason),
                             chargeAttemptInFlight: true
                         )
                         .ConfigureAwait(false);
 
-                    var released = releasedNotStarted + releasedInterrupted;
+                    var released = undoReleasedDead + releasedNotStarted + releasedInterrupted;
 
                     // MarkFailed: non-idempotent job that must not retry on node death — terminal Failed, once the
                     // lease lapsed.
-                    var failed = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
-                            dbContext,
-                            dbContext
-                                .Set<TTimeJob>()
-                                .WhereOwnedBy(instanceIdentifier)
-                                .Where(x =>
-                                    x.Status == JobStatus.InProgress && x.OnNodeDeath == NodeDeathPolicy.MarkFailed
-                                )
-                                .WhereLeaseExpiredUsingDatabaseClock()
-                                .WhereNotCancelledWorkflowOrGroupMember(),
-                            setter =>
-                                setter
-                                    .SetChangedAt()
-                                    .SetProperty(x => x.Status, JobStatus.Failed)
-                                    .EndLease(RowLeaseState.Revoked)
-                                    .SetProperty(x => x.ExceptionMessage, _NodeNotAliveReason)
-                                    .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.NodeNotAlive)
-                                    .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
-                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                            StoreAttemptEnd(
-                                JobAttemptOutcome.Failed,
-                                _NodeNotAliveReason,
-                                JobFailureFingerprints.NodeNotAlive
-                            ),
-                            movedIds: ended
-                        )
-                        .ConfigureAwait(false);
+                    var failed =
+                        undoFailedDead
+                        + await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                                dbContext,
+                                dbContext
+                                    .Set<TTimeJob>()
+                                    .WhereOwnedBy(instanceIdentifier)
+                                    .Where(x =>
+                                        x.Status == JobStatus.InProgress && x.OnNodeDeath == NodeDeathPolicy.MarkFailed
+                                    )
+                                    .WhereLeaseExpiredUsingDatabaseClock()
+                                    .WhereNotCancelledWorkflowOrGroupMember(),
+                                setter =>
+                                    setter
+                                        .SetChangedAt()
+                                        .SetProperty(x => x.Status, JobStatus.Failed)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                        .EndLease(RowLeaseState.Revoked)
+                                        .SetProperty(x => x.ExceptionMessage, _NodeNotAliveReason)
+                                        .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.NodeNotAlive)
+                                        .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                                StoreAttemptEnd(
+                                    JobAttemptOutcome.Failed,
+                                    _NodeNotAliveReason,
+                                    JobFailureFingerprints.NodeNotAlive
+                                ),
+                                movedIds: ended
+                            )
+                            .ConfigureAwait(false);
 
                     // Skip: idempotency-critical job that must never run twice — terminal Skipped, once the lease
                     // lapsed.
@@ -3271,6 +3574,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Skipped)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.SkippedReason, _NodeNotAliveReason)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
@@ -3295,6 +3599,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
@@ -3330,6 +3635,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     setter
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                         .EndLease(RowLeaseState.Revoked)
                                         .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
                                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
@@ -3341,6 +3647,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     }
 
                     await _SettleUntimedChildrenOfEndedRowsAsync(dbContext, ended, deferredSkippedIds)
+                        .ConfigureAwait(false);
+
+                    await _BringEndedWorkflowCompletionsForwardAsync(dbContext, ended, CancellationToken.None)
                         .ConfigureAwait(false);
 
                     // Single ordinal-ordered Level 4 pass after all Level 2 TimeJobs mutations.
@@ -3399,6 +3708,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             .ConfigureAwait(false);
 
         var jobs = dbContext.Set<TTimeJob>();
+        var storeNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
         // The EF predicates pick the candidates; the grant re-checks each one on the row it updates through the
         // version token the candidate was read at, so a row edited, rescheduled, or claimed since is left alone.
@@ -3414,6 +3724,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             )
             .WhereRunnable(RunFilter)
             .WhereNotClusterLimited(ClusterConcurrency)
+            .WhereNotIncompatibleBackedOff(storeNow)
             .WhereCanAcquireUsingDatabaseClock(owner)
             // Gate the immediate-acquire path too — a timed descendant is claimable only once its parent
             // reached its matching terminal state. Roots (ParentId == null) pass trivially.
@@ -3439,13 +3750,20 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             var set = JobsRowSet.For<TTimeJob>(dbContext);
             var idColumn = set.Column(nameof(TimeJobEntity.Id));
             var updatedColumn = set.Column(nameof(TimeJobEntity.UpdatedAt));
-            var tokens = string.Join(
+            var backoffColumn = set.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+            var backoffNow = set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+            var tokenPairs = string.Join(
                 " OR ",
                 chunk.Select(c =>
                     $"({idColumn} = {set.Parameter(nameof(TimeJobEntity.Id), c.Id)} AND {updatedColumn} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), c.UpdatedAt)})"
                 )
             );
+            var tokens = $"({tokenPairs}) AND ({backoffColumn} IS NULL OR {backoffColumn} <= {backoffNow})";
             set.Value(nameof(TimeJobEntity.Status), status).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+            if (status == JobStatus.InProgress)
+            {
+                set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
+            }
 
             granted.AddRange(
                 await JobsLeaseGrant
@@ -3565,7 +3883,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 row,
                 LeaseDuration,
                 readCancellation: true,
-                cancellationToken
+                cancellationToken,
+                workflowCancellationGrace: WorkflowCancellationGrace
             )
             .ConfigureAwait(false);
 
@@ -3649,18 +3968,21 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     List<Guid> cancelledIds = [];
                     List<Guid> deferredSkippedIds = [];
 
+                    var reclaimNow = await GetStoreUtcNowAsync(dbContext, CancellationToken.None).ConfigureAwait(false);
+
                     // A cancelled workflow or fan-out member must not run again or fail its catch, so its rows end
                     // Cancelled whatever their node-death policy. Every competing policy arm excludes cancelled
                     // members, and a trailing cancel arm catches any cancel committed mid-sweep.
                     var cancelled = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
                             dbContext,
                             set.WhereLeaseExpiredUsingDatabaseClock()
-                                .Where(x => x.Status == JobStatus.InProgress)
+                                .Where(x => x.Status == JobStatus.InProgress || x.Status == JobStatus.Queued)
                                 .WhereCancelledWorkflowOrGroupMember(),
                             setter =>
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Abandoned)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
@@ -3670,56 +3992,77 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .ConfigureAwait(false);
                     ended.AddRange(cancelledIds);
 
-                    // The reclaim writes run under CancellationToken.None (mirroring the dead-node sweep): a host-stop
-                    // racing the sweep must not tear down a per-policy transition mid-statement and revert the whole
-                    // transaction. The Retry arm increments RetryCount: an InProgress row with a lapsed lease
-                    // represents a STARTED attempt that was lost, and NodeDeathPolicy.Retry documents that such
-                    // attempts count toward the retry budget. Without the increment a handler that reliably kills or
-                    // wedges its host is reclaimed and re-run forever with a fresh budget each cycle; the executor's
-                    // exhaustion gate terminalizes the row once the persisted count passes the budget. A run that
-                    // lapsed while its holder waited between in-process retries has no attempt in flight (the retry
-                    // write already charged the failed one), so it goes back uncharged.
-                    var released = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                    var (undoReleased, undoFailed) = await _ReclaimExpiredUndoAttemptsAsync(
                             dbContext,
-                            set.WhereLeaseExpiredUsingDatabaseClock()
-                                .Where(x => x.Status == JobStatus.InProgress && x.OnNodeDeath == NodeDeathPolicy.Retry)
-                                .WhereNotCancelledWorkflowOrGroupMember(),
-                            setter =>
-                                setter
-                                    .SetChangedAt()
-                                    .EndLease(RowLeaseState.Abandoned)
-                                    .SetProperty(x => x.Status, JobStatus.Idle)
-                                    .StampUntimedChainDescendant()
-                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                            StoreAttemptEnd(JobAttemptOutcome.Lost, _LeaseLapsedReason),
-                            chargeAttemptInFlight: true
+                            ownerFilter: null,
+                            RowLeaseState.Abandoned,
+                            _LeaseLapsedReason,
+                            reclaimNow,
+                            ended,
+                            CancellationToken.None
                         )
                         .ConfigureAwait(false);
 
-                    var failed = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
-                            dbContext,
-                            set.WhereLeaseExpiredUsingDatabaseClock()
-                                .Where(x =>
-                                    x.Status == JobStatus.InProgress && x.OnNodeDeath == NodeDeathPolicy.MarkFailed
-                                )
-                                .WhereNotCancelledWorkflowOrGroupMember(),
-                            setter =>
-                                setter
-                                    .SetChangedAt()
-                                    .SetProperty(x => x.Status, JobStatus.Failed)
-                                    .EndLease(RowLeaseState.Abandoned)
-                                    .SetProperty(x => x.ExceptionMessage, _LeaseLapsedReason)
-                                    .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.LeaseLapsed)
-                                    .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
-                                    .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
-                            StoreAttemptEnd(
-                                JobAttemptOutcome.Failed,
-                                _LeaseLapsedReason,
-                                JobFailureFingerprints.LeaseLapsed
-                            ),
-                            movedIds: ended
-                        )
-                        .ConfigureAwait(false);
+                    var released =
+                        undoReleased
+                        + await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                                dbContext,
+                                set.WhereLeaseExpiredUsingDatabaseClock()
+                                    .Where(x =>
+                                        x.Status == JobStatus.InProgress
+                                        && x.OnNodeDeath == NodeDeathPolicy.Retry
+                                        && x.CompensationForStepId == null
+                                    )
+                                    .WhereNotCancelledWorkflowOrGroupMember(),
+                                setter =>
+                                    setter
+                                        .SetChangedAt()
+                                        .EndLease(RowLeaseState.Abandoned)
+                                        .SetProperty(x => x.Status, JobStatus.Idle)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                        .StampUntimedChainDescendant()
+                                        .SetProperty(
+                                            x => x.EligibleAt,
+                                            x =>
+                                                x.WorkflowId != null
+                                                && x.Function != JobContract.WorkflowCompletionFunction
+                                                && x.Function != JobContract.WorkflowWaitFunction
+                                                    ? (DateTimeOffset?)reclaimNow
+                                                    : x.EligibleAt
+                                        )
+                                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                                StoreAttemptEnd(JobAttemptOutcome.Lost, _LeaseLapsedReason),
+                                chargeAttemptInFlight: true
+                            )
+                            .ConfigureAwait(false);
+
+                    var failed =
+                        undoFailed
+                        + await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                                dbContext,
+                                set.WhereLeaseExpiredUsingDatabaseClock()
+                                    .Where(x =>
+                                        x.Status == JobStatus.InProgress && x.OnNodeDeath == NodeDeathPolicy.MarkFailed
+                                    )
+                                    .WhereNotCancelledWorkflowOrGroupMember(),
+                                setter =>
+                                    setter
+                                        .SetChangedAt()
+                                        .SetProperty(x => x.Status, JobStatus.Failed)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                        .EndLease(RowLeaseState.Abandoned)
+                                        .SetProperty(x => x.ExceptionMessage, _LeaseLapsedReason)
+                                        .SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.LeaseLapsed)
+                                        .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                        .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                                StoreAttemptEnd(
+                                    JobAttemptOutcome.Failed,
+                                    _LeaseLapsedReason,
+                                    JobFailureFingerprints.LeaseLapsed
+                                ),
+                                movedIds: ended
+                            )
+                            .ConfigureAwait(false);
 
                     var skipped = await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
                             dbContext,
@@ -3730,6 +4073,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Skipped)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Abandoned)
                                     .SetProperty(x => x.SkippedReason, _LeaseLapsedReason)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
@@ -3743,12 +4087,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     cancelled += await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
                             dbContext,
                             set.WhereLeaseExpiredUsingDatabaseClock()
-                                .Where(x => x.Status == JobStatus.InProgress)
+                                .Where(x => x.Status == JobStatus.InProgress || x.Status == JobStatus.Queued)
                                 .WhereCancelledWorkflowOrGroupMember(),
                             setter =>
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Abandoned)
                                     .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
                                     .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
@@ -3767,6 +4112,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     await _SettleStrandedUntimedChildrenAsync(dbContext, deferredSkippedIds, cancelledIds)
                         .ConfigureAwait(false);
 
+                    await _BringEndedWorkflowCompletionsForwardAsync(dbContext, ended, CancellationToken.None)
+                        .ConfigureAwait(false);
+
                     await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
 
                     return new JobReclaimCounts
@@ -3779,6 +4127,250 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 },
                 cancellationToken
             )
+            .ConfigureAwait(false);
+    }
+
+    private async Task<(int Released, int Failed)> _ReclaimExpiredUndoAttemptsAsync(
+        TDbContext dbContext,
+        string? ownerFilter,
+        RowLeaseState leaseEndState,
+        string lostReason,
+        DateTimeOffset storeNow,
+        List<Guid> ended,
+        CancellationToken cancellationToken
+    )
+    {
+        var query = dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.Status == JobStatus.InProgress && x.CompensationForStepId != null)
+            .WhereLeaseExpiredUsingDatabaseClock()
+            .WhereNotCancelledWorkflowOrGroupMember();
+
+        if (ownerFilter is not null)
+        {
+            query = query.WhereOwnedBy(ownerFilter);
+        }
+
+        const int maxExpiredUndoBatchSize = 200;
+
+        var candidates = await query
+            .OrderBy(x => x.AttemptStartedAt)
+            .ThenBy(x => x.Id)
+            .Take(maxExpiredUndoBatchSize)
+            .Select(x => new
+            {
+                x.Id,
+                x.Lease.Holder,
+                LeaseGeneration = x.Lease.Generation,
+                x.RetryCount,
+                x.Retries,
+                x.RetryIntervals,
+                x.AttemptStartedAt,
+                x.CompensationAttemptTimeoutTicks,
+            })
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (candidates.Length == 0)
+        {
+            return (0, 0);
+        }
+
+        var released = 0;
+        var failed = 0;
+        List<Guid>? ordinaryLostUndoIds = null;
+        var jobs = dbContext.Set<TTimeJob>();
+
+        foreach (var candidate in candidates)
+        {
+            var timedOut =
+                candidate.CompensationAttemptTimeoutTicks is > 0
+                && candidate.AttemptStartedAt is { } startedAt
+                && JobContract.SafeAddOffset(
+                    startedAt,
+                    TimeSpan.FromTicks(candidate.CompensationAttemptTimeoutTicks.Value)
+                ) <= storeNow;
+
+            if (!timedOut)
+            {
+                (ordinaryLostUndoIds ??= []).Add(candidate.Id);
+                continue;
+            }
+
+            var nextRetryCount = candidate.RetryCount + 1;
+            var targetQuery = jobs.Where(x =>
+                    x.Id == candidate.Id
+                    && x.Status == JobStatus.InProgress
+                    && x.Lease.Generation == candidate.LeaseGeneration
+                    && x.RetryCount == candidate.RetryCount
+                )
+                .WhereLeaseExpiredUsingDatabaseClock()
+                .WhereNotCancelledWorkflowOrGroupMember();
+            if (ownerFilter is not null)
+            {
+                targetQuery = targetQuery.WhereOwnedBy(ownerFilter);
+            }
+
+            if (nextRetryCount > candidate.Retries)
+            {
+                var updated = await targetQuery
+                    .ExecuteUpdateAsync(
+                        setter =>
+                            setter
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, JobStatus.Failed)
+                                .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                .EndLease(leaseEndState)
+                                .SetProperty(x => x.ExceptionMessage, _CompensationAttemptTimedOutReason)
+                                .SetProperty(
+                                    x => x.FailureFingerprint,
+                                    JobFailureFingerprints.CompensationAttemptTimedOut
+                                )
+                                .SetProperty(x => x.ExecutedAt, _ => DateTime.UtcNow)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                if (updated == 1)
+                {
+                    failed++;
+                    ended.Add(candidate.Id);
+                    if (AttemptsMapped<TimeJobAttemptEntity>())
+                    {
+                        await JobsAttemptLedger
+                            .CloseAsync<TimeJobAttemptEntity>(
+                                dbContext,
+                                [(candidate.Id, candidate.Holder)],
+                                StoreAttemptEnd(
+                                    JobAttemptOutcome.Failed,
+                                    _CompensationAttemptTimedOutReason,
+                                    JobFailureFingerprints.CompensationAttemptTimedOut
+                                ),
+                                insertWhenMissing: true,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+                }
+            }
+            else
+            {
+                var delay = TimeSpan.Zero;
+                if (candidate.RetryIntervals is { Length: > 0 } intervals)
+                {
+                    var index = Math.Clamp(nextRetryCount - 1, 0, intervals.Length - 1);
+                    if (intervals[index] > 0)
+                    {
+                        delay = TimeSpan.FromSeconds(intervals[index]);
+                    }
+                }
+
+                var nextDue = storeNow.Add(delay);
+                var updated = await targetQuery
+                    .ExecuteUpdateAsync(
+                        setter =>
+                            setter
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, JobStatus.Idle)
+                                .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                                .SetProperty(x => x.IncompatibleBackoffUntil, (DateTimeOffset?)null)
+                                .SetProperty(x => x.RetryCount, nextRetryCount)
+                                .SetProperty(x => x.ExecutionTime, nextDue.UtcDateTime)
+                                .SetProperty(x => x.EligibleAt, nextDue)
+                                .SetProperty(x => x.ExceptionMessage, _CompensationAttemptTimedOutReason)
+                                .SetProperty(
+                                    x => x.FailureFingerprint,
+                                    JobFailureFingerprints.CompensationAttemptTimedOut
+                                )
+                                .EndLease(leaseEndState)
+                                .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+
+                if (updated == 1)
+                {
+                    released++;
+                    if (AttemptsMapped<TimeJobAttemptEntity>())
+                    {
+                        await JobsAttemptLedger
+                            .CloseAsync<TimeJobAttemptEntity>(
+                                dbContext,
+                                [(candidate.Id, candidate.Holder)],
+                                StoreAttemptEnd(
+                                    JobAttemptOutcome.Failed,
+                                    _CompensationAttemptTimedOutReason,
+                                    JobFailureFingerprints.CompensationAttemptTimedOut
+                                ),
+                                insertWhenMissing: true,
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+
+        if (ordinaryLostUndoIds is { Count: > 0 })
+        {
+            var ordinaryQuery = jobs.Where(x =>
+                    ((IEnumerable<Guid>)ordinaryLostUndoIds).Contains(x.Id)
+                    && x.Status == JobStatus.InProgress
+                    && x.OnNodeDeath == NodeDeathPolicy.Retry
+                    && x.CompensationForStepId != null
+                )
+                .WhereLeaseExpiredUsingDatabaseClock()
+                .WhereNotCancelledWorkflowOrGroupMember();
+
+            if (ownerFilter is not null)
+            {
+                ordinaryQuery = ordinaryQuery.WhereOwnedBy(ownerFilter);
+            }
+
+            released += await _MoveRunningRowsAsync<TTimeJob, TimeJobAttemptEntity>(
+                    dbContext,
+                    ordinaryQuery,
+                    setter =>
+                        setter
+                            .SetChangedAt()
+                            .EndLease(leaseEndState)
+                            .SetProperty(x => x.Status, JobStatus.Idle)
+                            .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
+                            .StampUntimedChainDescendant()
+                            .SetProperty(x => x.EligibleAt, (DateTimeOffset?)storeNow)
+                            .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
+                    StoreAttemptEnd(JobAttemptOutcome.Lost, lostReason),
+                    chargeAttemptInFlight: true
+                )
+                .ConfigureAwait(false);
+        }
+
+        return (released, failed);
+    }
+
+    private static async Task _BringEndedWorkflowCompletionsForwardAsync(
+        TDbContext dbContext,
+        List<Guid> endedJobIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (endedJobIds.Count == 0)
+        {
+            return;
+        }
+
+        var workflowIds = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => ((IEnumerable<Guid>)endedJobIds).Contains(x.Id) && x.WorkflowId != null)
+            .Select(x => x.WorkflowId!.Value)
+            .Distinct()
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        await BringFutureWorkflowCompletionsForwardAsync(dbContext, workflowIds, cancellationToken)
             .ConfigureAwait(false);
     }
 
