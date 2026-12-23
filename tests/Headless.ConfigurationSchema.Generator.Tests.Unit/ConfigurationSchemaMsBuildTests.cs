@@ -194,6 +194,87 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
     }
 
     [Fact]
+    public async Task should_skip_generator_on_unchanged_build_when_last_compile_left_schema_unchanged()
+    {
+        const string skippedMessage = "Skipping target \"CoreGenerateConfigurationSchema\"";
+
+        var projectDir = Path.Combine(_tempDir, "UnchangedSchemaPkg");
+        Directory.CreateDirectory(projectDir);
+
+        var targetsPath = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.targets");
+        var generatorProjectPath = Path.Combine(
+            _repoRoot,
+            "src",
+            "Headless.ConfigurationSchema.Generator",
+            "Headless.ConfigurationSchema.Generator.csproj"
+        );
+
+        var csprojPath = Path.Combine(projectDir, "UnchangedSchemaPkg.csproj");
+        await File.WriteAllTextAsync(
+            csprojPath,
+            $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+                <GenerateDocumentationFile>true</GenerateDocumentationFile>
+                <IncludeInternalConfigurationSchemaAttribute>true</IncludeInternalConfigurationSchemaAttribute>
+                <ConfigurationSchemaGeneratorProjectPath>{generatorProjectPath}</ConfigurationSchemaGeneratorProjectPath>
+              </PropertyGroup>
+              <Import Project="{targetsPath}" />
+            </Project>
+            """,
+            TestContext.Current.CancellationToken
+        );
+
+        var optionsPath = Path.Combine(projectDir, "SampleOptions.cs");
+        const string options = """
+            using Headless.ConfigurationSchema;
+
+            namespace UnchangedSchemaPkg;
+
+            /// <summary>Sample options.</summary>
+            [ConfigurationSchema("Headless:UnchangedSchema")]
+            public sealed class SampleOptions
+            {
+                /// <summary>Gets or sets the key.</summary>
+                public string Key { get; set; } = "initial";
+            }
+            """;
+        await File.WriteAllTextAsync(optionsPath, options, TestContext.Current.CancellationToken);
+
+        var firstBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        firstBuild.ExitCode.Should().Be(0, firstBuild.CombinedOutput);
+
+        // Recompile the assembly without changing any option, so the generated schema stays the same.
+        await File.WriteAllTextAsync(
+            optionsPath,
+            options + "\n\ninternal static class Unrelated;\n",
+            TestContext.Current.CancellationToken
+        );
+
+        var recompiledBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo", "--no-restore", "-v:detailed"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        recompiledBuild.ExitCode.Should().Be(0, recompiledBuild.CombinedOutput);
+        recompiledBuild.CombinedOutput.Should().NotContain(skippedMessage, "the recompiled assembly is a newer input");
+
+        var unchangedBuild = await _RunDotNetAsync(
+            ["build", csprojPath, "-c", "Release", "-nologo", "--no-restore", "-v:detailed"],
+            projectDir,
+            TestContext.Current.CancellationToken
+        );
+        unchangedBuild.ExitCode.Should().Be(0, unchangedBuild.CombinedOutput);
+        unchangedBuild.CombinedOutput.Should().Contain(skippedMessage);
+    }
+
+    [Fact]
     public async Task should_merge_multiple_json_schema_segments_in_consumer_build_and_honor_opt_out()
     {
         var packageTargetsTemplate = Path.Combine(_repoRoot, "eng", "ConfigurationSchema.Package.targets");
