@@ -6,7 +6,7 @@ test compares it with the digest of the released text: change it where it is mai
 - CPU is what the kernel charged each command and every descendant it waited for (`wait4`), plus the last reading of
   each descendant that outlived its parent or still runs at the end: a compiler server detaches, so no `wait4` ever
   returns its time. A process that ends together with its parent, as MSBuild's workers do, is waited for by nobody
-  either, so a tree that lost both between two samples is charged what its readings dropped by. A process that was
+  either, so when a sample misses both, what the parent above them did not collect is charged. A process that was
   orphaned and ended between two samples is missed.
 - Memory is the sum, at one instant, of what each live process holds that no other process can supply: anonymous,
   shared-anonymous and swapped pages split by their number of mappings on Linux (PSS), and `phys_footprint` on macOS.
@@ -39,14 +39,14 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 SAMPLE_SECONDS = 0.5
 # Several stages of one gate each run a sampler, so the interval grows until this one takes at most this share of a core.
 SAMPLING_SHARE = 0.04
 # An exact read walks a process's page tables: 100 ms for 3 GB, which stretched the interval to seconds and missed the
 # peak. The kernel's counters cost a five-hundredth of that, so they carry the last exact read until a process grew or
-# shrank by this much.
+# shrank by this much. A process that shares more than this much of its memory is also read again without such a change.
 REREAD_CHANGE = 0.1
 RUN_MARKER = "RESOURCE_USAGE_RUN"
 CONTAINER_LABEL = "org.testcontainers=true"
@@ -70,11 +70,17 @@ class Process:
     cpu_seconds: float
     name: str
     own_cpu_seconds: float = 0.0
+    # It ended, and its parent has yet to wait for it.
+    zombie: bool = False
 
     @property
     def identity(self) -> Identity:
         # A pid alone can be reused during a long run.
         return self.pid, self.started
+
+    @property
+    def collected(self) -> float:
+        return self.cpu_seconds - self.own_cpu_seconds
 
 
 class LinuxProcesses:
@@ -96,7 +102,7 @@ class LinuxProcesses:
             pid = int(entry)
             # utime and stime, then the same for children already waited for.
             own, collected = (sum(map(int, fields[at : at + 2])) / self._tick for at in (11, 13))
-            found[pid] = Process(pid, int(fields[1]), int(fields[19]), own + collected, text[opened + 1 : closed], own)
+            found[pid] = Process(pid, int(fields[1]), int(fields[19]), own + collected, text[opened + 1 : closed], own, fields[0] == "Z")
         return found
 
     def bound(self, pid: int) -> int:
@@ -178,6 +184,8 @@ class MacProcesses:
         self._system.mach_timebase_info(ctypes.byref(base))
         # The kernel reports these times in Mach ticks, which are nanoseconds on Intel only.
         self._seconds = base.numer / base.denom / 1e9
+        # The last snapshot, each process with its start as `proc_pid_rusage` gives it.
+        self._last: dict[int, tuple[int, Process]] = {}
 
     def _usage(self, pid: int) -> _ResourceInfo | None:
         usage = _ResourceInfo()
@@ -188,16 +196,24 @@ class MacProcesses:
         pids = (ctypes.c_int32 * (count + 64))()
         count = self._lib.proc_listallpids(pids, ctypes.sizeof(pids))
         found: dict[int, Process] = {}
+        last, self._last = self._last, {}
         for pid in pids[: max(count, 0)]:
             info = _BsdInfo()
             size = ctypes.sizeof(info)
-            if self._lib.proc_pidinfo(pid, self._PIDTBSDINFO, ctypes.c_uint64(0), ctypes.byref(info), size) != size:
-                continue
+            lives = self._lib.proc_pidinfo(pid, self._PIDTBSDINFO, ctypes.c_uint64(0), ctypes.byref(info), size) == size
             usage = self._usage(pid)
             own = (usage.user_time + usage.system_time) * self._seconds if usage else 0.0
             collected = (usage.child_user_time + usage.child_system_time) * self._seconds if usage else 0.0
-            name = (info.name or info.comm).decode(errors="replace")
-            found[pid] = Process(pid, info.ppid, info.start_sec * 1_000_000 + info.start_usec, own + collected, name, own)
+            if lives:
+                name = (info.name or info.comm).decode(errors="replace")
+                found[pid] = Process(pid, info.ppid, info.start_sec * 1_000_000 + info.start_usec, own + collected, name, own)
+            elif usage and pid in last and last[pid][0] == usage.proc_start:
+                # It ended and awaits its parent: the kernel still tells its time, and nothing else.
+                found[pid] = replace(last[pid][1], cpu_seconds=own + collected, own_cpu_seconds=own, zombie=True)
+            else:
+                continue
+            if usage:
+                self._last[pid] = usage.proc_start, found[pid]
         return found
 
     def memory(self, pid: int) -> int:
@@ -288,7 +304,7 @@ class Containers:
         for volume in (listed.get("Volumes") if isinstance(listed, dict) else None) or []:
             labels = volume["Labels"]
             if (pid := labels.get(LEASE_PID_LABEL, "")).isdigit():
-                for used in (labels[LEASE_LABEL], labels.get(SESSION_LABEL)):
+                for used in filter(None, (labels[LEASE_LABEL], labels.get(SESSION_LABEL))):
                     users.setdefault(used, set()).add(int(pid))
         return users
 
@@ -302,12 +318,13 @@ class Containers:
             users = self._users()
             for container in listed if isinstance(listed, list) else []:
                 stats = self._get(f"/containers/{container['Id']}/stats?stream=false&one-shot=true")
-                if not isinstance(stats, dict) or not (memory := stats.get("memory_stats")):
+                # One that is stopping answers with either part empty.
+                if not isinstance(stats, dict) or not (memory := stats.get("memory_stats")) or not (spent := (stats.get("cpu_stats") or {}).get("cpu_usage")):
                     continue
                 # Page cache is reclaimable, as clean file pages are for a process.
-                detail = memory.get("stats", {})
+                detail = memory.get("stats") or {}
                 held = memory.get("usage", 0) - detail.get("inactive_file", 0) - detail.get("active_file", 0)
-                cpu = stats["cpu_stats"]["cpu_usage"]["total_usage"] / 1e9
+                cpu = spent["total_usage"] / 1e9
                 labels = container["Labels"]
                 shared = labels.get(SHARED_LABEL) == "true"
                 using = users.get(container["Names"][0].lstrip("/"), set()) if shared else users.get(labels.get(SESSION_LABEL))
@@ -351,6 +368,10 @@ class Usage:
     # Why the numbers are not to be trusted; empty when the measurement held.
     error: str = ""
 
+    def exceeded_by(self, processes: int, containers: int) -> bool:
+        """Whether a sample that held this much sets either peak."""
+        return processes > self.peak_process_bytes or processes + containers > self.peak_memory_bytes
+
 
 class Scope:
     """The processes one stage started, or with a marker every process of the run, and the containers it used."""
@@ -365,8 +386,11 @@ class Scope:
         self._members: dict[Identity, Process] = {}
         self._detached: set[Identity] = set()
         self._alive: set[Identity] = set()
+        # Those of the last two samples: a lease is read just before the processes, so its owner may be gone from the last.
+        self._recent: set[int] = set()
         # The last sample by the process each tree hangs from, to notice what nobody waited for.
         self._trees: dict[Identity, dict[Identity, Process]] = {}
+        # What `wait4` said of each command since that sample.
         self._finished: dict[int, float] = {}
         self._uncollected = 0.0
         self._other_compilers: dict[Identity, Process] = {}
@@ -391,8 +415,8 @@ class Scope:
 
     def add_root(self, pid: int) -> None:
         self._roots.add(pid)
-        # A sample may have met it by its marker first, as a process nobody waits for. Its caller does.
-        self._detached -= {identity for identity in self._alive if identity[0] == pid}
+        # A sample may have met it or its child by the marker first, as a process nobody waits for. Its caller does.
+        self._detached -= {identity for identity in self._alive if pid in (identity[0], self._members[identity].parent)}
 
     def finish_root(self, pid: int, cpu_seconds: float) -> None:
         self._roots.discard(pid)
@@ -419,11 +443,15 @@ class Scope:
                 if process.name == COMPILER_SERVER and process.pid not in seen:
                     self._other_compilers[process.identity] = process
         current = [table[pid] for pid in seen]
+        self._recent = seen | {pid for pid, _ in self._alive}
         self._alive = {process.identity for process in current}
         for process in current:
             self._members[process.identity] = process
             if process.pid not in self._roots and process.parent not in seen:
                 self._detached.add(process.identity)
+            else:
+                # A sample may have met it before the caller named the command that waits for it.
+                self._detached.discard(process.identity)
         self._collect_orphans(table, seen)
         return current
 
@@ -437,24 +465,33 @@ class Scope:
             trees.setdefault(table[top].identity, {})[table[pid].identity] = table[pid]
         alive = {table[pid].identity for pid in seen}
         for top, before in self._trees.items():
-            now = trees.get(top)
-            if now is None and top[0] in self._roots:
-                # It ended, and `wait4` has yet to say what it was charged.
-                trees[top] = {identity: member for identity, member in before.items() if identity == top or identity not in alive}
-                continue
-            gone = {identity for identity in before if identity not in alive}
-            gone_pids = {pid for pid, _ in gone}
-            # A living parent collected its child. When both went, the parent's own parent may hold the time, or nobody.
-            doubtful = sum(self._spent(before[identity]) for identity in gone if identity != top and before[identity].parent in gone_pids)
-            if not doubtful:
-                continue
-            expected = sum(self._spent(member) for identity, member in before.items() if identity in gone or (now and identity in now))
-            if now is not None:
-                held = sum(self._spent(member) for member in now.values())
-            else:
-                held = self._finished.get(top[0], self._spent(before[top]))
-            self._uncollected += min(doubtful, max(0.0, expected - held))
+            members = {process.pid: process for process in before.values()}
+            gone = {pid for pid, process in members.items() if process.identity not in alive}
+            ended = gone | {pid for pid in members if pid not in gone and table[pid].zombie}
+            # What ended, by the nearest process above it that lives, or by the top when that ended too.
+            branches: dict[int, list[Process]] = {}
+            for pid in gone:
+                above = pid
+                while above in gone and above != top[0]:
+                    above = members[above].parent
+                branches.setdefault(above, []).append(members[pid])
+            for above, branch in branches.items():
+                if above in gone and above in self._roots:
+                    # `wait4` has yet to say what it was charged.
+                    trees[top] = {process.identity: process for process in branch}
+                    continue
+                # A living parent collected its child. When both went, the process above may hold the time, or nobody.
+                doubtful = sum(self._spent(process) for process in branch if process.pid != top[0] and process.parent in ended)
+                if not doubtful:
+                    continue
+                if above in gone:
+                    held = self._finished.get(above, self._spent(members[above]))
+                else:
+                    # Only what it collected: its own work, and that of its other children, says nothing about these.
+                    held = table[above].collected - members[above].collected
+                self._uncollected += min(doubtful, max(0.0, sum(map(self._spent, branch)) - held))
         self._trees = trees
+        self._finished.clear()
 
     def _spent(self, process: Process) -> float:
         before = self._before.get(process.identity)
@@ -471,7 +508,6 @@ class Scope:
 
     def charge(self, containers: dict[str, Container]) -> list[Container]:
         """The containers this scope uses now, each charged for what it spent since the last sample."""
-        members = {pid for pid, _ in self._members}
         used = []
         for key, container in containers.items():
             started_since = container.created >= self._opened
@@ -480,7 +516,7 @@ class Scope:
             before = self._container_spent.get(key, 0.0 if started_since else container.cpu_seconds)
             # Two threads can read the daemon at once and arrive here in the other order.
             spent = self._container_spent[key] = max(container.cpu_seconds, before)
-            if started_since if container.users is None else container.users & members:
+            if started_since if container.users is None else container.users & self._recent:
                 self.usage.container_cpu_seconds += spent - before
                 self._containers_used[key] = started_since
                 used.append(container)
@@ -520,11 +556,16 @@ class Monitor:
         self._names: dict[tuple[Identity, str], str] = {}
         self._containers: Containers | None = None
         self._scopes: list[Scope] = []
-        self._run_scope: Scope | None = None
-        self._carriers: dict[Identity, bool] = {}
+        # The open runs, each inside the one before it.
+        self._runs: list[Scope] = []
+        # The scopes each command was started in: other runs may be open by the time it ends.
+        self._watching: dict[int, set[Scope]] = {}
+        self._carriers: dict[tuple[Identity, bytes], bool] = {}
         # Each process's last exact read: its counters then, what they counted twice, and the children it had.
         self._exact: dict[Identity, tuple[int, int, frozenset[int]]] = {}
         self._exact_seconds = 0.0
+        # When the processes that share may be read exactly again although none of them changed.
+        self._reread_at = 0.0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -542,11 +583,11 @@ class Monitor:
         os.environ[RUN_MARKER] = f"{outer or ';'}{name};"
         try:
             with self._open(containers=containers, marker=f";{name};".encode()) as scope:
-                self._run_scope = scope
+                self._runs.append(scope)
                 try:
                     yield scope
                 finally:
-                    self._run_scope = None
+                    self._runs.remove(scope)
         finally:
             if outer is None:
                 del os.environ[RUN_MARKER]
@@ -587,7 +628,8 @@ class Monitor:
 
     def watch(self, scope: Scope, pid: int) -> None:
         with self._lock:
-            for each in {scope, self._run_scope} - {None}:
+            self._watching[pid] = {scope, *self._runs}
+            for each in self._watching[pid]:
                 each.add_root(pid)
 
     def wait(self, scope: Scope, process: subprocess.Popen) -> int:
@@ -600,15 +642,17 @@ class Monitor:
 
     def ended(self, scope: Scope, pid: int, cpu_seconds: float) -> None:
         with self._lock:
-            for each in {scope, self._run_scope} - {None}:
-                each.finish_root(pid, cpu_seconds)
+            for each in self._watching.pop(pid, {scope, *self._runs}):
+                # One that closed meanwhile has charged the command as still running.
+                if each in self._scopes:
+                    each.finish_root(pid, cpu_seconds)
 
     def carries(self, process: Process, marker: bytes) -> bool:
         # One read per process: an environment is fixed once the program starts.
-        known = self._carriers.get(process.identity)
-        if known is None:
-            known = self._carriers[process.identity] = self._processes.carries(process.pid, marker)
-        return known
+        key = process.identity, marker
+        if key not in self._carriers:
+            self._carriers[key] = self._processes.carries(process.pid, marker)
+        return self._carriers[key]
 
     def name(self, process: Process) -> str:
         if self._name is None:
@@ -647,6 +691,12 @@ class Monitor:
 
     def _sample(self, containers: dict[str, Container]) -> None:
         table, children = self._tables()
+        began = time.monotonic()
+        due = began >= self._reread_at
+        # Read once for all scopes: the counters of each process, and which ones were read exactly.
+        bounds: dict[int, int] = {}
+        fresh: set[int] = set()
+        repeated = 0.0
         for scope in self._scopes:
             scope.sampled()
             current = scope.observe(table, children)
@@ -656,35 +706,58 @@ class Monitor:
                     self.name(process)
             held = [(container.image, container.memory_bytes) for container in scope.charge(containers)] if scope.containers else []
             in_containers, usage = sum(size for _, size in held), scope.usage
-            bounds = {process.pid: self._processes.bound(process.pid) for process in current}
-            most = sum(bounds.values())
+            for process in current:
+                if process.pid not in bounds:
+                    bounds[process.pid] = self._processes.bound(process.pid)
             scope.held(self._by_name(current, bounds))
-            if most <= usage.peak_process_bytes and in_containers + most <= usage.peak_memory_bytes:
+            if not usage.exceeded_by(sum(bounds[process.pid] for process in current), in_containers):
                 continue
-            held += [(self.name(process), self._memory(process, bounds[process.pid], frozenset(children.get(process.pid, ())))) for process in current]
+            self._read_exactly([process for process in current if self._changed(process, bounds, children)], bounds, children, fresh)
+            # No counter changes when a relative forks or ends, or writes to a page and so gets its own copy. Those that
+            # share are read again when that is affordable, and before their last reading would set a new peak.
+            if due or usage.exceeded_by(sum(self._held(process, bounds) for process in current), in_containers):
+                shared = [process for process in current if process.pid not in fresh and self._shares(process)]
+                repeated += self._read_exactly(shared, bounds, children, fresh)
+            held += [(self.name(process), self._held(process, bounds)) for process in current]
             total = sum(size for _, size in held)
             usage.peak_process_bytes = max(usage.peak_process_bytes, total - in_containers)
             if total > usage.peak_memory_bytes:
                 usage.peak_memory_bytes = total
                 usage.peak_holders = _largest(held)
+        self._reread_at = max(self._reread_at, began + repeated / SAMPLING_SHARE)
 
     def _by_name(self, processes: list[Process], bounds: dict[int, int]) -> dict[str, int]:
         held: dict[str, int] = {}
         for process in processes:
-            _, twice, _ = self._exact.get(process.identity, (0, 0, None))
             name = self.name(process)
-            held[name] = held.get(name, 0) + max(bounds[process.pid] - twice, 0)
+            held[name] = held.get(name, 0) + self._held(process, bounds)
         return held
 
-    def _memory(self, process: Process, bound: int, children: frozenset[int]) -> int:
-        counted, twice, had = self._exact.get(process.identity, (0, 0, None))
+    def _held(self, process: Process, bounds: dict[int, int]) -> int:
+        """What its counters say now, less what they counted twice at its last exact read."""
+        _, twice, _ = self._exact.get(process.identity, (0, 0, None))
+        return max(bounds[process.pid] - twice, 0)
+
+    def _changed(self, process: Process, bounds: dict[int, int], children: dict[int, list[int]]) -> bool:
         # A fork splits the parent's pages with the child and an exit gives them back, both without changing its counters.
-        if children != had or abs(bound - counted) > counted * REREAD_CHANGE:
-            began = time.thread_time()
-            counted, twice = bound, max(bound - self._processes.memory(process.pid), 0)
-            self._exact[process.identity] = counted, twice, children
-            self._exact_seconds += time.thread_time() - began
-        return max(bound - twice, 0)
+        counted, _, had = self._exact.get(process.identity, (0, 0, None))
+        return had != frozenset(children.get(process.pid, ())) or abs(bounds[process.pid] - counted) > counted * REREAD_CHANGE
+
+    def _shares(self, process: Process) -> bool:
+        counted, twice, _ = self._exact[process.identity]
+        return twice > counted * REREAD_CHANGE
+
+    def _read_exactly(self, processes: list[Process], bounds: dict[int, int], children: dict[int, list[int]], fresh: set[int]) -> float:
+        """Read each process's page tables, and say how long that took."""
+        began = time.thread_time()
+        for process in processes:
+            # The counters again, right before: what the process freed since they were read would pass for shared pages.
+            bound = bounds[process.pid] = self._processes.bound(process.pid)
+            self._exact[process.identity] = bound, max(bound - self._processes.memory(process.pid), 0), frozenset(children.get(process.pid, ()))
+            fresh.add(process.pid)
+        spent = time.thread_time() - began
+        self._exact_seconds += spent
+        return spent
 
     def _guarded(self, step: Callable[[], object]) -> None:
         """A measurement that breaks is reported as broken; it never stops the command it measures."""
@@ -700,7 +773,8 @@ class Monitor:
         while not self._stop.wait(delay):
             began, exact = time.thread_time(), self._exact_seconds
             self.sample()
-            # Exact reads are left out: they are rare, and they come while memory grows, when a longer wait misses the peak.
+            # Exact reads are left out. Those after a change come while memory grows, when a longer wait misses the peak, and
+            # the others keep to the same share of a core by themselves.
             spent = time.thread_time() - began - (self._exact_seconds - exact)
             delay = max(self._sample_seconds, spent / SAMPLING_SHARE)
 
