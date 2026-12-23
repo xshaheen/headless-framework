@@ -1844,13 +1844,15 @@ test-package-verifier: ## Run isolated positive and negative package-verifier fi
 	./tests/scripts/verify-packages-tests.sh
 
 # Benchmarks report evidence; nothing gates on them. BENCH_AREA names a project under benchmarks/
-# (Blobs, Caching, Checks, Idempotency.ResponseReplay, Jobs, Messaging, Serializer, Threading). The JSON export is what
+# (Api.MinimalApi, Blobs, Caching, Checks, Idempotency.ResponseReplay, Jobs, Messaging, Serializer, Threading). The JSON export is what
 # bench-compare reads; the default `short` job trades precision for a run an agent can wait on.
 # Every run happens in a temporary worktree: BenchmarkDotNet locates its project by searching the
 # repository for <name>.csproj, and the copies under .worktrees/ make that search ambiguous. The
 # working tree is captured as a throwaway commit built through a temporary index (`git add -A`), so
 # uncommitted changes and untracked, non-ignored files (a new benchmark project) are both included
 # without touching the real index or the stash list.
+# DOTNET_ROLL_FORWARD keeps the run on the target framework's runtime: the SDK's default for an executable is
+# LatestMajor, so a machine with a newer .NET would measure that one, or stop when BenchmarkDotNet does not know it.
 BENCH_AREA ?=
 BENCH_FILTER ?= *
 BENCH_JOB ?= short
@@ -1860,7 +1862,7 @@ BENCH_RUN = bench_run() { \
 	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")"; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
-	(cd "$$tree" && env -u DOTNET_TieredPGO $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
+	(cd "$$tree" && env -u DOTNET_TieredPGO DOTNET_ROLL_FORWARD=LatestMinor $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
 	git worktree remove --force "$$tree" >/dev/null 2>&1 || rm -rf "$$tree"; return $$rc; }; \
 	working_tree_ref() { \
 	local head dir tree rc; head="$$(git rev-parse HEAD)" || return 1; \
