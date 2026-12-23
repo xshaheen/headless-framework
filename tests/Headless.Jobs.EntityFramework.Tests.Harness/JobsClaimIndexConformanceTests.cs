@@ -152,6 +152,91 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         Sorts(plan).Should().BeFalse("the index hands the window each cron job's occurrences newest first");
     }
 
+    [Fact]
+    public virtual async Task retention_purge_reads_expired_runs_oldest_first_from_the_retention_indexes()
+    {
+        var ct = AbortToken;
+        var capture = new ParameterizedSqlCapture();
+        await using var host = await fixture.StartHostAsync(
+            "claim-index-retention",
+            start: false,
+            interceptor: capture,
+            cancellationToken: ct
+        );
+        await _SeedOccurrenceHistoryAsync(host, ct);
+        await _SeedFinishedJobsAsync(host, ct);
+        await using var db = await _CreateDbContextAsync(host, ct);
+        capture.Clear();
+
+        await host.Persistence.PurgeFinishedJobsAsync(
+            new FinishedJobPurgeRequest
+            {
+                SucceededRetention = TimeSpan.FromDays(1),
+                MaxBatchSize = 10,
+                MaxBatches = 1,
+            },
+            ct
+        );
+
+        await using var connection = fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await PreferIndexAsync(connection, ct);
+
+        // Both occurrence and job reads are ordered; the job read is the one that does not name the occurrence table.
+        var ordered = capture.Statements.Where(x => x.Text.Contains("ORDER BY", StringComparison.Ordinal)).ToArray();
+        var occurrences = fixture.JobsTable("CronJobOccurrences");
+        var occurrenceRead = ordered.First(x => x.Text.Contains(occurrences, StringComparison.Ordinal));
+        var jobRead = ordered.First(x => !x.Text.Contains(occurrences, StringComparison.Ordinal));
+
+        await using var occurrenceCommand = occurrenceRead.CreateCommand(connection);
+        var occurrencePlan = await ExplainAsync(occurrenceCommand, ct);
+        occurrencePlan.Should().Contain(_RetentionIndexName<CronJobOccurrenceEntity<CronJobEntity>>(db));
+        Sorts(occurrencePlan).Should().BeFalse("the index returns the oldest occurrences first; {0}", occurrencePlan);
+
+        await using var jobCommand = jobRead.CreateCommand(connection);
+        var jobPlan = await ExplainAsync(jobCommand, ct);
+        jobPlan.Should().Contain(_RetentionIndexName<TimeJobEntity>(db));
+        Sorts(jobPlan).Should().BeFalse("the index returns the oldest jobs first; {0}", jobPlan);
+    }
+
+    private static string _RetentionIndexName<TEntity>(JobsDbContext db) =>
+        db
+            .Model.FindEntityType(typeof(TEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index
+                    .Properties.Select(p => p.Name)
+                    .SequenceEqual([
+                        nameof(TimeJobEntity.Status),
+                        nameof(TimeJobEntity.ExecutedAt),
+                        nameof(TimeJobEntity.Id),
+                    ])
+            )
+            .GetDatabaseName()!;
+
+    private async Task _SeedFinishedJobsAsync(StartedJobsHost host, CancellationToken ct)
+    {
+        var past = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await using var db = await _CreateDbContextAsync(host, ct);
+        db.Set<TimeJobEntity>()
+            .AddRange(
+                Enumerable
+                    .Range(0, _FinishedRows)
+                    .Select(i => new TimeJobEntity
+                    {
+                        Id = Guid.NewGuid(),
+                        Function = "retention-index",
+                        Status = JobStatus.Succeeded,
+                        ExecutionTime = past.UtcDateTime,
+                        ExecutedAt = past.AddMinutes(i),
+                        CreatedAt = past,
+                        UpdatedAt = past,
+                    })
+            );
+        await db.SaveChangesAsync(ct);
+        await _AnalyzeTableAsync(fixture.QualifiedTimeJobsTable, ct);
+    }
+
     private const int _CronJobs = 10;
     private const int _OccurrencesPerCronJob = 500;
 

@@ -26,7 +26,8 @@ internal sealed class JobsFallbackBackgroundService(
     IOptions<CoordinationOptions>? coordinationOptions = null,
     JobsFallbackWake? wake = null,
     IClusterDutyElection? dutyElection = null,
-    JobsMetrics? metrics = null
+    JobsMetrics? metrics = null,
+    IOptions<JobsRetentionOptions>? retentionOptions = null
 ) : BackgroundService
 {
     private readonly JobsMetrics _metrics = metrics ?? JobsMetrics.Default;
@@ -34,6 +35,9 @@ internal sealed class JobsFallbackBackgroundService(
     internal const string StallReclaimDuty = "jobs.stall-reclaim";
     internal const string OrphanReclaimDuty = "jobs.orphan-reclaim";
     internal const string ReservationsDuty = "jobs.reservations";
+    internal const string RetentionDuty = "jobs.retention";
+
+    private readonly JobsRetentionOptions _retention = retentionOptions?.Value ?? new JobsRetentionOptions();
 
     // Only the durable path shares its rows with other hosts. The in-memory store is this process's alone, so every
     // host must sweep its own even when coordination is registered for something else.
@@ -43,10 +47,12 @@ internal sealed class JobsFallbackBackgroundService(
     private IClusterDuty? _stallDuty;
     private IClusterDuty? _orphanDuty;
     private IClusterDuty? _reservationDuty;
+    private IClusterDuty? _retentionDuty;
     private int _started;
     private long _lastOrphanSweepTimestamp;
     private long _lastStallSweepTimestamp;
     private long _lastReservationSweepTimestamp;
+    private long _lastRetentionSweepTimestamp;
     private readonly TimeSpan _fallbackJobPeriod = schedulerOptions.FallbackIntervalChecker;
 
     // One cadence with the dead-owner bridge, which resolves the same value and logs the clamp. Only the durable path
@@ -141,6 +147,7 @@ internal sealed class JobsFallbackBackgroundService(
                 await _ReclaimStalledResourcesAsync(loopToken).ConfigureAwait(false);
                 await _ReclaimOrphanedOwnersAsync(loopToken).ConfigureAwait(false);
                 await _DeleteExpiredReservationsAsync(loopToken).ConfigureAwait(false);
+                await _PurgeFinishedJobsAsync(loopToken).ConfigureAwait(false);
 
                 var functions = await internalJobsManager.RunTimedOutTickers(loopToken).ConfigureAwait(false);
 
@@ -249,6 +256,12 @@ internal sealed class JobsFallbackBackgroundService(
         {
             _orphanDuty ??= _dutyElection.Declare(OrphanReclaimDuty, OrphanSweepInterval);
         }
+
+        // Retention is opt-in per host, so only a host that would delete something competes for the duty.
+        if (_retention.IsEnabled)
+        {
+            _retentionDuty ??= _dutyElection.Declare(RetentionDuty, _fallbackJobPeriod);
+        }
     }
 
     private void _WithdrawDuties()
@@ -259,6 +272,8 @@ internal sealed class JobsFallbackBackgroundService(
         _reservationDuty = null;
         _orphanDuty?.Dispose();
         _orphanDuty = null;
+        _retentionDuty?.Dispose();
+        _retentionDuty = null;
     }
 
     // Runs on the way out of the queuing loop, possibly while an exception unwinds, so it never throws: a fault here
@@ -366,6 +381,47 @@ internal sealed class JobsFallbackBackgroundService(
             }
         }
         _reservationDuty?.RecordProgress();
+    }
+
+    // Deletes finished runs past their retention window. Gated like the sweeps above, and bounded per pass so the first
+    // sweep over a long history cannot hold back the timed-out work behind it. Unlike them it recovers nothing, so its
+    // failure is logged here instead of ending the pass before that work is re-dispatched.
+    private async Task _PurgeFinishedJobsAsync(CancellationToken cancellationToken)
+    {
+        if (
+            !_retention.IsEnabled
+            || (
+                _lastRetentionSweepTimestamp != 0
+                && timeProvider.GetElapsedTime(_lastRetentionSweepTimestamp) < _fallbackJobPeriod
+            )
+        )
+        {
+            return;
+        }
+
+        _lastRetentionSweepTimestamp = timeProvider.GetTimestamp();
+
+        if (_retentionDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
+        try
+        {
+            var purged = await internalJobsManager
+                .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, cancellationToken)
+                .ConfigureAwait(false);
+            _retentionDuty?.RecordProgress();
+
+            if (purged.PurgedTimeJobs + purged.PurgedCronJobOccurrences > 0)
+            {
+                logger.LogJobsRetentionSwept(purged.PurgedTimeJobs, purged.PurgedCronJobOccurrences);
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsRetentionSweepFailed(exception, _fallbackJobPeriod);
+        }
     }
 
     // Recovers rows stamped by an owner identity that is no longer a live member: a Dead identity, a superseded
@@ -528,4 +584,23 @@ internal static partial class JobsFallbackBackgroundServiceLog
             + "their lease lapses and the next sweep takes them."
     )]
     internal static partial void LogJobsFallbackReleaseFailed(this ILogger logger, Exception exception, int count);
+
+    [LoggerMessage(
+        EventId = 3205,
+        Level = LogLevel.Warning,
+        Message = "The finished-run retention sweep failed; expired runs stay until it runs again in {FallbackPeriod}."
+    )]
+    internal static partial void LogJobsRetentionSweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
+
+    [LoggerMessage(
+        EventId = 3206,
+        Level = LogLevel.Information,
+        Message = "Deleted finished runs past their retention window: {TimeJobCount} time jobs and {OccurrenceCount} "
+            + "cron occurrences."
+    )]
+    internal static partial void LogJobsRetentionSwept(this ILogger logger, int timeJobCount, int occurrenceCount);
 }

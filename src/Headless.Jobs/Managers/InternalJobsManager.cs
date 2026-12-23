@@ -3008,6 +3008,24 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         );
     }
 
+    public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+        TimeSpan? succeededRetention,
+        TimeSpan? failedRetention,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return persistenceProvider.PurgeFinishedJobsAsync(
+            new FinishedJobPurgeRequest
+            {
+                SucceededRetention = succeededRetention,
+                FailedRetention = failedRetention,
+                MaxBatchSize = JobValueLimits.DefaultFinishedJobPurgeBatchSize,
+                MaxBatches = JobValueLimits.DefaultFinishedJobPurgeMaxBatches,
+            },
+            cancellationToken
+        );
+    }
+
     public async Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default)
     {
         var result = await persistenceProvider
