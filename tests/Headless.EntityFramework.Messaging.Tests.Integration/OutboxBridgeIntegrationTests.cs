@@ -852,6 +852,11 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
 
         var provider = services.BuildServiceProvider();
 
+        // Initialize messaging outbox tables and EF business tables in the shared database BEFORE running startup
+        // validators (which verify that the Messaging schema steps have been applied). The messaging host is
+        // intentionally not started, so the relay never drains rows — outbox-row assertions stay deterministic.
+        await provider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
+
         if (useTenancySeamPropagation)
         {
             foreach (var validator in provider.GetServices<IHeadlessStartupValidator>())
@@ -859,10 +864,6 @@ public sealed partial class OutboxBridgeIntegrationTests(OutboxBridgeTestFixture
                 await validator.ValidateAsync(AbortToken);
             }
         }
-
-        // Initialize messaging outbox tables and EF business tables in the shared database. The messaging host
-        // is intentionally not started, so the relay never drains rows — outbox-row assertions stay deterministic.
-        await provider.GetRequiredService<SchemaRunner>().ApplyAsync(AbortToken);
 
         await using var scope = provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<BridgeTestDbContext>();
