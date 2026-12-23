@@ -11,6 +11,7 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -26,6 +27,7 @@ public sealed class RunToCompletionTests : TestBase
     [Theory]
     [InlineData("/orders/detached", false)]
     [InlineData("/orders/attached", true)]
+    [InlineData("/mvc/orders", false)]
     public async Task should_finish_the_write_after_the_client_disconnects(string path, bool expectedCancelled)
     {
         // given
@@ -69,6 +71,8 @@ public sealed class RunToCompletionTests : TestBase
         );
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.AddHeadless(options => options.OpenTelemetry.Enabled = false);
+        builder.Services.AddControllers().AddApplicationPart(typeof(OrderWritesController).Assembly);
+        builder.Services.AddSingleton(new OrderWork(saveAsync));
 
         var app = builder.Build();
         app.UseHeadless();
@@ -90,27 +94,29 @@ public sealed class RunToCompletionTests : TestBase
             }
         );
 
-        var save = async (
-            OrderBody body,
-            HttpContext context,
-            ICancellationTokenProvider tokens,
-            CancellationToken cancellationToken
-        ) =>
+        var save = async (OrderBody body, HttpContext context, OrderWork work, CancellationToken cancellationToken) =>
         {
-            _handling.TrySetResult();
-            await _disconnected.Task.WaitAsync(AbortToken);
-            observed.Add(cancellationToken.IsCancellationRequested);
-            observed.Add(context.RequestAborted.IsCancellationRequested);
-            observed.Add(tokens.Token.IsCancellationRequested);
+            await work.SaveAsync(context, cancellationToken);
 
             return body.Name;
         };
 
         app.MapPost("/orders/detached", save).RunToCompletion();
         app.MapPost("/orders/attached", save);
+        app.MapControllers().RunToCompletion();
         await app.StartAsync(AbortToken);
 
         return app;
+
+        async Task saveAsync(HttpContext context, CancellationToken cancellationToken)
+        {
+            _handling.TrySetResult();
+            await _disconnected.Task.WaitAsync(AbortToken);
+            var tokens = context.RequestServices.GetRequiredService<ICancellationTokenProvider>();
+            observed.Add(cancellationToken.IsCancellationRequested);
+            observed.Add(context.RequestAborted.IsCancellationRequested);
+            observed.Add(tokens.Token.IsCancellationRequested);
+        }
     }
 
     private static async Task<Socket> _ConnectAsync(WebApplication app)
@@ -136,4 +142,19 @@ public sealed class RunToCompletionTests : TestBase
     }
 
     private sealed record OrderBody(string Name);
+}
+
+public sealed record OrderWork(Func<HttpContext, CancellationToken, Task> SaveAsync);
+
+[ApiController]
+[Route("mvc/orders")]
+public sealed class OrderWritesController(OrderWork work) : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> SaveAsync(CancellationToken cancellationToken)
+    {
+        await work.SaveAsync(HttpContext, cancellationToken);
+
+        return NoContent();
+    }
 }

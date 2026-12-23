@@ -60,6 +60,10 @@ public static class SetupMinimalApi
     /// options for <c>Microsoft.AspNetCore.Http.Json.JsonOptions</c> (camel-case, enum strings, etc.)
     /// with indented output enabled in Development and Test environments.
     /// </summary>
+    /// <remarks>
+    /// Enums outside the body bind by the host's <c>EnumNaming</c> when it has one, and a request is refused for its
+    /// content type only after CORS, authentication, rate limiting, and authorization ran.
+    /// </remarks>
     /// <param name="services">The service collection to configure.</param>
     /// <returns><paramref name="services"/> for chaining.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
@@ -76,6 +80,7 @@ public static class SetupMinimalApi
     /// options for <c>Microsoft.AspNetCore.Http.Json.JsonOptions</c> (camel-case, enum strings, etc.)
     /// with indented output enabled in Development and Test environments.
     /// </summary>
+    /// <remarks><inheritdoc cref="ConfigureHeadlessMinimalApi(IServiceCollection)" path="/remarks"/></remarks>
     /// <param name="builder">The <see cref="WebApplicationBuilder"/> to configure.</param>
     /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
     public static void ConfigureHeadlessMinimalApi(this WebApplicationBuilder builder)

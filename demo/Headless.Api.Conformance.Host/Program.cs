@@ -69,6 +69,7 @@ builder.Services.AddHeadlessHttpIdempotency(options => options.InFlightLease = s
 var app = builder.Build();
 
 app.UseHeadless();
+app.UseRequestLocalization("en", "ar");
 app.UseRouting();
 app.UseCors(HeadlessCorsConstants.RestrictedCors);
 app.UseAuthentication();

@@ -36,7 +36,7 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 | `PUT /customers/{id}` `{ name, tags }` + `If-Match` | 200 with a new `ETag`. The id comes from the route and the rest from the body. 428 and 412 as for notes. |
 | `POST /customers/{id}/archive` | 204. Reads no body and finishes even when the client disconnects. |
 | `POST /customers/{id}/documents` (multipart `Title`, `Note`, `File`) | 200 `{ customerId, title, note, fileName, length }`. A blank `Note` is `null`; a blank `Title`: 400. |
-| `GET /customers/{id}/export` | 200 with a `text/csv` attachment. |
+| `GET /customers/{id}/export` | 200 with the customer as a JSON attachment. |
 | `GET /customers/statuses` | 200 `{ items: [{ value, displayName, ... }] }` in the request's language, with `Vary: Accept-Language`. |
 | `POST /orders` `{ item, delayMs? }` + `Idempotency-Key` | 201. A repeat with the same key replays the response with `Idempotent-Replayed: true`. A concurrent repeat while `delayMs` holds the first: 409 `g:idempotency_in_flight` with `Retry-After`. No key: 400 `g:idempotency_key_required`. |
 | `POST /uploads` (multipart) | 200 `{ contentType, boundary, fields, files[] }` echoing what the server parsed. |

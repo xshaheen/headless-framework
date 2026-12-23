@@ -97,6 +97,10 @@ public static class RouteBuilderExtensions
     /// Take the token as a parameter of the handler. One held inside an <c>[AsParameters]</c> type is copied before it
     /// can be replaced, so building such an endpoint throws an <see cref="InvalidOperationException"/> naming the member.
     /// </para>
+    /// <para>
+    /// On <c>MapControllers()</c> it covers every MVC action. For one action, pass
+    /// <see cref="CancellationToken.None"/> to the calls that must finish.
+    /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
     /// <param name="builder">The builder to configure.</param>

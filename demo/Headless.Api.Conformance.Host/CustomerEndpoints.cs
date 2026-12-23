@@ -1,6 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Text;
+using System.Text.Json;
 using Headless;
 using Headless.Api;
 using Mediator;
@@ -59,9 +59,9 @@ public static class CustomerEndpoints
         customers.MapGet("/{id:guid}/export", (Guid id, CustomerStore store) =>
         {
             var customer = store.Get(id);
-            var csv = $"id,name\n{customer.Id},{customer.Name}\n";
+            var content = JsonSerializer.SerializeToUtf8Bytes(customer, JsonSerializerOptions.Web);
 
-            return TypedResults.File(Encoding.UTF8.GetBytes(csv), "text/csv", $"customer-{customer.Id:N}.csv");
+            return TypedResults.File(content, "application/json", $"customer-{customer.Id:N}.json");
         });
     }
 }

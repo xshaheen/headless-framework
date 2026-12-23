@@ -30,11 +30,14 @@ public sealed class CustomerEndpointsTests : TestBase
         ((int)all["total"]!).Should().Be(2);
 
         var filtered = await client.GetFromJsonAsync<JsonObject>(
-            "/customers?tags=retail&tags=north&search=cont&size=5&page=1",
+            "/customers?tags=retail&tags=north&size=5&page=1",
             AbortToken
         );
         ((int)filtered!["size"]!).Should().Be(5);
         filtered["items"]!.AsArray().Select(x => (string?)x!["name"]).Should().Equal("Contoso");
+
+        var searched = await client.GetFromJsonAsync<JsonObject>("/customers?search=fab", AbortToken);
+        searched!["items"]!.AsArray().Select(x => (string?)x!["name"]).Should().Equal("Fabrikam");
 
         using var malformed = await client.GetAsync("/customers?size=many", AbortToken);
         await _ShouldBeProblemAsync(malformed, HttpStatusCode.BadRequest);
@@ -99,18 +102,25 @@ public sealed class CustomerEndpointsTests : TestBase
         await _ShouldBeProblemAsync(refused, HttpStatusCode.BadRequest);
     }
 
-    [Fact]
-    public async Task should_answer_the_lookup_in_the_requested_language()
+    [Theory]
+    [InlineData("en", "Active", "Archived")]
+    [InlineData("ar", "نشط", "مؤرشف")]
+    public async Task should_answer_the_lookup_in_the_requested_language(
+        string language,
+        string active,
+        string archived
+    )
     {
         await using var host = _StartHost();
         using var client = await _CreateSignedInClientAsync(host);
+        client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(language);
 
         using var response = await client.GetAsync("/customers/statuses", AbortToken);
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         response.Headers.Vary.Should().Contain("Accept-Language");
         var lookup = await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken);
-        lookup!["items"]!.AsArray().Select(x => (string?)x!["displayName"]).Should().Equal("Active", "Archived");
+        lookup!["items"]!.AsArray().Select(x => (string?)x!["displayName"]).Should().Equal(active, archived);
     }
 
     [Fact]
@@ -122,8 +132,8 @@ public sealed class CustomerEndpointsTests : TestBase
 
         using var export = await client.GetAsync($"/customers/{id}/export", AbortToken);
         export.StatusCode.Should().Be(HttpStatusCode.OK);
-        export.Content.Headers.ContentType!.MediaType.Should().Be("text/csv");
-        export.Content.Headers.ContentDisposition!.FileName.Should().Be($"customer-{id:N}.csv");
+        export.Content.Headers.ContentType!.MediaType.Should().Be("application/json");
+        export.Content.Headers.ContentDisposition!.FileName.Should().Be($"customer-{id:N}.json");
         (await export.Content.ReadAsStringAsync(AbortToken)).Should().Contain("Contoso");
 
         using var missing = await client.GetAsync($"/customers/{Guid.NewGuid()}/export", AbortToken);

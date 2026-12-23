@@ -31,7 +31,8 @@ internal sealed class RunToCompletionEndpointFilter : IEndpointFilter
 
     public ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
-        // Services that read the token from the request, such as ICancellationTokenProvider, see the same one.
+        // Services that read the token from the request, such as ICancellationTokenProvider, see the same one. It is not
+        // put back afterwards, because a filter or middleware around the handler may still have the work to commit.
         context.HttpContext.RequestAborted = CancellationToken.None;
 
         for (var index = 0; index < context.Arguments.Count; index++)
