@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "SBytePrimitive"/></summary>
 public sealed class SBytePrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<SBytePrimitive, sbyte>
 {
-    public SBytePrimitiveValueConverter() : base(v => v, v => v) { }
+    public SBytePrimitiveValueConverter() : base(v => (sbyte)v, v => (SBytePrimitive)v) { }
 
-    public SBytePrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public SBytePrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (sbyte)v, v => (SBytePrimitive)v, mappingHints) { }
 }

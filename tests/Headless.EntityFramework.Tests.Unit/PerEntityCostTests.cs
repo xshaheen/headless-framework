@@ -199,7 +199,8 @@ public sealed class PerEntityCostTests : TestBase
 
         public UserId? CreatedById { get; private set; }
 
-        public static Note CreatedBy(string userId) => new() { Id = Guid.CreateVersion7(), CreatedById = userId };
+        public static Note CreatedBy(string userId) =>
+            new() { Id = Guid.CreateVersion7(), CreatedById = new UserId(userId) };
     }
 
     public sealed class Folder : AggregateRoot<Guid>

@@ -41,7 +41,7 @@ public readonly partial struct ShortPrimitive : global::System.IEquatable<ShortP
     public Type GetUnderlyingPrimitiveType() => typeof(short);
 
     /// <inheritdoc/>
-    public short GetUnderlyingPrimitiveValue() => this;
+    public short GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private short _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct ShortPrimitive : global::System.IEquatable<ShortP
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static ShortPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => short.Parse(s, provider);
+    public static ShortPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(short.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -290,25 +290,25 @@ public readonly partial struct ShortPrimitive : global::System.IEquatable<ShortP
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "short"/> to <see cref = "ShortPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "short"/> to <see cref = "ShortPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator ShortPrimitive(short value) => new(value);
+    public static explicit operator ShortPrimitive(short value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "short"/> (nullable) to <see cref = "ShortPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator ShortPrimitive?(short? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "ShortPrimitive"/> to <see cref = "short"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator short(ShortPrimitive value) => (short)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "ShortPrimitive"/> (nullable) to <see cref = "short"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "short"/> (nullable) to <see cref = "ShortPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator short?(ShortPrimitive? value) => value is null ? null : (short?)value.Value._valueOrThrow;
+    public static explicit operator ShortPrimitive?(short? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "ShortPrimitive"/> to <see cref = "short"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator short(ShortPrimitive value) => (short)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "ShortPrimitive"/> (nullable) to <see cref = "short"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator short?(ShortPrimitive? value) => value is null ? null : (short?)value.Value._valueOrThrow;
 
     #endregion
 

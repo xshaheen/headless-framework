@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "GuidPrimitive"/></summary>
 public sealed class GuidPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<GuidPrimitive, Guid>
 {
-    public GuidPrimitiveValueConverter() : base(v => v, v => v) { }
+    public GuidPrimitiveValueConverter() : base(v => (Guid)v, v => (GuidPrimitive)v) { }
 
-    public GuidPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public GuidPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (Guid)v, v => (GuidPrimitive)v, mappingHints) { }
 }

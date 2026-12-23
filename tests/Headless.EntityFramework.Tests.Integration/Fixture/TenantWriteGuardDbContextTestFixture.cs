@@ -33,7 +33,7 @@ public abstract class TenantWriteGuardDbContextTestFixtureBase : IAsyncLifetime
 
     public TestCurrentTenant CurrentTenant { get; } = new();
 
-    public TestCurrentUser CurrentUser { get; } = new() { UserId = UserId };
+    public TestCurrentUser CurrentUser { get; } = new() { UserId = new(UserId) };
 
     public async ValueTask InitializeAsync()
     {

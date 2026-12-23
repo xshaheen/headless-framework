@@ -151,7 +151,7 @@ public sealed class StampVisibilityTests : TestBase
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddSingleton<TimeProvider>(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(Now));
-            services.AddSingleton<ICurrentUser>(new TestCurrentUser { UserId = "user-1", IsAuthenticated = true });
+            services.AddSingleton<ICurrentUser>(new TestCurrentUser { UserId = new("user-1"), IsAuthenticated = true });
             services.AddSingleton(harness.Observer);
             services.AddHeadlessDbContext<StampDbContext>(
                 options => options.UseSqlite(harness._connection),
@@ -197,7 +197,7 @@ public sealed class StampVisibilityTests : TestBase
 
         public UserId? CreatedById { get; private set; }
 
-        public void SetCreator(string userId) => CreatedById = userId;
+        public void SetCreator(string userId) => CreatedById = new UserId(userId);
     }
 
     public sealed class TenantRow : Entity<Guid>, IMultiTenant

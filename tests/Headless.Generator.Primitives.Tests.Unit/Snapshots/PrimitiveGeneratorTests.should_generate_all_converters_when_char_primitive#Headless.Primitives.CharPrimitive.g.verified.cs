@@ -41,7 +41,7 @@ public readonly partial struct CharPrimitive : global::System.IEquatable<CharPri
     public Type GetUnderlyingPrimitiveType() => typeof(char);
 
     /// <inheritdoc/>
-    public char GetUnderlyingPrimitiveValue() => this;
+    public char GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private char _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct CharPrimitive : global::System.IEquatable<CharPri
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static CharPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => s.Length == 1 ? s[0] : throw new global::System.FormatException("String must be exactly one character long.");
+    public static CharPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(s.Length == 1 ? s[0] : throw new global::System.FormatException("String must be exactly one character long."));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -291,25 +291,25 @@ public readonly partial struct CharPrimitive : global::System.IEquatable<CharPri
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "char"/> to <see cref = "CharPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "char"/> to <see cref = "CharPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator CharPrimitive(char value) => new(value);
+    public static explicit operator CharPrimitive(char value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "char"/> (nullable) to <see cref = "CharPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator CharPrimitive?(char? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "CharPrimitive"/> to <see cref = "char"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator char(CharPrimitive value) => (char)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "CharPrimitive"/> (nullable) to <see cref = "char"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "char"/> (nullable) to <see cref = "CharPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator char?(CharPrimitive? value) => value is null ? null : (char?)value.Value._valueOrThrow;
+    public static explicit operator CharPrimitive?(char? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "CharPrimitive"/> to <see cref = "char"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator char(CharPrimitive value) => (char)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "CharPrimitive"/> (nullable) to <see cref = "char"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator char?(CharPrimitive? value) => value is null ? null : (char?)value.Value._valueOrThrow;
 
     #endregion
 

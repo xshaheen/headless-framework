@@ -34,7 +34,7 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
     public Type GetUnderlyingPrimitiveType() => typeof(Guid);
 
     /// <inheritdoc/>
-    public Guid GetUnderlyingPrimitiveValue() => this;
+    public Guid GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private Guid _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -165,7 +165,7 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static OrderId Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => Guid.Parse(s, provider);
+    public static OrderId Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(Guid.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -223,25 +223,25 @@ public readonly partial struct OrderId : global::System.IEquatable<OrderId>
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "Guid"/> to <see cref = "OrderId"/></summary>
+    /// <summary>Explicit conversion from <see cref = "Guid"/> to <see cref = "OrderId"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator OrderId(Guid value) => new(value);
+    public static explicit operator OrderId(Guid value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "Guid"/> (nullable) to <see cref = "OrderId"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator OrderId?(Guid? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "OrderId"/> to <see cref = "Guid"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator Guid(OrderId value) => (Guid)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "OrderId"/> (nullable) to <see cref = "Guid"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "Guid"/> (nullable) to <see cref = "OrderId"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator Guid?(OrderId? value) => value is null ? null : (Guid?)value.Value._valueOrThrow;
+    public static explicit operator OrderId?(Guid? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "OrderId"/> to <see cref = "Guid"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator Guid(OrderId value) => (Guid)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "OrderId"/> (nullable) to <see cref = "Guid"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator Guid?(OrderId? value) => value is null ? null : (Guid?)value.Value._valueOrThrow;
 
     #endregion
 

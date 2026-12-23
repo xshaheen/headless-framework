@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "BoolPrimitive"/></summary>
 public sealed class BoolPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<BoolPrimitive, bool>
 {
-    public BoolPrimitiveValueConverter() : base(v => v, v => v) { }
+    public BoolPrimitiveValueConverter() : base(v => (bool)v, v => (BoolPrimitive)v) { }
 
-    public BoolPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public BoolPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (bool)v, v => (BoolPrimitive)v, mappingHints) { }
 }

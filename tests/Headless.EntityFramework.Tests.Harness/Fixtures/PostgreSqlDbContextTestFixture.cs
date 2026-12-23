@@ -4,6 +4,7 @@ using Headless;
 using Headless.Context;
 using Headless.EntityFramework;
 using Headless.MultiTenancy;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Testcontainers;
 using Microsoft.EntityFrameworkCore;
@@ -22,10 +23,10 @@ public abstract class PostgreSqlDbContextTestFixture<TContext> : IDbContextTestF
     where TContext : DbContext
 {
     private static readonly Faker _Faker = new();
-    private static readonly string _UserId = Guid.NewGuid().ToString();
+    private static readonly UserId _UserId = new(Guid.NewGuid().ToString());
     private static readonly DateTimeOffset _Now = _Faker.Date.RecentOffset().ToUniversalTime();
 
-    public string UserId => _UserId;
+    public UserId UserId => _UserId;
 
     public DateTimeOffset Now => _Now;
 

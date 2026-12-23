@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "DecimalPrimitive"/></summary>
 public sealed class DecimalPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DecimalPrimitive, decimal>
 {
-    public DecimalPrimitiveValueConverter() : base(v => v, v => v) { }
+    public DecimalPrimitiveValueConverter() : base(v => (decimal)v, v => (DecimalPrimitive)v) { }
 
-    public DecimalPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public DecimalPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (DecimalPrimitive)v, mappingHints) { }
 }

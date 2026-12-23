@@ -46,7 +46,7 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
     public Type GetUnderlyingPrimitiveType() => typeof(double);
 
     /// <inheritdoc/>
-    public double GetUnderlyingPrimitiveValue() => this;
+    public double GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private double _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -177,7 +177,7 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static DoublePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => double.Parse(s, provider);
+    public static DoublePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(double.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -295,25 +295,25 @@ public readonly partial struct DoublePrimitive : global::System.IEquatable<Doubl
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "double"/> to <see cref = "DoublePrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "double"/> to <see cref = "DoublePrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DoublePrimitive(double value) => new(value);
+    public static explicit operator DoublePrimitive(double value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "double"/> (nullable) to <see cref = "DoublePrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DoublePrimitive?(double? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "DoublePrimitive"/> to <see cref = "double"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator double(DoublePrimitive value) => (double)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "DoublePrimitive"/> (nullable) to <see cref = "double"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "double"/> (nullable) to <see cref = "DoublePrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator double?(DoublePrimitive? value) => value is null ? null : (double?)value.Value._valueOrThrow;
+    public static explicit operator DoublePrimitive?(double? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "DoublePrimitive"/> to <see cref = "double"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator double(DoublePrimitive value) => (double)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "DoublePrimitive"/> (nullable) to <see cref = "double"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator double?(DoublePrimitive? value) => value is null ? null : (double?)value.Value._valueOrThrow;
 
     #endregion
 

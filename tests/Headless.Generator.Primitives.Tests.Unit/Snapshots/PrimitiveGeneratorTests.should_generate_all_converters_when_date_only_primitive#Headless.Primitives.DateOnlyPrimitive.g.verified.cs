@@ -42,7 +42,7 @@ public readonly partial struct DateOnlyPrimitive : global::System.IEquatable<Dat
     public Type GetUnderlyingPrimitiveType() => typeof(DateOnly);
 
     /// <inheritdoc/>
-    public DateOnly GetUnderlyingPrimitiveValue() => this;
+    public DateOnly GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private DateOnly _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -173,7 +173,7 @@ public readonly partial struct DateOnlyPrimitive : global::System.IEquatable<Dat
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static DateOnlyPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => DateOnly.Parse(s, provider);
+    public static DateOnlyPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(DateOnly.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -306,33 +306,33 @@ public readonly partial struct DateOnlyPrimitive : global::System.IEquatable<Dat
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "DateOnly"/> to <see cref = "DateOnlyPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "DateOnly"/> to <see cref = "DateOnlyPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateOnlyPrimitive(DateOnly value) => new(value);
+    public static explicit operator DateOnlyPrimitive(DateOnly value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "DateOnly"/> (nullable) to <see cref = "DateOnlyPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DateOnlyPrimitive?(DateOnly? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "DateOnlyPrimitive"/> to <see cref = "DateOnly"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateOnly(DateOnlyPrimitive value) => (DateOnly)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "DateOnlyPrimitive"/> (nullable) to <see cref = "DateOnly"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "DateOnly"/> (nullable) to <see cref = "DateOnlyPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DateOnly?(DateOnlyPrimitive? value) => value is null ? null : (DateOnly?)value.Value._valueOrThrow;
+    public static explicit operator DateOnlyPrimitive?(DateOnly? value) => value is null ? null : new(value.Value);
 
-    /// <summary>Implicit conversion from <see cref = "DateOnlyPrimitive"/> to <see cref = "DateTime"/></summary>
+    /// <summary>Explicit conversion from <see cref = "DateOnlyPrimitive"/> to <see cref = "DateOnly"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateTime(DateOnlyPrimitive value) => ((DateOnly)value._valueOrThrow).ToDateTime();
+    public static explicit operator DateOnly(DateOnlyPrimitive value) => (DateOnly)value._valueOrThrow;
 
-    /// <summary>Implicit conversion from <see cref = "DateTime"/> to <see cref = "DateOnlyPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "DateOnlyPrimitive"/> (nullable) to <see cref = "DateOnly"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateOnlyPrimitive(DateTime value) => DateOnly.FromDateTime(value);
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator DateOnly?(DateOnlyPrimitive? value) => value is null ? null : (DateOnly?)value.Value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "DateOnlyPrimitive"/> to <see cref = "DateTime"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator DateTime(DateOnlyPrimitive value) => ((DateOnly)value._valueOrThrow).ToDateTime();
+
+    /// <summary>Explicit conversion from <see cref = "DateTime"/> to <see cref = "DateOnlyPrimitive"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator DateOnlyPrimitive(DateTime value) => new(DateOnly.FromDateTime(value));
 
     #endregion
 

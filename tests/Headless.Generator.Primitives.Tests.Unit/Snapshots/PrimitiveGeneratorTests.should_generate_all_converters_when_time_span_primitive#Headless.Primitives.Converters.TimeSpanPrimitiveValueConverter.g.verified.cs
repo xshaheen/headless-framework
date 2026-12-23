@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "TimeSpanPrimitive"/></summary>
 public sealed class TimeSpanPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<TimeSpanPrimitive, TimeSpan>
 {
-    public TimeSpanPrimitiveValueConverter() : base(v => v, v => v) { }
+    public TimeSpanPrimitiveValueConverter() : base(v => (TimeSpan)v, v => (TimeSpanPrimitive)v) { }
 
-    public TimeSpanPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public TimeSpanPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (TimeSpan)v, v => (TimeSpanPrimitive)v, mappingHints) { }
 }

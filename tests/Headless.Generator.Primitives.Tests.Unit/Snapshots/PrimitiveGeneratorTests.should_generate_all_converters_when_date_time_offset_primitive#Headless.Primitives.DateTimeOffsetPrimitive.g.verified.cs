@@ -41,7 +41,7 @@ public readonly partial struct DateTimeOffsetPrimitive : global::System.IEquatab
     public Type GetUnderlyingPrimitiveType() => typeof(DateTimeOffset);
 
     /// <inheritdoc/>
-    public DateTimeOffset GetUnderlyingPrimitiveValue() => this;
+    public DateTimeOffset GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private DateTimeOffset _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct DateTimeOffsetPrimitive : global::System.IEquatab
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static DateTimeOffsetPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => DateTimeOffset.Parse(s, provider);
+    public static DateTimeOffsetPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(DateTimeOffset.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -249,25 +249,25 @@ public readonly partial struct DateTimeOffsetPrimitive : global::System.IEquatab
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "DateTimeOffset"/> to <see cref = "DateTimeOffsetPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "DateTimeOffset"/> to <see cref = "DateTimeOffsetPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateTimeOffsetPrimitive(DateTimeOffset value) => new(value);
+    public static explicit operator DateTimeOffsetPrimitive(DateTimeOffset value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "DateTimeOffset"/> (nullable) to <see cref = "DateTimeOffsetPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DateTimeOffsetPrimitive?(DateTimeOffset? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "DateTimeOffsetPrimitive"/> to <see cref = "DateTimeOffset"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateTimeOffset(DateTimeOffsetPrimitive value) => (DateTimeOffset)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "DateTimeOffsetPrimitive"/> (nullable) to <see cref = "DateTimeOffset"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "DateTimeOffset"/> (nullable) to <see cref = "DateTimeOffsetPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DateTimeOffset?(DateTimeOffsetPrimitive? value) => value is null ? null : (DateTimeOffset?)value.Value._valueOrThrow;
+    public static explicit operator DateTimeOffsetPrimitive?(DateTimeOffset? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "DateTimeOffsetPrimitive"/> to <see cref = "DateTimeOffset"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator DateTimeOffset(DateTimeOffsetPrimitive value) => (DateTimeOffset)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "DateTimeOffsetPrimitive"/> (nullable) to <see cref = "DateTimeOffset"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator DateTimeOffset?(DateTimeOffsetPrimitive? value) => value is null ? null : (DateTimeOffset?)value.Value._valueOrThrow;
 
     #endregion
 

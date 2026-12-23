@@ -26,7 +26,7 @@ public sealed class AmountJsonConverter : JsonConverter<Amount>
     {
         try
         {
-            return JsonInternalConverters.DecimalConverter.Read(ref reader, typeToConvert, options);
+            return (Amount)JsonInternalConverters.DecimalConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class AmountJsonConverter : JsonConverter<Amount>
     {
         try
         {
-            return JsonInternalConverters.DecimalConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (Amount)JsonInternalConverters.DecimalConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

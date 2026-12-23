@@ -20,9 +20,9 @@ public sealed class AuditedBaseStampingTests : TestBase
     private static readonly DateTimeOffset _Start = new(2026, 3, 1, 9, 0, 0, TimeSpan.Zero);
 
     private readonly FakeTimeProvider _clock = new(_Start);
-    private static readonly UserId _ServiceUserId = "import-service";
+    private static readonly UserId _ServiceUserId = new("import-service");
 
-    private readonly TestCurrentUser _currentUser = new() { UserId = "user-1", IsAuthenticated = true };
+    private readonly TestCurrentUser _currentUser = new() { UserId = new("user-1"), IsAuthenticated = true };
 
     public static TheoryData<string> Rows =>
         [nameof(AuditedNote), nameof(AuditedLedger), nameof(DeletableNote), nameof(DeletableLedger)];
@@ -433,11 +433,11 @@ public sealed class AuditedBaseStampingTests : TestBase
         db.Add(entity);
         await db.SaveChangesAsync(AbortToken);
         _clock.Advance(TimeSpan.FromMinutes(5));
-        _currentUser.UserId = "user-2";
+        _currentUser.UserId = new("user-2");
         entity.Rename("first rename");
         await db.SaveChangesAsync(AbortToken);
         _clock.Advance(TimeSpan.FromMinutes(5));
-        _currentUser.UserId = "user-3";
+        _currentUser.UserId = new("user-3");
 
         // when
         entity.Rename("second rename");
@@ -457,8 +457,8 @@ public sealed class AuditedBaseStampingTests : TestBase
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        db.Add(new TestAccount { Id = "user-1" });
-        db.Add(new TestAccount { Id = "owner" });
+        db.Add(new TestAccount { Id = new("user-1") });
+        db.Add(new TestAccount { Id = new("owner") });
         var document = new AuditedDocument { Id = Guid.CreateVersion7(), Name = "doc" };
         db.Add(document);
         await db.SaveChangesAsync(AbortToken);
@@ -467,7 +467,7 @@ public sealed class AuditedBaseStampingTests : TestBase
 
         // when
         document.Name = "renamed";
-        document.Update(requestStartedAt, "owner");
+        document.Update(requestStartedAt, new UserId("owner"));
         await db.SaveChangesAsync(AbortToken);
 
         // then
@@ -507,7 +507,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        var userA = new TestAccount { Id = "user-1" };
+        var userA = new TestAccount { Id = new("user-1") };
         db.Add(userA);
         var document = new AuditedDocument { Id = Guid.CreateVersion7(), Name = "doc" };
         db.Add(document);
@@ -533,8 +533,8 @@ public sealed class AuditedBaseStampingTests : TestBase
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        db.Add(new TestAccount { Id = "user-1" });
-        var owner = new TestAccount { Id = "owner" };
+        db.Add(new TestAccount { Id = new("user-1") });
+        var owner = new TestAccount { Id = new("owner") };
         db.Add(owner);
         var document = new AuditedDocument { Id = Guid.CreateVersion7(), Name = "doc" };
         db.Add(document);
@@ -594,7 +594,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         entity.SoftDelete();
         await db.SaveChangesAsync(AbortToken);
         _clock.Advance(TimeSpan.FromMinutes(5));
-        _currentUser.UserId = "user-2";
+        _currentUser.UserId = new("user-2");
 
         // when
         entity.Undelete();
@@ -624,7 +624,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         entity.Undelete();
         await db.SaveChangesAsync(AbortToken);
         _clock.Advance(TimeSpan.FromMinutes(5));
-        _currentUser.UserId = "user-3";
+        _currentUser.UserId = new("user-3");
 
         // when
         entity.SoftDelete();
@@ -674,7 +674,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        var userA = new TestAccount { Id = "user-1" };
+        var userA = new TestAccount { Id = new("user-1") };
         db.Add(userA);
         var document = new AuditedDocument { Id = Guid.CreateVersion7(), Name = "doc" };
         db.Add(document);
@@ -704,7 +704,7 @@ public sealed class AuditedBaseStampingTests : TestBase
         // given
         await using var harness = await _CreateHarnessAsync<AuditedDbContext>();
         await using var db = harness.CreateContext();
-        db.Add(new TestAccount { Id = "user-1" });
+        db.Add(new TestAccount { Id = new("user-1") });
         var document = new AuditedDocument { Id = Guid.CreateVersion7(), Name = "doc" };
         db.Add(document);
         await db.SaveChangesAsync(AbortToken);

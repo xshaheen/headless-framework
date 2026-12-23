@@ -42,7 +42,7 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
     public Type GetUnderlyingPrimitiveType() => typeof(TimeOnly);
 
     /// <inheritdoc/>
-    public TimeOnly GetUnderlyingPrimitiveValue() => this;
+    public TimeOnly GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private TimeOnly _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -173,7 +173,7 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static TimeOnlyPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => TimeOnly.Parse(s, provider);
+    public static TimeOnlyPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(TimeOnly.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -306,33 +306,33 @@ public readonly partial struct TimeOnlyPrimitive : global::System.IEquatable<Tim
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "TimeOnly"/> to <see cref = "TimeOnlyPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "TimeOnly"/> to <see cref = "TimeOnlyPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator TimeOnlyPrimitive(TimeOnly value) => new(value);
+    public static explicit operator TimeOnlyPrimitive(TimeOnly value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "TimeOnly"/> (nullable) to <see cref = "TimeOnlyPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator TimeOnlyPrimitive?(TimeOnly? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "TimeOnlyPrimitive"/> to <see cref = "TimeOnly"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator TimeOnly(TimeOnlyPrimitive value) => (TimeOnly)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "TimeOnlyPrimitive"/> (nullable) to <see cref = "TimeOnly"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "TimeOnly"/> (nullable) to <see cref = "TimeOnlyPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator TimeOnly?(TimeOnlyPrimitive? value) => value is null ? null : (TimeOnly?)value.Value._valueOrThrow;
+    public static explicit operator TimeOnlyPrimitive?(TimeOnly? value) => value is null ? null : new(value.Value);
 
-    /// <summary>Implicit conversion from <see cref = "TimeOnlyPrimitive"/> to <see cref = "DateTime"/></summary>
+    /// <summary>Explicit conversion from <see cref = "TimeOnlyPrimitive"/> to <see cref = "TimeOnly"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateTime(TimeOnlyPrimitive value) => ((TimeOnly)value._valueOrThrow).ToDateTime();
+    public static explicit operator TimeOnly(TimeOnlyPrimitive value) => (TimeOnly)value._valueOrThrow;
 
-    /// <summary>Implicit conversion from <see cref = "DateTime"/> to <see cref = "TimeOnlyPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "TimeOnlyPrimitive"/> (nullable) to <see cref = "TimeOnly"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator TimeOnlyPrimitive(DateTime value) => TimeOnly.FromDateTime(value);
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator TimeOnly?(TimeOnlyPrimitive? value) => value is null ? null : (TimeOnly?)value.Value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "TimeOnlyPrimitive"/> to <see cref = "DateTime"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator DateTime(TimeOnlyPrimitive value) => ((TimeOnly)value._valueOrThrow).ToDateTime();
+
+    /// <summary>Explicit conversion from <see cref = "DateTime"/> to <see cref = "TimeOnlyPrimitive"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator TimeOnlyPrimitive(DateTime value) => new(TimeOnly.FromDateTime(value));
 
     #endregion
 
