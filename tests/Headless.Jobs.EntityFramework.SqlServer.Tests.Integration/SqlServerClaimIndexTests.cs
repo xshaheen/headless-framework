@@ -80,6 +80,10 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             )
             .GetDatabaseName()!;
         var primaryKeyName = entityType.FindPrimaryKey()!.GetName()!;
+        var workflowPrimaryKeyName = db
+            .Model.FindEntityType(typeof(JobWorkflowInstanceEntity))!
+            .FindPrimaryKey()!
+            .GetName()!;
         var joinIdIndexName = entityType
             .GetIndexes()
             .Single(index =>
@@ -139,11 +143,15 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                     )
                     || (
                         x.Op == "Clustered Index Seek"
-                        && string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        && (
+                            string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowPrimaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        )
                     ),
-                "every TimeJobs read in _StampDescendantsAsync must seek either {0} or {1}; ops: [{2}]; plan:\n{3}",
+                "every read in _StampDescendantsAsync must seek {0}, {1}, or {2}; ops: [{3}]; plan:\n{4}",
                 parentIndexName,
                 primaryKeyName,
+                workflowPrimaryKeyName,
                 string.Join(", ", stampReads.Select(x => $"{x.Op}({x.Index})")),
                 stampPlan
             );
@@ -179,7 +187,10 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 x =>
                     (
                         x.Op == "Clustered Index Seek"
-                        && string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        && (
+                            string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowPrimaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        )
                     )
                     || (
                         x.Op == "Index Seek"
@@ -188,8 +199,9 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                             || string.Equals(x.Index, $"[{workflowIdIndexName}]", StringComparison.OrdinalIgnoreCase)
                         )
                     ),
-                "every TimeJobs read in the direct root claim must seek {0}, {1}, or {2} — never scan or seek the claimable or status indexes; ops: [{3}]; plan:\n{4}",
+                "every read in the direct root claim must seek {0}, {1}, {2}, or {3} — never scan or seek the claimable or status indexes; ops: [{4}]; plan:\n{5}",
                 primaryKeyName,
+                workflowPrimaryKeyName,
                 joinIdIndexName,
                 workflowIdIndexName,
                 string.Join(", ", directReads.Select(x => $"{x.Op}({x.Index})")),
@@ -238,13 +250,17 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                     )
                     || (
                         x.Op == "Clustered Index Seek"
-                        && string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        && (
+                            string.Equals(x.Index, $"[{primaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(x.Index, $"[{workflowPrimaryKeyName}]", StringComparison.OrdinalIgnoreCase)
+                        )
                     ),
-                "small-table fallback claims must only seek {0}, {1}, {2}, or {3}; ops: [{4}]; plan:\n{5}",
+                "small-table fallback claims must only seek {0}, {1}, {2}, {3}, or {4}; ops: [{5}]; plan:\n{6}",
                 claimableIndexName,
                 joinIdIndexName,
                 workflowIdIndexName,
                 primaryKeyName,
+                workflowPrimaryKeyName,
                 string.Join(", ", fallbackReads.Select(x => $"{x.Op}({x.Index})")),
                 fallbackPlan
             );
