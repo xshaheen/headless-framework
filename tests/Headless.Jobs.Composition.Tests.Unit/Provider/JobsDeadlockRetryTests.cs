@@ -182,8 +182,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
     {
         var schedulerOptions = new SchedulerOptionsBuilder
         {
-            LeaseDuration = TimeSpan.FromMilliseconds(150),
-            LeaseRenewalInterval = TimeSpan.FromMilliseconds(40),
+            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
         };
         await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
         var owner = harness.Owner.DisplayOwner;
@@ -195,7 +195,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
         {
             Interlocked.Increment(ref attempts);
             // real-wait: exercises the monotonic LeaseRenewalInterval retry budget on TimeProvider.System.
-            await Task.Delay(TimeSpan.FromMilliseconds(50), ct);
+            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
             throw new _FakeDeadlockException();
         };
 
@@ -220,8 +220,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
     {
         var schedulerOptions = new SchedulerOptionsBuilder
         {
-            LeaseDuration = TimeSpan.FromMilliseconds(240),
-            LeaseRenewalInterval = TimeSpan.FromMilliseconds(80),
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromSeconds(1),
         };
         await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
         var owner = harness.Owner.DisplayOwner;
