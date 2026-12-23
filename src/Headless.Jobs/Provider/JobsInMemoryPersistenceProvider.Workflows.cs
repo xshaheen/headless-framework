@@ -919,6 +919,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     compensated.Revision = instance.Revision + 1;
                     compensated.ChangedAt = _NextChangeMarker();
                     _workflowInstances[workflowId] = compensated;
+                    _SyncDeadlineIndex(compensated, workflowId);
                     _SyncPurgeIndex(compensated, workflowId);
 
                     _RecordWorkflowEventLocked(

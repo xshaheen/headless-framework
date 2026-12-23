@@ -816,4 +816,106 @@ public static class JobsWorkflowDeadlineScenarios
             _ = now;
         }
     }
+
+    /// <summary>
+    /// Verifies deadline + retention interaction across in-memory and relational stores:
+    /// a workflow past its deadline that is still <c>Running</c> or <c>Compensating</c> is never purged,
+    /// while a workflow that ends <c>Failed</c> or <c>Compensated</c> due to its deadline stamps
+    /// <c>PurgeAfter</c> and is deleted by <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.PurgeExpiredWorkflowsAsync"/>
+    /// once retention elapses. Requires host retention configured to 1 second.
+    /// </summary>
+    public static async Task DeadlineRetentionScenariosAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        // 1. Running past deadline -> never purged; after deadline Failed finalization -> PurgeAfter stamped & purged.
+        {
+            var now = await _GetStoreUtcNowAsync(store, ct);
+            var wf = JobWorkflow
+                .Named("dl-ret-failed")
+                .Deadline(TimeSpan.FromMilliseconds(120))
+                .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "root", "ok"), now.AddMinutes(30), _NoRetries);
+            var wfId = await scheduler.EnqueueAsync(wf.Build(), ct);
+            var running = (await scheduler.GetWorkflowAsync(wfId, ct))!;
+            await _WaitForStoreClockPastAsync(store, running.DeadlineAt!.Value, ct);
+
+            // Still Running past DeadlineAt: PurgeAfter must be null and purge sweep must keep it.
+            var stillRunning = (await scheduler.GetWorkflowAsync(wfId, ct))!;
+            stillRunning.Status.Should().Be(JobWorkflowStatus.Running);
+            stillRunning.PurgeAfter.Should().BeNull();
+            var earlyPurge = await store.PurgeExpiredWorkflowsAsync(50, ct);
+            earlyPurge.PurgedWorkflowIds.Should().NotContain(wfId);
+            (await scheduler.GetWorkflowAsync(wfId, ct)).Should().NotBeNull();
+
+            // Finalize as Failed / Deadline -> PurgeAfter stamped -> deleted once retention passes.
+            await _ClaimAndCompleteExpiredAsync(store, wfId, ct);
+            var failed = (await scheduler.GetWorkflowAsync(wfId, ct))!;
+            failed.Status.Should().Be(JobWorkflowStatus.Failed);
+            failed.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+            failed.CompletedAt.Should().NotBeNull();
+            failed.PurgeAfter.Should().NotBeNull();
+
+            await _WaitForStoreClockPastAsync(store, failed.PurgeAfter!.Value, ct);
+            var purged = await store.PurgeExpiredWorkflowsAsync(50, ct);
+            purged.PurgedWorkflowIds.Should().Contain(wfId);
+            (await scheduler.GetWorkflowAsync(wfId, ct)).Should().BeNull();
+        }
+
+        // 2. Compensating past deadline -> never purged; after Compensated finalization -> PurgeAfter stamped & purged.
+        {
+            var corr = Guid.NewGuid().ToString("N");
+            var now = await _GetStoreUtcNowAsync(store, ct);
+            var wf = JobWorkflow
+                .Named("dl-ret-comp")
+                .Deadline(TimeSpan.FromMilliseconds(350))
+                .Start(new CompStepArgs(corr, "s1", "ok"), _NoRetries);
+            wf.Root.CompensateWith(new CompUndoArgs(corr, "u1"), new JobCompensationOptions { Retries = 0 })
+                .Then(new CompStepArgs(corr, "s2", "ok"), now.AddMinutes(30), _NoRetries);
+            var wfId = await scheduler.EnqueueAsync(wf.Build(), ct);
+
+            // Arm static compensation on step 1 and complete step 1 before the deadline.
+            var s1 = await _ClaimWorkflowStepAsync(store, wfId, ct);
+            await _SetStatusAsync(store, s1, JobStatus.InProgress, ct);
+            var s1Token = JobsLeaseTables.TimeJob(s1.Id, s1.Lease.Generation);
+            (await store.ArmStaticCompensationAsync(s1Token, wfId, ct)).Should().Be(JobCompensationArmOutcome.Armed);
+            await _SetStatusAsync(store, s1, JobStatus.Succeeded, ct);
+
+            // Let deadline pass and enter Compensating.
+            var run = (await scheduler.GetWorkflowAsync(wfId, ct))!;
+            await _WaitForStoreClockPastAsync(store, run.DeadlineAt!.Value, ct);
+            await _ClaimAndCompleteExpiredAsync(store, wfId, ct);
+
+            var compensating = (await scheduler.GetWorkflowAsync(wfId, ct))!;
+            compensating.Status.Should().Be(JobWorkflowStatus.Compensating);
+            compensating.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+            compensating.PurgeAfter.Should().BeNull();
+
+            // Even after waiting longer than the 1-second retention window, Compensating must never be purged.
+            var compNow = await _GetStoreUtcNowAsync(store, ct);
+            await _WaitForStoreClockPastAsync(store, compNow.AddSeconds(1.1), ct);
+            var midPurge = await store.PurgeExpiredWorkflowsAsync(50, ct);
+            midPurge.PurgedWorkflowIds.Should().NotContain(wfId);
+            (await scheduler.GetWorkflowAsync(wfId, ct))!.Status.Should().Be(JobWorkflowStatus.Compensating);
+
+            // Complete the undo job and finalize as Compensated / Deadline -> PurgeAfter stamped & purged.
+            var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, ct);
+            var undoRow = steps.Single(x => x.IsCompensationJob);
+            var claimedUndo = (await store.QueueTimeJobsAsync([undoRow], ct).ToArrayAsync(ct)).Single();
+            await _SetStatusAsync(store, claimedUndo, JobStatus.InProgress, ct);
+            await _SetStatusAsync(store, claimedUndo, JobStatus.Succeeded, ct);
+            await _RunReadyCompletionAsync(store, wfId, ct);
+
+            var compensated = (await scheduler.GetWorkflowAsync(wfId, ct))!;
+            compensated.Status.Should().Be(JobWorkflowStatus.Compensated);
+            compensated.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+            compensated.CompletedAt.Should().NotBeNull();
+            compensated.PurgeAfter.Should().NotBeNull();
+
+            await _WaitForStoreClockPastAsync(store, compensated.PurgeAfter!.Value, ct);
+            var finalPurge = await store.PurgeExpiredWorkflowsAsync(50, ct);
+            finalPurge.PurgedWorkflowIds.Should().Contain(wfId);
+            (await scheduler.GetWorkflowAsync(wfId, ct)).Should().BeNull();
+        }
+    }
 }

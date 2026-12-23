@@ -43,6 +43,17 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
     }
 
     [Fact]
+    public virtual async Task deadline_retention_scenarios()
+    {
+        await using var host = await _StartStoppedHostAsync(
+            "dl-ret",
+            AbortToken,
+            workflowRetention: TimeSpan.FromSeconds(1)
+        );
+        await JobsWorkflowDeadlineScenarios.DeadlineRetentionScenariosAsync(host.Services, AbortToken);
+    }
+
+    [Fact]
     public virtual async Task two_nodes_finding_same_expired_workflow_claim_exactly_once()
     {
         var ct = AbortToken;
@@ -343,16 +354,17 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
     private Task<StartedJobsHost> _StartStoppedHostAsync(
         string nodePrefix,
         CancellationToken ct,
-        bool resetDatabase = true
+        bool resetDatabase = true,
+        TimeSpan? workflowRetention = null
     ) =>
         fixture.StartHostAsync(
             nodePrefix,
             resetDatabase: resetDatabase,
             createSchema: resetDatabase,
-            configureJobs: static jobs =>
+            configureJobs: jobs =>
             {
                 jobs.AddModule<CompensationTestModule>();
-                jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
+                jobs.SetWorkflowRetention(workflowRetention ?? TimeSpan.FromDays(7));
                 jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(1));
             },
             runBackgroundServices: false,

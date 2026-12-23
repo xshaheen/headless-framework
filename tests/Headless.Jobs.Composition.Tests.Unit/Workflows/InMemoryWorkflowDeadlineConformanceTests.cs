@@ -24,6 +24,13 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
         _RunStoppedAsync(JobsWorkflowDeadlineScenarios.DeadlineStoreProtocolScenariosAsync);
 
     [Fact]
+    public Task deadline_retention_scenarios() =>
+        _RunStoppedAsync(
+            JobsWorkflowDeadlineScenarios.DeadlineRetentionScenariosAsync,
+            workflowRetention: TimeSpan.FromSeconds(1)
+        );
+
+    [Fact]
     public async Task sleeping_scheduler_wakes_immediately_when_nearer_deadline_is_enqueued()
     {
         using var host = new HostBuilder()
@@ -123,7 +130,10 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
         }
     }
 
-    private async Task _RunStoppedAsync(Func<IServiceProvider, CancellationToken, Task> scenario)
+    private async Task _RunStoppedAsync(
+        Func<IServiceProvider, CancellationToken, Task> scenario,
+        TimeSpan? workflowRetention = null
+    )
     {
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
@@ -132,7 +142,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
                 services.AddHeadlessJobs(jobs =>
                 {
                     jobs.AddModule<CompensationTestModule>();
-                    jobs.SetWorkflowRetention(TimeSpan.FromDays(7));
+                    jobs.SetWorkflowRetention(workflowRetention ?? TimeSpan.FromDays(7));
                     jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(1));
                     jobs.DisableBackgroundServices();
                 });
