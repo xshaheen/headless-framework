@@ -315,6 +315,11 @@ internal sealed class DedicatedConnectionOrTransactionDbDistributedLock(
                         await strategy.ReleaseAsync(Connection, name, lockCookie).ConfigureAwait(false);
                     }
                 }
+                catch (DatabaseConnectionClosedException)
+                {
+                    // The connection died after the check above, while the unlock waited for the monitor's probe. The
+                    // session dropped its locks, so nothing is left to unlock.
+                }
                 catch
                 {
                     // The session may still hold the lock; ending it is the only way to release it.

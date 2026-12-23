@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
 using Headless.Testing;
@@ -55,6 +56,145 @@ public sealed class PostgresFailedUnlockTests(PostgreSqlDistributedLockFixture f
             TimeSpan.FromMilliseconds(100),
             cancellationToken: AbortToken
         );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_dispose_without_error_when_the_connection_dies_while_the_unlock_waits_for_the_monitor(
+        bool shareConnection
+    )
+    {
+        // given (a held lock on a shared or a dedicated connection)
+        await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
+        PostgresDatabaseConnection? connection = null;
+        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
+        var resource = "postgres-died-waiting:" + Faker.Random.Guid();
+
+        var handle = await _AcquireAsync(
+            shareConnection,
+            () => connection = _CreateConnection(dataSource),
+            strategy,
+            resource
+        );
+
+        // when (the unlock passed its state check and waits for the connection lock, as it does behind the monitor, and
+        // the session ends before it gets the lock)
+        Task release;
+
+        using (await connection!.ConnectionMonitor.AcquireConnectionLockAsync(AbortToken))
+        {
+            release = handle.DisposeAsync().AsTask();
+            release.IsCompleted.Should().BeFalse("the unlock must be waiting for the connection lock");
+
+            var inner = (NpgsqlConnection)connection.InnerConnection;
+            await _TerminateBackendAsync(inner.ProcessID);
+            var observeDeath = async () => await inner.WaitAsync(AbortToken);
+            await observeDeath.Should().ThrowAsync<PostgresException>();
+            inner.State.Should().NotBe(ConnectionState.Open);
+        }
+
+        // then (the session is gone and the lock with it, so there is nothing to unlock and nothing to report)
+        var awaitRelease = async () => await release;
+        await awaitRelease.Should().NotThrowAsync();
+        (await _IsHeldAsync(resource)).Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_throw_and_end_the_session_when_the_server_rejects_the_unlock(bool shareConnection)
+    {
+        // given (a held lock the session already dropped, so the server answers the unlock with a failure on a healthy
+        // connection)
+        await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
+        PostgresDatabaseConnection? connection = null;
+        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
+        var resource = "postgres-rejected-unlock:" + Faker.Random.Guid();
+        var handle = await _AcquireAsync(
+            shareConnection,
+            () => connection = _CreateConnection(dataSource),
+            strategy,
+            resource
+        );
+        var processId = ((NpgsqlConnection)connection!.InnerConnection).ProcessID;
+
+        using (var unlockAll = connection.CreateCommand())
+        {
+            unlockAll.SetCommandText("SELECT pg_catalog.pg_advisory_unlock_all()");
+            await unlockAll.ExecuteNonQueryAsync(AbortToken);
+        }
+
+        connection.InnerConnection.State.Should().Be(ConnectionState.Open);
+
+        // when
+        var release = async () => await handle.DisposeAsync();
+
+        // then
+        await release.Should().ThrowAsync<InvalidOperationException>().WithMessage("*not held*");
+        await Eventually.UntilAsync(
+            _ => _IsSessionAliveAsync(processId),
+            alive => !alive,
+            _FreeWithin,
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
+    }
+
+    private async Task<IAsyncDisposable> _AcquireAsync(
+        bool shareConnection,
+        Func<PostgresDatabaseConnection> createConnection,
+        PostgresAdvisoryLock strategy,
+        string resource
+    )
+    {
+        IAsyncDisposable? handle = shareConnection
+            ? await new MultiplexedConnectionLockPool(_ => createConnection()).TryAcquireAsync(
+                fixture.ConnectionString,
+                resource,
+                TimeSpan.Zero,
+                strategy,
+                Timeout.InfiniteTimeSpan,
+                AbortToken
+            )
+            : await new DedicatedConnectionOrTransactionDbDistributedLock(
+                resource,
+                createConnection,
+                useTransaction: false,
+                keepaliveCadence: Timeout.InfiniteTimeSpan
+            ).TryAcquireAsync(TimeSpan.Zero, strategy, contextHandle: null, AbortToken);
+
+        handle.Should().NotBeNull();
+
+        return handle!;
+    }
+
+    private static PostgresDatabaseConnection _CreateConnection(NpgsqlDataSource dataSource)
+    {
+        return new PostgresDatabaseConnection(dataSource, TimeProvider.System, monitoringCommandTimeoutSeconds: 5);
+    }
+
+    private async Task<bool> _IsSessionAliveAsync(int processId)
+    {
+        await using var admin = new NpgsqlConnection(fixture.ConnectionString);
+        await admin.OpenAsync(AbortToken);
+
+        await using var command = admin.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM pg_catalog.pg_stat_activity WHERE pid = @pid";
+        command.Parameters.AddWithValue("pid", processId);
+
+        return (long)(await command.ExecuteScalarAsync(AbortToken))! > 0;
+    }
+
+    private async Task _TerminateBackendAsync(int processId)
+    {
+        await using var admin = new NpgsqlConnection(fixture.ConnectionString);
+        await admin.OpenAsync(AbortToken);
+
+        await using var command = admin.CreateCommand();
+        command.CommandText = "SELECT pg_terminate_backend(@pid)";
+        command.Parameters.AddWithValue("pid", processId);
+        (await command.ExecuteScalarAsync(AbortToken)).Should().Be(true);
     }
 
     private async Task<bool> _IsHeldAsync(string resource)

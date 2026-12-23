@@ -542,11 +542,8 @@ public sealed class PostgresTransactionLockTests(PostgreSqlDistributedLockFixtur
 
         public override bool IsCommandCancellationException(Exception exception) => false;
 
-        public override Task SleepAsync(
-            TimeSpan sleepTime,
-            Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-            CancellationToken cancellationToken
-        ) => throw new NotSupportedException();
+        public override Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
     }
 
     private sealed class ThrowingSavePointDbConnection : DbConnection
