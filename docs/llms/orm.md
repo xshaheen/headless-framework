@@ -254,6 +254,7 @@ var exists = await db.Orders.Where(x => x.Id == id).ForUpdate().Select(x => (Gui
 ```
 
 - **Only the table the query starts from is locked.** Rows of joined and included tables are read without a lock, and so are owned types in their own table. Lock a joined entity with its own query. EF Core cannot query an owned type directly, so lock its owner everywhere you change it. The lock keeps the query's tenant and other filters, its order, and its concurrency column.
+- **Rows that `Skip` or `ElementAt` passes over are locked too.** `OrderBy(...).Skip(2).Take(2)` locks at least the first four rows, not two. When a `Take` comes before the lock and another after it, every row of the first `Take` is locked. Page by key (`Where(x => x.Id > lastId)`) to leave earlier rows out of the query.
 - **A missing row locks nothing.** Another transaction can insert it. Protect an absent row with a unique index or `unit.TransactionLocks`.
 - **An entity the context already tracks keeps its old values.** EF Core returns the tracked instance, not the values the lock read. Lock before the first read of the entity, or call `await db.Entry(entity).ReloadAsync(ct)` after the lock.
 - **Lock rows in one order everywhere.** When one query locks several rows, add `OrderBy` on the key, because two transactions that lock the same rows in opposite orders deadlock. Never take `ForShare` on a row you will update: two holders that both update deadlock.

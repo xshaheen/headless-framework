@@ -257,6 +257,60 @@ public abstract class RowLockTests<TFixture>(TFixture fixture) : TestBase
         ids.Should().NotContain(foreign.Id);
     }
 
+    [Theory]
+    [InlineData("take")]
+    [InlineData("skip and take")]
+    [InlineData("take, reorder, take")]
+    [InlineData("take and filter")]
+    [InlineData("list contains")]
+    [InlineData("correlated subquery")]
+    [InlineData("same-table subquery")]
+    [InlineData("projected collection")]
+    [InlineData("flattened collection")]
+    [InlineData("left join")]
+    [InlineData("tags")]
+    public async Task should_lock_the_rows_the_unlocked_query_returns(string shape)
+    {
+        var customer = await _InsertRankedOrdersAsync();
+        await using var plain = Fixture.CreateContext();
+        await using var holder = await BeginAsync();
+
+        var expected = await _RunShapeAsync(shape, plain, customer.Id, static x => x);
+        var locked = await _RunShapeAsync(shape, holder, customer.Id, static x => x.ForUpdate());
+
+        expected.Should().NotBeEmpty();
+        locked.Should().Equal(expected);
+
+        // SQL Server can also lock rows its plan reads and filters out, so only the returned rows are promised.
+        foreach (var id in locked.Distinct())
+        {
+            (await CanUpdateOrderAsync(id)).Should().BeFalse();
+        }
+
+        (
+            await SucceedsWithoutWaitingAsync(db =>
+                db.Lines.Where(x => locked.Contains(x.OrderId))
+                    .ExecuteUpdateAsync(x => x.SetProperty(y => y.Quantity, 1), AbortToken)
+            )
+        )
+            .Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public async Task should_lock_the_rows_a_skip_passes_over()
+    {
+        var customer = await _InsertRankedOrdersAsync();
+        await using var holder = await BeginAsync();
+        var ranked = holder.Orders.Where(x => x.CustomerId == customer.Id).OrderBy(x => x.Code);
+        var skipped = await ranked.Select(x => x.Id).FirstAsync(AbortToken);
+
+        var page = await ranked.Skip(2).Take(2).ForUpdate().Select(x => x.Id).ToListAsync(AbortToken);
+
+        page.Should().HaveCount(2).And.NotContain(skipped);
+        (await CanUpdateOrderAsync(skipped)).Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_keep_the_concurrency_column_of_a_locked_entity()
     {
@@ -342,6 +396,106 @@ public abstract class RowLockTests<TFixture>(TFixture fixture) : TestBase
         await db.Orders.Where(x => x.Id == order.Id).ForUpdate().SingleAsync(AbortToken);
 
         (await CanUpdateOrderAsync(order.Id)).Should().BeFalse();
+    }
+
+    /// <summary>Inserts six orders of one customer, with codes a to f and quantities 1 to 6.</summary>
+    private async Task<LockCustomer> _InsertRankedOrdersAsync()
+    {
+        var customer = await InsertCustomerAsync();
+        await using var db = Fixture.CreateContext();
+
+        db.AddRange(
+            Enumerable
+                .Range(1, 6)
+                .Select(rank => new LockOrder
+                {
+                    CustomerId = customer.Id,
+                    Code = ((char)('a' + rank - 1)).ToString(),
+                    Quantity = rank,
+                    Lines = [new(), new()],
+                })
+        );
+        await db.SaveChangesAsync(AbortToken);
+
+        return customer;
+    }
+
+    private static async Task<List<Guid>> _RunShapeAsync(
+        string shape,
+        RowLockDbContext db,
+        Guid customerId,
+        Func<IQueryable<LockOrder>, IQueryable<LockOrder>> rowLock
+    )
+    {
+        var orders = db.Orders.Where(x => x.CustomerId == customerId);
+        var ranked = orders.OrderBy(x => x.Code);
+        string[] codes = ["b", "d"];
+
+        switch (shape)
+        {
+            case "projected collection":
+                var projected = await rowLock(ranked)
+                    .Select(x => new { x.Id, Lines = x.Lines.Select(y => y.Id).ToList() })
+                    .ToListAsync(AbortToken);
+                projected.Should().OnlyContain(x => x.Lines.Count == 2);
+
+                return projected.ConvertAll(x => x.Id);
+            case "flattened collection":
+                var flattened = await rowLock(orders.Where(x => x.Quantity <= 2))
+                    .SelectMany(
+                        x => x.Lines.DefaultIfEmpty(),
+                        (x, y) =>
+                            new
+                            {
+                                x.Id,
+                                x.Code,
+                                LineId = (Guid?)y!.Id,
+                            }
+                    )
+                    .OrderBy(x => x.Code)
+                    .ToListAsync(AbortToken);
+                flattened.Should().HaveCount(4).And.OnlyContain(x => x.LineId != null);
+
+                return flattened.ConvertAll(x => x.Id);
+            case "left join":
+                var joined = await rowLock(orders.Where(x => x.Quantity <= 2))
+                    .LeftJoin(
+                        db.Lines,
+                        x => x.Id,
+                        x => x.OrderId,
+                        (x, y) =>
+                            new
+                            {
+                                x.Id,
+                                x.Code,
+                                LineId = (Guid?)y!.Id,
+                            }
+                    )
+                    .OrderBy(x => x.Code)
+                    .ToListAsync(AbortToken);
+                joined.Should().HaveCount(4).And.OnlyContain(x => x.LineId != null);
+
+                return joined.ConvertAll(x => x.Id);
+        }
+
+        var query = shape switch
+        {
+            "take" => rowLock(ranked.Take(2)),
+            "skip and take" => rowLock(ranked.Skip(2).Take(2)),
+            "take, reorder, take" => rowLock(ranked.Take(4)).OrderByDescending(x => x.Code).Take(2),
+            "take and filter" => rowLock(ranked.Take(3).Where(x => x.Quantity > 1)),
+            "list contains" => rowLock(ranked.Where(x => codes.Contains(x.Code))),
+            "correlated subquery" => rowLock(
+                ranked.Where(x => db.Lines.Any(y => y.OrderId == x.Id && y.Quantity < x.Quantity - 2))
+            ),
+            "same-table subquery" => rowLock(
+                orders.Where(x => x.Quantity == db.Orders.Where(y => y.CustomerId == customerId).Max(y => y.Quantity))
+            ),
+            "tags" => rowLock(ranked.TagWith("before")).TagWith("after"),
+            _ => throw new ArgumentOutOfRangeException(nameof(shape), shape, message: null),
+        };
+
+        return (await query.ToListAsync(AbortToken)).ConvertAll(x => x.Id);
     }
 
     protected async Task<RowLockDbContext> BeginAsync(IsolationLevel isolation = IsolationLevel.ReadCommitted)
