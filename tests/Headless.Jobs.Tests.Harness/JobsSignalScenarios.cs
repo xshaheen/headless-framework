@@ -525,16 +525,14 @@ public static class JobsSignalScenarios
             var childAfter = (await store.GetTimeJobByIdAsync(afterStep.Id, ct))!;
             childAfter.Status.Should().Be(JobStatus.Skipped);
 
-            var peeked = await store.GetEarliestTimeJobsAsync(ct);
-            var completionCandidate = peeked.Jobs.Single(x =>
-                x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+            var claimedComp = await JobsScenarioClaims.ClaimDueAsync(
+                store,
+                x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function),
+                ct
             );
-            completionCandidate.ExecutionTime.Should().NotBeNull();
-            completionCandidate
-                .ExecutionTime!.Value.Should()
-                .BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
+            claimedComp.ExecutionTime.Should().NotBeNull();
+            claimedComp.ExecutionTime!.Value.Should().BeBefore(timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1));
 
-            var claimedComp = (await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct)).Single();
             await store.CompleteWorkflowAsync(
                 JobsLeaseTables.TimeJob(claimedComp.Id, claimedComp.Lease.Generation),
                 wfId,
@@ -1174,11 +1172,11 @@ public static class JobsSignalScenarios
         var claimedAfter = (await store.AcquireImmediateTimeJobsAsync([afterStep.Id], ct)).Single();
         await SettleSucceededAsync(store, claimedAfter, timeProvider, ct);
         await store.ReleaseWorkflowCompletionAsync(wfId, ct);
-        var peeked = await store.GetEarliestTimeJobsAsync(ct);
-        var completionCandidate = peeked.Jobs.Single(x =>
-            x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+        var claimedComp = await JobsScenarioClaims.ClaimDueAsync(
+            store,
+            x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function),
+            ct
         );
-        var claimedComp = (await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct)).Single();
         await store.CompleteWorkflowAsync(
             JobsLeaseTables.TimeJob(claimedComp.Id, claimedComp.Lease.Generation),
             wfId,

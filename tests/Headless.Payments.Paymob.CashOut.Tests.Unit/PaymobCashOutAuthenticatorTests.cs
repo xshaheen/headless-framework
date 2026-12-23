@@ -268,13 +268,23 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
     {
         // given
         var (options, monitor) = _CreateOptions();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
+        // The server cancels once it holds the request: a timer can fire before the request leaves on a busy machine.
         fixture
             .Server.Given(Request.Create().WithPath("/o/token/").UsingPost().WithBody(_PasswordGrantBody(options)))
-            .RespondWith(Response.Create().WithDelay(TimeSpan.FromSeconds(5)).WithBody(_AuthJson("late")));
+            .RespondWith(
+                Response
+                    .Create()
+                    .WithBody(_ =>
+                    {
+                        cts.Cancel();
+
+                        return _AuthJson("late");
+                    })
+            );
 
         // when
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
         using var authenticator = _CreateAuthenticator(monitor);
         var result = await authenticator.GetAccessTokenAsync(cts.Token);
 

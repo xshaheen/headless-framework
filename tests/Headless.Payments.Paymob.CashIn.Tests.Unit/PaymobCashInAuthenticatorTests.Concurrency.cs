@@ -108,22 +108,23 @@ public sealed partial class PaymobCashInAuthenticatorTests
         fixture.OptionsAccessor.CurrentValue.Returns(config);
         var request = new CashInAuthenticationTokenRequest { ApiKey = apiKey };
         var requestJson = JsonSerializer.Serialize(request);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
+        // The server cancels once it holds the request: a timer can fire before the request leaves on a busy machine.
         fixture
             .Server.Given(Request.Create().WithPath("/auth/tokens").UsingPost().WithBody(requestJson))
             .RespondWith(
                 Response
                     .Create()
-                    .WithDelay(TimeSpan.FromSeconds(5))
                     .WithBody(_ =>
                     {
+                        cts.Cancel();
                         var response = CashInTestData.AuthenticationTokenResponse(Faker);
                         return JsonSerializer.Serialize(response);
                     })
             );
 
         // when
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
         using var authenticator = new PaymobCashInAuthenticator(
             fixture.HttpClientFactory,
             timeProvider,

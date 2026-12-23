@@ -450,8 +450,8 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     {
         await using var db = await _CreateDbContextAsync(host, ct);
 
-        // Finished rows sit in the past; the due rows share one whole second a minute ahead, because the peek reaches back
-        // only one second and pages a single second of rows.
+        // Finished rows sit in the past; the due rows share one whole second an hour ahead, because the peek pages a single
+        // second of rows and reaches back only one, and a busy machine can take over a minute to seed this history.
         var now = DateTime.UtcNow;
         var past = now.AddHours(-1);
         var dueSecond = new DateTime(
@@ -462,7 +462,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             now.Minute,
             now.Second,
             DateTimeKind.Utc
-        ).AddMinutes(1);
+        ).AddHours(1);
         for (var i = 0; i < _FinishedRows + _DueRows; i++)
         {
             db.Set<TimeJobEntity>()
