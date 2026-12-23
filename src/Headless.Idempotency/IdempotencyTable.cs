@@ -130,7 +130,7 @@ internal sealed class IdempotencyTable
 
     public IReadOnlyList<string> KeyColumnNames { get; }
 
-    /// <summary>The tags table's primary key, which each provider's schema contribution creates.</summary>
+    /// <summary>The tags table's primary key, by the name and column order each provider's schema gives it.</summary>
     public SqlKeyIndex TagsKeyIndex { get; }
 
     /// <summary>
