@@ -9,7 +9,6 @@
   <ItemGroup Label="Package Versions">
     <PackageVersion Include="Asp.Versioning.Abstractions" Version="10.2.1" />
     <PackageVersion Include="Asp.Versioning.Http" Version="10.2.3" />
-    <PackageVersion Include="Asp.Versioning.Mvc" Version="10.2.1" />
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0" />
     <PackageVersion Include="AWSSDK.Extensions.NETCore.Setup" Version="4.1.0.7" />
     <PackageVersion Include="AWSSDK.S3" Version="4.1.4.3" />
@@ -223,7 +222,6 @@
     <PackageVersion Include="Verify.SourceGenerators" Version="2.5.0" />
     <PackageVersion Include="Verify.XunitV3" Version="33.9.0" />
     <PackageVersion Include="WireMock.Net.Minimal" Version="2.36.0" />
-    <PackageVersion Include="WireMock.Net.AwesomeAssertions" Version="2.34.0" />
     <PackageVersion Include="xunit.v3.assert" Version="4.0.4" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
     <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.10.0" />
