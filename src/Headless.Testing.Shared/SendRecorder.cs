@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Collections;
 
 namespace Headless.Testing.Internal;
 
@@ -19,7 +20,7 @@ internal sealed class SendRecorder<TKey, TRequest, TResponse, TAttempt>(
     private readonly Dictionary<TKey, Queue<TResponse>> _scripts = [];
     private readonly List<TAttempt> _accepted = [];
     private List<TAttempt> _attempts = [];
-    private TaskCompletionSource? _changed;
+    private readonly ChangeSignal _changed = new();
 
     public IReadOnlyList<TAttempt> Attempts
     {
@@ -108,8 +109,7 @@ internal sealed class SendRecorder<TKey, TRequest, TResponse, TAttempt>(
             _accepted.Add(attempt);
         }
 
-        _changed?.TrySetResult();
-        _changed = null;
+        _changed.Detach()?.TrySetResult(_attempts.Count);
         return selected;
     }
 
@@ -137,8 +137,7 @@ internal sealed class SendRecorder<TKey, TRequest, TResponse, TAttempt>(
                 else
                 {
                     // Subscribe under the same lock as the scan so no send can slip between them.
-                    _changed ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    changed = _changed.Task;
+                    changed = _changed.Subscribe();
                 }
             }
 
@@ -174,8 +173,7 @@ internal sealed class SendRecorder<TKey, TRequest, TResponse, TAttempt>(
             _attempts = [];
             _accepted.Clear();
             _scripts.Clear();
-            _changed?.TrySetCanceled();
-            _changed = null;
+            _changed.Detach()?.TrySetCanceled();
         }
     }
 }
