@@ -14,7 +14,7 @@ pass() { printf 'PASS: %s\n' "$1"; }
 
 mkdir -p "$scratch/repo/scripts" "$scratch/bin"
 cp "$repo_root/Makefile" "$scratch/repo/"
-cp "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$scratch/repo/scripts/"
+cp "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$repo_root/scripts/resource_usage.py" "$scratch/repo/scripts/"
 cat > "$scratch/bin/dotnet" <<'SH2'
 #!/usr/bin/env bash
 printf '%s\n' "attach=${TESTINGPLATFORM_WAIT_ATTACH_DEBUGGER:-0} $*" >> "$DOTNET_LOG"

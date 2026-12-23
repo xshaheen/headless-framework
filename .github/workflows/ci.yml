@@ -147,13 +147,16 @@ jobs:
             tests/scripts/test-find-project.sh
             tests/scripts/test-static-gates.sh
             tests/scripts/test-test-discipline.sh
+            tests/scripts/test_resource_usage.py
           )
           log_dir=$(mktemp -d)
           trap 'rm -rf "$log_dir"' EXIT
           pids=()
           for script in "${tests[@]}"; do
             name=$(basename "$script")
-            ( bash "$script" > "$log_dir/$name.log" 2>&1 ) &
+            interpreter=bash
+            [[ "$script" == *.py ]] && interpreter=python3
+            ( "$interpreter" "$script" > "$log_dir/$name.log" 2>&1 ) &
             pids+=("$!:$name")
           done
           failed=0

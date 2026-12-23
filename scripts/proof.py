@@ -21,33 +21,24 @@ Commands:
 from __future__ import annotations
 
 import argparse
-import ctypes
 try:
     import fcntl
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None
 import gzip
-import http.client
 import json
 import os
 import re
-try:
-    import resource
-except ImportError:  # pragma: no cover - non-POSIX fallback
-    resource = None
 import shutil
-import socket
-import struct
 import subprocess
 import sys
-import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from urllib.parse import quote
+
+import resource_usage
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRX_NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
@@ -107,14 +98,8 @@ def _append_stage(directory: Path, stage: Stage) -> None:
     _append_line(directory / "stages.jsonl", asdict(stage))
 
 
-# Resource metering. The kernel charges a stage for every child it reaps, however short-lived, so that total is the
-# base; sampling adds what it misses: a process that outlived its parent (the compiler server detaches), the memory all
-# processes hold at one moment, and the test containers, which run outside the stage's process tree.
+# What each stage costs, measured by scripts/resource_usage.py.
 RESOURCES = "resources.jsonl"
-SAMPLE_SECONDS = 1.0
-# A containers sample asks the Docker daemon for each container's statistics, so it runs on every second tick only.
-CONTAINER_SAMPLE_TICKS = 2
-TESTCONTAINERS_LABEL = "org.testcontainers"
 COMPILER_SERVER = "compiler server"
 TEST_HOST = re.compile(r"(?:^|[/\s])(?P<module>[\w.-]+\.Tests\.(?:Unit|Integration|Chaos))(?:\.dll|\.exe)?(?=\s|$)")
 MIB = 1024 * 1024
@@ -142,363 +127,30 @@ def process_kind(command: str) -> str:
     return "other"
 
 
-@dataclass
-class ProcessUsage:
-    # CPU-seconds of the process itself, and with the children it has reaped.
-    own_cpu: float
-    tree_cpu: float
-    # Memory nothing else accounts for, in bytes: anonymous pages on Linux, the physical footprint on macOS.
-    memory: int
-
-
-class LinuxProcesses:
-    """The process table through /proc."""
-
-    def __init__(self) -> None:
-        self._tick = os.sysconf("SC_CLK_TCK")
-
-    @staticmethod
-    def _stat(pid: int) -> list[str]:
-        # The command name may hold spaces and parentheses, so the fields start after its last ")".
-        return Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
-
-    def table(self) -> dict[int, tuple[int, int]]:
-        found: dict[int, tuple[int, int]] = {}
-        for entry in os.listdir("/proc"):
-            if entry.isdigit():
-                try:
-                    fields = self._stat(int(entry))
-                except (OSError, IndexError):
-                    continue
-                found[int(entry)] = (int(fields[1]), int(fields[19]))
-        return found
-
-    def usage(self, pid: int) -> ProcessUsage | None:
-        try:
-            fields = [int(value) for value in self._stat(pid)[11:15]]
-            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
-        except (OSError, IndexError, ValueError):
-            return None
-        anonymous = re.search(r"^RssAnon:\s+(\d+) kB", status, re.MULTILINE)
-        own = (fields[0] + fields[1]) / self._tick
-        return ProcessUsage(own, own + (fields[2] + fields[3]) / self._tick, int(anonymous[1]) * 1024 if anonymous else 0)
-
-    def command(self, pid: int) -> str:
-        try:
-            return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
-        except OSError:
-            return ""
-
-
-class MacProcesses:
-    """The process table through libproc, which answers for the user's own processes without elevated rights."""
-
-    _BSD_INFO = 3
-    _BSD_INFO_SIZE = 136
-    _RUSAGE_INFO_V1 = 1
-
-    def __init__(self) -> None:
-        self._lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        timebase = (ctypes.c_uint32 * 2)()
-        self._lib.mach_timebase_info(timebase)
-        # rusage_info counts CPU time in Mach ticks, which are not nanoseconds on Apple silicon.
-        self._seconds_per_tick = timebase[0] / timebase[1] / 1e9
-
-    def table(self) -> dict[int, tuple[int, int]]:
-        capacity = self._lib.proc_listallpids(None, 0) + 256
-        pids = (ctypes.c_int * capacity)()
-        count = self._lib.proc_listallpids(pids, ctypes.sizeof(pids))
-        found: dict[int, tuple[int, int]] = {}
-        info = ctypes.create_string_buffer(self._BSD_INFO_SIZE)
-        for pid in pids[: max(count, 0)]:
-            if self._lib.proc_pidinfo(pid, self._BSD_INFO, ctypes.c_uint64(0), info, self._BSD_INFO_SIZE) == self._BSD_INFO_SIZE:
-                (parent,) = struct.unpack_from("=I", info, 16)
-                seconds, micros = struct.unpack_from("=QQ", info, 120)
-                found[pid] = (parent, seconds * 1_000_000 + micros)
-        return found
-
-    def usage(self, pid: int) -> ProcessUsage | None:
-        info = ctypes.create_string_buffer(256)
-        if self._lib.proc_pid_rusage(pid, self._RUSAGE_INFO_V1, info) != 0:
-            return None
-        user, system = struct.unpack_from("=QQ", info, 16)
-        (footprint,) = struct.unpack_from("=Q", info, 72)
-        child_user, child_system = struct.unpack_from("=QQ", info, 96)
-        own = (user + system) * self._seconds_per_tick
-        return ProcessUsage(own, own + (child_user + child_system) * self._seconds_per_tick, footprint)
-
-    def command(self, pid: int) -> str:
-        # sysctl kern.procargs2: the argument count, the executable path, padding, then the arguments.
-        name = (ctypes.c_int * 3)(1, 49, pid)
-        size = ctypes.c_size_t(0)
-        if self._lib.sysctl(name, 3, None, ctypes.byref(size), None, 0) != 0:
-            return ""
-        raw = ctypes.create_string_buffer(size.value)
-        if self._lib.sysctl(name, 3, raw, ctypes.byref(size), None, 0) != 0 or size.value < 4:
-            return ""
-        (count,) = struct.unpack_from("=i", raw, 0)
-        _, _, arguments = raw.raw[4 : size.value].partition(b"\0")
-        return b" ".join(arguments.lstrip(b"\0").split(b"\0")[:count]).decode("utf-8", "replace")
-
-
-class DockerSocket(http.client.HTTPConnection):
-    def __init__(self, path: str) -> None:
-        super().__init__("docker", timeout=5)
-        self._path = path
-
-    def connect(self) -> None:
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(self._path)
-
-
-class ContainerMeter:
-    """CPU and memory of every test container on the machine while the stage runs.
-
-    Containers belong to the Docker daemon, not to the stage, and nothing in them names the run that uses them. So only
-    a stage that says it uses containers counts them, and a concurrent run's containers count there too: a figure to
-    compare needs the machine to itself.
-    """
-
-    def __init__(self, enabled: bool) -> None:
-        host = os.environ.get("DOCKER_HOST", "")
-        candidates = [host.removeprefix("unix://")] if host.startswith("unix://") else []
-        candidates += ["/var/run/docker.sock", str(Path.home() / ".docker/run/docker.sock"), str(Path.home() / ".orbstack/run/docker.sock")]
-        self._path = next((path for path in candidates if enabled and os.path.exists(path)), None)
-        self._started_at = time.time()
-        self._cpu: dict[str, list[float]] = {}
-        self.memory = 0
-        self.peak = 0
-        self.started: set[str] = set()
-
-    def _get(self, path: str) -> object:
-        assert self._path is not None
-        connection = DockerSocket(self._path)
-        try:
-            connection.request("GET", path)
-            response = connection.getresponse()
-            body = response.read()
-            return json.loads(body) if response.status == 200 else None
-        finally:
-            connection.close()
-
-    def sample(self) -> None:
-        if self._path is None:
-            return
-        try:
-            listed = self._get("/containers/json?filters=" + quote(json.dumps({"label": [TESTCONTAINERS_LABEL]})))
-            total = 0
-            for container in listed if isinstance(listed, list) else []:
-                stats = self._get(f"/containers/{container['Id']}/stats?stream=false&one-shot=true")
-                if not isinstance(stats, dict):
-                    continue
-                new = container.get("Created", 0) >= int(self._started_at)
-                if new:
-                    self.started.add(container["Id"])
-                cpu = stats.get("cpu_stats", {}).get("cpu_usage", {}).get("total_usage", 0) / 1e9
-                seen = self._cpu.setdefault(container["Id"], [0.0 if new else cpu, cpu])
-                seen[1] = max(seen[1], cpu)
-                memory = stats.get("memory_stats", {})
-                detail = memory.get("stats", {})
-                # The page cache and reclaimable slab go back to the machine under pressure; shared memory does not.
-                cache = detail.get("file", 0) - detail.get("shmem", 0) + detail.get("slab_reclaimable", 0)
-                total += max(memory.get("usage", 0) - cache, 0)
-            self.memory = total
-            self.peak = max(self.peak, total)
-        except (OSError, ValueError, http.client.HTTPException):
-            # A daemon that stops answering fails the suites that need it; the meter keeps its last reading.
-            return
-
-    def report(self) -> dict[str, object] | None:
-        if not self._cpu:
-            return None
-        return {
-            "started": len(self.started),
-            "used": len(self._cpu),
-            "cpu_seconds": round(sum(last - first for first, last in self._cpu.values()), 1),
-            "peak_memory_mib": self.peak // MIB,
+def resource_figures(usage: resource_usage.Usage) -> dict[str, object]:
+    """One stage's line in resources.jsonl."""
+    figures: dict[str, object] = {
+        "cpu_seconds": round(usage.cpu_seconds + usage.container_cpu_seconds, 1),
+        "peak_memory_mib": usage.peak_memory_bytes // MIB,
+        "processes_sampled": usage.processes,
+        # A process shorter than the sampling interval has no kind, so these add up to less than the total.
+        "cpu_seconds_by_kind": {kind: round(cpu, 1) for kind, cpu in usage.cpu_by_name if cpu >= 0.05},
+        "memory_mib_at_peak": {holder: held // MIB for holder, held in usage.peak_holders if held >= MIB},
+        "peak_memory_mib_by_kind": {
+            kind: held // MIB for kind, held in sorted(usage.peak_by_name.items(), key=lambda kv: -kv[1]) if held >= MIB
+        },
+    }
+    if usage.containers:
+        figures["containers"] = {
+            "started": usage.containers_started,
+            "used": usage.containers,
+            "cpu_seconds": round(usage.container_cpu_seconds, 1),
         }
-
-
-class ResourceMeter(threading.Thread):
-    """Samples one stage's process tree and the test containers until `finish`."""
-
-    def __init__(self, processes: LinuxProcesses | MacProcesses, containers: bool) -> None:
-        super().__init__(name="resource-meter", daemon=True)
-        self._processes = processes
-        self._containers = ContainerMeter(containers)
-        self._reaped_before = self._reaped()
-        self._stop_sampling = threading.Event()
-        self._root = 0
-        self._known: dict[tuple[int, int], tuple[str, ProcessUsage]] = {}
-        self._parents: dict[tuple[int, int], tuple[int, int]] = {}
-        self._alive: set[tuple[int, int]] = set()
-        self._orphans: set[tuple[int, int]] = set()
-        # What vanished with the stage's command, settled once the command has been waited for.
-        self._left_with_root: list[tuple[int, int]] = []
-        self._unreaped_cpu = 0.0
-        self._peak: dict[str, int] = {}
-        self._peak_total = 0
-        self._peak_containers = 0
-        self._peak_by_kind: dict[str, int] = {}
-        self._error = ""
-        # A compiler server that an earlier build left running compiles for this stage outside its process tree.
-        self._servers = {
-            (pid, start): usage.own_cpu
-            for pid, (_, start) in processes.table().items()
-            if "VBCSCompiler" in processes.command(pid) and (usage := processes.usage(pid)) is not None
-        }
-
-    @staticmethod
-    def create(containers: bool) -> ResourceMeter | None:
-        """The platform's meter, or None where neither reader works: a stage runs unmetered rather than not at all."""
-        try:
-            if sys.platform == "linux":
-                return ResourceMeter(LinuxProcesses(), containers)
-            if sys.platform == "darwin":
-                return ResourceMeter(MacProcesses(), containers)
-        except (OSError, AttributeError) as error:
-            print(f"[proof] resource metering is off: {error}", file=sys.stderr)
-        return None
-
-    @staticmethod
-    def _reaped() -> float:
-        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return usage.ru_utime + usage.ru_stime
-
-    def watch(self, root: int) -> None:
-        self._root = root
-        self.start()
-
-    def run(self) -> None:
-        tick = 0
-        try:
-            while True:
-                self._sample()
-                if tick % CONTAINER_SAMPLE_TICKS == 0:
-                    self._containers.sample()
-                tick += 1
-                if self._stop_sampling.wait(SAMPLE_SECONDS):
-                    return
-        except Exception as error:  # noqa: BLE001 - the meter only observes; its defect must not fail the stage it watches
-            self._error = f"{type(error).__name__}: {error}"
-
-    def _sample(self) -> None:
-        table = self._processes.table()
-        children: dict[int, list[int]] = {}
-        for pid, (parent, _) in table.items():
-            children.setdefault(parent, []).append(pid)
-        live = {pid for pid, (_, start) in table.items() if (pid, start) in self._known}
-        if self._root in table:
-            live.add(self._root)
-        pending = list(live)
-        while pending:
-            for child in children.get(pending.pop(), ()):
-                if child not in live:
-                    live.add(child)
-                    pending.append(child)
-        by_kind: dict[str, int] = {}
-        before = {key: self._known[key][1] for key in self._alive}
-        alive: set[tuple[int, int]] = set()
-        for pid in live:
-            parent, start = table[pid]
-            usage = self._processes.usage(pid)
-            if usage is None:
-                continue
-            key = (pid, start)
-            command = self._processes.command(pid)
-            kind = process_kind(command) if command else self._known.get(key, ("other", usage))[0]
-            self._known[key] = (kind, usage)
-            self._parents.setdefault(key, (parent, table.get(parent, (0, 0))[1]))
-            alive.add(key)
-            if pid != self._root and parent not in live:
-                self._orphans.add(key)
-            by_kind[kind] = by_kind.get(kind, 0) + usage.memory
-        self._alive = alive
-        self._settle_vanished(before)
-        for kind, memory in by_kind.items():
-            self._peak[kind] = max(self._peak.get(kind, 0), memory)
-        total = sum(by_kind.values()) + self._containers.memory
-        if total > self._peak_total:
-            self._peak_total, self._peak_by_kind, self._peak_containers = total, by_kind, self._containers.memory
-
-    def _settle_vanished(self, before: dict[tuple[int, int], ProcessUsage]) -> None:
-        vanished: dict[tuple[int, int] | None, list[tuple[int, int]]] = {}
-        for key in before.keys() - self._alive:
-            ancestor: tuple[int, int] | None = key
-            while ancestor is not None and ancestor not in self._alive:
-                if ancestor[0] == self._root:
-                    self._left_with_root.append(key)
-                    break
-                ancestor = None if ancestor in self._orphans else self._parents.get(ancestor)
-            else:
-                vanished.setdefault(ancestor, []).append(key)
-        for ancestor, keys in vanished.items():
-            reaped = 0.0
-            if ancestor is not None:
-                now, then = self._known[ancestor][1], before.get(ancestor)
-                reaped = now.tree_cpu - now.own_cpu - (then.tree_cpu - then.own_cpu if then else 0.0)
-            children = [key for key in keys if self._parents[key] == ancestor]
-            # An orphan's time is in the total already, whether it is alive or gone.
-            self._settle(set(keys) - set(children) - self._orphans, reaped - self._tree_cpu(children))
-
-    def _settle(self, keys: set[tuple[int, int]], reaped: float) -> None:
-        """Counts those of `keys` that nobody reaped, given the CPU time reaped on their behalf.
-
-        MSBuild exits without waiting for its nodes or the compiler server, so parent and children can vanish between two
-        samples: too late to be seen as orphans, and with their CPU time charged to nobody. The time their closest
-        surviving ancestor reaped in that interval tells whether it holds theirs.
-        """
-        for cpu in sorted((self._known[key][1].tree_cpu for key in keys), reverse=True):
-            # The kernel rounds each process's time down to a clock tick, so a reaped process may look slightly short.
-            if cpu <= reaped + 0.1:
-                reaped -= cpu
-            else:
-                self._unreaped_cpu += cpu
-
-    def _tree_cpu(self, keys: Iterable[tuple[int, int]]) -> float:
-        return sum(self._known[key][1].tree_cpu for key in keys)
-
-    def finish(self) -> dict[str, object]:
-        """The stage's totals. Call it once the stage's command has been waited for."""
-        self._stop_sampling.set()
-        self.join()
-        if not self._error:
-            # Whatever outlived the command has lost its parent by now, so this sample is what counts its CPU time.
-            self._containers.sample()
-            self._sample()
-        reaped = self._reaped() - self._reaped_before
-        root = {key for key in self._left_with_root if key[0] == self._root}
-        self._settle(set(self._left_with_root) - root, reaped - self._tree_cpu(root))
-        # A process still alive has been reaped by nobody, even when its parent is one of the stage's own processes. After
-        # an error the last sample is old, so what it saw alive may have been reaped since.
-        cpu = reaped + self._unreaped_cpu + self._tree_cpu(self._orphans if self._error else self._orphans | self._alive)
-        containers = self._containers.report()
-        by_kind: dict[str, float] = {}
-        for kind, usage in self._known.values():
-            by_kind[kind] = by_kind.get(kind, 0.0) + usage.own_cpu
-        table = self._processes.table()
-        shared = 0.0
-        for (pid, start), before in self._servers.items():
-            usage = self._processes.usage(pid) if table.get(pid, (0, 0))[1] == start else None
-            shared += max(usage.own_cpu - before, 0.0) if usage else 0.0
-        report: dict[str, object] = {
-            "cpu_seconds": round(cpu + (float(str(containers["cpu_seconds"])) if containers else 0.0), 1),
-            "peak_memory_mib": self._peak_total // MIB,
-            "processes_sampled": len(self._known),
-            # A process shorter than the sampling interval has no kind, so these add up to less than the total.
-            "cpu_seconds_by_kind": {kind: round(value, 1) for kind, value in sorted(by_kind.items(), key=lambda kv: -kv[1]) if value >= 0.05},
-            "memory_mib_at_peak": {kind: value // MIB for kind, value in sorted(self._peak_by_kind.items(), key=lambda kv: -kv[1]) if value >= MIB}
-            | ({"containers": self._peak_containers // MIB} if self._peak_containers else {}),
-            "peak_memory_mib_by_kind": {kind: value // MIB for kind, value in sorted(self._peak.items(), key=lambda kv: -kv[1]) if value >= MIB},
-        }
-        if containers:
-            report["containers"] = containers
-        if shared >= 0.1:
-            report["uncounted_compiler_server_cpu_seconds"] = round(shared, 1)
-        if self._error:
-            report["error"] = self._error
-        return report
+    if usage.other_compiler_cpu_seconds >= 0.1:
+        figures["uncounted_compiler_server_cpu_seconds"] = round(usage.other_compiler_cpu_seconds, 1)
+    if usage.error:
+        figures["error"] = usage.error
+    return figures
 
 
 def read_resources(directory: Path) -> dict[str, dict[str, object]]:
@@ -510,21 +162,20 @@ def read_resources(directory: Path) -> dict[str, dict[str, object]]:
 def run_stage(directory: Path, name: str, command: list[str], containers: bool = False) -> int:
     directory.mkdir(parents=True, exist_ok=True)
     log_path = directory / f"{name}.log"
-    meter = ResourceMeter.create(containers)
+    monitor = resource_usage.Monitor(name=process_kind)
     started = time.monotonic()
-    with log_path.open("w", encoding="utf-8") as log:
+    # Two stages of a bundle can run at the same time, so each is measured as a run of its own, named by its log.
+    with log_path.open("w", encoding="utf-8") as log, monitor.run(str(log_path.resolve()), containers=containers) as scope:
         process = subprocess.Popen(command, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        if meter is not None:
-            meter.watch(process.pid)
+        scope.watch(process)
         assert process.stdout is not None
         for line in process.stdout:
             sys.stdout.write(line)
             log.write(line)
-        exit_code = process.wait()
-    stage = Stage(name, command, exit_code, round(time.monotonic() - started, 1), log_path.name)
-    _append_stage(directory, stage)
-    if meter is not None:
-        _append_line(directory / RESOURCES, {"stage": name} | meter.finish())
+        exit_code = scope.wait(process)
+        seconds = round(time.monotonic() - started, 1)
+    _append_stage(directory, Stage(name, command, exit_code, seconds, log_path.name))
+    _append_line(directory / RESOURCES, {"stage": name} | resource_figures(scope.usage))
     return exit_code
 
 
@@ -1251,7 +902,7 @@ def render_resources(resources: dict) -> list[str]:
     if containers:
         lines.append(
             f"Test containers: {sum(c['started'] for c in containers)} started, "
-            f"{round(sum(c['cpu_seconds'] for c in containers), 1):,} CPU-seconds, {max(c['peak_memory_mib'] for c in containers):,} MiB at their peak."
+            f"{round(sum(c['cpu_seconds'] for c in containers), 1):,} CPU-seconds."
         )
     uncounted = round(sum(usage.get("uncounted_compiler_server_cpu_seconds", 0.0) for usage in resources.values()), 1)
     if uncounted:
@@ -1699,7 +1350,7 @@ def main() -> int:
     run = commands.add_parser("run", help="run and record one stage")
     run.add_argument("--dir", required=True, type=Path)
     run.add_argument("--name", required=True)
-    run.add_argument("--containers", action="store_true", help="also meter the machine's test containers while the stage runs")
+    run.add_argument("--containers", action="store_true", help="also measure the test containers the stage uses")
     run.add_argument("stage_command", nargs=argparse.REMAINDER, help="command after --")
     skip = commands.add_parser("skip", help="record a stage that did not run, and why")
     skip.add_argument("--dir", required=True, type=Path)

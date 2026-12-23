@@ -30,7 +30,7 @@ SH2
 chmod +x "$scratch/bin/dotnet"
 export DOTNET_LOG="$scratch/dotnet.log"
 cp "$repo_root/Makefile" "$scratch/repo/"
-cp "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$scratch/repo/scripts/"
+cp "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$repo_root/scripts/resource_usage.py" "$scratch/repo/scripts/"
 cd "$scratch/repo"
 git init -q -b main
 git config user.name 'CI test'

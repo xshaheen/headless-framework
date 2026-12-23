@@ -11,7 +11,7 @@ trap 'rm -rf "$scratch"' EXIT
 
 # proof.py resolves the repository from its own path, so the scratch repository carries a copy of it.
 mkdir -p "$scratch/scripts" "$scratch/src/Fresh/obj/Release/net10.0" "$scratch/src/Stale/obj/Release/net10.0" "$scratch/src/Missing" "$scratch/run"
-cp "$repo_root/scripts/proof.py" "$scratch/scripts/proof.py"
+cp "$repo_root/scripts/proof.py" "$repo_root/scripts/resource_usage.py" "$scratch/scripts/"
 cd "$scratch"
 touch src/Fresh/Fresh.csproj src/Stale/Stale.csproj src/Missing/Missing.csproj
 

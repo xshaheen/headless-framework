@@ -11,7 +11,7 @@ trap 'rm -rf "$scratch"' EXIT
 
 # Both scripts resolve the repository from their own path, so the scratch repository carries copies of them.
 mkdir -p "$scratch/scripts"
-cp "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$scratch/scripts/"
+cp "$repo_root/scripts/project-graph.py" "$repo_root/scripts/proof.py" "$repo_root/scripts/resource_usage.py" "$scratch/scripts/"
 cd "$scratch"
 git init -q -b main
 git config user.name 'CI test'

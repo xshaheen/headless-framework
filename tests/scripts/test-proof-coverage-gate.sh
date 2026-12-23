@@ -10,7 +10,7 @@ trap 'rm -rf "$scratch"' EXIT
 
 # proof.py resolves the repository from its own path, so the scratch repository carries a copy of it.
 mkdir -p "$scratch/scripts" "$scratch/src/Headless.Core" "$scratch/src/Headless.Provider" "$scratch/tests/Headless.Provider.Tests.Integration"
-cp "$repo_root/scripts/proof.py" "$scratch/scripts/proof.py"
+cp "$repo_root/scripts/proof.py" "$repo_root/scripts/resource_usage.py" "$scratch/scripts/"
 cd "$scratch"
 git init -q
 git config user.name 'CI test'
