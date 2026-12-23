@@ -199,6 +199,40 @@ public static class RouteBuilderExtensions
     }
 
     /// <summary>
+    /// Treats a form field sent blank as not sent, on every endpoint the builder configures that binds a form, so an
+    /// optional member binds <see langword="null"/> and a required one answers 400.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A browser sends every input of a form, the untouched ones as empty text, which ASP.NET Core binds as an empty
+    /// string or refuses for a type it cannot parse. A field is blank when every value sent under its name is empty or
+    /// white space. Do not use it where a client clears a value by sending it empty, because the handler cannot tell a
+    /// cleared field from an absent one.
+    /// </para>
+    /// <para>
+    /// An item of a collection whose fields are all blank stays as it was sent: ASP.NET Core reads a collection up to
+    /// its first missing index, so removing <c>Phones[0]</c> would lose <c>Phones[1]</c>. A form with no field left for a
+    /// form parameter the handler declares non-nullable answers 400 without running the handler.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
+    /// <param name="builder">The builder to configure.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder TreatBlankFormValuesAsMissing<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        // A filter must be in place before the request delegate is built, and the fields are removed around that
+        // delegate, which exists only afterwards.
+        builder.Add(static endpoint => BlankFormValues.RefuseMissingForm(endpoint));
+        builder.Finally(static endpoint => BlankFormValues.Apply(endpoint));
+
+        return builder;
+    }
+
+    /// <summary>
     /// Maps a GET route that returns the localized display values for enum <typeparamref name="TEnum"/> wrapped in a
     /// <see cref="CollectionEnvelope{T}"/> (<c>{ "items": [...] }</c>), varying responses by <c>Accept-Language</c>.
     /// </summary>
