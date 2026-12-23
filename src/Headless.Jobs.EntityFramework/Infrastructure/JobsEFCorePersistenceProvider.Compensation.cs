@@ -1424,7 +1424,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(limit);
 
-        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowEvent>?>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowEvent>?>(
             async (dbContext, ct) =>
             {
                 if (!_IsWorkflowInstanceMapped(dbContext))
@@ -2149,7 +2149,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(limit);
 
-        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowListItem>>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowListItem>>(
             async (dbContext, ct) =>
             {
                 if (!_IsWorkflowInstanceMapped(dbContext))
@@ -2279,7 +2279,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(cap);
 
-        return _ExecuteReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 if (!_IsWorkflowInstanceMapped(dbContext))
@@ -2311,7 +2311,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(limit);
 
-        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowCompensationItem>>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobWorkflowCompensationItem>>(
             async (dbContext, ct) =>
             {
                 if (!_IsCompensationDescriptorsMapped(dbContext))

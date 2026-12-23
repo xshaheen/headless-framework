@@ -120,7 +120,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return Task.FromResult(JobStoredSignalValue.Missing);
         }
 
-        return _ExecuteReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
@@ -288,7 +288,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return Task.FromResult<IReadOnlyList<JobUnmatchedSignalReply>>([]);
         }
 
-        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobUnmatchedSignalReply>>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobUnmatchedSignalReply>>(
             async (dbContext, ct) =>
             {
                 if (!_IsSignalKeysMapped(dbContext))

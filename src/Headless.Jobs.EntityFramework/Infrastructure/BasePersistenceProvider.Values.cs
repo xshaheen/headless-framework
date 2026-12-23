@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
-using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -14,7 +12,6 @@ namespace Headless.Jobs.Infrastructure;
 internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TCronJob>
 {
     private const int _ValueDeleteBatchSize = 1000;
-    private const int _MaxValueReadDeadlockAttempts = 5;
 
     private int _jobValuesMapping = _MappingUnknown;
 
@@ -34,7 +31,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return Task.FromResult(JobStoredStepResult.Unauthorized);
         }
 
-        return _ExecuteValueReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
@@ -173,7 +170,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return Task.FromResult<IReadOnlyList<JobStoredJoinBranchResult>>([]);
         }
 
-        return _ExecuteValueReadWithDeadlockRetryAsync<IReadOnlyList<JobStoredJoinBranchResult>>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobStoredJoinBranchResult>>(
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
@@ -337,7 +334,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return Task.FromResult<JobStoredCheckpoint?>(null);
         }
 
-        return _ExecuteValueReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 var stored = await dbContext
@@ -696,48 +693,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             if (!parentById.TryGetValue(currentId, out current))
             {
                 return false;
-            }
-        }
-
-        return false;
-    }
-
-    private async Task<TResult> _ExecuteValueReadWithDeadlockRetryAsync<TResult>(
-        Func<TDbContext, CancellationToken, Task<TResult>> read,
-        CancellationToken cancellationToken
-    )
-    {
-        for (var retry = 0; ; retry++)
-        {
-            ISqlDialect? dialect = null;
-            try
-            {
-                await using var dbContext = await DbContextFactory
-                    .CreateDbContextAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                dialect = JobsSqlDialects.Resolve(dbContext);
-                return await read(dbContext, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-                when (retry + 1 < _MaxValueReadDeadlockAttempts
-                    && !cancellationToken.IsCancellationRequested
-                    && dialect is not null
-                    && _IsValueReadDeadlock(dialect, ex)
-                )
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-    }
-
-    private static bool _IsValueReadDeadlock(ISqlDialect dialect, Exception exception)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is DbException dbException && dialect.Classify(dbException) == SqlErrorKind.Deadlock)
-            {
-                return true;
             }
         }
 

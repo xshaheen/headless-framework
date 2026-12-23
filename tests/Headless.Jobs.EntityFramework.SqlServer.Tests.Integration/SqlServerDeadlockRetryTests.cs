@@ -1,0 +1,567 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data;
+using Headless.Fencing;
+using Headless.Jobs;
+using Headless.Testing;
+using Headless.Testing.Tests;
+using Microsoft.Data.SqlClient;
+
+namespace Tests;
+
+/// <summary>
+/// Forces real SQL Server error 1205 deadlocks with two transactions and <c>SET DEADLOCK_PRIORITY HIGH</c> on the
+/// competitor, proving lease renewals (including the waiting-descendant lease slide) and EF store reads retry and
+/// preserve fencing.
+/// </summary>
+[Collection<SqlServerJobsClaimsCollection>]
+public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture fixture) : TestBase
+{
+    private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public async Task time_job_lease_renewal_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-time-renew", ct);
+        var owner = host.OwnerTag;
+        var id = Guid.NewGuid();
+        // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
+        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        await fixture.SeedTimeJobAsync(
+            id,
+            "deadlock-time-renew",
+            (int)JobStatus.InProgress,
+            owner,
+            ct,
+            lockedUntil: initialExpiry
+        );
+
+        // An index on LeaseExpiresAt ensures the single-row renewal UPDATE locks PK_TimeJobs first and then updates
+        // this nonclustered index, giving the competitor an exact reverse-order lock cycle with no production seam.
+        await fixture.ExecuteSqlAsync(
+            $"CREATE INDEX [IX_Test_TimeJobs_LeaseExpiresAt] ON {fixture.QualifiedTimeJobsTable} ([LeaseExpiresAt]);",
+            ct
+        );
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = competitorSpid.Transaction;
+
+        // Hold an exclusive lock on the nonclustered index key only (covering query, does not touch PK_TimeJobs).
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [LeaseExpiresAt] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_Test_TimeJobs_LeaseExpiresAt])) WHERE [LeaseExpiresAt] IS NOT NULL;",
+            ct
+        );
+
+        var renewTask = host.Persistence.RenewTimeJobLeaseAsync(
+            JobsLeaseTables.TimeJob(id, 1),
+            owner,
+            slideDescendants: false,
+            ct
+        );
+
+        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+
+        // Request the clustered key that RenewTimeJobLeaseAsync already holds, triggering real error 1205 on it.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [Description] FROM {fixture.QualifiedTimeJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            ct,
+            ("@id", id)
+        );
+        await tx.CommitAsync(ct);
+
+        var result = await renewTask;
+        var deadlocksAfter = await _ReadDeadlockCountAsync(ct);
+
+        result.Should().Be(JobLeaseRenewalResult.Active);
+        deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+
+        var (_, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+        lease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task cron_occurrence_lease_renewal_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-cron-renew", ct);
+        var owner = host.OwnerTag;
+        var cronId = Guid.NewGuid();
+        var occurrenceId = Guid.NewGuid();
+        // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
+        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        await fixture.SeedCronJobAsync(cronId, "deadlock-cron-renew", "* * * * *", NodeDeathPolicy.Retry, ct);
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            cronId,
+            (int)JobStatus.InProgress,
+            owner,
+            NodeDeathPolicy.Retry,
+            initialExpiry,
+            initialExpiry.AddHours(-1),
+            ct
+        );
+
+        await fixture.ExecuteSqlAsync(
+            $"CREATE INDEX [IX_Test_CronOcc_LeaseExpiresAt] ON {fixture.QualifiedCronJobOccurrencesTable} ([LeaseExpiresAt]);",
+            ct
+        );
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = competitorSpid.Transaction;
+
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [LeaseExpiresAt] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_Test_CronOcc_LeaseExpiresAt])) WHERE [LeaseExpiresAt] IS NOT NULL;",
+            ct
+        );
+
+        var renewTask = host.Persistence.RenewCronJobOccurrenceLeaseAsync(
+            JobsLeaseTables.CronOccurrence(occurrenceId, 1),
+            owner,
+            ct
+        );
+
+        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [ExceptionMessage] FROM {fixture.QualifiedCronJobOccurrencesTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            ct,
+            ("@id", occurrenceId)
+        );
+        await tx.CommitAsync(ct);
+
+        var result = await renewTask;
+        var deadlocksAfter = await _ReadDeadlockCountAsync(ct);
+
+        result.Should().Be(JobLeaseRenewalResult.Active);
+        deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+
+        var lease = await fixture.ReadCronOccurrenceClaimAsync(occurrenceId, ct);
+        lease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task child_lease_slide_retries_real_sql_server_deadlock_and_extends_parent_and_children()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-child-slide", ct);
+        var owner = host.OwnerTag;
+        var parentId = Guid.NewGuid();
+        var childA = Guid.NewGuid();
+        var childB = Guid.NewGuid();
+        // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
+        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+
+        await fixture.SeedTimeJobAsync(
+            parentId,
+            "deadlock-parent",
+            (int)JobStatus.InProgress,
+            owner,
+            ct,
+            lockedUntil: initialExpiry
+        );
+        await _SeedWaitingChildAsync(childA, parentId, owner, initialExpiry, ct);
+        await _SeedWaitingChildAsync(childB, parentId, owner, initialExpiry, ct);
+
+        // Read the two children in SQL Server's own uniqueidentifier index order so the slide always locks the first
+        // child before trying to lock the second child held by the competitor.
+        var orderedChildren = await _ReadChildrenInSqlServerOrderAsync(parentId, ct);
+        orderedChildren.Should().HaveCount(2);
+        var firstChild = orderedChildren[0];
+        var secondChild = orderedChildren[1];
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = competitorSpid.Transaction;
+
+        // Lock only the second child: the parent renewal succeeds cleanly, then SlideClaimedDescendantsAsync locks the
+        // first child and blocks on the second child.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [Description] = 'competitor-hold' WHERE [Id] = @id;",
+            ct,
+            ("@id", secondChild)
+        );
+
+        var renewTask = host.Persistence.RenewTimeJobLeaseAsync(
+            JobsLeaseTables.TimeJob(parentId, 1),
+            owner,
+            slideDescendants: true,
+            ct
+        );
+
+        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+
+        // Request the first child that SlideClaimedDescendantsAsync holds, triggering real error 1205 on the slide.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [Description] = 'competitor-deadlock' WHERE [Id] = @id;",
+            ct,
+            ("@id", firstChild)
+        );
+        await tx.CommitAsync(ct);
+
+        var result = await renewTask;
+        var deadlocksAfter = await _ReadDeadlockCountAsync(ct);
+
+        result.Should().Be(JobLeaseRenewalResult.Active);
+        deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+
+        var (_, parentLease, _, _) = await fixture.ReadTimeJobDetailAsync(parentId, ct);
+        var (_, firstLease, _, _) = await fixture.ReadTimeJobDetailAsync(firstChild, ct);
+        var (_, secondLease, _, _) = await fixture.ReadTimeJobDetailAsync(secondChild, ct);
+
+        parentLease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
+        firstLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
+        secondLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task time_job_lease_renewal_losing_lease_between_deadlock_attempts_reports_lost()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-lease-lost", ct);
+        var owner = host.OwnerTag;
+        var id = Guid.NewGuid();
+        // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
+        var initialExpiry = DateTime.UtcNow.AddMinutes(1);
+        var reclaimedExpiry = new DateTimeOffset(initialExpiry.AddMinutes(10), TimeSpan.Zero);
+
+        await fixture.SeedTimeJobAsync(
+            id,
+            "deadlock-lease-lost",
+            (int)JobStatus.InProgress,
+            owner,
+            ct,
+            lockedUntil: initialExpiry
+        );
+
+        await fixture.ExecuteSqlAsync(
+            $"CREATE INDEX [IX_Test_TimeJobs_LeaseExpiresAt] ON {fixture.QualifiedTimeJobsTable} ([LeaseExpiresAt]);",
+            ct
+        );
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = competitorSpid.Transaction;
+
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [LeaseExpiresAt] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_Test_TimeJobs_LeaseExpiresAt])) WHERE [LeaseExpiresAt] IS NOT NULL;",
+            ct
+        );
+
+        var renewTask = host.Persistence.RenewTimeJobLeaseAsync(
+            JobsLeaseTables.TimeJob(id, 1),
+            owner,
+            slideDescendants: false,
+            ct
+        );
+
+        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+
+        // Reclaim the row in the winning transaction: requesting PK triggers error 1205 on the renewal, and once the
+        // renewal rolls back, this update advances LeaseGeneration to 2 before the renewal's retry runs.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [LeaseGeneration] = 2, [LeaseHolder] = 'reclaimer@2', [LeaseExpiresAt] = @expiresAt WHERE [Id] = @id;",
+            ct,
+            ("@id", id),
+            ("@expiresAt", reclaimedExpiry)
+        );
+        await tx.CommitAsync(ct);
+
+        var result = await renewTask;
+        var deadlocksAfter = await _ReadDeadlockCountAsync(ct);
+
+        result.Should().Be(JobLeaseRenewalResult.Lost);
+        deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+
+        var (_, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+        lease.Generation.Should().Be(2);
+        lease.Holder.Should().Be("reclaimer@2");
+        lease.ExpiresAt.Should().Be(reclaimedExpiry);
+    }
+
+    [Fact]
+    public async Task get_join_branches_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-join-branches", ct);
+        var joinId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+
+        await _SeedFillerTimeJobsAsync(250, ct);
+        await fixture.SeedTimeJobAsync(branchId, "join-branch-a", (int)JobStatus.Succeeded, ownerId: null, ct);
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [JoinId] = @joinId WHERE [Id] = @id;"
+                + $" UPDATE STATISTICS {fixture.QualifiedTimeJobsTable} WITH FULLSCAN;",
+            ct,
+            ("@joinId", joinId),
+            ("@id", branchId)
+        );
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = competitorSpid.Transaction;
+
+        // Hold an exclusive lock on the clustered key without touching IX_TimeJobs_JoinId.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [Description] = 'lock-pk' WHERE [Id] = @id;",
+            ct,
+            ("@id", branchId)
+        );
+
+        // GetJoinBranchesAsync seeks IX_TimeJobs_JoinId (holding S on the index key) and blocks on the PK key lookup.
+        var readTask = host.Persistence.GetJoinBranchesAsync(joinId, ct);
+
+        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+
+        // Request an exclusive lock on IX_TimeJobs_JoinId, closing the cycle so GetJoinBranchesAsync gets 1205.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [Id] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_JoinId])) WHERE [JoinId] IS NOT NULL AND [JoinId] = @joinId;",
+            ct,
+            ("@joinId", joinId)
+        );
+        await tx.CommitAsync(ct);
+
+        var branches = await readTask;
+        var deadlocksAfter = await _ReadDeadlockCountAsync(ct);
+
+        deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+        branches.Should().ContainSingle();
+        branches[0].Id.Should().Be(branchId);
+        branches[0].Function.Should().Be("join-branch-a");
+        branches[0].Status.Should().Be(JobStatus.Succeeded);
+    }
+
+    [Fact]
+    public async Task get_time_job_by_id_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-get-by-id", ct);
+        var parentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+
+        await _SeedFillerTimeJobsAsync(250, ct);
+        await fixture.SeedTimeJobAsync(parentId, "parent-job", (int)JobStatus.InProgress, host.OwnerTag, ct);
+        await fixture.SeedTimeJobAsync(childId, "child-job", (int)JobStatus.Idle, ownerId: null, ct);
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ParentId] = @parentId WHERE [Id] = @childId;"
+                + $" UPDATE STATISTICS {fixture.QualifiedTimeJobsTable} WITH FULLSCAN;",
+            ct,
+            ("@parentId", parentId),
+            ("@childId", childId)
+        );
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = competitorSpid.Transaction;
+
+        // Hold X on the child's PK without touching IX_TimeJobs_ParentId.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [Description] = 'lock-child-pk' WHERE [Id] = @id;",
+            ct,
+            ("@id", childId)
+        );
+
+        // GetTimeJobByIdAsync joins Children through IX_TimeJobs_ParentId (holding S) and blocks on the child PK.
+        var readTask = host.Persistence.GetTimeJobByIdAsync(parentId, ct);
+
+        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [Id] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_ParentId])) WHERE [ParentId] = @parentId;",
+            ct,
+            ("@parentId", parentId)
+        );
+        await tx.CommitAsync(ct);
+
+        var job = await readTask;
+        var deadlocksAfter = await _ReadDeadlockCountAsync(ct);
+
+        deadlocksAfter.Should().BeGreaterThan(deadlocksBefore, "SQL Server must resolve a real 1205 deadlock");
+        job.Should().NotBeNull();
+        job!.Id.Should().Be(parentId);
+        job.Children.Should().ContainSingle().Which.Id.Should().Be(childId);
+    }
+
+    private async Task _SeedWaitingChildAsync(
+        Guid childId,
+        Guid parentId,
+        string owner,
+        DateTime lockedUntil,
+        CancellationToken ct
+    )
+    {
+        await fixture.SeedTimeJobAsync(
+            childId,
+            "deadlock-child",
+            (int)JobStatus.Idle,
+            owner,
+            ct,
+            lockedUntil: lockedUntil
+        );
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ParentId] = @parentId WHERE [Id] = @childId;",
+            ct,
+            ("@parentId", parentId),
+            ("@childId", childId)
+        );
+    }
+
+    private async Task _SeedFillerTimeJobsAsync(int count, CancellationToken ct)
+    {
+        var padding = new string('x', 800);
+        await using var conn = (SqlConnection)fixture.CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var tx = (SqlTransaction)await conn.BeginTransactionAsync(ct);
+
+        for (var i = 0; i < count; i++)
+        {
+            await _ExecuteAsync(
+                conn,
+                tx,
+                $"INSERT INTO {fixture.QualifiedTimeJobsTable} "
+                    + "([Id], [Function], [Description], [Status], [CreatedAt], [UpdatedAt], [ChangedAt], [Retries], [RetryCount], [ElapsedTime], [OnNodeDeath], [LeaseGeneration], [LeaseState], [LeaseTakeoverCount], [ContractVersion]) "
+                    + "VALUES (@id, 'filler', @desc, 'Succeeded', SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME(), 0, 0, 0, 'Retry', 0, 0, 0, '1');",
+                ct,
+                ("@id", Guid.NewGuid()),
+                ("@desc", padding)
+            );
+        }
+
+        await tx.CommitAsync(ct);
+    }
+
+    private async Task<List<Guid>> _ReadChildrenInSqlServerOrderAsync(Guid parentId, CancellationToken ct)
+    {
+        var ids = new List<Guid>();
+        await using var conn = (SqlConnection)fixture.CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+#pragma warning disable CA2100 // Test SQL built from fixture-qualified table name with parameterized parentId.
+        cmd.CommandText =
+            $"SELECT [Id] FROM {fixture.QualifiedTimeJobsTable} WHERE [ParentId] = @parentId ORDER BY [Id];";
+#pragma warning restore CA2100
+        cmd.Parameters.AddWithValue("@parentId", parentId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetGuid(0));
+        }
+
+        return ids;
+    }
+
+    private async Task<(int Spid, SqlTransaction Transaction)> _BeginHighPriorityTransactionAsync(
+        SqlConnection connection,
+        CancellationToken ct
+    )
+    {
+        await using (var priority = connection.CreateCommand())
+        {
+            priority.CommandText = "SET DEADLOCK_PRIORITY HIGH;";
+            await priority.ExecuteNonQueryAsync(ct);
+        }
+
+        var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        await using var spidCmd = connection.CreateCommand();
+        spidCmd.Transaction = tx;
+        spidCmd.CommandText = "SELECT CAST(@@SPID AS int);";
+        var spid = (int)(await spidCmd.ExecuteScalarAsync(ct))!;
+        return (spid, tx);
+    }
+
+    private async Task _WaitUntilBlockedByAsync(int blockingSpid, CancellationToken ct)
+    {
+        await Eventually.UntilAsync(
+            async token =>
+            {
+                await using var monitor = (SqlConnection)fixture.CreateConnection();
+                await monitor.OpenAsync(token);
+                await using var cmd = monitor.CreateCommand();
+                cmd.CommandText =
+                    "SELECT COUNT(*) FROM sys.dm_os_waiting_tasks WHERE blocking_session_id = @spid AND wait_type LIKE 'LCK_M_%';";
+                cmd.Parameters.AddWithValue("@spid", blockingSpid);
+                return Convert.ToInt32(await cmd.ExecuteScalarAsync(token), CultureInfo.InvariantCulture) > 0;
+            },
+            _WaitBudget,
+            TimeSpan.FromMilliseconds(20),
+            cancellationToken: ct,
+            conditionExpression: "the store call to block on the competitor transaction's lock"
+        );
+    }
+
+    private async Task<long> _ReadDeadlockCountAsync(CancellationToken ct)
+    {
+        await using var conn = (SqlConnection)fixture.CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            "SELECT CAST(cntr_value AS bigint) FROM sys.dm_os_performance_counters "
+            + "WHERE object_name LIKE '%:Locks%' AND counter_name = 'Number of Deadlocks/sec' AND instance_name = '_Total';";
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task _ExecuteAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        string sql,
+        CancellationToken ct,
+        params (string Name, object Value)[] parameters
+    )
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+#pragma warning disable CA2100 // Test SQL built from fixture-qualified table names with parameterized values.
+        cmd.CommandText = sql;
+#pragma warning restore CA2100
+        foreach (var (name, value) in parameters)
+        {
+            cmd.Parameters.AddWithValue(name, value);
+        }
+
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+}
