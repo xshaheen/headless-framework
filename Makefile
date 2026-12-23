@@ -301,6 +301,8 @@ COVERAGE_BRANCH_FLOOR ?= 70
 # The floors are comply-or-explain: a miss is listed in the proof as a warning and the author either adds the tests or
 # explains it in the PR. COVERAGE_GATE=fail turns a miss into a failed proof.
 COVERAGE_GATE ?= warn
+# The same choice for a unit module that costs more than eng/test-cost-baseline.txt allows (`test-cost`).
+TEST_COST_GATE ?= warn
 COVERAGE_FLOOR_ARGS = --unit-floor $(COVERAGE_UNIT_FLOOR) --line-floor $(COVERAGE_LINE_FLOOR) --branch-floor $(COVERAGE_BRANCH_FLOOR) --coverage-gate-mode $(COVERAGE_GATE)
 # MTP coverage arguments for a test stage whose `coverage` shell variable is true, into the `coverage_args` array.
 # Scopes DynamicCodeCoverage instrumentation to the changed src/ assemblies (falling back to base settings for shared sources).
@@ -1419,7 +1421,7 @@ test-fast: ## Run all tests except the chaos tier without restore/build. Require
 	$(DOTNET) test --solution "$(NO_CHAOS_SOLUTION)" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 .PHONY: ci-test
-ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE=false skips coverage; CI_TEST_SOLUTION=<slnf> limits the modules). Requires existing $(CONFIGURATION) build outputs.
+ci-test: ## Run prebuilt unit tests with TRX, Cobertura coverage, and the cost of each module (CI_COVERAGE=false skips coverage; CI_TEST_SOLUTION=<slnf> limits the modules). Requires existing $(CONFIGURATION) build outputs.
 	@mkdir -p "$(TEST_RESULTS_DIR)"
 	@coverage_args=(); \
 	if [[ "$(CI_COVERAGE)" == "true" ]]; then \
@@ -1430,7 +1432,7 @@ ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE
 		fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$coverage_settings"); \
 	fi; \
-	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(PROOF) run --dir "$(TEST_RESULTS_DIR)" --name unit-tests -- $(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
 
 # Only a pull request narrows the scope, to the changed projects and every transitive dependent plus their
 # tests; pushes, releases, dispatches, and any change the project graph cannot attribute to a project (a
@@ -1619,6 +1621,20 @@ test-discipline: ## Fail when a test file gains a real wait, wall-clock read, pe
 .PHONY: test-discipline-baseline
 test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-baseline.txt after removing waits, clock reads, skips, or local clocks; a count never rises, and a rule the merge base lacks is recorded at its current counts.
 	@$(PYTHON) -I scripts/test-discipline.py baseline
+
+.PHONY: test-cost
+test-cost: ## Compare the CPU time and peak memory of the unit modules ci-test just ran with eng/test-cost-baseline.txt, which holds for CI's machines; a finding warns, TEST_COST_GATE=fail exits 3.
+	@$(PYTHON) -I scripts/test-cost.py check "$(TEST_RESULTS_DIR)" --gate "$(TEST_COST_GATE)"
+
+.PHONY: test-cost-baseline
+test-cost-baseline: ## Rewrite eng/test-cost-baseline.txt from three or more full CI runs of the same code: RUNS='<run id> <run id> <run id>' (needs gh); downloads stay in artifacts/test-cost.
+	@[[ -n "$(strip $(RUNS))" ]] || { echo "Pass RUNS='<run id> <run id> <run id>', full CI runs of the same code." >&2; exit 2; }
+	@dirs=(); \
+	for run in $(RUNS); do \
+		dir="$(ARTIFACTS_DIR)/test-cost/$$run"; dirs+=("$$dir"); \
+		[[ -d "$$dir" ]] || gh run download "$$run" --pattern 'test-results-utc-shard-*' --dir "$$dir" || exit 1; \
+	done; \
+	$(PYTHON) -I scripts/test-cost.py baseline "$${dirs[@]}"
 
 # The contract's invariants entry point. A library has no database to hold the wiki's business-rule files
 # against, so the invariants here are the repository-level rules; layering is the one scripted today and

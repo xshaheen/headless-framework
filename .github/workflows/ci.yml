@@ -146,6 +146,7 @@ jobs:
             tests/scripts/test-prove.sh
             tests/scripts/test-find-project.sh
             tests/scripts/test-static-gates.sh
+            tests/scripts/test-test-cost.sh
             tests/scripts/test-test-discipline.sh
             tests/scripts/test_resource_usage.py
           )
@@ -546,6 +547,10 @@ jobs:
           TEST_MAX_PARALLEL: "4"
         run: make ci-test
 
+      - name: "Compare module cost with the baseline"
+        if: env.PRIMARY == 'true'
+        run: make test-cost
+
       - name: "Upload test results"
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -555,6 +560,7 @@ jobs:
             artifacts/test-results/**/*.trx
             artifacts/test-results/**/*.dmp
             artifacts/test-results/**/*.crash.sequence.log
+            artifacts/test-results/**/resources.jsonl
           if-no-files-found: warn
           retention-days: 14
 

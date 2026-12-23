@@ -1,0 +1,3 @@
+# What each unit test module cost at most across several runs of the same code on CI's unit test machines.
+# Written by `make test-cost-baseline RUNS='<id> <id> <id>'` from full runs of main; `scripts/test-cost.py` says how it is used.
+# <CPU-seconds> <peak MiB> <module>
