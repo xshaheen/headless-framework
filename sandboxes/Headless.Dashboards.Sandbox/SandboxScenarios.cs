@@ -71,6 +71,8 @@ public static class SandboxScenarios
             "Workflow parked on an armed external payment-capture wait (30-minute timeout) beside an unmatched early reply so both the wait inspector and unmatched signals list are populated.",
         ["workflow-compensation"] =
             "Two saga workflows whose shipping step fails: one rolls back cleanly into Compensated, and one fails its refund undo into CompensationFailed for operator repair.",
+        ["workflow-deadline"] =
+            "Three workflows with deadlines: one whose deadline passes while waiting with an armed undo (Compensated, cause Deadline), one whose deadline passes before its delayed root is due (Failed, cause Deadline), and one Running with an upcoming deadline.",
         ["cron-no-overlap-failing"] =
             "Cron definition every 10 s under the skip overlap policy whose occurrences run 15 s, then fail: skipped and failed occurrences.",
         ["cron-paused"] = "Cron definition every 5 minutes, paused as soon as it is created.",
@@ -179,6 +181,7 @@ public static class SandboxScenarios
             "workflow-decision" => [_Id(await jobs.EnqueueAsync(_WorkflowDecision(), cancellationToken))],
             "workflow-waits" => await _RunWorkflowWaitsAsync(jobs, cancellationToken),
             "workflow-compensation" => await _RunWorkflowCompensationAsync(jobs, cancellationToken),
+            "workflow-deadline" => await _RunWorkflowDeadlineAsync(jobs, services.Clock, cancellationToken),
             "cron-no-overlap-failing" => [_Id(await _AddNoOverlapFailingCronAsync(cronJobs, cancellationToken))],
             "cron-paused" => [_Id(await _AddPausedCronAsync(jobs, cancellationToken))],
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
@@ -402,6 +405,49 @@ public static class SandboxScenarios
         var needsRepairId = await jobs.EnqueueAsync(needsRepair.Build(), cancellationToken);
 
         return [_Id(compensatedId), _Id(needsRepairId)];
+    }
+
+    private static async Task<IReadOnlyList<string>> _RunWorkflowDeadlineAsync(
+        IJobScheduler jobs,
+        TimeProvider clock,
+        CancellationToken cancellationToken
+    )
+    {
+        var waitOccurrence = $"dl-pay-{Guid.NewGuid():N}"[..18];
+        var upcomingOccurrence = $"dl-up-{Guid.NewGuid():N}"[..18];
+
+        var compensated = JobWorkflow
+            .Named("order-deadline-compensated")
+            .Deadline(TimeSpan.FromSeconds(2))
+            .Start(new WorkflowReserveStockArgs(OrderId: 9901), _NoRetries);
+        compensated
+            .Root.Named("reserve-stock")
+            .CompensateWith(new WorkflowReleaseStockArgs(OrderId: 9901), new JobCompensationOptions { Retries = 0 })
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, waitOccurrence, TimeSpan.FromMinutes(10))
+            .Named("await-payment")
+            .Then(new WorkflowPostPaymentStepArgs(OrderId: 9901), _NoRetries);
+
+        var failed = JobWorkflow
+            .Named("order-deadline-failed")
+            .Deadline(TimeSpan.FromSeconds(1))
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9902), clock.GetUtcNow().AddMinutes(30), _NoRetries);
+        failed.Root.Named("delayed-quote");
+
+        var upcoming = JobWorkflow
+            .Named("order-deadline-upcoming")
+            .Deadline(TimeSpan.FromMinutes(30))
+            .Start(new WorkflowQuoteStepArgs(OrderId: 9903), _NoRetries);
+        upcoming
+            .Root.Named("quote-order")
+            .WaitFor(SandboxWorkflowKeys.PaymentCaptured, upcomingOccurrence, TimeSpan.FromMinutes(60))
+            .Named("await-payment")
+            .Then(new WorkflowPostPaymentStepArgs(OrderId: 9903), _NoRetries);
+
+        var compensatedId = await jobs.EnqueueAsync(compensated.Build(), cancellationToken);
+        var failedId = await jobs.EnqueueAsync(failed.Build(), cancellationToken);
+        var upcomingId = await jobs.EnqueueAsync(upcoming.Build(), cancellationToken);
+
+        return [_Id(compensatedId), _Id(failedId), _Id(upcomingId)];
     }
 
     // The scheduler's recurring API takes no overlap policy, so the definition goes through the cron job manager, which

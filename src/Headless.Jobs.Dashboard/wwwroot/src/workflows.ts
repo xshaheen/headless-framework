@@ -32,13 +32,14 @@ export const workflowStatuses = [
 
 export type WorkflowStatus = (typeof workflowStatuses)[number]
 
-export type WorkflowEndReason = 'Failure' | 'Cancellation'
+export type WorkflowEndReason = 'Failure' | 'Cancellation' | 'Deadline'
 
 export type CompensationDescriptorState = 'Pending' | 'Scheduled' | 'Completed' | 'Skipped' | 'Resolved'
 
 export type WorkflowEventKind =
   | 'Enqueued'
   | 'CancelRequested'
+  | 'DeadlineExceeded'
   | 'CompensationStarted'
   | 'CompensationRoundPublished'
   | 'CompensationFailed'
@@ -55,6 +56,7 @@ export interface WorkflowListItem {
   rootFunction: string
   status: WorkflowStatus
   endReason?: WorkflowEndReason
+  deadlineAt?: string
   revision: number
   tenantId?: string
   correlationId?: string
@@ -89,6 +91,7 @@ export interface WorkflowDetail {
   rootFunction: string
   status: WorkflowStatus
   endReason?: WorkflowEndReason
+  deadlineAt?: string
   revision: number
   tenantId?: string
   correlationId?: string
@@ -195,6 +198,8 @@ export function eventKindLabel(kind: WorkflowEventKind): string {
       return 'Enqueued'
     case 'CancelRequested':
       return 'Cancellation requested'
+    case 'DeadlineExceeded':
+      return 'Deadline exceeded'
     case 'CompensationStarted':
       return 'Compensation started'
     case 'CompensationRoundPublished':
