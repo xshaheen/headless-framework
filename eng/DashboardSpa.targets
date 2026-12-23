@@ -49,7 +49,8 @@
   <ItemGroup>
     <DashboardSpaInput Include="$(DashboardSpaRoot)/src/**/*" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/public/**/*" />
-    <DashboardSpaInput Include="$(DashboardSpaRoot)/index.html" />
+    <!-- MSBuild reruns a target whenever a listed input is missing, so a file that a SPA may lack needs a condition. -->
+    <DashboardSpaInput Include="$(DashboardSpaRoot)/index.html" Condition="Exists('$(DashboardSpaRoot)/index.html')" />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/package.json" />
     <DashboardSpaInput
       Include="$(DashboardSpaPnpmRoot)/package.json"
@@ -78,7 +79,7 @@
       Condition="Exists('$(DashboardSpaRoot)/browserslist')"
     />
     <DashboardSpaInput Include="$(DashboardSpaRoot)/tsconfig*.json" />
-    <DashboardSpaInput Include="$(DashboardSpaRoot)/env.d.ts" />
+    <DashboardSpaInput Include="$(DashboardSpaRoot)/env.d.ts" Condition="Exists('$(DashboardSpaRoot)/env.d.ts')" />
   </ItemGroup>
 
   <!-- Keep additions/deletions in the wildcard input set visible to MSBuild's timestamp check. -->

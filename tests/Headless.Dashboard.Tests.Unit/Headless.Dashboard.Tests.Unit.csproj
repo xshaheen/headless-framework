@@ -23,5 +23,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\src\Headless.Dashboard\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
+    <None Include="..\..\eng\DashboardSpa.targets" Link="DashboardSpa.targets" />
   </ItemGroup>
 </Project>

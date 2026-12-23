@@ -43,15 +43,8 @@ internal static class ConfigurationSchemaGenerator
             Directory.CreateDirectory(outputDirectory);
         }
 
-        if (File.Exists(outputPath))
-        {
-            var existing = File.ReadAllText(outputPath, Encoding.UTF8);
-            if (string.Equals(existing, schemaJson, StringComparison.Ordinal))
-            {
-                return;
-            }
-        }
-
+        // Write even when the content is unchanged: MSBuild compares timestamps, so an output left older than the
+        // recompiled assembly would make every later build run the generator again.
         File.WriteAllText(outputPath, schemaJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
