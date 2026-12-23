@@ -386,7 +386,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     public virtual async Task reclaim_touches_only_the_dead_incarnations_non_terminal_rows()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync("node-a", fastMembership: true, cancellationToken: ct);
+        await using var host = await fixture.StartHostAsync("node-a", ct);
         const string dead = "node-a@5";
 
         var reclaimedId = Guid.NewGuid(); // dead owner, Queued (Retry) -> released back to Idle
@@ -434,7 +434,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     )
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync("node-a", fastMembership: true, cancellationToken: ct);
+        await using var host = await fixture.StartHostAsync("node-a", ct);
         const string dead = "node-a@5";
         var id = Guid.NewGuid();
         await fixture.SeedTimeJobAsync(
@@ -542,7 +542,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     public virtual async Task reclaim_is_idempotent_a_second_pass_affects_zero_rows()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync("node-a", fastMembership: true, cancellationToken: ct);
+        await using var host = await fixture.StartHostAsync("node-a", ct);
         const string dead = "node-a@5";
         await fixture.SeedTimeJobAsync(Guid.NewGuid(), "A", (int)JobStatus.Queued, dead, ct);
         // #316: InProgress reclaim defers to the lease — seed a lapsed lease so the row is swept this pass.
@@ -933,7 +933,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     public virtual async Task stalled_lapsed_lease_inprogress_rows_are_reclaimed_per_policy()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync("node-a", fastMembership: true, cancellationToken: ct);
+        await using var host = await fixture.StartHostAsync("node-a", ct);
         const string owner = "node-a@5"; // still the live node from the sweep's view — only the lease lapsed
         var lapsed = DateTime.UtcNow.AddMinutes(-1);
         var future = DateTime.UtcNow.AddMinutes(10);
@@ -1033,7 +1033,6 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             "node-skew",
             start: false,
             timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(1)),
-            fastMembership: true,
             cancellationToken: ct
         );
         var (validId, lapsedId) = (Guid.NewGuid(), Guid.NewGuid());
@@ -1077,7 +1076,6 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
             "node-skew",
             start: false,
             timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(1)),
-            fastMembership: true,
             cancellationToken: ct
         );
         var cronId = Guid.NewGuid();
@@ -1315,7 +1313,7 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
     public virtual async Task node_death_sweep_leaves_a_valid_lease_inprogress_row_to_the_lease()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync("node-a", fastMembership: true, cancellationToken: ct);
+        await using var host = await fixture.StartHostAsync("node-a", ct);
         const string dead = "node-a@5";
         var future = DateTime.UtcNow.AddMinutes(10);
         var (validId, idleId) = (Guid.NewGuid(), Guid.NewGuid());
@@ -1355,17 +1353,30 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>(TFixtur
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            // Direct claim refuses a row not yet due (500ms fits the due slack); fallback takes overdue rows.
-            ExecutionTime = fallback ? DateTime.UtcNow.AddMinutes(-1) : DateTime.UtcNow.AddMilliseconds(500),
+            // Direct path peeks a future row so it never races the 1-second cutoff, then moves it past due before
+            // claiming; fallback takes overdue rows directly.
+            ExecutionTime = fallback
+                ? DateTime.UtcNow.AddMinutes(-1)
+                : new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
 
-        var claimed = fallback
-            ? await persistence.QueueTimedOutTimeJobsAsync(ct).ToListAsync(ct)
-            : await persistence
-                .QueueTimeJobsAsync((await persistence.GetEarliestTimeJobsAsync(ct)).Jobs, ct)
-                .ToListAsync(ct);
+        List<TimeJobEntity> claimed;
+        if (fallback)
+        {
+            claimed = await persistence.QueueTimedOutTimeJobsAsync(ct).ToListAsync(ct);
+        }
+        else
+        {
+            var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+                ct,
+                ("@id", root.Id)
+            );
+            claimed = await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct);
+        }
 
         claimed.Should().ContainSingle();
         claimed[0].Status.Should().Be(JobStatus.Queued);

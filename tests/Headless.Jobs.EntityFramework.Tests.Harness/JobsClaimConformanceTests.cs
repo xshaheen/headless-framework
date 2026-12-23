@@ -215,9 +215,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             Request = [9],
             ExecutionTime = DateTime.UtcNow.AddMinutes(30),
         };
-        await using (
-            var host = await fixture.StartHostAsync("tuple-before-restart", fastMembership: true, cancellationToken: ct)
-        )
+        await using (var host = await fixture.StartHostAsync("tuple-before-restart", ct))
         {
             await host.Persistence.InsertCronJobsAsync([definition], ct);
             await host.Persistence.InsertCronJobOccurrencesAsync([occurrence], ct);
@@ -232,11 +230,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             await host.Persistence.UpdateCronJobsAsync([definition], ct);
         }
 
-        await using var restarted = await fixture.StartPeerHostAsync(
-            "tuple-after-restart",
-            fastMembership: true,
-            cancellationToken: ct
-        );
+        await using var restarted = await fixture.StartPeerHostAsync("tuple-after-restart", ct);
         var provider = restarted.Persistence;
         var dispatch = new JobManagerDispatchContext(definition.Id)
         {
@@ -472,15 +466,12 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await using var secondHost = await fixture.StartPeerHostAsync("claim-b", ct);
         var (first, second) = (firstHost.Persistence, secondHost.Persistence);
 
-        // Inserted in the future, then made due in one statement on the store's clock: the peek drops a row more
-        // than one second past due, and inserting 101 trees can take longer than that on a loaded machine.
-        var executionTime = DateTime.UtcNow.AddSeconds(30);
+        // Inserted far in the future so both concurrent peeks always see all 101 roots without racing the 1-second
+        // peek window, then made due in the past without touching UpdatedAt so both workers' direct claims accept them
+        // regardless of machine speed.
+        var executionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var roots = Enumerable.Range(0, 101).Select(_ => _CreateJobTree(executionTime)).ToArray();
         await first.AddTimeJobsAsync(roots, ct);
-        await fixture.ExecuteSqlAsync(
-            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(0)} WHERE \"ExecutionTime\" IS NOT NULL;",
-            ct
-        );
 
         // Each node peeks concurrently through its own provider so both cover the same snapshot without sharing objects.
         var candidateSnapshots = await Task.WhenAll(
@@ -490,6 +481,11 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var (firstCandidates, secondCandidates) = (candidateSnapshots[0].Jobs, candidateSnapshots[1].Jobs);
         firstCandidates.Should().HaveCount(101);
         secondCandidates.Select(x => x.Id).Should().BeEquivalentTo(firstCandidates.Select(x => x.Id));
+
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"ExecutionTime\" IS NOT NULL;",
+            ct
+        );
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstClaim = _AfterGateAsync(gate.Task, () =>
@@ -837,7 +833,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "direct-tj-matrix",
-            timeProvider: new AheadTimeProvider(TimeSpan.FromSeconds(5)),
+            timeProvider: new AheadTimeProvider(TimeSpan.FromMinutes(10)),
             useNativeClaims: useNativeClaims,
             cancellationToken: ct
         );
@@ -853,8 +849,8 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var now = DateTime.UtcNow;
         var expired = now.AddMinutes(-1);
         var live = now.AddMinutes(5);
-        // Due times sit on the store's clock. The refused rows keep at least three seconds of margin, so the
-        // seeding below cannot make them due before the claim runs.
+        // Due times sit on the store's clock. due_by_node_clock_only is 5 minutes behind the +10m node clock and
+        // 5 minutes ahead of the store clock, so slow seeding can never make it due on the store before the claim runs.
         var storeNow = await fixture.ReadStoreUtcNowAsync(ct);
         DirectClaimCase[] cases =
         [
@@ -876,9 +872,9 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
                 NodeDeathPolicy.Retry,
                 null,
                 false,
-                storeNow.AddSeconds(4)
+                storeNow.AddMinutes(5)
             ),
-            new("not_yet_due", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, false, storeNow.AddMinutes(10)),
+            new("not_yet_due", JobStatus.Idle, null, NodeDeathPolicy.Retry, null, false, storeNow.AddMinutes(20)),
             new(
                 "same_owner_live_due",
                 JobStatus.Queued,
@@ -968,7 +964,6 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             "cas-fallback-reschedule",
             start: false,
             useNativeClaims: false,
-            fastMembership: true,
             cancellationToken: ct
         );
         var (rescheduledId, untouchedId) = (Guid.NewGuid(), Guid.NewGuid());
