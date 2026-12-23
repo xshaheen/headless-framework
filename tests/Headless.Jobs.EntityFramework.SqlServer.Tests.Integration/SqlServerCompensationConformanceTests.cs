@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>Runs the saga compensation conformance suite against SQL Server (READ COMMITTED) plus SQL Server precision and SNAPSHOT isolation checks.</summary>
-[Collection<SqlServerJobsSchedulingCollection>]
+[Collection<SqlServerJobsSignalsCollection>]
 public sealed class SqlServerCompensationConformanceTests(SqlServerJobsCoordinationFixture fixture)
     : JobsCompensationConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {

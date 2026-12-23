@@ -24,25 +24,41 @@ from pathlib import Path, PurePosixPath
 REPO_ROOT = Path(__file__).resolve().parents[1]
 OWN_FILES = frozenset({".github/workflows/integration.yml", "scripts/integration-scope.py"})
 
-# Seconds a suite's module takes, measured on a workstation; only the slow ones are worth listing. A wrong or missing
-# weight unbalances the shards and never drops a suite.
+# Seconds a suite's module takes on a hosted runner, read from the TRX files a full run uploads; only the slow ones are
+# worth listing. A wrong or missing weight unbalances the shards and never drops a suite.
 DEFAULT_WEIGHT = 15
+# Several modules share a runner, so a shard's tests finish in well under the sum of its weights. Each shard also pays for
+# a checkout, a restore, and a build, so a small selection stays on one runner. The cap leaves the account's other
+# workflows runners to start on.
+SHARD_SECONDS = 420
 WEIGHTS = {
-    "Headless.Jobs.EntityFramework.SqlServer": 300,
-    "Headless.Testing.Testcontainers": 110,
-    "Headless.Jobs.EntityFramework.PostgreSql": 100,
-    "Headless.Caching.Redis": 70,
-    "Headless.Coordination.SqlServer": 55,
-    "Headless.Idempotency.SqlServer": 45,
-    "Headless.DistributedLocks.Redis": 40,
-    "Headless.Idempotency.Sqlite": 40,
-    "Headless.Storage.SharedSchema": 35,
-    "Headless.Tus.S3": 35,
-    "Headless.AuditLog.Storage.SqlServer": 30,
+    # This suite's own collections fill a runner, so it weighs a whole shard and little joins it in a full run.
+    "Headless.Jobs.EntityFramework.SqlServer": SHARD_SECONDS,
+    "Headless.Testing.Testcontainers": 216,
+    "Headless.Jobs.EntityFramework.PostgreSql": 181,
+    "Headless.Caching.Redis": 83,
+    "Headless.Tus.S3": 73,
+    "Headless.Sequences.SqlServer": 71,
+    "Headless.Coordination.SqlServer": 70,
+    "Headless.Blobs.S3": 56,
+    "Headless.Coordination.Sqlite": 51,
+    "Headless.Features.Storage.SqlServer": 51,
+    "Headless.Encryption.SqlServer": 48,
+    "Headless.Idempotency.ResponseReplay": 48,
+    "Headless.Fencing.PostgreSql": 46,
+    "Headless.Tus.Azure": 43,
+    "Headless.DistributedLocks.Redis": 42,
+    "Headless.Coordination.PostgreSql": 39,
+    "Headless.Sql.SqlServer": 39,
+    "Headless.AuditLog.Storage.PostgreSql": 37,
+    "Headless.Idempotency.PostgreSql": 36,
+    "Headless.Fencing.SqlServer": 34,
+    "Headless.Idempotency.SqlServer": 33,
+    "Headless.Storage.SharedSchema": 32,
+    "Headless.Coordination.Redis": 31,
+    "Headless.DistributedLocks.PostgreSql": 31,
+    "Headless.Settings.Storage.SqlServer": 31,
 }
-# Each shard pays for a checkout, a restore, and a build, so a small selection stays on one runner. The cap leaves the
-# account's other workflows runners to start on.
-SHARD_SECONDS = 240
 MAX_SHARDS = 6
 
 
