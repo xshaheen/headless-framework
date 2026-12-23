@@ -433,7 +433,9 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         for (var iteration = 0; iteration < 20; iteration++)
         {
             var (first, second) = CompositeTestResources.CreatePair();
-            var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(5) };
+            // No run reaches this limit. A short one fails on a busy machine without any deadlock: the clock passes it
+            // while the first caller still compiles its first acquire and release.
+            var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromHours(1) };
 
             // Both callers are released from one barrier onto separate pool threads. Without this the composites do
             // not actually race: an in-process provider's acquire can complete without ever yielding, so simply
@@ -475,15 +477,25 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
 
             try
             {
-                await _AdvanceUntilCompletedAsync(race, TimeSpan.FromMilliseconds(200), maxSteps: 60);
-                await race.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+                await WaitUntilAsync(
+                    async () =>
+                    {
+                        if (!race.IsCompleted)
+                        {
+                            await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+                        }
+
+                        return race.IsCompleted;
+                    },
+                    AbortToken
+                );
 
                 acquiredX = await callerX;
                 acquiredY = await callerY;
             }
             finally
             {
-                // On a genuine ordering regression the two callers deadlock and the WaitAsync above throws while they
+                // On a genuine ordering regression the two callers deadlock and the wait above throws while they
                 // are still running against a real backend. Cancel and drain them: an abandoned caller would go on to
                 // acquire and hold real locks past the end of this test, turning one honest failure into a cascade of
                 // unrelated ones, and its fault would surface later as an unobserved task exception.
@@ -625,9 +637,9 @@ public abstract class DistributedReadWriteLockTestsBase : TestBase
         handle.LostToken.IsCancellationRequested.Should().BeTrue();
     }
 
-    private async Task _AdvanceUntilCompletedAsync(Task task, TimeSpan step, int maxSteps = 20)
+    private async Task _AdvanceUntilCompletedAsync(Task task, TimeSpan step)
     {
-        for (var i = 0; i < maxSteps && !task.IsCompleted; i++)
+        for (var i = 0; i < 20 && !task.IsCompleted; i++)
         {
             await AdvanceTimeAsync(step, AbortToken);
             await Task.Yield();

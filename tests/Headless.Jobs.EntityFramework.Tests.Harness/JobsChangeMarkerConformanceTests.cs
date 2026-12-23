@@ -84,10 +84,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await fixture.ReadStoreUtcNowAsync(ct));
             var immediateAdded = await _TimeJobMarkerAsync(immediate.Id, ct);
 
-            var candidates = (await store.GetEarliestTimeJobsAsync(ct)).Jobs;
-            (await store.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct))
-                .Should()
-                .ContainSingle(x => x.Id == scheduled.Id);
+            await JobsScenarioClaims.ClaimDueAsync(store, x => x.Id == scheduled.Id, ct);
             (await _TimeJobMarkerAsync(scheduled.Id, ct)).Should().BeAfter(added, "the scheduled claim");
 
             (await store.AcquireImmediateTimeJobsAsync([immediate.Id], ct)).Should().ContainSingle();

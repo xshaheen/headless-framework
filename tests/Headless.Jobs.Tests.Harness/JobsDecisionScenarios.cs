@@ -452,12 +452,9 @@ public static class JobsDecisionScenarios
             });
 
         var workflowId = await scheduler.EnqueueAsync(builder.Build(), ct);
-        // Load the root directly rather than through GetEarliestTimeJobsAsync, whose 1-second peek lower bound drops
-        // due rows that age past 1s on a slow database before the claim runs.
-        var rootCandidate = (await store.GetTimeJobByIdAsync(workflowId, ct))!;
 
         // Claim the decider (and its untimed OnDecision children under the root's lease).
-        var claimed = (await store.QueueTimeJobsAsync([rootCandidate], ct).ToArrayAsync(ct)).Single();
+        var claimed = await JobsScenarioClaims.ClaimDueAsync(store, x => x.Id == workflowId, ct);
 
         // Settle ONLY the decider with SelectedDecisionPath="approve", then simulate a worker crash before the
         // executor touches any untimed child.

@@ -223,12 +223,11 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         (await host.Persistence.ReclaimStalledTimeJobsAsync(ct)).Skipped.Should().Be(1);
 
         await host.Persistence.ReleaseWorkflowCompletionAsync(wfId, ct);
-        var completionCandidate = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Single(x =>
-            x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+        var claimedCompletion = await JobsScenarioClaims.ClaimDueAsync(
+            host.Persistence,
+            x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function),
+            ct
         );
-        var claimedCompletion = (
-            await host.Persistence.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct)
-        ).Single();
         var result = await host.Persistence.CompleteWorkflowAsync(
             JobsLeaseTables.TimeJob(claimedCompletion.Id, claimedCompletion.Lease.Generation),
             wfId,
@@ -356,8 +355,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         mismatchedBuilder.Root.Catch(new WorkflowStepArgs("stranded-skip", "catch"));
         var wfSkip = await host.Scheduler.EnqueueAsync(mismatchedBuilder.Build(), ct);
 
-        var peek1 = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Single(x => x.Id == wfSkip);
-        var claimed1 = (await host.Persistence.QueueTimeJobsAsync([peek1], ct).ToArrayAsync(ct)).Single();
+        var claimed1 = await JobsScenarioClaims.ClaimDueAsync(host.Persistence, x => x.Id == wfSkip, ct);
         var strandedCatch = claimed1.Children.Single();
         await _CompleteRowAsync(host.Persistence, claimed1, JobStatus.InProgress, ct);
         await _CompleteRowAsync(host.Persistence, claimed1, JobStatus.Succeeded, ct);
@@ -379,8 +377,7 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
         matchingBuilder.Root.Then(new WorkflowStepArgs("stranded-run", "next"));
         var wfRun = await host.Scheduler.EnqueueAsync(matchingBuilder.Build(), ct);
 
-        var peek2 = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Single(x => x.Id == wfRun);
-        var claimed2 = (await host.Persistence.QueueTimeJobsAsync([peek2], ct).ToArrayAsync(ct)).Single();
+        var claimed2 = await JobsScenarioClaims.ClaimDueAsync(host.Persistence, x => x.Id == wfRun, ct);
         var strandedNext = claimed2.Children.Single();
         await _CompleteRowAsync(host.Persistence, claimed2, JobStatus.InProgress, ct);
         await _CompleteRowAsync(host.Persistence, claimed2, JobStatus.Succeeded, ct);
@@ -823,11 +820,11 @@ public abstract class JobsWorkflowInstanceConformanceTests<TFixture>(TFixture fi
     )
     {
         await store.ReleaseWorkflowCompletionAsync(wfId, ct);
-        var peeked = await store.GetEarliestTimeJobsAsync(ct);
-        var candidate = peeked.Jobs.Single(x =>
-            x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+        var claimed = await JobsScenarioClaims.ClaimDueAsync(
+            store,
+            x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function),
+            ct
         );
-        var claimed = (await store.QueueTimeJobsAsync([candidate], ct).ToArrayAsync(ct)).Single();
         var result = await store.CompleteWorkflowAsync(
             JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation),
             wfId,

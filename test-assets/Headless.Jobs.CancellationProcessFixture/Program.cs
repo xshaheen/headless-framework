@@ -65,7 +65,9 @@ internal static class Program
 
         builder.Services.AddDeployStepsOnStartup();
         using var host = builder.Build();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        // Ends a child whose test process died. It covers the host's start as well, which takes most of 20 seconds on a
+        // busy machine, so it is far longer than the cancellation it waits for.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         try
         {
             await host.StartAsync(timeout.Token).ConfigureAwait(false);

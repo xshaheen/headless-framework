@@ -94,7 +94,7 @@ public abstract partial class RelationalResetTestsBase : TestBase
 
         // when: the consumer is mid-execution, so its received row is still Scheduled; whether the reset holds while
         // it runs is proven by the timeout test below, which needs no real wait to show it
-        var reset = harness.ResetAsync(cancellationToken: AbortToken);
+        var reset = harness.ResetAsync(_LoadedDatabaseBound, AbortToken);
         consumer.Release();
         await reset;
 
@@ -125,6 +125,9 @@ public abstract partial class RelationalResetTestsBase : TestBase
 
         try
         {
+            // The publish has settled, so no open transaction holds a row the reset has to name.
+            await harness.WaitForOutboxStatusAsync<GatedEvent>(StatusName.Succeeded, _LoadedDatabaseBound, AbortToken);
+
             // when
             var act = () => harness.ResetAsync(TimeSpan.FromMilliseconds(300), AbortToken);
 
@@ -263,6 +266,9 @@ public abstract partial class RelationalResetTestsBase : TestBase
 
         try
         {
+            // The publish has settled, so no open transaction holds a row the reset has to name.
+            await harness.WaitForOutboxStatusAsync<GatedEvent>(StatusName.Succeeded, _LoadedDatabaseBound, AbortToken);
+
             // when
             var act = () =>
                 harness.ResetAsync(
@@ -314,6 +320,9 @@ public abstract partial class RelationalResetTestsBase : TestBase
         try
         {
             await consumer.Started.WaitAsync(_LoadedDatabaseBound, AbortToken);
+
+            // The publish has settled, so no open transaction holds a row the flush has to name.
+            await harness.WaitForOutboxStatusAsync<GatedEvent>(StatusName.Succeeded, _LoadedDatabaseBound, AbortToken);
             var waitOnLocalWork = () =>
                 harness.FlushBatchesAsync(StorageWaitScope.ThisHost, TimeSpan.FromMilliseconds(500), AbortToken);
             var timeout = await waitOnLocalWork.Should().ThrowAsync<TimeoutException>();

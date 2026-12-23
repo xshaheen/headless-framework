@@ -74,10 +74,6 @@ public sealed class ConformanceHostSmokeTests : TestBase
             .Should()
             .ContainSingle(cookie => cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase));
 
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secondToken);
-        using var me = await client.GetAsync("/me", AbortToken);
-        me.StatusCode.Should().Be(HttpStatusCode.OK);
-
         // The refresh token rotates: the one just exchanged is refused.
         using var replay = new HttpRequestMessage(HttpMethod.Post, "/auth/refresh");
         replay.Headers.Add("Cookie", oldRefreshCookie);
@@ -89,7 +85,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
     }
 
     [Fact]
-    public async Task should_issue_a_new_access_token_on_a_refresh_in_the_same_second_as_sign_in()
+    public async Task should_issue_a_new_working_access_token_on_a_refresh_in_the_same_second_as_sign_in()
     {
         await using var host = _StartHost();
         using var client = host.CreateClient();
@@ -102,6 +98,12 @@ public sealed class ConformanceHostSmokeTests : TestBase
             "accessToken"
         ]!.GetValue<string>();
         secondToken.Should().NotBe(firstToken);
+
+        // Checked here and not on the one-second host: whole-second expiry can leave a token of that host only
+        // milliseconds to live.
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secondToken);
+        using var me = await client.GetAsync("/me", AbortToken);
+        me.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]

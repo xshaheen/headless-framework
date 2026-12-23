@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
 
 namespace Tests;
@@ -26,24 +27,6 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
     protected abstract IDistributedSemaphoreProvider GetSemaphoreProvider(DistributedLockOptions? options = null);
     protected abstract TimeProvider TimeProvider { get; }
     protected abstract Task AdvanceTimeAsync(TimeSpan amount, CancellationToken cancellationToken);
-
-    /// <summary>
-    /// Drives <paramref name="pending"/> to completion when it is blocked on the provider's TimeProvider-driven
-    /// backoff — the only safe way to await a composite that must wait for another holder to release. A fake clock
-    /// does not advance on its own, so a naive await would hang the fake-clock leaf instead of failing it; the
-    /// wall-clock leaf simply waits real time and absorbs the extra advance. The bounded <c>WaitAsync</c> turns a
-    /// genuine deadlock into a test failure rather than a hang.
-    /// </summary>
-    protected async Task<T> PumpUntilCompletedAsync<T>(Task<T> pending, TimeSpan step)
-    {
-        for (var i = 0; i < 20 && !pending.IsCompleted; i++)
-        {
-            await AdvanceTimeAsync(step, AbortToken);
-            await Task.Yield();
-        }
-
-        return await pending.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-    }
 
     /// <summary>Covers SC2: one slot of each named semaphore, whatever their individual capacities.</summary>
     [Fact]
@@ -243,7 +226,9 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
         for (var iteration = 0; iteration < 20; iteration++)
         {
             var (first, second) = CompositeTestResources.CreatePair();
-            var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(5) };
+            // No run reaches this limit. A short one fails on a busy machine without any deadlock: the clock passes it
+            // while the first caller still compiles its first acquire and release.
+            var options = new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromHours(1) };
 
             using var startLine = new SemaphoreSlim(0, 2);
             using var callerSource = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
@@ -288,21 +273,29 @@ public abstract class DistributedSemaphoreProviderTestsBase : TestBase
             try
             {
                 // The blocked caller re-probes on the provider's TimeProvider-driven backoff, so advance the clock
-                // until both settle. The bounded WaitAsync means a genuine deadlock FAILS rather than hangs.
-                for (var i = 0; i < 60 && !race.IsCompleted; i++)
-                {
-                    await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
-                    await Task.Yield();
-                }
+                // until both settle. The real-time bound means a genuine deadlock FAILS rather than hangs.
+                await Eventually.UntilAsync(
+                    async _ =>
+                    {
+                        if (!race.IsCompleted)
+                        {
+                            await AdvanceTimeAsync(TimeSpan.FromMilliseconds(200), AbortToken);
+                        }
 
-                await race.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
+                        return race.IsCompleted;
+                    },
+                    TimeSpan.FromSeconds(30),
+                    TimeSpan.FromMilliseconds(1),
+                    cancellationToken: AbortToken,
+                    conditionExpression: "both callers to finish"
+                );
 
                 acquiredX = await callerX;
                 acquiredY = await callerY;
             }
             finally
             {
-                // On an ordering regression the callers deadlock and the WaitAsync above throws while they are still
+                // On an ordering regression the callers deadlock and the wait above throws while they are still
                 // running against a real backend. Cancel and drain them, or an abandoned caller would hold real slots
                 // past the end of this test and turn one honest failure into a cascade of unrelated ones.
                 await callerSource.CancelAsync();
