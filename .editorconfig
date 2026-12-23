@@ -310,6 +310,13 @@ MA0048.mode = Prefix
 MA0048.only_validate_first_type = true
 MA0048.exclude_file_local_types = true
 
+# CA2000: Dispose objects before losing scope. The rule follows an object through the methods that create
+# or receive it, three calls deep by default, and that search is the most expensive analysis in the
+# build. Two calls deep it costs less and finds the same lost disposals in src. One call deep would miss an
+# object that one factory method gets from another.
+dotnet_code_quality.CA2000.max_interprocedural_method_call_chain = 2
+dotnet_code_quality.CA2000.max_interprocedural_lambda_or_local_function_call_chain = 2
+
 [{demo,benchmarks,tests}/**/*.cs]
 
 # CA5394: Do not use insecure randomness
