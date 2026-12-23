@@ -137,49 +137,56 @@ public sealed class ConnectionMonitorTests : TestBase
     }
 
     [Fact]
-    public async Task should_wake_an_in_flight_monitoring_probe_to_let_a_contended_acquirer_take_the_connection_lock()
+    public async Task should_end_the_idle_wait_without_cancelling_a_command_when_an_acquirer_needs_the_connection()
     {
-        // given (a monitoring probe is in flight and holding the connection lock until it is cancelled — this models the
-        // long server-side monitoring sleep that the FIFO-with-retry AcquireConnectionLockAsync path must interrupt)
+        // given (the monitor is in its idle wait and holds the connection lock until that wait is cancelled)
         var (connection, fake) = _CreateConnection();
         await using var _ = connection;
 
-        var probeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var probeObservedCancellation = false;
-
-        fake.ExecuteNonQueryHandler = async (_, cancellationToken) =>
+        var waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.WaitWhileIdleHandler = cancellationToken =>
         {
-            probeEntered.TrySetResult();
+            waitEntered.TrySetResult();
 
-            try
-            {
-                // Hold the connection lock (as a real server-side sleep would) until the contended acquirer cancels us.
-                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                probeObservedCancellation = true;
-                throw;
-            }
-
-            return 0;
+            return Task.Delay(Timeout.Infinite, cancellationToken);
         };
 
         using var handle = connection.GetConnectionMonitoringHandle();
-        await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        await waitEntered.Task.Bounded();
 
-        // when (a caller needs the connection while the probe holds the lock; AcquireConnectionLockAsync must fire
-        // state-changed to cancel the in-flight probe and let this acquirer in, retrying until it wins the lock)
-        var releaser = await connection
+        // when
+        using var releaser = await connection
             .ConnectionMonitor.AcquireConnectionLockAsync(AbortToken)
             .AsTask()
-            .WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+            .Bounded();
 
-        // then (the acquirer got the lock by waking/cancelling the in-flight probe — not by waiting out a timeout)
+        // then (no query was in flight to cancel: a server ignores a cancel request that arrives before the command
+        // starts, which would leave this acquirer waiting for the driver to break the connection)
         releaser.Should().NotBeNull();
-        probeObservedCancellation.Should().BeTrue("the contended acquire must cancel the in-flight monitoring probe");
+        fake.ExecuteNonQueryCount.Should().Be(0);
+        handle.ConnectionLostToken.IsCancellationRequested.Should().BeFalse();
+    }
 
-        releaser!.Dispose();
+    [Fact]
+    public async Task should_not_pass_a_cancellable_token_to_the_monitoring_probe()
+    {
+        // given
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+
+        var canBeCancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.ExecuteNonQueryHandler = (_, cancellationToken) =>
+        {
+            canBeCancelled.TrySetResult(cancellationToken.CanBeCanceled);
+
+            return Task.FromResult(0);
+        };
+
+        // when
+        using var handle = connection.GetConnectionMonitoringHandle();
+
+        // then
+        (await canBeCancelled.Task.Bounded()).Should().BeFalse();
     }
 
     [Fact]

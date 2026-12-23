@@ -155,6 +155,14 @@ internal sealed class DatabaseCommand(DbCommand command, DatabaseConnection conn
         cancellationToken.ThrowIfCancellationRequested();
 
         using var _ = await _AcquireConnectionLockIfNeededAsync(isConnectionMonitoringQuery).ConfigureAwait(false);
+
+        // The caller's own state check ran before the wait for the connection lock, and the monitor's probe may have
+        // found the session dead in the meantime.
+        if (connection.InnerConnection.State != ConnectionState.Open)
+        {
+            throw new DatabaseConnectionClosedException();
+        }
+
         await _PrepareIfNeededAsync(cancellationToken).ConfigureAwait(false);
 
         try

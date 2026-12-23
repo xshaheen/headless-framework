@@ -17,14 +17,20 @@ namespace Headless.DistributedLocks;
 /// the worker observes the dead weak reference and exits, allowing the connection to be GC-collected and the lock to
 /// release server-side. The <see cref="DbConnection.StateChange"/> event covers clean disconnects; the bounded
 /// command timeout on every probe covers silent half-open connections (a network drop with no RST).
+/// <para>
+/// Monitoring alternates an idle wait, which any caller can interrupt, with a short probe query, which nobody cancels.
+/// It must never park the session in a long server-side command such as <c>pg_sleep</c>: a cancel request that reaches
+/// the server before the command starts is ignored, so the release that sent it stalls until the driver gives up and
+/// breaks the connection, which drops every lock sharing it while the orphaned session keeps holding them.
+/// </para>
 /// </remarks>
 internal sealed class ConnectionMonitor : IAsyncDisposable
 {
     /// <summary>Default bounded command timeout (seconds) for keepalive/monitoring probes.</summary>
     internal const int DefaultMonitoringCommandTimeoutSeconds = 10;
 
-    /// <summary>Cadence of the long-running monitoring probe (the server-side sleep).</summary>
-    private static readonly TimeSpan _MonitoringProbeCadence = TimeSpan.FromMinutes(1);
+    /// <summary>How long the monitor watches an idle connection before it sends a probe query.</summary>
+    private static readonly TimeSpan _MonitoringProbeInterval = TimeSpan.FromSeconds(10);
 
     private readonly WeakReference<DatabaseConnection> _weakConnection;
     private readonly StateChangeEventHandler? _stateChangedHandler;
@@ -82,9 +88,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
     /// <summary>
     /// Acquires the internal connection semaphore, which gates concurrent query execution on the
-    /// underlying connection. If the monitor is actively probing (connection in monitoring mode), it fires
-    /// a state-change interrupt to cancel the probe and let this acquirer in. Retries in a timed loop
-    /// to avoid live-locking the monitor worker between fire-state-changed and the next probe.
+    /// underlying connection. When the lock is taken and the monitor is watching the connection
+    /// (monitoring mode), it queues first and then fires a state-change interrupt to end the wait, so
+    /// this acquirer is served before the worker's next wait.
     /// </summary>
     /// <param name="cancellationToken">Token used to cancel the wait for the connection lock.</param>
     /// <returns>An <see cref="IDisposable"/> whose <c>Dispose</c> releases the semaphore, or <see langword="null"/> when the caller is a monitoring query that already holds it.</returns>
@@ -93,19 +99,25 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
     {
         while (true)
         {
-            lock (Lock)
+            // Join the queue before interrupting the worker. The semaphore serves asynchronous waiters in order, so the worker
+            // cannot take the lock again for another idle wait ahead of this caller.
+            var acquireTask = _connectionLock.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+
+            if (!acquireTask.IsCompleted)
             {
-                // If we're monitoring then the connection is almost constantly in use (the long sleep probe). Fire
-                // state changed to cancel that probe and let this acquirer in.
-                if (_state == State.Active && HasRegisteredMonitoringHandlesNoLock)
+                lock (Lock)
                 {
-                    _FireStateChangedNoLock();
+                    // If we're monitoring then the connection is almost constantly in use (the idle wait). Fire state
+                    // changed to end that wait and let this acquirer in.
+                    if (_state == State.Active && HasRegisteredMonitoringHandlesNoLock)
+                    {
+                        _FireStateChangedNoLock();
+                    }
                 }
             }
 
-            // A timed try-acquire (rather than an unbounded wait) so a contended monitor probe is retried, giving the
-            // worker loop a chance to release the lock between fire-state-changed and the next probe.
-            if (await _connectionLock.WaitAsync(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false))
+            // The timeout only guards against a lost interrupt: the loop then fires again.
+            if (await acquireTask.ConfigureAwait(false))
             {
                 return new SemaphoreReleaser(_connectionLock);
             }
@@ -149,7 +161,7 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
     /// <summary>
     /// Returns a monitoring handle whose <see cref="IDatabaseConnectionMonitoringHandle.ConnectionLostToken"/> is
     /// cancelled if the connection is observed to die. While any live handle is registered, the monitor worker
-    /// runs a long-sleeping probe against the connection. Disposing the handle unregisters it.
+    /// watches the connection and probes it periodically. Disposing the handle unregisters it.
     /// </summary>
     /// <remarks>
     /// Returns an already-cancelled handle when the connection is already closed, and a no-op handle when the
@@ -204,9 +216,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
                 _monitoringHandleRegistrations.Remove(handle);
                 cancellationTokenSource.Dispose();
 
-                // If we've removed the last reason to monitor, fire state changed to stop the monitoring probe. Without
+                // If we've removed the last reason to monitor, fire state changed to stop the monitoring wait. Without
                 // this, the next query that takes the connection lock would not think we are monitoring, would not fire
-                // state changed, and would hang waiting for the monitoring probe to complete.
+                // state changed, and would hang waiting for the monitoring wait to complete.
                 if (_monitoringHandleRegistrations.Count == 0 && _state == State.Active)
                 {
                     _FireStateChangedNoLock();
@@ -486,22 +498,15 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
         try
         {
-            // A long server-side sleep is the monitoring probe. It is cancelled (via the state-changed token) when an
-            // acquirer needs the connection or when monitoring is no longer needed. The bounded command timeout the
-            // executor applies guarantees a silently-dead connection surfaces as a fault rather than hanging forever.
-            await _SuppressAsync(
-                    connection.SleepAsync(
-                        sleepTime: _MonitoringProbeCadence,
-                        executor: (command, token) =>
-                        {
-                            command.SetExactTimeoutSeconds(_monitoringCommandTimeoutSeconds);
-
-                            return command.ExecuteNonQueryAsync(isConnectionMonitoringQuery: true, token);
-                        },
-                        cancellationToken: cancellationToken
-                    )
-                )
+            // Cancelled (via the state-changed token) when an acquirer needs the connection or when monitoring is no
+            // longer needed. The connection lock is held meanwhile, because the wait reads from the connection.
+            await _SuppressAsync(connection.WaitWhileIdleAsync(_MonitoringProbeInterval, cancellationToken))
                 .ConfigureAwait(false);
+
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                await _ProbeNoLockAsync(connection).ConfigureAwait(false);
+            }
         }
         finally
         {
@@ -532,15 +537,7 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         {
             try
             {
-                using var command = connection.CreateCommand();
-                command.SetCommandText("SELECT 0 /* Headless distributed-lock connection keepalive */");
-                command.SetExactTimeoutSeconds(_monitoringCommandTimeoutSeconds);
-
-                // Fast and non-blocking; we don't bother cancelling it.
-                await _SuppressAsync(
-                        command.ExecuteNonQueryAsync(isConnectionMonitoringQuery: true, CancellationToken.None).AsTask()
-                    )
-                    .ConfigureAwait(false);
+                await _ProbeNoLockAsync(connection).ConfigureAwait(false);
             }
             finally
             {
@@ -549,6 +546,23 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Sends one short query, so a silently dead session surfaces within the bounded command timeout as a connection state
+    /// change. The caller holds the connection lock. The query takes no token: it is fast, and cancelling it could break a
+    /// healthy connection.
+    /// </summary>
+    private async Task _ProbeNoLockAsync(DatabaseConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.SetCommandText("SELECT 0 /* Headless distributed-lock connection keepalive */");
+        command.SetExactTimeoutSeconds(_monitoringCommandTimeoutSeconds);
+
+        await _SuppressAsync(
+                command.ExecuteNonQueryAsync(isConnectionMonitoringQuery: true, CancellationToken.None).AsTask()
+            )
+            .ConfigureAwait(false);
     }
 
     /// <summary>Awaits <paramref name="task"/>, swallowing any fault or cancellation; the worker loop must not throw.</summary>

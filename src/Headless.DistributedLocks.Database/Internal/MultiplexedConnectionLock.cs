@@ -290,6 +290,11 @@ internal sealed class MultiplexedConnectionLock(DatabaseConnection connection) :
                 {
                     await strategy.ReleaseAsync(_connection, name, lockCookie).ConfigureAwait(false);
                 }
+                catch (DatabaseConnectionClosedException)
+                {
+                    // The connection died after the check above, while the unlock waited for the monitor's probe. That
+                    // is the same case as a connection found dead up front: nothing is left to unlock.
+                }
                 catch
                 {
                     // The lock may still be held on this session. Remove it from the live set below so siblings can

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
 using Headless.Testing;
@@ -55,6 +56,78 @@ public sealed class PostgresFailedUnlockTests(PostgreSqlDistributedLockFixture f
             TimeSpan.FromMilliseconds(100),
             cancellationToken: AbortToken
         );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_dispose_without_error_when_the_connection_dies_while_the_unlock_waits_for_the_monitor(
+        bool shareConnection
+    )
+    {
+        // given (a held lock on a shared or a dedicated connection)
+        await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
+        PostgresDatabaseConnection? connection = null;
+        var strategy = new PostgresAdvisoryLock(isShared: false, TimeProvider.System);
+        var resource = "postgres-died-waiting:" + Faker.Random.Guid();
+
+        var handle = shareConnection
+            ? await new MultiplexedConnectionLockPool(_ => createConnection()).TryAcquireAsync(
+                dataSource.ConnectionString,
+                resource,
+                TimeSpan.Zero,
+                strategy,
+                Timeout.InfiniteTimeSpan,
+                AbortToken
+            )
+            : await new DedicatedConnectionOrTransactionDbDistributedLock(
+                resource,
+                createConnection,
+                useTransaction: false,
+                keepaliveCadence: Timeout.InfiniteTimeSpan
+            ).TryAcquireAsync(TimeSpan.Zero, strategy, contextHandle: null, AbortToken);
+        handle.Should().NotBeNull();
+
+        // when (the unlock passed its state check and waits for the connection lock, as it does behind the monitor, and
+        // the session ends before it gets the lock)
+        Task release;
+
+        using (await connection!.ConnectionMonitor.AcquireConnectionLockAsync(AbortToken))
+        {
+            release = handle!.DisposeAsync().AsTask();
+            release.IsCompleted.Should().BeFalse("the unlock must be waiting for the connection lock");
+
+            var inner = (NpgsqlConnection)connection.InnerConnection;
+            await _TerminateBackendAsync(inner.ProcessID);
+            var observeDeath = async () => await inner.WaitAsync(AbortToken);
+            await observeDeath.Should().ThrowAsync<PostgresException>();
+            inner.State.Should().NotBe(ConnectionState.Open);
+        }
+
+        // then (the session is gone and the lock with it, so there is nothing to unlock and nothing to report)
+        var awaitRelease = async () => await release;
+        await awaitRelease.Should().NotThrowAsync();
+        (await _IsHeldAsync(resource)).Should().BeFalse();
+
+        PostgresDatabaseConnection createConnection()
+        {
+            return connection = new PostgresDatabaseConnection(
+                dataSource,
+                TimeProvider.System,
+                monitoringCommandTimeoutSeconds: 5
+            );
+        }
+    }
+
+    private async Task _TerminateBackendAsync(int processId)
+    {
+        await using var admin = new NpgsqlConnection(fixture.ConnectionString);
+        await admin.OpenAsync(AbortToken);
+
+        await using var command = admin.CreateCommand();
+        command.CommandText = "SELECT pg_terminate_backend(@pid)";
+        command.Parameters.AddWithValue("pid", processId);
+        (await command.ExecuteScalarAsync(AbortToken)).Should().Be(true);
     }
 
     private async Task<bool> _IsHeldAsync(string resource)
