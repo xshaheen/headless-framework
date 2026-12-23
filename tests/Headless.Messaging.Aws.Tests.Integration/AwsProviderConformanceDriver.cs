@@ -29,7 +29,7 @@ internal sealed class AwsProviderConformanceDriver(LocalStackTestFixture fixture
     public override void ConfigureRoutingAffinityTransport(Headless.Messaging.MessagingSetupBuilder setup) =>
         setup.UseAws(options =>
         {
-            options.Region = Amazon.RegionEndpoint.USEast1;
+            options.Region = "us-east-1";
             options.SqsServiceUrl = fixture.ConnectionString;
             options.SnsServiceUrl = fixture.ConnectionString;
             options.Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test");
@@ -41,7 +41,7 @@ internal sealed class AwsProviderConformanceDriver(LocalStackTestFixture fixture
         var destination = $"native-affinity-{Guid.NewGuid():N}.fifo";
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             SqsServiceUrl = fixture.ConnectionString,
             SnsServiceUrl = fixture.ConnectionString,
             Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test"),
@@ -99,7 +99,7 @@ internal sealed class AwsProviderConformanceDriver(LocalStackTestFixture fixture
         var group = $"native-bus-{identity}.fifo";
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             SqsServiceUrl = fixture.ConnectionString,
             SnsServiceUrl = fixture.ConnectionString,
             Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test"),

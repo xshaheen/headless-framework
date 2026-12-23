@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Amazon;
+using Amazon.Runtime;
 using Headless.Checks;
 using Headless.Hosting;
 using Headless.Messaging.Aws;
@@ -39,9 +40,8 @@ public static class SetupMessagingAws
         /// (<c>Headless:Messaging:Aws</c>) configuration section.
         /// </summary>
         /// <remarks>
-        /// <see cref="AmazonSqsMessagingOptions.Region"/> (<see cref="RegionEndpoint"/>) is not JSON-bindable; supply
-        /// it in code via <c>services.Configure&lt;AmazonSqsMessagingOptions&gt;(o =&gt; o.Region = ...)</c> alongside
-        /// this call, or use <c>UseAws(RegionEndpoint)</c> / <c>UseAws(Action&lt;AmazonSqsMessagingOptions&gt;)</c>.
+        /// Set <see cref="AmazonSqsMessagingOptions.Region"/> to a region system name (<c>Headless:Messaging:Aws:Region</c>,
+        /// for example <c>us-east-1</c>), or leave it unset to use the AWS SDK's own region lookup.
         /// </remarks>
         /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
         public MessagingSetupBuilder UseAws()
@@ -59,9 +59,12 @@ public static class SetupMessagingAws
         /// </summary>
         /// <param name="region">The AWS region endpoint to connect to.</param>
         /// <returns>The same <paramref name="setup"/> builder for chaining.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="region"/> is <see langword="null"/>.</exception>
         public MessagingSetupBuilder UseAws(RegionEndpoint region)
         {
-            return setup.UseAws(opt => opt.Region = region);
+            Argument.IsNotNull(region);
+
+            return setup.UseAws(opt => opt.Region = region.SystemName);
         }
 
         /// <summary>
@@ -153,6 +156,28 @@ public static class SetupMessagingAws
             );
 
             configureOptions(services);
+
+            // A post-configure step, so any region the app sets wins and skips the lookup.
+            services.TryAddSingleton<AwsFallbackRegionResolver>(AwsRegion.ResolveFromSdk);
+            services
+                .AddOptions<AmazonSqsMessagingOptions>()
+                .PostConfigure<AwsFallbackRegionResolver>(
+                    static (options, resolveFallback) =>
+                    {
+                        if (string.IsNullOrWhiteSpace(options.Region))
+                        {
+                            try
+                            {
+                                options.Region = resolveFallback();
+                            }
+                            catch (AmazonClientException e)
+                            {
+                                // The validator reports it with the option's configuration key, which this step cannot.
+                                options.RegionLookupError = e.Message;
+                            }
+                        }
+                    }
+                );
 
             // Environments that share one account and region keep their topics and queues apart.
             services.ApplyHeadlessPrefix<AmazonSqsMessagingOptions>(

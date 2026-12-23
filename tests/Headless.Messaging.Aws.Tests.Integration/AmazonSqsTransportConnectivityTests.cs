@@ -26,7 +26,7 @@ public sealed class AmazonSqsTransportConnectivityTests : TransportConnectivityT
     {
         setup.UseAws(options =>
         {
-            options.Region = Amazon.RegionEndpoint.USEast1;
+            options.Region = "us-east-1";
             options.SqsServiceUrl = _broker.ConnectionString;
             options.SnsServiceUrl = _broker.ConnectionString;
             options.Credentials = new BasicAWSCredentials("test", "test");

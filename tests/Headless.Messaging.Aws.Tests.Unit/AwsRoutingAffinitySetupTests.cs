@@ -18,7 +18,7 @@ public sealed class AwsRoutingAffinitySetupTests : TestBase
         services.AddLogging();
         services.AddHeadlessMessaging(setup =>
         {
-            setup.UseAws(options => options.Region = Amazon.RegionEndpoint.USEast1);
+            setup.UseAws(options => options.Region = "us-east-1");
         });
         services.ConfigureMessaging(messaging =>
             messaging

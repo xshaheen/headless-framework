@@ -228,14 +228,14 @@ public sealed class AwsTopologyProvisionerTests(LocalStackTestFixture fixture) :
 
     private AmazonSqsMessagingOptions _Options()
     {
-        var options = new AmazonSqsMessagingOptions { Region = Amazon.RegionEndpoint.USEast1 };
+        var options = new AmazonSqsMessagingOptions { Region = "us-east-1" };
         _Configure(options);
         return options;
     }
 
     private void _Configure(AmazonSqsMessagingOptions options)
     {
-        options.Region = Amazon.RegionEndpoint.USEast1;
+        options.Region = "us-east-1";
         options.SnsServiceUrl = fixture.ConnectionString;
         options.SqsServiceUrl = fixture.ConnectionString;
         options.Credentials = new BasicAWSCredentials(_accountId, "test");

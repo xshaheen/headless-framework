@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Amazon;
 using Amazon.Runtime;
 using FluentValidation;
 using Headless.ConfigurationSchema;
@@ -11,11 +10,11 @@ namespace Headless.Messaging.Aws;
 /// Configuration options for the Amazon SQS/SNS messaging transport.
 /// </summary>
 /// <remarks>
-/// <see cref="Region"/> is required. When <see cref="Credentials"/> is <see langword="null"/>,
-/// the AWS SDK resolves credentials through its standard chain (environment variables,
+/// A region is required, from <see cref="Region"/> or the AWS SDK's own region lookup. When <see cref="Credentials"/>
+/// is <see langword="null"/>, the AWS SDK resolves credentials through its standard chain (environment variables,
 /// shared credentials file, IAM instance/task roles, etc.).
 /// </remarks>
-[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(Region), nameof(Credentials), nameof(CustomHeadersBuilder)])]
+[ConfigurationSchema(SectionPath, ExclusionPaths = [nameof(Credentials), nameof(CustomHeadersBuilder)])]
 public sealed class AmazonSqsMessagingOptions
 {
     /// <summary>
@@ -23,8 +22,19 @@ public sealed class AmazonSqsMessagingOptions
     /// </summary>
     public const string SectionPath = "Headless:Messaging:Aws";
 
-    /// <summary>The AWS region endpoint where SQS queues and SNS topics reside.</summary>
-    public required RegionEndpoint Region { get; set; }
+    /// <summary>
+    /// The system name of the AWS region where SQS queues and SNS topics reside, such as <c>us-east-1</c>.
+    /// </summary>
+    /// <remarks>
+    /// When unset or empty, the AWS SDK's region lookup supplies it: the <c>AWS_REGION</c> environment variable, the
+    /// shared config profile, then instance metadata. Startup fails when none of them names a region, or when the
+    /// installed AWS SDK does not know the name. Set it to skip the lookup, whose metadata request takes several seconds
+    /// to fail outside AWS.
+    /// </remarks>
+    public string? Region { get; set; }
+
+    /// <summary>Why the AWS SDK's region lookup failed, such as a malformed <c>AWS_REGION</c>, for the validator to report.</summary>
+    internal string? RegionLookupError { get; set; }
 
     /// <summary>
     /// The host isolation prefix (<c>Headless:Prefix</c>) every topic and queue starts with, or empty for none. Set after
@@ -96,7 +106,16 @@ internal sealed class AmazonSqsMessagingOptionsValidator : AbstractValidator<Ama
 {
     public AmazonSqsMessagingOptionsValidator()
     {
-        RuleFor(x => x.Region).NotNull();
+        RuleFor(x => x.Region)
+            .Cascade(CascadeMode.Stop)
+            .NotEmpty()
+            .WithMessage(static options =>
+                options.RegionLookupError is null
+                    ? "Region is not set, and the AWS SDK found none in AWS_REGION, the shared config profile, or instance metadata."
+                    : $"Region is not set, and the AWS SDK's region lookup failed: {options.RegionLookupError}"
+            )
+            .Must(static region => AwsRegion.IsKnown(region!))
+            .WithMessage("Region '{PropertyValue}' is not a region the installed AWS SDK knows.");
 
         RuleFor(x => x.VisibilityTimeout)
             .InclusiveBetween(TimeSpan.FromSeconds(1), TimeSpan.FromHours(12))

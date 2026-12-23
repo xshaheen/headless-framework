@@ -19,7 +19,7 @@ public sealed class AmazonSqsMessagingOptionsValidatorTests
         // given
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             VisibilityTimeout = TimeSpan.FromSeconds(visibilitySeconds),
             ReceiveWaitTime = TimeSpan.FromSeconds(waitSeconds),
         };
@@ -32,13 +32,39 @@ public sealed class AmazonSqsMessagingOptionsValidatorTests
     }
 
     [Theory]
+    [InlineData(null, "*AWS_REGION*")]
+    [InlineData("us-esat-1", "*'us-esat-1'*")]
+    [InlineData("cn-nroth-1", "*'cn-nroth-1'*")]
+    [InlineData("aws-global", "*'aws-global'*")]
+    [InlineData("not a region", "*'not a region'*")]
+    public void should_reject_a_missing_or_unknown_region(string? region, string message)
+    {
+        var options = new AmazonSqsMessagingOptions { Region = region };
+
+        var result = new AmazonSqsMessagingOptionsValidator().Validate(options);
+
+        result.Errors.Should().ContainSingle().Which.ErrorMessage.Should().Match(message);
+    }
+
+    [Theory]
+    [InlineData("us-east-1")]
+    [InlineData("cn-northwest-1")]
+    [InlineData("us-gov-west-1")]
+    public void should_accept_a_known_region(string region)
+    {
+        var options = new AmazonSqsMessagingOptions { Region = region };
+
+        new AmazonSqsMessagingOptionsValidator().Validate(options).IsValid.Should().BeTrue();
+    }
+
+    [Theory]
     [InlineData(1.0, 0.0)]
     [InlineData(43200.0, 20.0)]
     public void should_accept_the_sqs_limits(double visibilitySeconds, double waitSeconds)
     {
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             VisibilityTimeout = TimeSpan.FromSeconds(visibilitySeconds),
             ReceiveWaitTime = TimeSpan.FromSeconds(waitSeconds),
         };

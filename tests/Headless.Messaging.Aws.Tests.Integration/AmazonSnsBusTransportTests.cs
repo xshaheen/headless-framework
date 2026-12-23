@@ -39,7 +39,7 @@ public sealed class AmazonSnsBusTransportTests(LocalStackTestFixture fixture) : 
         var options = Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = fixture.ConnectionString,
                 SqsServiceUrl = fixture.ConnectionString,
                 Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test"),

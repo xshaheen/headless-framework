@@ -83,7 +83,7 @@ public sealed class ConcurrencyTests(LocalStackTestFixture fixture) : TestBase
         var options = Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SnsServiceUrl = container.GetConnectionString(),
                 SqsServiceUrl = container.GetConnectionString(),
                 Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test"),

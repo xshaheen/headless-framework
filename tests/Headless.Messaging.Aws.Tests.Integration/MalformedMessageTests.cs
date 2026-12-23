@@ -282,7 +282,7 @@ public sealed class MalformedMessageTests(LocalStackTestFixture fixture) : TestB
     {
         var options = new AmazonSqsMessagingOptions
         {
-            Region = Amazon.RegionEndpoint.USEast1,
+            Region = "us-east-1",
             SqsServiceUrl = fixture.Container.GetConnectionString(),
         };
 
@@ -300,7 +300,7 @@ public sealed class MalformedMessageTests(LocalStackTestFixture fixture) : TestB
         var options = Options.Create(
             new AmazonSqsMessagingOptions
             {
-                Region = Amazon.RegionEndpoint.USEast1,
+                Region = "us-east-1",
                 SqsServiceUrl = fixture.Container.GetConnectionString(),
                 Credentials = new Amazon.Runtime.BasicAWSCredentials("test", "test"),
             }

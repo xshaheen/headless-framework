@@ -41,7 +41,7 @@ public sealed class AwsPostgreSqlMessagingIntegrationTests(AwsPostgreSqlFixture 
     {
         setup.UseAws(aws =>
         {
-            aws.Region = Amazon.RegionEndpoint.USEast1;
+            aws.Region = "us-east-1";
             aws.SnsServiceUrl = fixture.LocalStackConnectionString;
             aws.SqsServiceUrl = fixture.LocalStackConnectionString;
             aws.Credentials = new BasicAWSCredentials(_accountId, "test");

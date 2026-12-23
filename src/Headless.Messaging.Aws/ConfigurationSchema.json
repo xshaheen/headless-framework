@@ -18,6 +18,13 @@
                   "description": "How long one receive waits for a message to arrive (SQS long polling). Defaults to 5 seconds.",
                   "default": "00:00:05"
                 },
+                "Region": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The system name of the AWS region where SQS queues and SNS topics reside, such as us-east-1."
+                },
                 "SnsServiceUrl": {
                   "type": [
                     "string",

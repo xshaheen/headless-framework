@@ -20,8 +20,8 @@ internal static class AwsClientFactory
         if (string.IsNullOrWhiteSpace(options.SnsServiceUrl))
         {
             return options.Credentials != null
-                ? new AmazonSimpleNotificationServiceClient(options.Credentials, options.Region)
-                : new AmazonSimpleNotificationServiceClient(options.Region);
+                ? new AmazonSimpleNotificationServiceClient(options.Credentials, AwsRegion.GetEndpoint(options))
+                : new AmazonSimpleNotificationServiceClient(AwsRegion.GetEndpoint(options));
         }
 
         var config = new AmazonSimpleNotificationServiceConfig { ServiceURL = options.SnsServiceUrl };
@@ -40,8 +40,8 @@ internal static class AwsClientFactory
         if (string.IsNullOrWhiteSpace(options.SqsServiceUrl))
         {
             return options.Credentials != null
-                ? new AmazonSQSClient(options.Credentials, options.Region)
-                : new AmazonSQSClient(options.Region);
+                ? new AmazonSQSClient(options.Credentials, AwsRegion.GetEndpoint(options))
+                : new AmazonSQSClient(AwsRegion.GetEndpoint(options));
         }
 
         var config = new AmazonSQSConfig { ServiceURL = options.SqsServiceUrl };

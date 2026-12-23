@@ -2,6 +2,7 @@
 
 using System.Text.Json;
 using Amazon;
+using Amazon.Runtime;
 using Headless.Messaging;
 using Headless.Messaging.Aws;
 using Headless.Testing.Tests;
@@ -34,7 +35,6 @@ public sealed class AwsConfigurationSchemaTests : TestBase
             .GetProperty("Aws")
             .GetProperty("properties");
 
-        props.TryGetProperty("Region", out _).Should().BeFalse();
         props.TryGetProperty("Credentials", out _).Should().BeFalse();
         props.TryGetProperty("CustomHeadersBuilder", out _).Should().BeFalse();
 
@@ -55,6 +55,7 @@ public sealed class AwsConfigurationSchemaTests : TestBase
                   "Headless": {
                     "Messaging": {
                       "Aws": {
+                        "Region": "eu-west-1",
                         "SnsServiceUrl": "http://localhost:4566",
                         "SqsServiceUrl": "http://localhost:4566",
                         "VisibilityTimeout": "00:01:00",
@@ -86,6 +87,7 @@ public sealed class AwsConfigurationSchemaTests : TestBase
             .AddInMemoryCollection(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
+                    ["Headless:Messaging:Aws:Region"] = "eu-west-1",
                     ["Headless:Messaging:Aws:SnsServiceUrl"] = "http://localhost:4566",
                     ["Headless:Messaging:Aws:SqsServiceUrl"] = "http://localhost:4566",
                     ["Headless:Messaging:Aws:VisibilityTimeout"] = "00:02:00",
@@ -102,11 +104,14 @@ public sealed class AwsConfigurationSchemaTests : TestBase
             setup.UseInMemoryStorage();
             setup.UseAws();
         });
-        services.Configure<AmazonSqsMessagingOptions>(options => options.Region = RegionEndpoint.USEast1);
+        services.AddSingleton<AwsFallbackRegionResolver>(() =>
+            throw new InvalidOperationException("A configured region must skip the lookup.")
+        );
 
         await using var provider = services.BuildServiceProvider();
         var options = provider.GetRequiredService<IOptions<AmazonSqsMessagingOptions>>().Value;
 
+        options.Region.Should().Be("eu-west-1");
         options.SnsServiceUrl.Should().Be("http://localhost:4566");
         options.SqsServiceUrl.Should().Be("http://localhost:4566");
         options.VisibilityTimeout.Should().Be(TimeSpan.FromMinutes(2));
@@ -129,6 +134,7 @@ public sealed class AwsConfigurationSchemaTests : TestBase
             setup.UseInMemoryStorage();
             setup.UseAws();
         });
+        invalidServices.AddSingleton<AwsFallbackRegionResolver>(() => null);
 
         await using var invalidProvider = invalidServices.BuildServiceProvider();
         var act = () => invalidProvider.GetRequiredService<IOptions<AmazonSqsMessagingOptions>>().Value;
@@ -137,6 +143,69 @@ public sealed class AwsConfigurationSchemaTests : TestBase
             .Throw<OptionsValidationException>()
             .WithMessage("*Headless:Messaging:Aws:Region*")
             .WithMessage("*Headless:Messaging:Aws:ReceiveWaitTime*");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task should_use_the_sdk_region_lookup_when_configuration_names_no_region(string? region)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string?>(StringComparer.Ordinal) { ["Headless:Messaging:Aws:Region"] = region }
+            )
+            .Build();
+        var section = configuration.GetSection(AmazonSqsMessagingOptions.SectionPath);
+        Action<MessagingSetupBuilder>[] overloads =
+        [
+            static setup => setup.UseAws(),
+            setup => setup.UseAws(section),
+            setup => setup.UseAws(options => options.Region = region),
+            setup => setup.UseAws((options, _) => options.Region = region),
+        ];
+
+        foreach (var useAws in overloads)
+        {
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(configuration);
+            services.AddSingleton<AwsFallbackRegionResolver>(() => "us-west-2");
+            services.AddHeadlessMessaging(useAws);
+
+            await using var provider = services.BuildServiceProvider();
+
+            provider.GetRequiredService<IOptions<AmazonSqsMessagingOptions>>().Value.Region.Should().Be("us-west-2");
+        }
+    }
+
+    [Fact]
+    public async Task should_report_a_failed_sdk_region_lookup_with_the_configuration_key()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<AwsFallbackRegionResolver>(() =>
+            throw new AmazonClientException("The specified 'bad region' region is not a valid hostname component.")
+        );
+        services.AddHeadlessMessaging(static setup => setup.UseAws());
+
+        await using var provider = services.BuildServiceProvider();
+        var act = () => provider.GetRequiredService<IOptions<AmazonSqsMessagingOptions>>().Value;
+
+        act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Messaging:Aws:Region*'bad region'*");
+    }
+
+    [Fact]
+    public async Task should_take_the_system_name_from_the_region_endpoint_overload()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessMessaging(setup => setup.UseAws(RegionEndpoint.CNNorthWest1));
+
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IOptions<AmazonSqsMessagingOptions>>().Value.Region.Should().Be("cn-northwest-1");
     }
 
     private static string _FindRepoRoot()
