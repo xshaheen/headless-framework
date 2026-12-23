@@ -164,11 +164,37 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // One pass per incarnation: a node that rejoins after losing its membership schedules again under the new one.
+        while (await _RunUntilMembershipLostAsync(stoppingToken).ConfigureAwait(false))
+        {
+            try
+            {
+                if (!await _ownerIdentity.WaitForMembershipAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogJobsSchedulerStoppedOnShutdown();
+
+                return;
+            }
+
+            _logger.LogJobsSchedulerResumedOnRejoin(_ownerIdentity.DisplayOwner);
+        }
+    }
+
+    /// <summary>Runs the loop under the current incarnation; returns whether its loss is what ended it.</summary>
+    private async Task<bool> _RunUntilMembershipLostAsync(CancellationToken stoppingToken)
+    {
         // Fail-stop: on local membership loss the owner identity's token fires, so the loop exits cleanly
         // instead of spinning on a refused stamp. On the in-memory path this token is None and never fires.
+        // Read once: after a rejoin the property returns the next incarnation's token.
+        var membershipLostToken = _ownerIdentity.MembershipLostToken;
         using var membershipLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             stoppingToken,
-            _ownerIdentity.MembershipLostToken
+            membershipLostToken
         );
         var loopToken = membershipLinkedCts.Token;
 
@@ -182,11 +208,9 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         }
         catch (OperationCanceledException)
         {
-            // Same permanent-exit diagnostic the loop below emits: under StopMembershipOnly the process keeps running
-            // with no scheduler, and losing membership while still parked here must not be the one silent path.
-            _LogLoopStopReason(stoppingToken);
-
-            return;
+            // Same diagnostic the loop below emits: under StopMembershipOnly the process keeps running with no
+            // scheduler, and losing membership while still parked here must not be the one silent path.
+            return _LogLoopStopReason(membershipLostToken, stoppingToken);
         }
 
         if (activationFailure is not null)
@@ -195,7 +219,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             // rather than selecting under an unverified schedule interpretation.
             _logger.LogJobsSchedulerStoppedOnActivationFailure(activationFailure);
 
-            return;
+            return false;
         }
 
         while (!loopToken.IsCancellationRequested)
@@ -233,9 +257,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 // that arm and faults ExecuteAsync, which stops the whole host on a membership loss.
                 if (_executionContext.Functions.Length != 0)
                 {
-                    await _internalJobsManager
-                        .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    await _TryReleaseClaimsAsync().ConfigureAwait(false);
                 }
 
                 // Small delay to allow resources to be released. It ends early without throwing when the loop token
@@ -251,9 +273,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 // the lease-lapse sweep rather than released out from under a possibly-running admission.
                 if (_executionContext.Functions.Length != 0)
                 {
-                    await _internalJobsManager
-                        .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    await _TryReleaseClaimsAsync().ConfigureAwait(false);
                 }
 
                 break;
@@ -278,22 +298,24 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
         // Every exit reaches here: the cancellation arm breaks out, and the restart and error delays end on the loop
         // condition.
-        _LogLoopStopReason(stoppingToken);
+        return _LogLoopStopReason(membershipLostToken, stoppingToken);
     }
 
-    // Either exit is permanent for the host's lifetime — under StopMembershipOnly the process keeps running without a
-    // scheduler — so the cause must be visible in logs. Shared by the loop's exit and the activation wait
-    // so the two can never drift into one of them exiting silently.
-    private void _LogLoopStopReason(CancellationToken stoppingToken)
+    // Under StopMembershipOnly the process keeps running without a scheduler, so the cause must be visible in logs.
+    // Shared by the loop's exit and the activation wait so the two can never drift into one of them exiting silently.
+    // Returns whether the loss, and not a host stop, ended the loop.
+    private bool _LogLoopStopReason(CancellationToken membershipLostToken, CancellationToken stoppingToken)
     {
-        if (_ownerIdentity.MembershipLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        if (membershipLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
         {
             _logger.LogJobsSchedulerStoppedOnMembershipLoss();
+
+            return true;
         }
-        else
-        {
-            _logger.LogJobsSchedulerStoppedOnShutdown();
-        }
+
+        _logger.LogJobsSchedulerStoppedOnShutdown();
+
+        return false;
     }
 
     private async Task _RunJobsSchedulerAsync(CancellationToken stoppingToken, CancellationToken cancellationToken)
@@ -516,9 +538,24 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // empty non-null array), so every claim held at the time of an unexpected failure stayed leased until it
         // lapsed. Rows abandoned mid-claim-enumeration are released by the manager at the source instead — they never
         // reach an execution context.
-        await _internalJobsManager
-            .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
-            .ConfigureAwait(false);
+        await _TryReleaseClaimsAsync().ConfigureAwait(false);
+    }
+
+    // Runs from the loop's exception handlers, where a throw would fault ExecuteAsync and stop the host: the store that
+    // failed the poll, or cost the node its membership, fails this write too. The claims then lapse to the fallback
+    // sweep or are reclaimed with the lost incarnation.
+    private async Task _TryReleaseClaimsAsync()
+    {
+        try
+        {
+            await _internalJobsManager
+                .ReleaseAcquiredResources(_executionContext.Functions, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _logger.LogJobsSchedulerReleaseFailed(exception, _executionContext.Functions.Length);
+        }
     }
 
     public void RestartIfNeeded(DateTime? dueAtStoreUtc)
@@ -677,7 +714,7 @@ internal static partial class JobsSchedulerBackgroundServiceLog
         EventId = 3220,
         Level = LogLevel.Warning,
         Message = "Jobs scheduler loop stopped because local coordination membership was lost; "
-            + "no jobs will be claimed or dispatched by this node until the host restarts."
+            + "no jobs will be claimed or dispatched by this node until it rejoins or the host restarts."
     )]
     internal static partial void LogJobsSchedulerStoppedOnMembershipLoss(this ILogger logger);
 
@@ -695,4 +732,18 @@ internal static partial class JobsSchedulerBackgroundServiceLog
             + "dispatched by this node. Host startup fails with the underlying error."
     )]
     internal static partial void LogJobsSchedulerStoppedOnActivationFailure(this ILogger logger, Exception exception);
+
+    [LoggerMessage(
+        EventId = 3225,
+        Level = LogLevel.Information,
+        Message = "Jobs scheduler loop resumed because the node rejoined coordination membership as {Owner}."
+    )]
+    internal static partial void LogJobsSchedulerResumedOnRejoin(this ILogger logger, string owner);
+
+    [LoggerMessage(
+        EventId = 3227,
+        Level = LogLevel.Warning,
+        Message = "Jobs scheduler could not release {Count} claimed jobs; they are recovered once their leases lapse."
+    )]
+    internal static partial void LogJobsSchedulerReleaseFailed(this ILogger logger, Exception exception, int count);
 }

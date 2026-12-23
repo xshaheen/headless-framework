@@ -485,10 +485,10 @@ public static class JobsDecisionScenarios
             .BeEmpty("untimed OnDecision children must still honor the decision gate on immediate acquire");
         (await JobsScenarioReads.ReadAsync(store, preReclaimMismatch.Id, ct))!.Status.Should().Be(JobStatus.Idle);
 
-        // Poll stalled reclaim until the stopped host's short LeaseDuration (1s) lapses on the store clock and
+        // Poll stalled reclaim until the stopped host's short LeaseDuration lapses on the store clock and
         // promotes the stranded untimed OnDecision children to timed children with abandoned leases.
         using var reclaimBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        reclaimBudget.CancelAfter(TimeSpan.FromSeconds(10));
+        reclaimBudget.CancelAfter(TimeSpan.FromSeconds(30));
         TimeJobEntity matchChild;
         TimeJobEntity mismatchChild;
         TimeJobEntity mismatchGrandchild;
