@@ -25,6 +25,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     // so PurgeExpiredWorkflowsAsync reads only expired workflows in O(batch log N) instead of scanning all instances.
     private readonly SortedSet<(DateTimeOffset PurgeAfter, Guid WorkflowId)> _purgeByPurgeAfter = [];
     private readonly Dictionary<Guid, DateTimeOffset> _purgeIndexedAt = [];
+    private int _purgeIndexCount;
 
     private void _SyncPurgeIndex(JobWorkflowInstanceEntity? instance, Guid workflowId)
     {
@@ -45,10 +46,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             _purgeIndexedAt[workflowId] = target;
             _purgeByPurgeAfter.Add((target, workflowId));
+            Volatile.Write(ref _purgeIndexCount, _purgeByPurgeAfter.Count);
         }
         else if (_purgeIndexedAt.Remove(workflowId, out var existing))
         {
             _purgeByPurgeAfter.Remove((existing, workflowId));
+            Volatile.Write(ref _purgeIndexCount, _purgeByPurgeAfter.Count);
         }
     }
 
@@ -1360,7 +1363,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             };
         }
 
-        // Outside _keyedOperations: _attemptsLock is never taken while holding _keyedOperations.
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
         if (attemptsToClose is not null)
         {
             foreach (var (jobId, holder, end) in attemptsToClose)
@@ -1380,74 +1383,222 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsPositive(maxBatchSize);
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Fast-path when no workflow in memory carries a retention stamp: zero lock acquisition.
+        if (Volatile.Read(ref _purgeIndexCount) == 0)
+        {
+            return Task.FromResult(default(WorkflowPurgeResult));
+        }
+
+        var purged = new List<Guid>(Math.Min(maxBatchSize, 64));
+        var maxScanned = (int)Math.Clamp((long)maxBatchSize * 4, 200, int.MaxValue);
+        var scanned = 0;
+        (DateTimeOffset PurgeAfter, Guid WorkflowId)? cursor = null;
+
+        // Acquire _keyedOperations per workflow rather than across the entire batch so concurrent scheduling is never
+        // blocked behind a large purge, and always remove attempts outside _keyedOperations to keep lock order intact.
+        while (purged.Count < maxBatchSize && scanned < maxScanned)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            Guid? purgedWorkflowId = null;
+            List<Guid>? removedJobIds = null;
+            var hasMore = false;
+
+            lock (_keyedOperations)
+            {
+                var now = _timeProvider.GetUtcNow();
+                if (cursor is { } prevCursor && prevCursor.PurgeAfter > now)
+                {
+                    break;
+                }
+
+                var view = cursor is { } after
+                    ? _purgeByPurgeAfter.GetViewBetween(after, (now, Guid.AllBitsSet))
+                    : _purgeByPurgeAfter;
+
+                (DateTimeOffset PurgeAfter, Guid WorkflowId)? nextEntry = null;
+                List<Guid>? stalePurgeIds = null;
+
+                foreach (var entry in view)
+                {
+                    if (cursor is { } prev && entry == prev)
+                    {
+                        continue;
+                    }
+
+                    if (entry.PurgeAfter > now)
+                    {
+                        break;
+                    }
+
+                    if (
+                        !_workflowInstances.TryGetValue(entry.WorkflowId, out var instance)
+                        || !instance.Status.IsFinal()
+                        || instance.PurgeAfter is not { } currentPurgeAfter
+                        || currentPurgeAfter != entry.PurgeAfter
+                    )
+                    {
+                        (stalePurgeIds ??= []).Add(entry.WorkflowId);
+                        continue;
+                    }
+
+                    nextEntry = entry;
+                    break;
+                }
+
+                if (stalePurgeIds is not null)
+                {
+                    for (var i = 0; i < stalePurgeIds.Count; i++)
+                    {
+                        var staleId = stalePurgeIds[i];
+                        _SyncPurgeIndex(_workflowInstances.TryGetValue(staleId, out var cur) ? cur : null, staleId);
+                    }
+                }
+
+                if (nextEntry is { } target)
+                {
+                    hasMore = true;
+                    scanned++;
+                    cursor = target;
+
+                    if (
+                        _workflowInstances.TryGetValue(target.WorkflowId, out var instance)
+                        && instance.Status.IsFinal()
+                        && instance.PurgeAfter is { } currentPurgeAfter
+                        && currentPurgeAfter <= now
+                        && _CanPurgeWorkflowMembersLocked(target.WorkflowId, now)
+                    )
+                    {
+                        removedJobIds = _PurgeWorkflowLocked(target.WorkflowId, now);
+                        purgedWorkflowId = target.WorkflowId;
+                    }
+                }
+            }
+
+            if (removedJobIds is not null)
+            {
+                for (var i = 0; i < removedJobIds.Count; i++)
+                {
+                    _RemoveAttempts(_timeJobAttempts, removedJobIds[i]);
+                }
+            }
+
+            if (purgedWorkflowId is { } id)
+            {
+                purged.Add(id);
+            }
+
+            if (!hasMore)
+            {
+                break;
+            }
+        }
+
+        return Task.FromResult(
+            purged.Count == 0
+                ? default
+                : new WorkflowPurgeResult { PurgedCount = purged.Count, PurgedWorkflowIds = purged }
+        );
+    }
+
+    internal void MutateWorkflowMemberForTest(Guid workflowId, Action<TTimeJob> mutate)
+    {
         lock (_keyedOperations)
         {
-            var now = _timeProvider.GetUtcNow();
-            var candidates = new List<(Guid WorkflowId, long Revision)>(Math.Min(maxBatchSize, 64));
-            List<Guid>? stalePurgeIds = null;
-
-            foreach (var (purgeAfter, workflowId) in _purgeByPurgeAfter)
+            if (_workflowMembers.TryGetValue(workflowId, out var members))
             {
-                if (purgeAfter > now)
+                foreach (var memberId in members.Keys)
                 {
-                    break;
-                }
-
-                if (
-                    !_workflowInstances.TryGetValue(workflowId, out var instance)
-                    || !instance.Status.IsFinal()
-                    || instance.PurgeAfter is not { } currentPurgeAfter
-                    || currentPurgeAfter != purgeAfter
-                )
-                {
-                    (stalePurgeIds ??= []).Add(workflowId);
-                    continue;
-                }
-
-                candidates.Add((workflowId, instance.Revision));
-                if (candidates.Count >= maxBatchSize)
-                {
-                    break;
+                    if (
+                        _timeJobs.TryGetValue(memberId, out var job)
+                        && !JobContract.IsWorkflowCompletionFunction(job.Function)
+                    )
+                    {
+                        var clone = _CloneTicker(job);
+                        mutate(clone);
+                        _TryReplaceTimeJobRow(memberId, clone, job);
+                        return;
+                    }
                 }
             }
-
-            if (stalePurgeIds is not null)
-            {
-                foreach (var staleId in stalePurgeIds)
-                {
-                    _SyncPurgeIndex(_workflowInstances.TryGetValue(staleId, out var cur) ? cur : null, staleId);
-                }
-            }
-
-            if (candidates.Count == 0)
-            {
-                return Task.FromResult(default(WorkflowPurgeResult));
-            }
-
-            var purged = new List<Guid>(candidates.Count);
-
-            foreach (var (workflowId, expectedRevision) in candidates)
-            {
-                if (
-                    !_workflowInstances.TryGetValue(workflowId, out var instance)
-                    || !instance.Status.IsFinal()
-                    || instance.Revision != expectedRevision
-                    || instance.PurgeAfter is not { } purgeAfter
-                    || purgeAfter > now
-                )
-                {
-                    continue;
-                }
-
-                if (_RemoveTimeJobs([workflowId]) > 0)
-                {
-                    _SyncPurgeIndex(instance: null, workflowId);
-                    purged.Add(workflowId);
-                }
-            }
-
-            return Task.FromResult(new WorkflowPurgeResult { PurgedCount = purged.Count, PurgedWorkflowIds = purged });
         }
+    }
+
+    internal void SetWorkflowPurgeAfterForTest(Guid workflowId, DateTimeOffset? purgeAfter)
+    {
+        lock (_keyedOperations)
+        {
+            if (_workflowInstances.TryGetValue(workflowId, out var instance))
+            {
+                var updated = _CloneWorkflowInstance(instance);
+                updated.PurgeAfter = purgeAfter;
+                _workflowInstances[workflowId] = updated;
+                _SyncPurgeIndex(updated, workflowId);
+            }
+        }
+    }
+
+    private bool _CanPurgeWorkflowMembersLocked(Guid workflowId, DateTimeOffset now)
+    {
+        if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))
+        {
+            return true;
+        }
+
+        foreach (var memberId in memberIds.Keys)
+        {
+            if (!_timeJobs.TryGetValue(memberId, out var job))
+            {
+                continue;
+            }
+
+            if (
+                !ChainRunConditionRules.IsTerminal(job.Status)
+                || (job.Lease.State == RowLeaseState.Active && job.Lease.ExpiresAt > now)
+                || job.BusinessKey is not null
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private List<Guid> _PurgeWorkflowLocked(Guid workflowId, DateTimeOffset now)
+    {
+        var removedIds = new List<Guid>();
+
+        if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
+        {
+            var ids = memberIds.Keys.ToArray();
+            for (var i = 0; i < ids.Length; i++)
+            {
+                var memberId = ids[i];
+                if (!_TryRemoveTimeJobLocked(memberId, out var removed))
+                {
+                    continue;
+                }
+
+                removedIds.Add(memberId);
+                _reconcileCandidates.TryRemove(memberId, out _);
+
+                if (removed.ParentId.HasValue)
+                {
+                    _RemoveChildIndex(removed.ParentId.Value, removed.Id);
+                }
+            }
+        }
+
+        _DetachSignalKeysForDeletedWorkflowsLocked([workflowId], now);
+
+        _workflowInstances.TryRemove(workflowId, out _);
+        _SyncPurgeIndex(instance: null, workflowId);
+        _workflowMembers.TryRemove(workflowId, out _);
+        _workflowCompensations.Remove(workflowId);
+        _workflowEvents.Remove(workflowId);
+
+        return removedIds;
     }
 
     public Task<IReadOnlyList<JobWorkflowListItem>> GetWorkflowsAsync(

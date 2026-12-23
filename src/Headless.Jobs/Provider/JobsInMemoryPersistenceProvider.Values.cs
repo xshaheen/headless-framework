@@ -13,6 +13,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 {
     // Guarded by _keyedOperations so readers and settlement/delete/edit writes observe one consistent snapshot.
     private readonly Dictionary<JobValueKey, JobValueEntity> _jobValues = [];
+    private readonly Dictionary<
+        (JobValueOwnerKind OwnerKind, Guid OwnerId),
+        HashSet<JobValueKey>
+    > _jobValueKeysByOwner = [];
 
     private readonly record struct JobValueKey(
         JobValueOwnerKind OwnerKind,
@@ -281,15 +285,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (!_jobValues.ContainsKey(key))
             {
                 var existingCount = 0;
-                foreach (var entryKey in _jobValues.Keys)
+                if (_jobValueKeysByOwner.TryGetValue((ownerKind, ownerId), out var ownerKeys))
                 {
-                    if (
-                        entryKey.OwnerKind == ownerKind
-                        && entryKey.OwnerId == ownerId
-                        && entryKey.ValueKind == JobValueKind.Checkpoint
-                    )
+                    foreach (var entryKey in ownerKeys)
                     {
-                        existingCount++;
+                        if (entryKey.ValueKind == JobValueKind.Checkpoint)
+                        {
+                            existingCount++;
+                        }
                     }
                 }
 
@@ -304,16 +307,19 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
             }
 
-            _jobValues[key] = new JobValueEntity
-            {
-                OwnerKind = ownerKind,
-                OwnerId = ownerId,
-                ValueKind = JobValueKind.Checkpoint,
-                Name = name,
-                Version = version,
-                Payload = [.. payload],
-                SavedAt = now,
-            };
+            _SetJobValueLocked(
+                key,
+                new JobValueEntity
+                {
+                    OwnerKind = ownerKind,
+                    OwnerId = ownerId,
+                    ValueKind = JobValueKind.Checkpoint,
+                    Name = name,
+                    Version = version,
+                    Payload = [.. payload],
+                    SavedAt = now,
+                }
+            );
 
             return Task.FromResult(true);
         }
@@ -469,25 +475,47 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             var key = new JobValueKey(JobValueOwnerKind.TimeJob, ownerId, JobValueKind.StepResult, pendingResult.Name);
             // Step results are immutable; only a fresh transition reaches here.
-            _jobValues[key] = new JobValueEntity
-            {
-                OwnerKind = JobValueOwnerKind.TimeJob,
-                OwnerId = ownerId,
-                ValueKind = JobValueKind.StepResult,
-                Name = pendingResult.Name,
-                Version = pendingResult.Version,
-                Payload = [.. pendingResult.Payload],
-                SavedAt = now,
-            };
+            _SetJobValueLocked(
+                key,
+                new JobValueEntity
+                {
+                    OwnerKind = JobValueOwnerKind.TimeJob,
+                    OwnerId = ownerId,
+                    ValueKind = JobValueKind.StepResult,
+                    Name = pendingResult.Name,
+                    Version = pendingResult.Version,
+                    Payload = [.. pendingResult.Payload],
+                    SavedAt = now,
+                }
+            );
         }
+    }
+
+    private void _SetJobValueLocked(JobValueKey key, JobValueEntity entity)
+    {
+        _jobValues[key] = entity;
+        var owner = (key.OwnerKind, key.OwnerId);
+        if (!_jobValueKeysByOwner.TryGetValue(owner, out var ownerKeys))
+        {
+            ownerKeys = [];
+            _jobValueKeysByOwner[owner] = ownerKeys;
+        }
+
+        ownerKeys.Add(key);
     }
 
     private void _RemoveOwnerCheckpointsLocked(JobValueOwnerKind ownerKind, Guid ownerId)
     {
-        List<JobValueKey>? toRemove = null;
-        foreach (var key in _jobValues.Keys)
+        var owner = (ownerKind, ownerId);
+        if (!_jobValueKeysByOwner.TryGetValue(owner, out var ownerKeys))
         {
-            if (key.OwnerKind == ownerKind && key.OwnerId == ownerId && key.ValueKind == JobValueKind.Checkpoint)
+            return;
+        }
+
+        List<JobValueKey>? toRemove = null;
+        foreach (var key in ownerKeys)
+        {
+            if (key.ValueKind == JobValueKind.Checkpoint)
             {
                 (toRemove ??= []).Add(key);
             }
@@ -501,26 +529,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         foreach (var key in toRemove)
         {
             _jobValues.Remove(key);
+            ownerKeys.Remove(key);
+        }
+
+        if (ownerKeys.Count == 0)
+        {
+            _jobValueKeysByOwner.Remove(owner);
         }
     }
 
     private void _RemoveAllOwnerValuesLocked(JobValueOwnerKind ownerKind, Guid ownerId)
     {
-        List<JobValueKey>? toRemove = null;
-        foreach (var key in _jobValues.Keys)
-        {
-            if (key.OwnerKind == ownerKind && key.OwnerId == ownerId)
-            {
-                (toRemove ??= []).Add(key);
-            }
-        }
-
-        if (toRemove is null)
+        if (!_jobValueKeysByOwner.Remove((ownerKind, ownerId), out var ownerKeys))
         {
             return;
         }
 
-        foreach (var key in toRemove)
+        foreach (var key in ownerKeys)
         {
             _jobValues.Remove(key);
         }

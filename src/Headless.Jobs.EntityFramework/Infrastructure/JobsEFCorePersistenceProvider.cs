@@ -2779,4 +2779,22 @@ internal static partial class JobsEfCorePersistenceProviderLog
         int rootIdCount,
         Exception? exception
     );
+
+    [LoggerMessage(
+        EventId = 3003,
+        EventName = "WorkflowPurgeRowFailed",
+        Level = LogLevel.Warning,
+        Message = "Skipping expired workflow {WorkflowId} after a non-transient purge error; later expired workflows "
+            + "in the pass will still be processed."
+    )]
+    internal static partial void LogWorkflowPurgeRowFailed(this ILogger logger, Exception exception, Guid workflowId);
+
+    [LoggerMessage(
+        EventId = 3004,
+        EventName = "WorkflowPurgeSkippedActiveMember",
+        Level = LogLevel.Warning,
+        Message = "Skipping expired workflow {WorkflowId} because one of its rows is still non-terminal, holds a live "
+            + "lease, or carries a business key."
+    )]
+    internal static partial void LogWorkflowPurgeSkippedActiveMember(this ILogger logger, Guid workflowId);
 }

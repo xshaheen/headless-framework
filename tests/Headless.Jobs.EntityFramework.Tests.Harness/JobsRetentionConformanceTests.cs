@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
+using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Testing.Tests;
@@ -14,6 +15,8 @@ namespace Tests;
 public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    protected TFixture Fixture => fixture;
+
     [Fact]
     public virtual Task a_finished_job_is_deleted_past_the_window_of_its_own_status() =>
         _RunAsync(JobsRetentionScenarios.DeletesEachStatusPastItsOwnWindowAsync);
@@ -59,6 +62,119 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
     [Fact]
     public virtual Task a_purged_job_takes_its_attempts_and_checkpoint_with_it() =>
         _RunAsync(JobsRetentionScenarios.DeletesAttemptsAndCheckpointsWithTheirJobAsync);
+
+    [Fact]
+    public virtual Task expired_workflows_are_deleted_in_final_statuses_only() =>
+        _RunWorkflowAsync(
+            JobsWorkflowRetentionScenarios.DeletesEachFinalStatusPastExpiryAndKeepsUnexpiredAndNonFinalAsync
+        );
+
+    [Fact]
+    public virtual Task a_purged_workflow_deletes_all_owned_rows_and_keeps_signal_tombstones() =>
+        _RunWorkflowAsync(JobsWorkflowRetentionScenarios.DeletesAllOwnedRowsAndPreservesSignalTombstonesAsync);
+
+    [Fact]
+    public virtual Task expired_workflows_are_purged_in_bounded_batches_oldest_first() =>
+        _RunWorkflowAsync(JobsWorkflowRetentionScenarios.DeletesExpiredWorkflowsInBoundedBatchesOldestFirstAsync);
+
+    [Fact]
+    public virtual Task an_unpurgeable_workflow_does_not_block_later_expired_workflows() =>
+        _RunWorkflowAsync(JobsWorkflowRetentionScenarios.UnpurgeableWorkflowDoesNotBlockLaterExpiredWorkflowsAsync);
+
+    [Fact]
+    public virtual Task workflow_purge_survives_concurrent_nodes_manual_delete_and_repair() =>
+        _RunWorkflowAsync(JobsWorkflowRetentionScenarios.SurvivesConcurrentPurgeNodesManualDeleteAndRepairAsync);
+
+    [Fact]
+    public virtual async Task a_workflow_that_fails_to_delete_does_not_block_later_expired_workflows()
+    {
+        var faultInterceptor = new FailFirstWorkflowInstanceDelete();
+        await using var host = await fixture.StartHostAsync(
+            "wf-retention-fault",
+            start: false,
+            interceptor: faultInterceptor,
+            cancellationToken: AbortToken
+        );
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        // wall-clock: the database server's clock decides what expired, and seeded ages are hours away from every window.
+        var now = DateTimeOffset.UtcNow;
+        var wf1Id = Guid.NewGuid();
+        var wf2Id = Guid.NewGuid();
+
+        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
+        {
+            db.Set<JobWorkflowInstanceEntity>()
+                .AddRange(
+                    new JobWorkflowInstanceEntity
+                    {
+                        Id = wf1Id,
+                        Name = "wf-fault-1",
+                        RootFunction = "orders.start",
+                        Status = JobWorkflowStatus.Succeeded,
+                        RetentionSeconds = 3600,
+                        CreatedAt = now.AddHours(-3),
+                        CompletedAt = now.AddHours(-3),
+                        PurgeAfter = now.AddHours(-2),
+                        ChangedAt = now.UtcDateTime,
+                    },
+                    new JobWorkflowInstanceEntity
+                    {
+                        Id = wf2Id,
+                        Name = "wf-fault-2",
+                        RootFunction = "orders.start",
+                        Status = JobWorkflowStatus.Succeeded,
+                        RetentionSeconds = 3600,
+                        CreatedAt = now.AddHours(-2),
+                        CompletedAt = now.AddHours(-2),
+                        PurgeAfter = now.AddHours(-1),
+                        ChangedAt = now.UtcDateTime,
+                    }
+                );
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        faultInterceptor.FailWorkflowId = wf1Id;
+
+        var result = await host.Persistence.PurgeExpiredWorkflowsAsync(maxBatchSize: 1, AbortToken);
+
+        faultInterceptor.Faulted.Should().BeTrue("the first expired workflow must have thrown a non-transient fault");
+        result.PurgedCount.Should().Be(1);
+        result.PurgedWorkflowIds.Should().Equal(wf2Id);
+        (await host.Persistence.GetWorkflowAsync(wf1Id, AbortToken)).Should().NotBeNull();
+        (await host.Persistence.GetWorkflowAsync(wf2Id, AbortToken)).Should().BeNull();
+    }
+
+    /// <summary>Throws a non-transient error when deleting the targeted workflow instance row.</summary>
+    private sealed class FailFirstWorkflowInstanceDelete : DbCommandInterceptor
+    {
+        public Guid? FailWorkflowId { get; set; }
+
+        public bool Faulted { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                FailWorkflowId is { } target
+                && command.CommandText.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+                && (
+                    command.CommandText.Contains("workflow_instances", StringComparison.OrdinalIgnoreCase)
+                    || command.CommandText.Contains("WorkflowInstances", StringComparison.OrdinalIgnoreCase)
+                )
+                && command.Parameters.Cast<DbParameter>().Any(p => Equals(p.Value, target))
+            )
+            {
+                Faulted = true;
+                throw new InvalidOperationException("Simulated non-transient FK constraint violation.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 
     [Fact]
     public virtual async Task a_job_requeued_while_the_purge_runs_is_kept()
@@ -240,16 +356,121 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         );
     }
 
+    private async Task _RunWorkflowAsync(Func<IJobsWorkflowRetentionBackend, CancellationToken, Task> scenario)
+    {
+        await using var host = await fixture.StartHostAsync(
+            "wf-retention",
+            waitForStampOwner: true,
+            cancellationToken: AbortToken
+        );
+
+        await scenario(
+            new Backend(
+                fixture,
+                host.Persistence,
+                host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            ),
+            AbortToken
+        );
+    }
+
     private sealed class Backend(
         TFixture fixture,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         IDbContextFactory<JobsDbContext> dbContextFactory
-    ) : IJobsRetentionBackend
+    ) : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
         public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store => store;
 
         // wall-clock: the database server's clock decides what expired, and seeded ages are hours away from every window.
         public DateTimeOffset Now { get; } = DateTimeOffset.UtcNow;
+
+        public bool SupportsSignals => true;
+
+        public async Task SetWorkflowPurgeAfterAsync(
+            Guid workflowId,
+            DateTimeOffset? purgeAfter,
+            CancellationToken cancellationToken
+        )
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            await db.Set<JobWorkflowInstanceEntity>()
+                .Where(x => x.Id == workflowId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.PurgeAfter, purgeAfter), cancellationToken);
+        }
+
+        public async Task MarkMemberActiveAsync(Guid workflowId, CancellationToken cancellationToken)
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var member = await db.Set<TimeJobEntity>()
+                .Where(x => x.WorkflowId == workflowId && x.Function != JobContract.WorkflowCompletionFunction)
+                .OrderBy(x => x.Id)
+                .FirstAsync(cancellationToken);
+            var expiresAt = Now.AddHours(1);
+            await db.Set<TimeJobEntity>()
+                .Where(x => x.Id == member.Id)
+                .ExecuteUpdateAsync(
+                    s =>
+                        s.SetProperty(x => x.Status, JobStatus.InProgress)
+                            .SetProperty(x => x.Lease.State, RowLeaseState.Active)
+                            .SetProperty(x => x.Lease.ExpiresAt, expiresAt)
+                            .SetProperty(x => x.Lease.Holder, "node-a"),
+                    cancellationToken
+                );
+        }
+
+        public async Task<WorkflowOwnedRowCounts> CountOwnedRowsAsync(
+            Guid workflowId,
+            Guid[] memberIds,
+            string? signalOccurrence,
+            CancellationToken cancellationToken
+        )
+        {
+            await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            var instances = await db.Set<JobWorkflowInstanceEntity>()
+                .CountAsync(x => x.Id == workflowId, cancellationToken);
+            var timeJobs = await db.Set<TimeJobEntity>()
+                .CountAsync(
+                    x => x.WorkflowId == workflowId || ((IEnumerable<Guid>)memberIds).Contains(x.Id),
+                    cancellationToken
+                );
+            var attempts = await db.Set<TimeJobAttemptEntity>()
+                .CountAsync(x => ((IEnumerable<Guid>)memberIds).Contains(x.RunId), cancellationToken);
+            var values = await db.Set<JobValueEntity>()
+                .CountAsync(
+                    x => x.OwnerKind == JobValueOwnerKind.TimeJob && ((IEnumerable<Guid>)memberIds).Contains(x.OwnerId),
+                    cancellationToken
+                );
+            var descriptors = await db.Set<JobCompensationDescriptorEntity>()
+                .CountAsync(x => x.WorkflowId == workflowId, cancellationToken);
+            var events = await db.Set<JobWorkflowEventEntity>()
+                .CountAsync(x => x.WorkflowId == workflowId, cancellationToken);
+            var ownedSignalKeys = await db.Set<JobSignalKeyEntity>()
+                .CountAsync(x => x.WorkflowId == workflowId, cancellationToken);
+            var tombstones = signalOccurrence is null
+                ? 0
+                : await db.Set<JobSignalKeyEntity>()
+                    .CountAsync(
+                        x =>
+                            x.Occurrence == signalOccurrence
+                            && x.WorkflowId == null
+                            && x.OwnerJobId == null
+                            && x.TombstoneExpiresAt != null,
+                        cancellationToken
+                    );
+
+            return new WorkflowOwnedRowCounts
+            {
+                Instances = instances,
+                TimeJobs = timeJobs,
+                Attempts = attempts,
+                Values = values,
+                Descriptors = descriptors,
+                Events = events,
+                OwnedSignalKeys = ownedSignalKeys,
+                DetachedTombstoneSignalKeys = tombstones,
+            };
+        }
 
         public async Task AgeJobAsync(Guid jobId, TimeSpan age, CancellationToken cancellationToken)
         {

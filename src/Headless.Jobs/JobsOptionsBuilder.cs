@@ -202,9 +202,10 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     internal JobSchedulingPolicies FreezeSchedulingPolicies() => new(_jobDefaults, _jobOptionsByRequest, []);
 
     /// <summary>
-    /// Enables workflow retention stamping on workflows enqueued by this host: each enqueued workflow instance records
-    /// <paramref name="retention"/> as whole seconds in <c>RetentionSeconds</c>, and its completion handler stamps
-    /// <c>PurgeAfter</c> on the store clock when the workflow finishes. Off by default.
+    /// Enables workflow retention for workflows enqueued by this host: each enqueued workflow instance records
+    /// <paramref name="retention"/> as whole seconds in <c>RetentionSeconds</c>, its completion handler stamps
+    /// <c>PurgeAfter</c> on the store clock when the workflow finishes in a final status, and the fallback retention
+    /// sweep deletes expired workflows automatically in bounded batches. Off by default.
     /// </summary>
     /// <param name="retention">A positive whole-second retention duration (up to <see cref="int.MaxValue"/> seconds).</param>
     /// <returns>This builder for method chaining.</returns>

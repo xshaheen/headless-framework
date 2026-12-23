@@ -2,11 +2,16 @@
 
 using System.Data;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.Sql;
+using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Storage;
 
 #pragma warning disable MA0133 // EF must keep DateTime.UtcNow in expression trees so providers translate the database clock.
 namespace Headless.Jobs.Infrastructure;
@@ -1978,6 +1983,35 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return portable;
     }
 
+    internal static string BuildWorkflowPurgeCandidateSelectSql(TDbContext dbContext, int pageSize, bool hasCursor)
+    {
+        var mapping = WorkflowInstanceRelationalMapping.Create(dbContext);
+        var provider = dbContext.Database.ProviderName;
+        var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
+        var topClause = isPostgres ? string.Empty : string.Create(CultureInfo.InvariantCulture, $"TOP ({pageSize}) ");
+        var limitClause = isPostgres ? string.Create(CultureInfo.InvariantCulture, $"LIMIT {pageSize}") : string.Empty;
+        // PostgreSQL needs STABLE statement_timestamp() (not VOLATILE clock_timestamp()) so the planner uses an
+        // ordered Index Cond on ix_workflow_instances_purge_after with no sort or bitmap heap scan.
+        var nowExpr = isPostgres ? "statement_timestamp()" : "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)";
+        var cursorClause = hasCursor
+            ? $"\n  AND {mapping.PurgeAfter} >= @afterPurgeAfter\n  AND ({mapping.PurgeAfter} > @afterPurgeAfter OR {mapping.Id} > @afterId)"
+            : string.Empty;
+
+        return $"""
+            SELECT {topClause}{mapping.Id}, {mapping.Revision}, {mapping.PurgeAfter}
+            FROM {mapping.Table}
+            WHERE {mapping.PurgeAfter} IS NOT NULL
+              AND {mapping.PurgeAfter} <= {nowExpr}
+              AND {mapping.Status} IN ('{nameof(JobWorkflowStatus.Succeeded)}', '{nameof(
+                JobWorkflowStatus.Failed
+            )}', '{nameof(JobWorkflowStatus.Cancelled)}', '{nameof(JobWorkflowStatus.Compensated)}', '{nameof(
+                JobWorkflowStatus.Resolved
+            )}'){cursorClause}
+            ORDER BY {mapping.PurgeAfter}, {mapping.Id}
+            {limitClause}
+            """;
+    }
+
     public async Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(
         int maxBatchSize,
         CancellationToken cancellationToken = default
@@ -1985,16 +2019,172 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(maxBatchSize);
 
-        await using var probeContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (!_IsWorkflowInstanceMapped(probeContext))
+        var purgedIds = new List<Guid>(Math.Min(maxBatchSize, 64));
+        (DateTimeOffset PurgeAfter, Guid Id)? cursor = null;
+        var maxScanned = (int)Math.Clamp((long)maxBatchSize * 4, 200, int.MaxValue);
+        var scanned = 0;
+        var attempted = 0;
+        var passStarted = TimeProvider.GetTimestamp();
+        var budgetExceeded = false;
+
+        while (
+            purgedIds.Count < maxBatchSize
+            && scanned < maxScanned
+            && !budgetExceeded
+            && (
+                attempted == 0
+                || TimeProvider.GetElapsedTime(passStarted) < JobValueLimits.DefaultWorkflowPurgePassTimeBudget
+            )
+        )
         {
-            return default;
+            var pageSize = Math.Min(maxBatchSize - purgedIds.Count, maxScanned - scanned);
+            var candidates = await _SelectExpiredWorkflowCandidatesAsync(cursor, pageSize, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (candidates.Count == 0)
+            {
+                break;
+            }
+
+            scanned += candidates.Count;
+
+            for (var i = 0; i < candidates.Count && purgedIds.Count < maxBatchSize; i++)
+            {
+                if (
+                    attempted > 0
+                    && TimeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultWorkflowPurgePassTimeBudget
+                )
+                {
+                    budgetExceeded = true;
+                    break;
+                }
+
+                attempted++;
+                var candidate = candidates[i];
+                try
+                {
+                    var purged = await _PurgeSingleExpiredWorkflowAsync(candidate, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (purged)
+                    {
+                        purgedIds.Add(candidate.Id);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Store outages, transient faults, and command/lock timeouts abort the pass immediately so a
+                    // slow or stalled store cannot hold the fallback loop across hundreds of candidates. A per-workflow
+                    // constraint or data fault is logged and skipped so later expired workflows still drain.
+                    if (_IsWorkflowPurgePassAbortFault(ex, cancellationToken))
+                    {
+                        throw;
+                    }
+
+                    Logger.LogWorkflowPurgeRowFailed(ex, candidate.Id);
+                }
+            }
+
+            if (budgetExceeded || candidates.Count < pageSize)
+            {
+                break;
+            }
+
+            var last = candidates[^1];
+            cursor = (last.PurgeAfter, last.Id);
         }
 
-        var now = await GetStoreUtcNowAsync(probeContext, cancellationToken).ConfigureAwait(false);
-        var candidates = await probeContext
+        return purgedIds.Count == 0
+            ? default
+            : new WorkflowPurgeResult { PurgedCount = purgedIds.Count, PurgedWorkflowIds = purgedIds };
+    }
+
+    private static bool _IsWorkflowPurgePassAbortFault(Exception exception, CancellationToken cancellationToken)
+    {
+        if (RelationalTransientFaults.IsTransient(exception, cancellationToken))
+        {
+            return true;
+        }
+
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is TimeoutException)
+            {
+                return true;
+            }
+        }
+
+        if (RelationalFaults.FindDatabaseException(exception) is { } dbException)
+        {
+            if (dbException.SqlState is "57014" or "55P03")
+            {
+                return true;
+            }
+
+            // SQL Server client command timeout (-2) is deliberately excluded from RelationalTransientFaults because a
+            // timed-out statement may still commit on the server, making replay unsafe; during workflow purge it must
+            // still end the pass immediately instead of repeating timeouts across every remaining candidate.
+            foreach (var number in RelationalFaults.GetSqlServerErrorNumbers(dbException))
+            {
+                if (number == -2)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private async Task<List<WorkflowPurgeCandidate>> _SelectExpiredWorkflowCandidatesAsync(
+        (DateTimeOffset PurgeAfter, Guid Id)? after,
+        int pageSize,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var dbContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (!_IsWorkflowInstanceMapped(dbContext))
+        {
+            return [];
+        }
+
+        var provider = dbContext.Database.ProviderName;
+        if (
+            string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
+        )
+        {
+            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
+            await using var command = dbContext.Database.GetDbConnection().CreateCommand();
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+            command.CommandText = sql;
+#pragma warning restore CA2100
+            if (after is { } cursorValue)
+            {
+                _AddParameter(command, "afterPurgeAfter", cursorValue.PurgeAfter, DbType.DateTimeOffset);
+                _AddParameter(command, "afterId", cursorValue.Id, DbType.Guid);
+            }
+
+            var results = new List<WorkflowPurgeCandidate>(Math.Min(pageSize, 64));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var id = reader.GetGuid(0);
+                var revision = reader.GetInt64(1);
+                var purgeAfter = await reader
+                    .GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)
+                    .ConfigureAwait(false);
+                results.Add(new WorkflowPurgeCandidate(id, revision, purgeAfter));
+            }
+
+            return results;
+        }
+
+        var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        var query = dbContext
             .Set<JobWorkflowInstanceEntity>()
             .AsNoTracking()
             .Where(x =>
@@ -2007,136 +2197,295 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     || x.Status == JobWorkflowStatus.Compensated
                     || x.Status == JobWorkflowStatus.Resolved
                 )
-            )
+            );
+
+        if (after is { } portableCursor)
+        {
+            var afterTime = portableCursor.PurgeAfter;
+            var afterId = portableCursor.Id;
+            query = query.Where(x =>
+                x.PurgeAfter >= afterTime && (x.PurgeAfter > afterTime || x.Id.CompareTo(afterId) > 0)
+            );
+        }
+
+        return await query
             .OrderBy(x => x.PurgeAfter)
             .ThenBy(x => x.Id)
-            .Take(maxBatchSize)
-            .Select(x => new { x.Id, x.Revision })
-            .ToArrayAsync(cancellationToken)
+            .Take(pageSize)
+            .Select(x => new WorkflowPurgeCandidate(x.Id, x.Revision, x.PurgeAfter!.Value))
+            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+    }
 
-        if (candidates.Length == 0)
-        {
-            return default;
-        }
-
-        var purgedIds = new List<Guid>(candidates.Length);
-
-        foreach (var candidate in candidates)
-        {
-            var purged = await _ExecuteWorkflowTxWithRetryAsync(
-                    async (attempt, markCommitStarted, _, ct) =>
-                    {
-                        var dbContext = attempt.DbContext;
-                        var locked = await _LockWorkflowInstanceAsync(dbContext, candidate.Id, ct)
-                            .ConfigureAwait(false);
-                        if (locked is null || !locked.Status.IsFinal() || locked.Revision != candidate.Revision)
-                        {
-                            return false;
-                        }
-
-                        var txNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
-                        var stillDue = await dbContext
-                            .Set<JobWorkflowInstanceEntity>()
-                            .AsNoTracking()
-                            .AnyAsync(x => x.Id == candidate.Id && x.PurgeAfter != null && x.PurgeAfter <= txNow, ct)
-                            .ConfigureAwait(false);
-                        if (!stillDue)
-                        {
-                            return false;
-                        }
-
-                        var allRows = await dbContext
-                            .Set<TTimeJob>()
-                            .AsNoTracking()
-                            .Where(x => x.WorkflowId != null && x.WorkflowId == candidate.Id)
-                            .Select(x => new { x.Id, x.ParentId })
-                            .ToArrayAsync(ct)
-                            .ConfigureAwait(false);
-
-                        if (allRows.Length > 0)
-                        {
-                            // Delete deepest children first (ParentId FK is NoAction).
-                            var parentById = allRows.ToDictionary(static r => r.Id, static r => r.ParentId);
-                            var depthById = new Dictionary<Guid, int>(allRows.Length);
-                            foreach (var row in allRows)
-                            {
-                                var depth = 0;
-                                var cur = row.ParentId;
-                                while (cur is { } pid && parentById.TryGetValue(pid, out cur) && depth < 1024)
-                                {
-                                    depth++;
-                                }
-
-                                depthById[row.Id] = depth;
-                            }
-
-                            var byDepth = depthById.GroupBy(static kv => kv.Value).OrderByDescending(static g => g.Key);
-
-                            foreach (var level in byDepth)
-                            {
-                                var ids = level.Select(static kv => kv.Key).ToArray();
-                                foreach (var chunk in ids.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
-                                {
-                                    await dbContext
-                                        .Set<TTimeJob>()
-                                        .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
-                                        .ExecuteDeleteAsync(ct)
-                                        .ConfigureAwait(false);
-                                }
-                            }
-
-                            await DeleteOwnerValuesAsync(
-                                    dbContext,
-                                    JobValueOwnerKind.TimeJob,
-                                    allRows.Select(static r => r.Id).ToArray(),
-                                    ct
-                                )
-                                .ConfigureAwait(false);
-                        }
-
-                        await _DetachSignalKeysForDeletedWorkflowsInTxAsync(dbContext, [candidate.Id], ct)
-                            .ConfigureAwait(false);
-
-                        if (_IsCompensationDescriptorsMapped(dbContext))
-                        {
-                            await dbContext
-                                .Set<JobCompensationDescriptorEntity>()
-                                .Where(x => x.WorkflowId == candidate.Id)
-                                .ExecuteDeleteAsync(ct)
-                                .ConfigureAwait(false);
-                        }
-
-                        if (_IsWorkflowEventsMapped(dbContext))
-                        {
-                            await dbContext
-                                .Set<JobWorkflowEventEntity>()
-                                .Where(x => x.WorkflowId == candidate.Id)
-                                .ExecuteDeleteAsync(ct)
-                                .ConfigureAwait(false);
-                        }
-
-                        await dbContext
-                            .Set<JobWorkflowInstanceEntity>()
-                            .Where(x => x.Id == candidate.Id)
-                            .ExecuteDeleteAsync(ct)
-                            .ConfigureAwait(false);
-
-                        markCommitStarted();
-                        await attempt.CommitAsync(ct).ConfigureAwait(false);
-                        return true;
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-            if (purged)
+    private Task<bool> _PurgeSingleExpiredWorkflowAsync(
+        WorkflowPurgeCandidate candidate,
+        CancellationToken cancellationToken
+    )
+    {
+        return _ExecuteWorkflowTxWithRetryAsync(
+            async (attempt, markCommitStarted, _, ct) =>
             {
-                purgedIds.Add(candidate.Id);
-            }
+                var dbContext = attempt.DbContext;
+
+                // Level 1: lock WorkflowInstances row first (matches every other workflow transaction).
+                var locked = await _LockWorkflowInstanceAsync(dbContext, candidate.Id, ct).ConfigureAwait(false);
+                if (locked is null || !locked.Status.IsFinal() || locked.Revision != candidate.Revision)
+                {
+                    return false;
+                }
+
+                var txNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                if (locked.PurgeAfter is not { } purgeAfter || purgeAfter > txNow)
+                {
+                    return false;
+                }
+
+                // Level 2: lock non-completion TimeJobs rows in ascending Id order before deleting or locking the
+                // completion row, and refuse to delete a workflow that still has a non-terminal, live-leased, or keyed row.
+                var members = await _LockWorkflowMembersForPurgeAsync(dbContext, candidate.Id, ct)
+                    .ConfigureAwait(false);
+                for (var i = 0; i < members.Count; i++)
+                {
+                    var member = members[i];
+                    if (
+                        !ChainRunConditionRules.IsTerminal(member.Status)
+                        || (member.LeaseState == RowLeaseState.Active && member.LeaseExpiresAt > txNow)
+                        || member.HasBusinessKey
+                    )
+                    {
+                        Logger.LogWorkflowPurgeSkippedActiveMember(candidate.Id);
+                        return false;
+                    }
+                }
+
+                // Level 3: lock completion row(s) after non-completion members.
+                var completionRows = await _LockWorkflowCompletionRowsForPurgeAsync(dbContext, candidate.Id, ct)
+                    .ConfigureAwait(false);
+                for (var i = 0; i < completionRows.Count; i++)
+                {
+                    var row = completionRows[i];
+                    if (
+                        !ChainRunConditionRules.IsTerminal(row.Status)
+                        || (row.LeaseState == RowLeaseState.Active && row.LeaseExpiresAt > txNow)
+                    )
+                    {
+                        Logger.LogWorkflowPurgeSkippedActiveMember(candidate.Id);
+                        return false;
+                    }
+                }
+
+                if (members.Count > 0)
+                {
+                    // Delete deepest children first (ParentId FK is NoAction); TimeJobAttempts cascade via FK.
+                    var parentById = new Dictionary<Guid, Guid?>(members.Count);
+                    for (var i = 0; i < members.Count; i++)
+                    {
+                        parentById[members[i].Id] = members[i].ParentId;
+                    }
+
+                    var depthById = new Dictionary<Guid, int>(members.Count);
+                    for (var i = 0; i < members.Count; i++)
+                    {
+                        var depth = 0;
+                        var cur = members[i].ParentId;
+                        while (cur is { } pid && parentById.TryGetValue(pid, out cur) && depth < 1024)
+                        {
+                            depth++;
+                        }
+
+                        depthById[members[i].Id] = depth;
+                    }
+
+                    var byDepth = depthById.GroupBy(static kv => kv.Value).OrderByDescending(static g => g.Key);
+
+                    foreach (var level in byDepth)
+                    {
+                        var ids = level.Select(static kv => kv.Key).ToArray();
+                        foreach (var chunk in ids.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+                        {
+                            await dbContext
+                                .Set<TTimeJob>()
+                                .Where(x => ((IEnumerable<Guid>)chunk).Contains(x.Id))
+                                .ExecuteDeleteAsync(ct)
+                                .ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                if (completionRows.Count > 0)
+                {
+                    var completionIds = completionRows.Select(static r => r.Id).ToArray();
+                    await dbContext
+                        .Set<TTimeJob>()
+                        .Where(x => ((IEnumerable<Guid>)completionIds).Contains(x.Id))
+                        .ExecuteDeleteAsync(ct)
+                        .ConfigureAwait(false);
+                }
+
+                if (members.Count > 0 || completionRows.Count > 0)
+                {
+                    var allRowIds = new Guid[members.Count + completionRows.Count];
+                    for (var i = 0; i < members.Count; i++)
+                    {
+                        allRowIds[i] = members[i].Id;
+                    }
+
+                    for (var i = 0; i < completionRows.Count; i++)
+                    {
+                        allRowIds[members.Count + i] = completionRows[i].Id;
+                    }
+
+                    await DeleteOwnerValuesAsync(dbContext, JobValueOwnerKind.TimeJob, allRowIds, ct)
+                        .ConfigureAwait(false);
+                }
+
+                // Level 4: lock JobSignalKeys in ordinal key order and detach them, keeping tombstones as documented.
+                await _DetachSignalKeysForDeletedWorkflowsInTxAsync(dbContext, [candidate.Id], ct)
+                    .ConfigureAwait(false);
+
+                if (_IsCompensationDescriptorsMapped(dbContext))
+                {
+                    await dbContext
+                        .Set<JobCompensationDescriptorEntity>()
+                        .Where(x => x.WorkflowId == candidate.Id)
+                        .ExecuteDeleteAsync(ct)
+                        .ConfigureAwait(false);
+                }
+
+                if (_IsWorkflowEventsMapped(dbContext))
+                {
+                    await dbContext
+                        .Set<JobWorkflowEventEntity>()
+                        .Where(x => x.WorkflowId == candidate.Id)
+                        .ExecuteDeleteAsync(ct)
+                        .ConfigureAwait(false);
+                }
+
+                await dbContext
+                    .Set<JobWorkflowInstanceEntity>()
+                    .Where(x => x.Id == candidate.Id)
+                    .ExecuteDeleteAsync(ct)
+                    .ConfigureAwait(false);
+
+                markCommitStarted();
+                await attempt.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+                return true;
+            },
+            cancellationToken
+        );
+    }
+
+    private static Task<List<LockedPurgeRow>> _LockWorkflowMembersForPurgeAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        CancellationToken cancellationToken
+    ) => _LockWorkflowRowsForPurgeAsync(dbContext, workflowId, completionOnly: false, cancellationToken);
+
+    private static Task<List<LockedPurgeRow>> _LockWorkflowCompletionRowsForPurgeAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        CancellationToken cancellationToken
+    ) => _LockWorkflowRowsForPurgeAsync(dbContext, workflowId, completionOnly: true, cancellationToken);
+
+    private static async Task<List<LockedPurgeRow>> _LockWorkflowRowsForPurgeAsync(
+        TDbContext dbContext,
+        Guid workflowId,
+        bool completionOnly,
+        CancellationToken cancellationToken
+    )
+    {
+        var provider = dbContext.Database.ProviderName;
+        var isPostgres = string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal);
+        var isSqlServer = string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal);
+
+        if (!isPostgres && !isSqlServer)
+        {
+            var query = dbContext
+                .Set<TTimeJob>()
+                .AsNoTracking()
+                .Where(x => x.WorkflowId != null && x.WorkflowId == workflowId);
+            query = completionOnly
+                ? query.Where(x => x.Function == JobContract.WorkflowCompletionFunction)
+                : query.Where(x => x.Function != JobContract.WorkflowCompletionFunction);
+
+            return await query
+                .OrderBy(x => x.Id)
+                .Select(x => new LockedPurgeRow(
+                    x.Id,
+                    x.ParentId,
+                    x.Status,
+                    x.Lease.State,
+                    x.Lease.ExpiresAt,
+                    x.BusinessKey != null
+                ))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        return new WorkflowPurgeResult { PurgedCount = purgedIds.Count, PurgedWorkflowIds = purgedIds };
+        var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        var timeJobEntity = dbContext.Model.FindEntityType(typeof(TTimeJob))!;
+        var timeJobStore = StoreObjectIdentifier.Table(timeJobEntity.GetTableName()!, timeJobEntity.GetSchema());
+        var businessKeyCol = dbContext
+            .GetService<ISqlGenerationHelper>()
+            .DelimitIdentifier(
+                timeJobEntity.FindProperty(nameof(TimeJobEntity.BusinessKey))!.GetColumnName(timeJobStore)!
+            );
+        var fnOp = completionOnly ? "=" : "<>";
+        string sql;
+        if (isPostgres)
+        {
+            sql = $"""
+                SELECT {mapping.Id}, {mapping.ParentId}, {mapping.Status}, {mapping.Lease.State}, {mapping.Lease.ExpiresAt}, {businessKeyCol}
+                FROM {mapping.Table}
+                WHERE {mapping.WorkflowId} IS NOT NULL
+                  AND {mapping.WorkflowId} = @workflowId
+                  AND {mapping.Function} {fnOp} @completionFunction
+                ORDER BY {mapping.Id}
+                FOR UPDATE
+                """;
+        }
+        else
+        {
+            var hint = mapping.WorkflowIdIndex is { } index
+                ? $"WITH (UPDLOCK, INDEX({index}), FORCESEEK)"
+                : "WITH (UPDLOCK, ROWLOCK)";
+            sql = $"""
+                SELECT {mapping.Id}, {mapping.ParentId}, {mapping.Status}, {mapping.Lease.State}, {mapping.Lease.ExpiresAt}, {businessKeyCol}
+                FROM {mapping.Table} {hint}
+                WHERE {mapping.WorkflowId} IS NOT NULL
+                  AND {mapping.WorkflowId} = @workflowId
+                  AND {mapping.Function} {fnOp} @completionFunction
+                ORDER BY {mapping.Id}
+                """;
+        }
+
+        await using var command = JobsLeaseRows.Connection(dbContext).CreateCommand();
+        command.Transaction = JobsLeaseRows.Transaction(dbContext);
+#pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
+        command.CommandText = sql;
+#pragma warning restore CA2100
+        _AddParameter(command, "workflowId", workflowId, DbType.Guid);
+        _AddParameter(command, "completionFunction", JobContract.WorkflowCompletionFunction, DbType.String);
+
+        var rows = new List<LockedPurgeRow>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var id = reader.GetGuid(0);
+            Guid? parentId = await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false)
+                ? null
+                : reader.GetGuid(1);
+            var status = Enum.Parse<JobStatus>(reader.GetString(2), ignoreCase: false);
+            var leaseState = (RowLeaseState)reader.GetInt16(3);
+            DateTimeOffset? leaseExpiresAt = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
+                ? null
+                : await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false);
+            var hasBusinessKey = !await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false);
+
+            rows.Add(new LockedPurgeRow(id, parentId, status, leaseState, leaseExpiresAt, hasBusinessKey));
+        }
+
+        return rows;
     }
 
     public Task<IReadOnlyList<JobWorkflowListItem>> GetWorkflowsAsync(
@@ -2433,5 +2782,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Guid? JoinId,
         Guid? ParentId,
         string? LeaseHolder
+    );
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct WorkflowPurgeCandidate(Guid Id, long Revision, DateTimeOffset PurgeAfter);
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct LockedPurgeRow(
+        Guid Id,
+        Guid? ParentId,
+        JobStatus Status,
+        RowLeaseState LeaseState,
+        DateTimeOffset? LeaseExpiresAt,
+        bool HasBusinessKey
     );
 }

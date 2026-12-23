@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Fencing;
 using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Provider;
@@ -64,6 +65,38 @@ public sealed class JobsInMemoryRetentionTests : TestBase
         JobsRetentionScenarios.DeletesAttemptsAndCheckpointsWithTheirJobAsync(new Backend(), AbortToken);
 
     [Fact]
+    public Task expired_workflows_are_deleted_in_final_statuses_only() =>
+        JobsWorkflowRetentionScenarios.DeletesEachFinalStatusPastExpiryAndKeepsUnexpiredAndNonFinalAsync(
+            new Backend(),
+            AbortToken
+        );
+
+    [Fact]
+    public Task a_purged_workflow_deletes_all_owned_rows_and_keeps_signal_tombstones() =>
+        JobsWorkflowRetentionScenarios.DeletesAllOwnedRowsAndPreservesSignalTombstonesAsync(new Backend(), AbortToken);
+
+    [Fact]
+    public Task expired_workflows_are_purged_in_bounded_batches_oldest_first() =>
+        JobsWorkflowRetentionScenarios.DeletesExpiredWorkflowsInBoundedBatchesOldestFirstAsync(
+            new Backend(),
+            AbortToken
+        );
+
+    [Fact]
+    public Task an_unpurgeable_workflow_does_not_block_later_expired_workflows() =>
+        JobsWorkflowRetentionScenarios.UnpurgeableWorkflowDoesNotBlockLaterExpiredWorkflowsAsync(
+            new Backend(),
+            AbortToken
+        );
+
+    [Fact]
+    public Task workflow_purge_survives_concurrent_nodes_manual_delete_and_repair() =>
+        JobsWorkflowRetentionScenarios.SurvivesConcurrentPurgeNodesManualDeleteAndRepairAsync(
+            new Backend(),
+            AbortToken
+        );
+
+    [Fact]
     public async Task a_job_is_kept_until_the_store_clock_passes_its_window()
     {
         // given
@@ -125,15 +158,20 @@ public sealed class JobsInMemoryRetentionTests : TestBase
         result.Should().Be(default(FinishedJobPurgeResult));
     }
 
-    private sealed class Backend : IJobsRetentionBackend
+    private sealed class Backend : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
+        private readonly JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _provider;
+
         public Backend()
         {
             var services = new ServiceCollection();
             services.AddSingleton<TimeProvider>(Clock);
             services.AddHeadlessGuidGenerator();
             services.AddSingleton(new SchedulerOptionsBuilder { NodeId = "node-a" });
-            Store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(services.BuildServiceProvider());
+            _provider = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(
+                services.BuildServiceProvider()
+            );
+            Store = _provider;
         }
 
         public FakeTimeProvider Clock { get; } = new(_Now);
@@ -141,6 +179,121 @@ public sealed class JobsInMemoryRetentionTests : TestBase
         public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store { get; }
 
         public DateTimeOffset Now => _Now;
+
+        public bool SupportsSignals => true;
+
+        public Task SetWorkflowPurgeAfterAsync(
+            Guid workflowId,
+            DateTimeOffset? purgeAfter,
+            CancellationToken cancellationToken
+        )
+        {
+            _provider.SetWorkflowPurgeAfterForTest(workflowId, purgeAfter);
+            return Task.CompletedTask;
+        }
+
+        public Task MarkMemberActiveAsync(Guid workflowId, CancellationToken cancellationToken)
+        {
+            _provider.MutateWorkflowMemberForTest(workflowId, job =>
+            {
+                job.Status = JobStatus.InProgress;
+                job.Lease = new RowLeaseSnapshot(
+                    Generation: job.Lease.Generation + 1,
+                    State: RowLeaseState.Active,
+                    ExpiresAt: Now.AddHours(1),
+                    Holder: "node-a",
+                    TakeoverCount: 0
+                );
+            });
+            return Task.CompletedTask;
+        }
+
+        public async Task<WorkflowOwnedRowCounts> CountOwnedRowsAsync(
+            Guid workflowId,
+            Guid[] memberIds,
+            string? signalOccurrence,
+            CancellationToken cancellationToken
+        )
+        {
+            var instance = await Store.GetWorkflowAsync(workflowId, cancellationToken);
+            var remainingJobs = 0;
+            var remainingAttempts = 0;
+            var remainingValues = 0;
+            foreach (var id in memberIds)
+            {
+                if (await Store.GetTimeJobByIdAsync(id, cancellationToken) is not null)
+                {
+                    remainingJobs++;
+                }
+
+                remainingAttempts += (await Store.GetTimeJobAttemptsAsync(id, cancellationToken)).Count;
+                foreach (var cpName in new[] { "cursor", "failed-cp" })
+                {
+                    if (
+                        await Store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, id, cpName, cancellationToken)
+                        is not null
+                    )
+                    {
+                        remainingValues++;
+                    }
+                }
+
+                var stepResult = await Store.ReadWorkflowStepResultAsync(
+                    workflowId,
+                    id,
+                    callerTenantId: null,
+                    rejectCrossTenant: false,
+                    "start-out",
+                    cancellationToken
+                );
+                if (stepResult.Authorized && stepResult.Payload is not null)
+                {
+                    remainingValues++;
+                }
+
+                var signalValue = await Store.ReadWorkflowSignalAsync(
+                    workflowId,
+                    id,
+                    callerTenantId: null,
+                    rejectCrossTenant: false,
+                    "payments.captured",
+                    cancellationToken
+                );
+                if (signalValue.Authorized && signalValue.Payload is not null)
+                {
+                    remainingValues++;
+                }
+            }
+
+            var descriptors = await Store.GetWorkflowCompensationsAsync(
+                workflowId,
+                failedOnly: false,
+                limit: 100,
+                cancellationToken: cancellationToken
+            );
+            var events = await Store.GetWorkflowEventsAsync(
+                workflowId,
+                afterRevision: null,
+                limit: 100,
+                callerTenantId: null,
+                rejectCrossTenant: false,
+                cancellationToken
+            );
+
+            // Signal tombstone presence is verified by redelivery in the scenario; in memory, detached tombstones stay
+            // in _signalKeys while WorkflowId/OwnerJobId are cleared.
+            return new WorkflowOwnedRowCounts
+            {
+                Instances = instance is null ? 0 : 1,
+                TimeJobs = remainingJobs,
+                Attempts = remainingAttempts,
+                Values = remainingValues,
+                Descriptors = descriptors.Count,
+                Events = events?.Count ?? 0,
+                OwnedSignalKeys = 0,
+                DetachedTombstoneSignalKeys = signalOccurrence is null ? 0 : 1,
+            };
+        }
 
         // Moving the clock ages every run in the store, which only makes the older ones older.
         public Task AgeJobAsync(Guid jobId, TimeSpan age, CancellationToken cancellationToken)

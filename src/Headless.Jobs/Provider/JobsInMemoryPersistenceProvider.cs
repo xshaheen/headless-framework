@@ -3788,125 +3788,147 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     private int _RemoveTimeJobs(Guid[] jobIds)
     {
+        int count;
+        List<Guid>? removedIds;
+
         lock (_keyedOperations)
         {
-            HashSet<Guid>? workflowsToDelete = null;
-
-            foreach (var candidateId in jobIds)
-            {
-                if (_timeJobs.TryGetValue(candidateId, out var candidate))
-                {
-                    if (JobContract.IsWorkflowCompletionFunction(candidate.Function))
-                    {
-                        throw TimeJobEditGuard.WorkflowCompletionRowRefused();
-                    }
-
-                    if (candidate.IsCompensationJob)
-                    {
-                        throw TimeJobEditGuard.CompensationJobMutationRefused();
-                    }
-
-                    if (candidate.WorkflowId is { } workflowId)
-                    {
-                        if (candidate.ParentId is not null)
-                        {
-                            throw TimeJobEditGuard.WorkflowMemberDeleteRefused();
-                        }
-
-                        if (_workflowInstances.TryGetValue(workflowId, out var instance) && !instance.Status.IsFinal())
-                        {
-                            throw TimeJobEditGuard.WorkflowRunningDeleteRefused();
-                        }
-
-                        (workflowsToDelete ??= []).Add(workflowId);
-                    }
-
-                    JobIntentFingerprint.RejectOrdinaryMutation(_BuildTickerHierarchy(candidate));
-                }
-            }
-
-            _RejectPartialFanOutDelete(jobIds);
-
-            var count = 0;
-
-            // Deletes the WHOLE subtree, not just the direct children — parity with the EF provider, where a surviving
-            // grandchild is either permanently unreachable (non-timed) or escapes the parent-terminal gate (timed). The
-            // visited set keeps a corrupted parent cycle from looping forever.
-            var visited = new HashSet<Guid>(jobIds);
-            var pending = new Stack<Guid>(jobIds);
-
-            if (workflowsToDelete is not null)
-            {
-                foreach (var workflowId in workflowsToDelete)
-                {
-                    if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
-                    {
-                        foreach (var memberId in memberIds.Keys)
-                        {
-                            if (visited.Add(memberId))
-                            {
-                                pending.Push(memberId);
-                            }
-                        }
-                    }
-                }
-            }
-
-            while (pending.TryPop(out var id))
-            {
-                foreach (var childId in _GetChildrenIds(id))
-                {
-                    if (visited.Add(childId))
-                    {
-                        pending.Push(childId);
-                    }
-                }
-
-                if (!_TryRemoveTimeJob(id, out var removed))
-                {
-                    continue;
-                }
-
-                if (!JobContract.IsWorkflowCompletionFunction(removed.Function))
-                {
-                    count++;
-                }
-
-                _reconcileCandidates.TryRemove(id, out _);
-
-                // Clean children index
-                if (removed.ParentId.HasValue)
-                {
-                    _RemoveChildIndex(removed.ParentId.Value, removed.Id);
-
-                    // A deleted row leaves no marker behind, so the surviving parent carries the change: its chain
-                    // lost a member. Stamped in place, as the marker alone changes and the row's other fields stay.
-                    if (
-                        !visited.Contains(removed.ParentId.Value)
-                        && _timeJobs.TryGetValue(removed.ParentId.Value, out var parent)
-                    )
-                    {
-                        parent.ChangedAt = _NextChangeMarker();
-                    }
-                }
-            }
-
-            if (workflowsToDelete is not null)
-            {
-                _DetachSignalKeysForDeletedWorkflowsLocked(workflowsToDelete, _timeProvider.GetUtcNow());
-
-                foreach (var workflowId in workflowsToDelete)
-                {
-                    _workflowInstances.TryRemove(workflowId, out _);
-                    _SyncPurgeIndex(instance: null, workflowId);
-                    _workflowMembers.TryRemove(workflowId, out _);
-                    _workflowCompensations.Remove(workflowId);
-                    _workflowEvents.Remove(workflowId);
-                }
-            }
-
-            return count;
+            count = _RemoveTimeJobsLocked(jobIds, out removedIds);
         }
+
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
+        if (removedIds is not null)
+        {
+            for (var i = 0; i < removedIds.Count; i++)
+            {
+                _RemoveAttempts(_timeJobAttempts, removedIds[i]);
+            }
+        }
+
+        return count;
+    }
+
+    private int _RemoveTimeJobsLocked(Guid[] jobIds, out List<Guid>? removedIds)
+    {
+        removedIds = null;
+        HashSet<Guid>? workflowsToDelete = null;
+
+        foreach (var candidateId in jobIds)
+        {
+            if (_timeJobs.TryGetValue(candidateId, out var candidate))
+            {
+                if (JobContract.IsWorkflowCompletionFunction(candidate.Function))
+                {
+                    throw TimeJobEditGuard.WorkflowCompletionRowRefused();
+                }
+
+                if (candidate.IsCompensationJob)
+                {
+                    throw TimeJobEditGuard.CompensationJobMutationRefused();
+                }
+
+                if (candidate.WorkflowId is { } workflowId)
+                {
+                    if (candidate.ParentId is not null)
+                    {
+                        throw TimeJobEditGuard.WorkflowMemberDeleteRefused();
+                    }
+
+                    if (_workflowInstances.TryGetValue(workflowId, out var instance) && !instance.Status.IsFinal())
+                    {
+                        throw TimeJobEditGuard.WorkflowRunningDeleteRefused();
+                    }
+
+                    (workflowsToDelete ??= []).Add(workflowId);
+                }
+
+                JobIntentFingerprint.RejectOrdinaryMutation(_BuildTickerHierarchy(candidate));
+            }
+        }
+
+        _RejectPartialFanOutDelete(jobIds);
+
+        var count = 0;
+
+        // Deletes the WHOLE subtree, not just the direct children — parity with the EF provider, where a surviving
+        // grandchild is either permanently unreachable (non-timed) or escapes the parent-terminal gate (timed). The
+        // visited set keeps a corrupted parent cycle from looping forever.
+        var visited = new HashSet<Guid>(jobIds);
+        var pending = new Stack<Guid>(jobIds);
+
+        if (workflowsToDelete is not null)
+        {
+            foreach (var workflowId in workflowsToDelete)
+            {
+                if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
+                {
+                    foreach (var memberId in memberIds.Keys)
+                    {
+                        if (visited.Add(memberId))
+                        {
+                            pending.Push(memberId);
+                        }
+                    }
+                }
+            }
+        }
+
+        while (pending.TryPop(out var id))
+        {
+            foreach (var childId in _GetChildrenIds(id))
+            {
+                if (visited.Add(childId))
+                {
+                    pending.Push(childId);
+                }
+            }
+
+            if (!_TryRemoveTimeJobLocked(id, out var removed))
+            {
+                continue;
+            }
+
+            (removedIds ??= []).Add(id);
+
+            if (!JobContract.IsWorkflowCompletionFunction(removed.Function))
+            {
+                count++;
+            }
+
+            _reconcileCandidates.TryRemove(id, out _);
+
+            // Clean children index
+            if (removed.ParentId.HasValue)
+            {
+                _RemoveChildIndex(removed.ParentId.Value, removed.Id);
+
+                // A deleted row leaves no marker behind, so the surviving parent carries the change: its chain
+                // lost a member. Stamped in place, as the marker alone changes and the row's other fields stay.
+                if (
+                    !visited.Contains(removed.ParentId.Value)
+                    && _timeJobs.TryGetValue(removed.ParentId.Value, out var parent)
+                )
+                {
+                    parent.ChangedAt = _NextChangeMarker();
+                }
+            }
+        }
+
+        if (workflowsToDelete is not null)
+        {
+            _DetachSignalKeysForDeletedWorkflowsLocked(workflowsToDelete, _timeProvider.GetUtcNow());
+
+            foreach (var workflowId in workflowsToDelete)
+            {
+                _workflowInstances.TryRemove(workflowId, out _);
+                _SyncPurgeIndex(instance: null, workflowId);
+                _workflowMembers.TryRemove(workflowId, out _);
+                _workflowCompensations.Remove(workflowId);
+                _workflowEvents.Remove(workflowId);
+            }
+        }
+
+        return count;
     }
 
     public Task<JobReclaimCounts> ReleaseDeadNodeTimeJobResourcesAsync(

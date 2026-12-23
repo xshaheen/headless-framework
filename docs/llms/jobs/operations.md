@@ -201,7 +201,10 @@ Both histograms use buckets from 5 ms to 1 hour (`0.005` to `3600` seconds). Eve
 
 ## Finished-run retention
 
-Finished time jobs and cron occurrences stay in the store forever by default. Set a retention window so that Jobs deletes them for you. Do not write a job that deletes from the Jobs tables: it can break a chain, a workflow, or the cron schedule.
+Finished time jobs, cron occurrences, and workflows stay in the store forever by default. Two independent settings control automatic cleanup — do not write a job that deletes from the Jobs tables, because it can break a chain, a workflow, or the cron schedule:
+
+- **`ConfigureRetention`** deletes finished standalone time jobs, plain chains, and cron occurrences (together with their attempts and checkpoints). It skips keyed jobs and workflow members.
+- **`SetWorkflowRetention`** deletes expired finished workflows (together with their members, undo jobs, completion row, attempts, stored values, compensation descriptors, and events, while detaching signal keys into tombstones).
 
 ```csharp
 options.ConfigureRetention(retention =>
@@ -210,16 +213,20 @@ options.ConfigureRetention(retention =>
     retention.Failed = TimeSpan.FromDays(15);
     retention.CronOccurrenceSucceeded = TimeSpan.FromDays(15); // optional: longer history for recurring jobs
 });
+options.SetWorkflowRetention(TimeSpan.FromDays(7));
 ```
 
-`ConfigureRetention(configuration.GetSection("Headless:Jobs:Retention"))` binds the same windows from configuration. Both forms compose, last call wins. Changing a window needs a restart.
+`ConfigureRetention(configuration.GetSection("Headless:Jobs:Retention"))` binds the finished-run windows from configuration. Both forms compose, last call wins. Changing a window needs a restart.
 
-| Setting | Default | Runs it deletes |
+| Setting | Default | What it deletes |
 | --- | --- | --- |
-| `Succeeded` | `null` (kept forever) | `Succeeded`, `DueDone`, `Cancelled`, and `Skipped` |
-| `Failed` | `null` (kept forever) | `Failed` |
-| `CronOccurrenceSucceeded` | `null` (follows `Succeeded`) | Cron occurrences in the `Succeeded` window's statuses |
-| `CronOccurrenceFailed` | `null` (follows `Failed`) | `Failed` cron occurrences |
+| `ConfigureRetention`: `Succeeded` | `null` (kept forever) | Standalone time jobs, plain chains, and cron occurrences in `Succeeded`, `DueDone`, `Cancelled`, or `Skipped` |
+| `ConfigureRetention`: `Failed` | `null` (kept forever) | Standalone time jobs, plain chains, and cron occurrences in `Failed` |
+| `ConfigureRetention`: `CronOccurrenceSucceeded` | `null` (follows `Succeeded`) | Cron occurrences in the `Succeeded` window's statuses |
+| `ConfigureRetention`: `CronOccurrenceFailed` | `null` (follows `Failed`) | `Failed` cron occurrences |
+| `SetWorkflowRetention(TimeSpan)` | off (`null`, kept forever) | Workflows in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`) once `PurgeAfter` passes |
+
+### Standalone jobs and cron occurrences
 
 When a cron occurrence window is set, it replaces the general window for occurrences of those statuses, and time jobs keep following the general one. To delete time jobs but keep cron occurrences indefinitely, set the cron windows to the longest allowed value, because `null` follows the general window.
 
@@ -229,11 +236,19 @@ When a cron occurrence window is set, it replaces the general window for occurre
 - **Chains.** A chain is deleted whole, once every member is finished and past the window of its own status. Until then every member stays.
 - **Kept whatever their age.** `Idle`, `Queued`, and `InProgress` runs, [keyed jobs](scheduling.md), and workflow members, which follow `SetWorkflowRetention`.
 - **Cron occurrences.** Whatever the windows, each definition keeps its most recent started or finished occurrence, so the dashboard still shows its last run. An occurrence later than the definition's reconciled schedule position stays until the schedule passes it.
-- **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to 500 chains or 500 occurrences, and deletes at most 10,000 of each per pass. A large backlog therefore drains over several passes. A failed purge is logged and retried on the next pass, and does not stop the rest of the sweep.
-- **Hosts.** A host with `DisableBackgroundServices()` purges nothing.
+- **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to 500 chains or 500 occurrences, and deletes at most 10,000 of each per pass. A large backlog therefore drains over several passes.
 - **Idempotent enqueues.** A duplicate enqueue returns the first run's id. When the idempotency window outlives the retention window, that id may name a run that was already deleted.
 
-**Verify:** wait one `FallbackIntervalChecker` after a run passes its window. The node that ran the purge logs `Deleted finished runs past their retention window` with both counts at Information level, and the run is gone from the dashboard.
+### Workflows
+
+- **Validation.** `SetWorkflowRetention` requires a positive whole-second `TimeSpan` up to `int.MaxValue` seconds.
+- **When a workflow expires.** Enqueuing on a host with `SetWorkflowRetention` stamps `RetentionSeconds` on the workflow instance. When the workflow reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`), the store stamps `PurgeAfter = CompletedAt + RetentionSeconds` on the store's clock. Without `SetWorkflowRetention`, nothing is stamped and nothing is deleted.
+- **Kept whatever their age.** Workflows in `Running`, `Compensating`, or `CompensationFailed` are never deleted, regardless of age.
+- **What goes with a workflow.** Every member step, undo job, hidden completion row, attempt history, stored step result and checkpoint, compensation descriptor, and workflow event. Signal keys are detached and kept as tombstones for `SetSignalTombstoneRetention` (default 30 days) so redeliveries keep returning `AlreadyDelivered` or `Conflict`.
+- **Pace and multi-host behavior.** Because `PurgeAfter` lives on each workflow row, any worker host running background services competes for the `jobs.workflow-retention` duty and deletes expired stamped workflows (up to 5 batches of 100 workflows — 500 max — per pass, capped by a 5-second pass time budget checked both between candidates and between batches, one elected node per `FallbackIntervalChecker`), including rows stamped by a scheduling-only host (`DisableBackgroundServices()`). Each batch scans at most 4× its batch size so unpurgeable rows cannot spin a pass indefinitely, and a store outage or command timeout aborts the pass immediately until the next `FallbackIntervalChecker`. When no workflow carries `PurgeAfter`, the probe is one empty filtered-index read per period.
+- **Failure isolation and hosts.** Finished-run retention and workflow retention run under separate cluster duties in the fallback sweep. A failure in either purge is logged and retried on the next pass without stopping the other purge or the timed-out work behind them. A host with `DisableBackgroundServices()` purges nothing.
+
+**Verify:** wait one `FallbackIntervalChecker` after a finished run or workflow passes its window. The node that ran the purge logs `Deleted finished runs past their retention window` or `Deleted expired workflows past their retention window` at Information level, and the deleted rows are gone from the dashboard.
 
 ## Attempt history
 

@@ -451,6 +451,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
     ) =>
         fixture.StartHostAsync(
             nodeId,
+            waitForStampOwner: true,
             configureJobs: static jobs =>
             {
                 jobs.AddModule<DecisionTestModule>();

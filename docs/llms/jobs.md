@@ -179,6 +179,7 @@ builder.Services.AddHeadlessJobs(options =>
         retention.CronOccurrenceSucceeded = TimeSpan.FromDays(15); // default: null (follows Succeeded)
         retention.CronOccurrenceFailed = TimeSpan.FromDays(30); // default: null (follows Failed)
     });
+    options.SetWorkflowRetention(TimeSpan.FromDays(7)); // default: off (null); deletes expired final workflows automatically
     options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
     options.SetExceptionHandler<MyJobExceptionHandler>();
     options.UseGZipCompression(); // compress stored arguments; decompression capped at 64 MiB
@@ -202,7 +203,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `Tune`, `RunOnly`, `Headless:Jobs:Jobs:{identity}` | [declaring.md](jobs/declaring.md#tune-jobs-and-filter-what-a-host-runs) |
 | `SeedRecurringJob`, `SeedOwner`, `IgnoreSeedDefinedCronJobs`, `UseJobsSeeder` | [recurring.md](jobs/recurring.md#seeded-recurring-jobs) |
 | `ConfigureStorage`, `UseEntityFramework` | [storage.md](jobs/storage.md) |
-| `ConfigureRetention` | [operations.md](jobs/operations.md#finished-run-retention) |
+| `ConfigureRetention`, `SetWorkflowRetention` | [operations.md](jobs/operations.md#finished-run-retention) |
 | `DisableBackgroundServices`, `DisableStartupInitialization` | [testing.md](jobs/testing.md) |
 
 - `UseGZipCompression()` caps decompression at 64 MiB. Use `UseGZipCompression(maxDecompressedBytes)` only when the app deliberately supports a different bounded size.

@@ -43,14 +43,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            List<Guid>? removedIds = null;
             lock (_keyedOperations)
             {
                 Guid[] expired =
                 [
                     .. batch.Where(rootId => _IsPurgeableChain(rootId, rules)).Take(rules.MaxPerPass - chains),
                 ];
-                rows += expired.Length == 0 ? 0 : _RemoveTimeJobs(expired);
+                rows += expired.Length == 0 ? 0 : _RemoveTimeJobsLocked(expired, out removedIds);
                 chains += expired.Length;
+            }
+
+            // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
+            if (removedIds is not null)
+            {
+                for (var i = 0; i < removedIds.Count; i++)
+                {
+                    _RemoveAttempts(_timeJobAttempts, removedIds[i]);
+                }
             }
 
             if (chains == rules.MaxPerPass)
