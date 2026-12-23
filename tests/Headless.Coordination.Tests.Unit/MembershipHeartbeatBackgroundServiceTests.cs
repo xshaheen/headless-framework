@@ -68,6 +68,9 @@ public sealed class MembershipHeartbeatBackgroundServiceTests : TestBase
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
         var identity = await membership.RegisterAsync(AbortToken);
+        // The registration also releases the beat loop, and its first beat renews the lease. A fail-stop spares a lease
+        // renewed after it looked, so one that overlaps that beat would leave the node a member.
+        await sut.WaitForCycleAsync(1, AbortToken).Bounded();
         await membership.FailStopAsync(identity);
         var allocationsBeforeRetry = store.AllocateIncarnationCalls;
 
