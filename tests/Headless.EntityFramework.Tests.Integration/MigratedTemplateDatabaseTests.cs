@@ -71,7 +71,10 @@ public sealed class MigratedTemplateDatabaseTests(MigratedTemplatePostgreSqlFixt
 [UsedImplicitly]
 public sealed class MigratedTemplatePostgreSqlFixture : HeadlessPostgreSqlFixture
 {
-    protected override string TemplateKey => MigrationScript();
+    // An application keys by the script alone. This fixture also tests the provisioner that builds the template, whose
+    // version says nothing about its code in a local build.
+    protected override string TemplateKey =>
+        $"{typeof(HeadlessDbContextMigrationsServiceCollectionExtensions).Module.ModuleVersionId}\n{MigrationScript()}";
 
     protected override async Task ProvisionTemplateAsync(string connectionString, CancellationToken cancellationToken)
     {
