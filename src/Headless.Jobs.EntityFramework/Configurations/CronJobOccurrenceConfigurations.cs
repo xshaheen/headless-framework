@@ -102,7 +102,8 @@ public class CronJobOccurrenceConfigurations<TCronJob>(
         JobsOccurrenceModelConfiguration.ConfigureStatusIndexes(
             builder,
             style,
-            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status))
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.Status)),
+            JobsStorageNaming.QuotedColumn(style, nameof(CronJobOccurrenceEntity<>.ExecutedAt))
         );
 
         builder

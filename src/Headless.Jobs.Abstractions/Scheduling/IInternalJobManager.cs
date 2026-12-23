@@ -348,4 +348,14 @@ internal interface IInternalJobManager
     /// past <c>EligibleAt + WorkflowDispatchGrace</c> and reconciling their parents, joins, and workflow completions.
     /// </summary>
     Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs one bounded pass deleting finished runs older than their retention window. A <see langword="null"/> window
+    /// keeps the runs it covers.
+    /// </summary>
+    Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+        TimeSpan? succeededRetention,
+        TimeSpan? failedRetention,
+        CancellationToken cancellationToken = default
+    );
 }

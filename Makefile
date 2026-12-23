@@ -144,6 +144,10 @@ DASHBOARD_BUILD_SCRIPT ?= build
 # never SIGKILLs shared MSBuild worker nodes that another worktree's build attached to (MSB4166).
 export MSBUILDDISABLENODEREUSE ?= 1
 export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER ?= 1
+# Compilers and test processes end before the runtime's profile-guided recompilation pays back: it instruments each
+# hot method and compiles it twice. The setting changes no build output and no test. Benchmarks measure the runtime's
+# own defaults, so they drop it.
+export DOTNET_TieredPGO ?= 0
 AUTO_RESTORE ?= true
 MSBUILD_ARGS ?=
 # Optional core budget passed to MSBuild outside MSBUILD_ARGS so changing concurrency does not invalidate proof-reuse
@@ -1834,7 +1838,7 @@ BENCH_RUN = bench_run() { \
 	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")"; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
-	(cd "$$tree" && $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
+	(cd "$$tree" && env -u DOTNET_TieredPGO $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
 	git worktree remove --force "$$tree" >/dev/null 2>&1 || rm -rf "$$tree"; return $$rc; }; \
 	working_tree_ref() { \
 	local head dir tree rc; head="$$(git rev-parse HEAD)" || return 1; \

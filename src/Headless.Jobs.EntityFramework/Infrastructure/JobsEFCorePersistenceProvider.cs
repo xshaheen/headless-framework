@@ -202,19 +202,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     #region Time_Ticker_Implementations
 
-    public async Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public Task<TTimeJob?> GetTimeJobByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return await dbContext
-            .Set<TTimeJob>()
-            .AsNoTracking()
-            .WhereVisibleTimeJob()
-            .Include(x => x.Children)
-            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
-            .ConfigureAwait(false);
+        // Reading a row with its children takes shared locks on two index paths, which SQL Server can choose as the
+        // deadlock victim against a status write. The read has no side effects, so it runs again.
+        return _ExecuteReadWithDeadlockRetryAsync(
+            (dbContext, ct) =>
+                dbContext
+                    .Set<TTimeJob>()
+                    .AsNoTracking()
+                    .WhereVisibleTimeJob()
+                    .Include(x => x.Children)
+                    .FirstOrDefaultAsync(x => x.Id == id, ct),
+            cancellationToken
+        );
     }
 
     public async Task<JobJoinBranch[]> GetJoinBranchesAsync(Guid joinId, CancellationToken cancellationToken = default)
@@ -2697,12 +2698,28 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         var grantedIds = granted.Select(x => x.Id).ToArray();
 
-        // Read after the grant, so each occurrence carries the lease its run fences on.
-        return await occurrences
-            .AsNoTracking()
-            .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
-            .Include(x => x.CronJob)
-            .ToArrayAsync(cancellationToken)
+        // Read after the grant, so each occurrence carries the lease its run fences on. The grant is durable, so a load
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        return await JobsClaimRetry
+            .RunAsync(
+                JobsClaimRetry.LoadImmediateCronOccurrences,
+                DbContextFactory,
+                async (_, ct) =>
+                {
+                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+
+                    return await loadContext
+                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .AsNoTracking()
+                        .Where(x => ((IEnumerable<Guid>)grantedIds).Contains(x.Id))
+                        .Include(x => x.CronJob)
+                        .ToArrayAsync(ct)
+                        .ConfigureAwait(false);
+                },
+                TimeProvider,
+                Logger,
+                cancellationToken
+            )
             .ConfigureAwait(false);
     }
 

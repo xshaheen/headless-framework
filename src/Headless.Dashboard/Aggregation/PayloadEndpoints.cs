@@ -17,11 +17,10 @@ internal static class PayloadEndpoints
     /// <summary>Maps the endpoint on <paramref name="dashboard"/>, the route group at the dashboard's base path.</summary>
     internal static void Map(IEndpointRouteBuilder dashboard)
     {
-        // Typed as a result-returning handler: a lambda over HttpContext alone binds as a RequestDelegate, which
-        // would discard the IResult and send an empty 200.
-        Func<HttpContext, Task<IResult>> handler = static context => _GetAsync(context, context.RequestAborted);
-
-        dashboard.MapGet("/api/payload", handler).RequireDashboardShellAccess(moduleId: null).ExcludeFromDescription();
+        dashboard
+            .MapGet("/api/payload", _GetAsync)
+            .RequireDashboardShellAccess(moduleId: null)
+            .ExcludeFromDescription();
     }
 
     private static async Task<IResult> _GetAsync(HttpContext context, CancellationToken cancellationToken)

@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Notifications module of the Headless dashboard: a read-only view of the notification send ledger across host and tenant scopes, with per-status counts, filtered keyset paging, and send detail inspection.</Description>
     <PackageTags>headless;notifications;dispatch;ledger;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RootNamespace>Headless.Notifications</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

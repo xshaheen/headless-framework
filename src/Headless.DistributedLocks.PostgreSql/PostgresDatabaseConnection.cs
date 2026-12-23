@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data;
 using Headless.Checks;
 using Npgsql;
 
@@ -9,7 +8,7 @@ namespace Headless.DistributedLocks.PostgreSql;
 /// <summary>
 /// <see cref="DatabaseConnection"/> over Npgsql. Commands are prepared (per the Npgsql preparation guidance), the
 /// PostgreSQL cancellation SqlState (<c>57014</c>) is mapped to <see cref="OperationCanceledException"/>, and the
-/// monitoring probe is a server-side <c>pg_sleep</c>.
+/// monitoring wait reads the idle socket through <see cref="NpgsqlConnection.WaitAsync(TimeSpan, CancellationToken)"/>.
 /// </summary>
 internal sealed class PostgresDatabaseConnection : DatabaseConnection
 {
@@ -19,6 +18,9 @@ internal sealed class PostgresDatabaseConnection : DatabaseConnection
     // Kept so a destroy can clear the pool the connection came from: NpgsqlConnection.ClearPool looks pools up by
     // connection string and never finds a data source's own pool.
     private readonly NpgsqlDataSource? _dataSource;
+
+    // Read from the connection string once; zero when Npgsql's keepalive is off.
+    private TimeSpan? _keepAlive;
 
     /// <summary>Constructs an instance over an externally-owned <see cref="NpgsqlConnection"/>.</summary>
     /// <param name="connection">The caller-owned connection. Not disposed by this instance.</param>
@@ -96,62 +98,37 @@ internal sealed class PostgresDatabaseConnection : DatabaseConnection
     }
 
     /// <summary>
-    /// Implements the monitoring sleep by executing <c>SELECT pg_catalog.pg_sleep(@sleepTimeSeconds)</c>
-    /// so that Npgsql's <c>StateChange</c> event fires promptly when the connection drops during the
-    /// sleep. When the connection currently has an active transaction a savepoint is established before
-    /// the sleep command and rolled back afterwards so a cancellation does not abort the outer transaction.
+    /// Waits on the socket for an asynchronous server message, so a session the server ends is seen at once. Cancelling it
+    /// only stops the local read: no cancel request goes to the server and an idle connection stays usable. The wait never
+    /// outlasts the connection string's <c>Keepalive</c>, because Npgsql then sends its keepalive inside the wait, and a
+    /// cancellation during that round trip breaks the connection. Npgsql also breaks it when the cancellation lands while
+    /// part of an asynchronous server message is still in transit; that session is then reported lost.
     /// </summary>
-    /// <param name="sleepTime">How long to sleep server-side. Must be ≥ <see cref="TimeSpan.Zero"/>.</param>
-    /// <param name="executor">
-    /// Delegate used to execute each monitoring command (savepoint, sleep, rollback) through the
-    /// multiplexing engine's command dispatcher.
-    /// </param>
-    /// <param name="cancellationToken">Token used to cancel the sleep command.</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// Thrown when <paramref name="sleepTime"/> is less than <see cref="TimeSpan.Zero"/>.
-    /// </exception>
-    /// <exception cref="OperationCanceledException">
-    /// Thrown when <paramref name="cancellationToken"/> fires during the <c>pg_sleep</c> command; the
-    /// savepoint rollback runs with <see cref="CancellationToken.None"/> to avoid leaving the transaction
-    /// in an aborted state.
-    /// </exception>
-    public override async Task SleepAsync(
-        TimeSpan sleepTime,
-        Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-        CancellationToken cancellationToken
-    )
+    /// <param name="timeout">The longest time to wait.</param>
+    /// <param name="cancellationToken">Token that ends the wait.</param>
+    /// <exception cref="OperationCanceledException">Thrown when <paramref name="cancellationToken"/> fires.</exception>
+    public override async Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        Argument.IsGreaterThanOrEqualTo(sleepTime, TimeSpan.Zero);
+        var connection = (NpgsqlConnection)InnerConnection;
+        _keepAlive ??= TimeSpan.FromSeconds(new NpgsqlConnectionStringBuilder(connection.ConnectionString).KeepAlive);
 
-        // Inside a transaction, establish a savepoint so a cancelled sleep rolls back without aborting the whole
-        // transaction.
-        const string savePointName = "headless_distributed_locks_postgres_connection_sleep";
-
-        var hasTransaction = HasTransaction;
-
-        if (hasTransaction)
+        if (_keepAlive > TimeSpan.Zero && _keepAlive < timeout)
         {
-            using var setSavePointCommand = CreateCommand();
-            setSavePointCommand.SetCommandText("SAVEPOINT " + savePointName);
-            await executor(setSavePointCommand, CancellationToken.None).ConfigureAwait(false);
+            timeout = _keepAlive.Value;
         }
 
-        try
-        {
-            using var sleepCommand = CreateCommand();
-            sleepCommand.SetCommandText("SELECT pg_catalog.pg_sleep(@sleepTimeSeconds)");
-            sleepCommand.AddParameter("sleepTimeSeconds", sleepTime.TotalSeconds, DbType.Double);
-            sleepCommand.SetTimeout(sleepTime);
-            await executor(sleepCommand, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (hasTransaction)
-            {
-                using var rollBackSavePointCommand = CreateCommand();
-                rollBackSavePointCommand.SetCommandText("ROLLBACK TO SAVEPOINT " + savePointName);
-                await executor(rollBackSavePointCommand, CancellationToken.None).ConfigureAwait(false);
-            }
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Npgsql discards a cancellation that lands after the wait starts but before its socket read is pending: starting
+        // the read replaces the cancelled source, and the wait then runs its full time. The call returns once that read is
+        // pending, so the caller's token is linked only after it.
+        using var waitSource = new CancellationTokenSource();
+        var wait = connection.WaitAsync(timeout, waitSource.Token);
+
+        await using var registration = cancellationToken
+            .UnsafeRegister(static state => ((CancellationTokenSource)state!).Cancel(), waitSource)
+            .ConfigureAwait(false);
+
+        await wait.ConfigureAwait(false);
     }
 }

@@ -3092,8 +3092,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             : releasable.WhereJoinGroupComplete(jobs);
 
         var releaseNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        await releasable
-            .Where(x => x.ExecutionTime <= DateTime.UtcNow && x.Function != JobContract.WorkflowWaitFunction)
+        var pastDue = releasable.Where(x =>
+            x.ExecutionTime <= DateTime.UtcNow && x.Function != JobContract.WorkflowWaitFunction
+        );
+        if (parentId is null)
+        {
+            // This pass repeats, and a child stays a candidate until a node claims it. The scheduler's peek reaches one
+            // second back and its claim compares UpdatedAt, so a re-stamp inside that second makes the claim lose, and
+            // it keeps the child too young for the fallback sweep. A pass that repeats faster than a claim completes
+            // would then hold the child idle forever, so a child written within the last second is left alone. SQLite
+            // drops the fraction of ChangedAt, so that bound reaches one second further back.
+            var peekWindowStart = releaseNow.UtcDateTime.AddSeconds(-1);
+            var changedBefore = peekWindowStart.AddSeconds(-1);
+            pastDue = pastDue.Where(x => x.ExecutionTime <= peekWindowStart || x.ChangedAt <= changedBefore);
+        }
+
+        await pastDue
             .ExecuteUpdateAsync(
                 setters =>
                     setters
@@ -3809,10 +3823,28 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var acquiredRootIds = granted.Select(x => x.Id).ToArray();
 
         // Return the acquired jobs for immediate execution, with the non-timed in-tree subtree to MaxChainDepth
-        // (flat root load + in-memory rebuild replaces a fixed-depth nested projection).
-        var acquired = await _LoadWithDescendantsAsync(
-                jobs.AsNoTracking().Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id)),
-                dbContext,
+        // (flat root load + in-memory rebuild replaces a fixed-depth nested projection). The grant is durable, so a load
+        // that fails strands these rows under this node's lease; it only reads, so a transient fault runs it again.
+        var acquired = await JobsClaimRetry
+            .RunAsync(
+                JobsClaimRetry.LoadImmediateTimeJobs,
+                DbContextFactory,
+                async (_, ct) =>
+                {
+                    await using var loadContext = await DbContextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+
+                    return await _LoadWithDescendantsAsync(
+                            loadContext
+                                .Set<TTimeJob>()
+                                .AsNoTracking()
+                                .Where(x => ((IEnumerable<Guid>)acquiredRootIds).Contains(x.Id)),
+                            loadContext,
+                            ct
+                        )
+                        .ConfigureAwait(false);
+                },
+                TimeProvider,
+                Logger,
                 cancellationToken
             )
             .ConfigureAwait(false);

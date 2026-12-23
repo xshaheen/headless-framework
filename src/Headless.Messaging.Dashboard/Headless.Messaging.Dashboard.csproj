@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>Dashboard UI and endpoints for Headless messaging.</Description>
     <PackageTags>headless;messaging;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
   </PropertyGroup>
   <ItemGroup>
     <SupportedPlatform Include="browser" />

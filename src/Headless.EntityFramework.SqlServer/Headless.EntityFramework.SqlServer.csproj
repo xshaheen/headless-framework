@@ -1,0 +1,15 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Row-lock queries for Entity Framework Core on SQL Server.</Description>
+    <PackageTags>headless;entity-framework;ef-core;sql-server;row-lock;dotnet</PackageTags>
+    <RootNamespace>Headless.EntityFramework.SqlServer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.EntityFramework.Primitives\Headless.EntityFramework.Primitives.csproj" />
+  </ItemGroup>
+</Project>

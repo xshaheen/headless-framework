@@ -275,11 +275,7 @@ public sealed class PostgresAdvisoryLockFailedAcquireTests(PostgreSqlDistributed
             return exception is PostgresException { SqlState: PostgresErrorCodes.QueryCanceled };
         }
 
-        public override Task SleepAsync(
-            TimeSpan sleepTime,
-            Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-            CancellationToken cancellationToken
-        )
+        public override Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
             throw new NotSupportedException();
         }

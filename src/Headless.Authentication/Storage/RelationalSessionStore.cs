@@ -5,6 +5,7 @@ using System.Diagnostics;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
+using Headless.UnitOfWork;
 
 namespace Headless.Authentication;
 
@@ -14,12 +15,15 @@ namespace Headless.Authentication;
 /// and bounded multi-hop recursive CTE ancestor liveness and descendant cascade revocation for impersonation.
 /// </summary>
 #pragma warning disable CA2100 // SQL text comes from ISqlDialect over validated schema/table names; all values are parameters.
-internal sealed class RelationalSessionStore : ISessionStore
+internal sealed class RelationalSessionStore : IEnlistableSessionStore
 {
+    private const string _Operation = "authentication session";
+
     private readonly ISqlDialect _dialect;
     private readonly bool _isPostgreSql;
     private readonly RelationalAuthenticationOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly string _packageName;
     private readonly string _table;
     private readonly SessionColumns _c;
     private readonly string _selectAllColumns;
@@ -41,13 +45,15 @@ internal sealed class RelationalSessionStore : ISessionStore
     public RelationalSessionStore(
         ISqlDialect dialect,
         RelationalAuthenticationOptions options,
-        TimeProvider timeProvider
+        TimeProvider timeProvider,
+        string packageName
     )
     {
         _dialect = Argument.IsNotNull(dialect);
         _isPostgreSql = string.Equals(dialect.DisplayName, "PostgreSQL", StringComparison.OrdinalIgnoreCase);
         _options = Argument.IsNotNull(options);
         _timeProvider = Argument.IsNotNull(timeProvider);
+        _packageName = Argument.IsNotNullOrWhiteSpace(packageName);
 
         _table = dialect.Qualify(options.Schema, options.SessionsTableName);
         _c = new SessionColumns(dialect);
@@ -239,142 +245,151 @@ internal sealed class RelationalSessionStore : ISessionStore
 
         return _RunAsync(
             "auth.session.create",
-            async (connection, transaction, ct) =>
-            {
-                var factorProofsJson = AuthenticationJsonSerializer.SerializeFactorProofs(request.FactorProofs);
-                var deviceMetadataJson = AuthenticationJsonSerializer.SerializeDeviceMetadata(request.DeviceMetadata);
-                var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(request.Metadata);
-                var actorChainJson = request.Impersonation is not null
-                    ? AuthenticationJsonSerializer.SerializeActorClaim(request.Impersonation.ActorChain)
-                    : null;
-
-                var sql = request.AbsoluteExpiresAtCap.HasValue ? _insertCappedSql : _insertSql;
-
-                await using var command = _Command(connection, transaction, sql);
-                _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, request.SessionId);
-                _dialect.AddParameter(
-                    command,
-                    "TenantId",
-                    SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
-                    request.TenantId
-                );
-                _dialect.AddParameter(
-                    command,
-                    "Realm",
-                    SqlColumnType.KeyText(SessionFieldLimits.RealmMaxLength),
-                    request.Realm
-                );
-                _dialect.AddParameter(
-                    command,
-                    "SubjectId",
-                    SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-                    request.SubjectId
-                );
-                _dialect.AddParameter(
-                    command,
-                    "AccountId",
-                    SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
-                    request.AccountId
-                );
-                _dialect.AddParameter(
-                    command,
-                    "AccountType",
-                    SqlColumnType.KeyText(SessionFieldLimits.AccountTypeMaxLength),
-                    request.AccountType
-                );
-                _dialect.AddParameter(command, "LifetimeClass", SqlColumnType.Int16, (short)request.LifetimeClass);
-                _dialect.AddParameter(command, "AllowRefresh", SqlColumnType.Boolean, request.AllowRefresh);
-                _dialect.AddParameter(command, "SessionSalt", SqlColumnType.FixedBinary(32), request.SessionSalt);
-                _dialect.AddParameter(
-                    command,
-                    "KeyId",
-                    SqlColumnType.KeyText(SessionFieldLimits.KeyIdMaxLength),
-                    request.KeyId
-                );
-                _dialect.AddDuration(command, "IdleLifetime", request.IdleLifetime);
-                _dialect.AddDuration(command, "AbsoluteLifetime", request.AbsoluteLifetime);
-
-                if (request.AbsoluteExpiresAtCap is { } cap)
-                {
-                    _dialect.AddParameter(command, "AbsoluteExpiresAtCap", SqlColumnType.Timestamp, cap);
-                }
-
-                _dialect.AddParameter(command, "FactorProofsJson", SqlColumnType.Json, factorProofsJson);
-                _dialect.AddParameter(
-                    command,
-                    "ImpersonatorSessionId",
-                    SqlColumnType.Guid,
-                    request.Impersonation?.ImpersonatorSessionId
-                );
-                _dialect.AddParameter(
-                    command,
-                    "ImpersonatorSubjectId",
-                    SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-                    request.Impersonation?.ImpersonatorSubjectId
-                );
-                _dialect.AddParameter(
-                    command,
-                    "ImpersonationReason",
-                    SqlColumnType.Text(SessionFieldLimits.ImpersonationReasonMaxLength),
-                    request.Impersonation?.Reason
-                );
-                _dialect.AddParameter(command, "ActorChainJson", SqlColumnType.Json, actorChainJson);
-                _dialect.AddParameter(command, "DeviceMetadataJson", SqlColumnType.Json, deviceMetadataJson);
-                _dialect.AddParameter(command, "MetadataJson", SqlColumnType.Json, metadataJson);
-
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-
-                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    if (request.AbsoluteExpiresAtCap.HasValue)
-                    {
-                        throw new ArgumentOutOfRangeException(
-                            nameof(request),
-                            "AbsoluteExpiresAtCap must be in the future on the store clock."
-                        );
-                    }
-
-                    throw new InvalidOperationException("Session insert returned no row.");
-                }
-
-                var createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, ct).ConfigureAwait(false);
-                var idleExpiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, ct).ConfigureAwait(false);
-                var absoluteExpiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(2, ct).ConfigureAwait(false);
-
-                var session = new SessionRecord
-                {
-                    SessionId = request.SessionId,
-                    TenantId = request.TenantId,
-                    Realm = request.Realm,
-                    SubjectId = request.SubjectId,
-                    AccountId = request.AccountId,
-                    AccountType = request.AccountType,
-                    LifetimeClass = request.LifetimeClass,
-                    AllowRefresh = request.AllowRefresh,
-                    Generation = 1,
-                    CreatedAt = createdAt,
-                    RotatedAt = null,
-                    IdleExpiresAt = idleExpiresAt,
-                    AbsoluteExpiresAt = absoluteExpiresAt,
-                    RevokedAt = null,
-                    RevocationReason = null,
-                    RevocationDetail = null,
-                    RevokedBySubjectId = null,
-                    FactorProofs = request.FactorProofs,
-                    Impersonation = request.Impersonation,
-                    DeviceMetadata = request.DeviceMetadata,
-                    Metadata = request.Metadata,
-                };
-
-                return new SessionStoreRecord
-                {
-                    Session = session,
-                    SessionSalt = request.SessionSalt.ToArray(),
-                    KeyId = request.KeyId,
-                };
-            },
+            (connection, transaction, ct) => _CreateAsync(connection, transaction, request, ct),
             cancellationToken
         );
+    }
+
+    private async Task<SessionStoreRecord> _CreateAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        SessionStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        var factorProofsJson = AuthenticationJsonSerializer.SerializeFactorProofs(request.FactorProofs);
+        var deviceMetadataJson = AuthenticationJsonSerializer.SerializeDeviceMetadata(request.DeviceMetadata);
+        var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(request.Metadata);
+        var actorChainJson = request.Impersonation is not null
+            ? AuthenticationJsonSerializer.SerializeActorClaim(request.Impersonation.ActorChain)
+            : null;
+
+        var sql = request.AbsoluteExpiresAtCap.HasValue ? _insertCappedSql : _insertSql;
+
+        await using var command = _Command(connection, transaction, sql);
+        _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, request.SessionId);
+        _dialect.AddParameter(
+            command,
+            "TenantId",
+            SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
+            request.TenantId
+        );
+        _dialect.AddParameter(
+            command,
+            "Realm",
+            SqlColumnType.KeyText(SessionFieldLimits.RealmMaxLength),
+            request.Realm
+        );
+        _dialect.AddParameter(
+            command,
+            "SubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            request.SubjectId
+        );
+        _dialect.AddParameter(
+            command,
+            "AccountId",
+            SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
+            request.AccountId
+        );
+        _dialect.AddParameter(
+            command,
+            "AccountType",
+            SqlColumnType.KeyText(SessionFieldLimits.AccountTypeMaxLength),
+            request.AccountType
+        );
+        _dialect.AddParameter(command, "LifetimeClass", SqlColumnType.Int16, (short)request.LifetimeClass);
+        _dialect.AddParameter(command, "AllowRefresh", SqlColumnType.Boolean, request.AllowRefresh);
+        _dialect.AddParameter(command, "SessionSalt", SqlColumnType.FixedBinary(32), request.SessionSalt);
+        _dialect.AddParameter(
+            command,
+            "KeyId",
+            SqlColumnType.KeyText(SessionFieldLimits.KeyIdMaxLength),
+            request.KeyId
+        );
+        _dialect.AddDuration(command, "IdleLifetime", request.IdleLifetime);
+        _dialect.AddDuration(command, "AbsoluteLifetime", request.AbsoluteLifetime);
+
+        if (request.AbsoluteExpiresAtCap is { } cap)
+        {
+            _dialect.AddParameter(command, "AbsoluteExpiresAtCap", SqlColumnType.Timestamp, cap);
+        }
+
+        _dialect.AddParameter(command, "FactorProofsJson", SqlColumnType.Json, factorProofsJson);
+        _dialect.AddParameter(
+            command,
+            "ImpersonatorSessionId",
+            SqlColumnType.Guid,
+            request.Impersonation?.ImpersonatorSessionId
+        );
+        _dialect.AddParameter(
+            command,
+            "ImpersonatorSubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            request.Impersonation?.ImpersonatorSubjectId
+        );
+        _dialect.AddParameter(
+            command,
+            "ImpersonationReason",
+            SqlColumnType.Text(SessionFieldLimits.ImpersonationReasonMaxLength),
+            request.Impersonation?.Reason
+        );
+        _dialect.AddParameter(command, "ActorChainJson", SqlColumnType.Json, actorChainJson);
+        _dialect.AddParameter(command, "DeviceMetadataJson", SqlColumnType.Json, deviceMetadataJson);
+        _dialect.AddParameter(command, "MetadataJson", SqlColumnType.Json, metadataJson);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (request.AbsoluteExpiresAtCap.HasValue)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(request),
+                    "AbsoluteExpiresAtCap must be in the future on the store clock."
+                );
+            }
+
+            throw new InvalidOperationException("Session insert returned no row.");
+        }
+
+        var createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false);
+        var idleExpiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken).ConfigureAwait(false);
+        var absoluteExpiresAt = await reader
+            .GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)
+            .ConfigureAwait(false);
+
+        var session = new SessionRecord
+        {
+            SessionId = request.SessionId,
+            TenantId = request.TenantId,
+            Realm = request.Realm,
+            SubjectId = request.SubjectId,
+            AccountId = request.AccountId,
+            AccountType = request.AccountType,
+            LifetimeClass = request.LifetimeClass,
+            AllowRefresh = request.AllowRefresh,
+            Generation = 1,
+            CreatedAt = createdAt,
+            RotatedAt = null,
+            IdleExpiresAt = idleExpiresAt,
+            AbsoluteExpiresAt = absoluteExpiresAt,
+            RevokedAt = null,
+            RevocationReason = null,
+            RevocationDetail = null,
+            RevokedBySubjectId = null,
+            FactorProofs = request.FactorProofs,
+            Impersonation = request.Impersonation,
+            DeviceMetadata = request.DeviceMetadata,
+            Metadata = request.Metadata,
+        };
+
+        return new SessionStoreRecord
+        {
+            Session = session,
+            SessionSalt = request.SessionSalt.ToArray(),
+            KeyId = request.KeyId,
+        };
     }
 
     public Task<SessionStoreRecord?> GetAsync(Guid sessionId, CancellationToken cancellationToken)
@@ -753,70 +768,79 @@ internal sealed class RelationalSessionStore : ISessionStore
 
         return _RunAsync(
             "auth.session.update_scope",
-            async (connection, transaction, ct) =>
-            {
-                SessionStoreRecord? locked;
-
-                await using (var lockCommand = _Command(connection, transaction, _lockedReadSql))
-                {
-                    _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, update.SessionId);
-                    await using var reader = await lockCommand.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    locked = await reader.ReadAsync(ct).ConfigureAwait(false)
-                        ? await _ReadStoreRecordAsync(reader, ct).ConfigureAwait(false)
-                        : null;
-                }
-
-                if (locked is null || locked.Session.IsRevoked)
-                {
-                    return null;
-                }
-
-                var nextTenantId = update.UpdateTenantId ? update.TenantId : locked.Session.TenantId;
-                var nextAccountId = update.UpdateAccountId ? update.AccountId : locked.Session.AccountId;
-                var nextAccountType = update.UpdateAccountType ? update.AccountType : locked.Session.AccountType;
-                var nextMetadata = AuthenticationJsonSerializer.MergeMetadata(
-                    locked.Session.Metadata,
-                    update.MetadataUpdates,
-                    update.MetadataKeysToRemove
-                );
-                var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(nextMetadata);
-
-                await using var updateCommand = _Command(connection, transaction, _updateScopeSql);
-                _dialect.AddParameter(updateCommand, "SessionId", SqlColumnType.Guid, update.SessionId);
-                _dialect.AddParameter(
-                    updateCommand,
-                    "TenantId",
-                    SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
-                    nextTenantId
-                );
-                _dialect.AddParameter(
-                    updateCommand,
-                    "AccountId",
-                    SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
-                    nextAccountId
-                );
-                _dialect.AddParameter(
-                    updateCommand,
-                    "AccountType",
-                    SqlColumnType.KeyText(SessionFieldLimits.AccountTypeMaxLength),
-                    nextAccountType
-                );
-                _dialect.AddParameter(updateCommand, "MetadataJson", SqlColumnType.Json, metadataJson);
-
-                var affected = await updateCommand.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
-                return affected == 1
-                    ? locked.Session with
-                    {
-                        TenantId = nextTenantId,
-                        AccountId = nextAccountId,
-                        AccountType = nextAccountType,
-                        Metadata = nextMetadata,
-                    }
-                    : null;
-            },
+            (connection, transaction, ct) =>
+                _UpdateScopeAsync(connection, transaction, update, isInRealm: static _ => true, ct),
             cancellationToken
         );
+    }
+
+    private async Task<SessionRecord?> _UpdateScopeAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        SessionStoreScopeUpdate update,
+        Func<SessionRecord, bool> isInRealm,
+        CancellationToken cancellationToken
+    )
+    {
+        SessionStoreRecord? locked;
+
+        await using (var lockCommand = _Command(connection, transaction, _lockedReadSql))
+        {
+            _dialect.AddParameter(lockCommand, "SessionId", SqlColumnType.Guid, update.SessionId);
+            await using var reader = await lockCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            locked = await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+                ? await _ReadStoreRecordAsync(reader, cancellationToken).ConfigureAwait(false)
+                : null;
+        }
+
+        if (locked is null || locked.Session.IsRevoked || !isInRealm(locked.Session))
+        {
+            return null;
+        }
+
+        var nextTenantId = update.UpdateTenantId ? update.TenantId : locked.Session.TenantId;
+        var nextAccountId = update.UpdateAccountId ? update.AccountId : locked.Session.AccountId;
+        var nextAccountType = update.UpdateAccountType ? update.AccountType : locked.Session.AccountType;
+        var nextMetadata = AuthenticationJsonSerializer.MergeMetadata(
+            locked.Session.Metadata,
+            update.MetadataUpdates,
+            update.MetadataKeysToRemove
+        );
+        var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(nextMetadata);
+
+        await using var updateCommand = _Command(connection, transaction, _updateScopeSql);
+        _dialect.AddParameter(updateCommand, "SessionId", SqlColumnType.Guid, update.SessionId);
+        _dialect.AddParameter(
+            updateCommand,
+            "TenantId",
+            SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
+            nextTenantId
+        );
+        _dialect.AddParameter(
+            updateCommand,
+            "AccountId",
+            SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
+            nextAccountId
+        );
+        _dialect.AddParameter(
+            updateCommand,
+            "AccountType",
+            SqlColumnType.KeyText(SessionFieldLimits.AccountTypeMaxLength),
+            nextAccountType
+        );
+        _dialect.AddParameter(updateCommand, "MetadataJson", SqlColumnType.Json, metadataJson);
+
+        var affected = await updateCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        return affected == 1
+            ? locked.Session with
+            {
+                TenantId = nextTenantId,
+                AccountId = nextAccountId,
+                AccountType = nextAccountType,
+                Metadata = nextMetadata,
+            }
+            : null;
     }
 
     public Task<bool> RevokeAsync(
@@ -829,38 +853,81 @@ internal sealed class RelationalSessionStore : ISessionStore
     {
         return _RunAsync(
             "auth.session.revoke",
-            async (connection, transaction, ct) =>
-            {
-                await using var command = _Command(connection, transaction, _revokeChainSql);
-                _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);
-                _dialect.AddParameter(command, "Reason", SqlColumnType.Int16, (short)reason);
-                _dialect.AddParameter(
-                    command,
-                    "CascadeReason",
-                    SqlColumnType.Int16,
-                    (short)SessionRevocationReason.ParentSessionRevoked
-                );
-                _dialect.AddParameter(
-                    command,
-                    "RevocationDetail",
-                    SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
-                    revocationDetail
-                );
-                _dialect.AddParameter(
-                    command,
-                    "RevokedBySubjectId",
-                    SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-                    revokedBySubjectId
-                );
-
-                var affected = await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                return affected > 0;
-            },
+            (connection, transaction, ct) =>
+                _RevokeAsync(connection, transaction, sessionId, reason, revocationDetail, revokedBySubjectId, ct),
             cancellationToken
         );
     }
 
+    private async Task<bool> _RevokeAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var command = _Command(connection, transaction, _revokeChainSql);
+        _dialect.AddParameter(command, "SessionId", SqlColumnType.Guid, sessionId);
+        _dialect.AddParameter(command, "Reason", SqlColumnType.Int16, (short)reason);
+        _dialect.AddParameter(
+            command,
+            "CascadeReason",
+            SqlColumnType.Int16,
+            (short)SessionRevocationReason.ParentSessionRevoked
+        );
+        _dialect.AddParameter(
+            command,
+            "RevocationDetail",
+            SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
+            revocationDetail
+        );
+        _dialect.AddParameter(
+            command,
+            "RevokedBySubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            revokedBySubjectId
+        );
+
+        var affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        return affected > 0;
+    }
+
     public Task<int> RevokeAllForSubjectAsync(
+        string subjectId,
+        string? tenantId,
+        string? accountId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        Guid? exceptSessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunAsync(
+            "auth.session.revoke_all",
+            (connection, transaction, ct) =>
+                _RevokeAllForSubjectAsync(
+                    connection,
+                    transaction,
+                    subjectId,
+                    tenantId,
+                    accountId,
+                    reason,
+                    revocationDetail,
+                    revokedBySubjectId,
+                    exceptSessionId,
+                    ct
+                ),
+            cancellationToken
+        );
+    }
+
+    private async Task<int> _RevokeAllForSubjectAsync(
+        DbConnection connection,
+        DbTransaction transaction,
         string subjectId,
         string? tenantId,
         string? accountId,
@@ -892,66 +959,59 @@ internal sealed class RelationalSessionStore : ISessionStore
         var rootWhere = string.Join(" AND ", filters);
         var sql = _BuildRevokeAllCascadeSql(rootWhere);
 
-        return _RunAsync(
-            "auth.session.revoke_all",
-            async (connection, transaction, ct) =>
-            {
-                await using var command = _Command(connection, transaction, sql);
-                _dialect.AddParameter(
-                    command,
-                    "SubjectId",
-                    SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-                    subjectId
-                );
-                _dialect.AddParameter(command, "Reason", SqlColumnType.Int16, (short)reason);
-                _dialect.AddParameter(
-                    command,
-                    "CascadeReason",
-                    SqlColumnType.Int16,
-                    (short)SessionRevocationReason.ParentSessionRevoked
-                );
-                _dialect.AddParameter(
-                    command,
-                    "RevocationDetail",
-                    SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
-                    revocationDetail
-                );
-                _dialect.AddParameter(
-                    command,
-                    "RevokedBySubjectId",
-                    SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
-                    revokedBySubjectId
-                );
-
-                if (tenantId is not null)
-                {
-                    _dialect.AddParameter(
-                        command,
-                        "TenantId",
-                        SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
-                        tenantId
-                    );
-                }
-
-                if (accountId is not null)
-                {
-                    _dialect.AddParameter(
-                        command,
-                        "AccountId",
-                        SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
-                        accountId
-                    );
-                }
-
-                if (exceptSessionId is not null)
-                {
-                    _dialect.AddParameter(command, "ExceptSessionId", SqlColumnType.Guid, exceptSessionId.Value);
-                }
-
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            },
-            cancellationToken
+        await using var command = _Command(connection, transaction, sql);
+        _dialect.AddParameter(
+            command,
+            "SubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            subjectId
         );
+        _dialect.AddParameter(command, "Reason", SqlColumnType.Int16, (short)reason);
+        _dialect.AddParameter(
+            command,
+            "CascadeReason",
+            SqlColumnType.Int16,
+            (short)SessionRevocationReason.ParentSessionRevoked
+        );
+        _dialect.AddParameter(
+            command,
+            "RevocationDetail",
+            SqlColumnType.Text(SessionFieldLimits.RevocationDetailMaxLength),
+            revocationDetail
+        );
+        _dialect.AddParameter(
+            command,
+            "RevokedBySubjectId",
+            SqlColumnType.KeyText(SessionFieldLimits.SubjectIdMaxLength),
+            revokedBySubjectId
+        );
+
+        if (tenantId is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "TenantId",
+                SqlColumnType.KeyText(SessionFieldLimits.TenantIdMaxLength),
+                tenantId
+            );
+        }
+
+        if (accountId is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "AccountId",
+                SqlColumnType.KeyText(SessionFieldLimits.AccountIdMaxLength),
+                accountId
+            );
+        }
+
+        if (exceptSessionId is not null)
+        {
+            _dialect.AddParameter(command, "ExceptSessionId", SqlColumnType.Guid, exceptSessionId.Value);
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public Task<IReadOnlyList<SessionRecord>> ListActiveForSubjectAsync(
@@ -1106,8 +1166,11 @@ internal sealed class RelationalSessionStore : ISessionStore
         var c = _c;
         var maxDepth = SessionFieldLimits.MaxActorChainDepth.ToString(CultureInfo.InvariantCulture);
 
+        // On a small SQL Server table the optimizer prefers a heap scan, which waits on every row an open unit of work has
+        // written. Seeking keeps this statement waiting only on the sessions it is about.
+        var seek = _isPostgreSql ? "" : "WITH (FORCESEEK) ";
         var body = returnRow
-            ? $"SELECT {_selectAllPrefixed} FROM {_table} s "
+            ? $"SELECT {_selectAllPrefixed} FROM {_table} s {seek}"
                 + $"WHERE s.{c.SessionId} = @SessionId "
                 + "AND EXISTS (SELECT 1 FROM chain) "
                 + "AND NOT EXISTS (SELECT 1 FROM chain WHERE is_active = 0) "
@@ -1145,14 +1208,14 @@ internal sealed class RelationalSessionStore : ISessionStore
                 SELECT s.{c.SessionId}, s.{c.ImpersonatorSessionId},
                        CASE WHEN s.{c.RevokedAt} IS NULL AND s.{c.IdleExpiresAt} > @now AND s.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END,
                        0
-                FROM {_table} s
+                FROM {_table} s WITH (FORCESEEK)
                 WHERE s.{c.SessionId} = @SessionId
                 UNION ALL
                 SELECT p.{c.SessionId}, p.{c.ImpersonatorSessionId},
                        CASE WHEN p.{c.RevokedAt} IS NULL AND p.{c.IdleExpiresAt} > @now AND p.{c.AbsoluteExpiresAt} > @now THEN 1 ELSE 0 END,
                        ch.depth + 1
                 FROM chain ch
-                INNER JOIN {_table} p ON ch.impersonator_session_id = p.{c.SessionId}
+                INNER JOIN {_table} p WITH (FORCESEEK) ON ch.impersonator_session_id = p.{c.SessionId}
                 WHERE ch.depth < {maxDepth} AND ch.is_active = 1
             )
             {body}
@@ -1199,17 +1262,18 @@ internal sealed class RelationalSessionStore : ISessionStore
                 """;
         }
 
+        // Seeks for the reason the ancestor query does; the IS NOT NULL matches the impersonator index's filter.
         return $"""
             DECLARE @now datetimeoffset(7) = SYSUTCDATETIME();
             WITH descendants (session_id, is_root, depth) AS (
                 SELECT s.{c.SessionId}, 1, 0
-                FROM {_table} s
+                FROM {_table} s WITH (FORCESEEK)
                 WHERE {rootWhere}
                 UNION ALL
                 SELECT child.{c.SessionId}, 0, d.depth + 1
                 FROM descendants d
-                INNER JOIN {_table} child ON child.{c.ImpersonatorSessionId} = d.session_id
-                WHERE d.depth < {maxDepth}
+                INNER JOIN {_table} child WITH (FORCESEEK) ON child.{c.ImpersonatorSessionId} = d.session_id
+                WHERE child.{c.ImpersonatorSessionId} IS NOT NULL AND d.depth < {maxDepth}
             ),
             targets AS (
                 SELECT session_id, MAX(is_root) AS is_root
@@ -1221,7 +1285,7 @@ internal sealed class RelationalSessionStore : ISessionStore
                 {c.RevocationReason} = CASE WHEN tg.is_root = 1 THEN @Reason ELSE @CascadeReason END,
                 {c.RevocationDetail} = CASE WHEN tg.is_root = 1 THEN @RevocationDetail ELSE t.{c.RevocationDetail} END,
                 {c.RevokedBySubjectId} = COALESCE(@RevokedBySubjectId, t.{c.RevokedBySubjectId})
-            FROM {_table} AS t
+            FROM {_table} AS t WITH (FORCESEEK)
             INNER JOIN targets tg ON t.{c.SessionId} = tg.session_id
             WHERE t.{c.RevokedAt} IS NULL;
             """;
@@ -1411,6 +1475,115 @@ internal sealed class RelationalSessionStore : ISessionStore
             SessionSalt = sessionSalt,
             KeyId = keyId,
         };
+    }
+
+    public void ValidateEnlistment(IUnitOfWork unitOfWork)
+    {
+        var (connection, _) = _RequireLive(unitOfWork);
+
+        RelationalEnlistment.RequireSameDatabase(
+            unitOfWork,
+            this,
+            static store => store._dialect.CreateConnection(store._options.ConnectionString),
+            connection,
+            _packageName,
+            _Operation
+        );
+    }
+
+    public async Task<SessionStoreRecord> CreateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _CreateAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<SessionRecord?> UpdateScopeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreScopeUpdate update,
+        string? requiredRealm,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(update);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _UpdateScopeAsync(
+                connection,
+                transaction,
+                update,
+                isInRealm: session => string.Equals(session.Realm, requiredRealm, StringComparison.Ordinal),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<bool> RevokeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _RevokeAsync(
+                connection,
+                transaction,
+                sessionId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    public async Task<int> RevokeAllForSubjectEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        string? tenantId,
+        string? accountId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        Guid? exceptSessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _RevokeAllForSubjectAsync(
+                connection,
+                transaction,
+                subjectId,
+                tenantId,
+                accountId,
+                reason,
+                revocationDetail,
+                revokedBySubjectId,
+                exceptSessionId,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+    }
+
+    private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)
+    {
+        return RelationalEnlistment.RequireLive(
+            unitOfWork,
+            _dialect.ConnectionType,
+            _dialect.TransactionType,
+            _packageName,
+            _Operation
+        );
     }
 
     private async Task<T> _RunReadAsync<T>(

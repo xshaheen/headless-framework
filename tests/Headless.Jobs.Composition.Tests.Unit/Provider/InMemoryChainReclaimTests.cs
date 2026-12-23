@@ -62,6 +62,18 @@ public sealed class InMemoryChainReclaimTests : TestBase
         );
     }
 
+    [Fact]
+    public Task should_leave_a_released_child_claimable_when_the_reconcile_repeats()
+    {
+        var backend = new _Backend();
+
+        return JobsChainReclaimScenarios.RepeatedReconcileLeavesAReleasedChildClaimableAsync(
+            backend.LiveNode,
+            () => backend.Advance(TimeSpan.FromMilliseconds(100)),
+            AbortToken
+        );
+    }
+
     // One process is the only node an in-memory store has, so it plays both nodes; advancing its clock lapses every lease.
     private sealed class _Backend : IChainReclaimScenarioBackend
     {
@@ -82,6 +94,8 @@ public sealed class InMemoryChainReclaimTests : TestBase
         public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> DeadNode { get; }
 
         public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> LiveNode => DeadNode;
+
+        public void Advance(TimeSpan by) => _clock.Advance(by);
 
         public Task LapseLeasesAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
         {

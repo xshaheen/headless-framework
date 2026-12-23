@@ -4,6 +4,7 @@ using Headless.Authentication;
 using Headless.Hosting.Schema;
 using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Npgsql;
@@ -17,6 +18,40 @@ public sealed class PostgreSqlAuthenticationFixture
         ICollectionFixture<PostgreSqlAuthenticationFixture>,
         IAuthenticationFixture
 {
+    private string OtherDatabaseConnectionString => ConnectionStringFor(DerivedDatabaseName("other"));
+
+    protected override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        await CreateDatabaseAsync(DerivedDatabaseName("other"), CancellationToken.None);
+    }
+
+    public Task<TestUnit> BeginUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken) =>
+        _BeginUnitAsync(factory, ConnectionString, cancellationToken);
+
+    public Task<TestUnit> BeginIncompatibleUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken) =>
+        _BeginUnitAsync(factory, OtherDatabaseConnectionString, cancellationToken);
+
+    public async Task<TestUnit> EnlistObservedUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken)
+    {
+        var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        var transaction = (NpgsqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        return new TestUnit(factory.Enlist(connection, transaction), connection, transaction);
+    }
+
+    private static async Task<TestUnit> _BeginUnitAsync(
+        IUnitOfWorkFactory factory,
+        string connectionString,
+        CancellationToken cancellationToken
+    )
+    {
+        var connection = new NpgsqlConnection(connectionString);
+
+        return new TestUnit(await factory.BeginAsync(connection, cancellationToken), connection);
+    }
+
     public void ConfigureStorage(
         HeadlessAuthenticationSetupBuilder setup,
         string challengesTable,

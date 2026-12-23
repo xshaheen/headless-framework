@@ -235,7 +235,50 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
         duties.Declared("host-a").Should().BeEmpty("a stopped loop withdraws every duty it held");
     }
 
-    private static FallbackHost _Host(string name, SharedDuties duties, TimeProvider clock, bool durable = true)
+    [Fact]
+    public async Task should_purge_finished_jobs_on_the_holding_host_only()
+    {
+        // given
+        var duties = new SharedDuties { Holder = "host-a" };
+        var clock = new TimerSignalingFakeTimeProvider();
+        var retention = new JobsRetentionOptions { Succeeded = TimeSpan.FromHours(24) };
+        await using var holder = _Host("host-a", duties, clock, retention: retention);
+        await using var standby = _Host("host-b", duties, clock, retention: retention);
+
+        // when
+        await holder.Service.StartAsync(AbortToken);
+        (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+        await standby.Service.StartAsync(AbortToken);
+        (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+        try
+        {
+            // then
+            await holder
+                .Manager.Received(1)
+                .PurgeFinishedJobsAsync(retention.Succeeded, failedRetention: null, Arg.Any<CancellationToken>());
+            await standby
+                .Manager.DidNotReceiveWithAnyArgs()
+                .PurgeFinishedJobsAsync(succeededRetention: null, failedRetention: null, AbortToken);
+            duties.Declared("host-b").Should().Contain(JobsFallbackBackgroundService.RetentionDuty);
+            duties.Progress("host-a").Should().Contain(JobsFallbackBackgroundService.RetentionDuty);
+        }
+        finally
+        {
+            await holder.Service.StopAsync(CancellationToken.None);
+            await standby.Service.StopAsync(CancellationToken.None);
+        }
+
+        duties.Declared("host-a").Should().BeEmpty("a stopped loop withdraws every duty it held");
+    }
+
+    private static FallbackHost _Host(
+        string name,
+        SharedDuties duties,
+        TimeProvider clock,
+        bool durable = true,
+        JobsRetentionOptions? retention = null
+    )
     {
         var manager = Substitute.For<IInternalJobManager>();
         manager
@@ -290,7 +333,8 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
             durable ? new JobsDeadOwnerReclaimer(manager, schedulerOptions) : null,
             durable ? Options.Create(new CoordinationOptions()) : null,
             wake: null,
-            duties.For(name)
+            duties.For(name),
+            retentionOptions: retention is null ? null : Options.Create(retention)
         );
 
         return new FallbackHost(service, manager, membership, taskScheduler, serviceProvider);

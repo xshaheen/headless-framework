@@ -2,19 +2,25 @@
 
 using Headless.Authentication.Internal;
 using Headless.Checks;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication.InMemory;
 
-internal sealed class InMemorySessionStore(
-    TimeProvider timeProvider,
-    IOptions<InMemoryAuthenticationOptions> optionsAccessor
-) : ISessionStore
+internal sealed class InMemorySessionStore : IEnlistableSessionStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, SessionStoreRecord> _sessions = [];
-    private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
-    private readonly InMemoryAuthenticationOptions _options = Argument.IsNotNull(optionsAccessor).Value;
+    private readonly CommittedRows<SessionStoreRecord> _committed;
+    private readonly TimeProvider _timeProvider;
+    private readonly InMemoryAuthenticationOptions _options;
+
+    public InMemorySessionStore(TimeProvider timeProvider, IOptions<InMemoryAuthenticationOptions> optionsAccessor)
+    {
+        _timeProvider = Argument.IsNotNull(timeProvider);
+        _options = Argument.IsNotNull(optionsAccessor).Value;
+        _committed = new(_sessions, () => _EvictIfAtCapacityLocked(_timeProvider.GetUtcNow()));
+    }
 
     public Task<SessionStoreRecord> CreateAsync(SessionStoreCreateRequest request, CancellationToken cancellationToken)
     {
@@ -23,70 +29,7 @@ internal sealed class InMemorySessionStore(
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-            _EvictIfAtCapacityLocked(now);
-
-            var absoluteExpiresAt = now + request.AbsoluteLifetime;
-
-            if (request.AbsoluteExpiresAtCap is { } cap)
-            {
-                if (cap <= now)
-                {
-                    throw new ArgumentOutOfRangeException(
-                        nameof(request),
-                        "AbsoluteExpiresAtCap must be in the future on the store clock."
-                    );
-                }
-
-                if (cap < absoluteExpiresAt)
-                {
-                    absoluteExpiresAt = cap;
-                }
-            }
-
-            var idleExpiresAt = now + request.IdleLifetime;
-
-            if (idleExpiresAt > absoluteExpiresAt)
-            {
-                idleExpiresAt = absoluteExpiresAt;
-            }
-
-            var session = new SessionRecord
-            {
-                SessionId = request.SessionId,
-                TenantId = request.TenantId,
-                Realm = request.Realm,
-                SubjectId = request.SubjectId,
-                AccountId = request.AccountId,
-                AccountType = request.AccountType,
-                LifetimeClass = request.LifetimeClass,
-                AllowRefresh = request.AllowRefresh,
-                Generation = 1,
-                CreatedAt = now,
-                RotatedAt = null,
-                IdleExpiresAt = idleExpiresAt,
-                AbsoluteExpiresAt = absoluteExpiresAt,
-                RevokedAt = null,
-                RevocationReason = null,
-                RevocationDetail = null,
-                RevokedBySubjectId = null,
-                FactorProofs = [.. request.FactorProofs],
-                Impersonation = request.Impersonation,
-                DeviceMetadata = request.DeviceMetadata,
-                Metadata = request.Metadata is null
-                    ? null
-                    : new Dictionary<string, string>(request.Metadata, StringComparer.Ordinal),
-            };
-
-            var stored = new SessionStoreRecord
-            {
-                Session = session,
-                SessionSalt = request.SessionSalt.ToArray(),
-                KeyId = request.KeyId,
-            };
-
-            _sessions[request.SessionId] = stored;
-            return Task.FromResult(stored);
+            return Task.FromResult(_CreateLocked(_committed, request));
         }
     }
 
@@ -287,6 +230,7 @@ internal sealed class InMemorySessionStore(
             }
 
             _RevokeWithDescendantsLocked(
+                _committed,
                 session.SessionId,
                 SessionRevocationReason.TokenReuse,
                 revocationDetail: null,
@@ -374,36 +318,7 @@ internal sealed class InMemorySessionStore(
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-
-            if (
-                !_sessions.TryGetValue(update.SessionId, out var stored)
-                || !_IsSingleRowActiveLocked(stored.Session, now)
-            )
-            {
-                return Task.FromResult<SessionRecord?>(null);
-            }
-
-            var s = stored.Session;
-            var nextMetadata = AuthenticationJsonSerializer.MergeMetadata(
-                s.Metadata,
-                update.MetadataUpdates,
-                update.MetadataKeysToRemove
-            );
-
-            var updated = stored with
-            {
-                Session = s with
-                {
-                    TenantId = update.UpdateTenantId ? update.TenantId : s.TenantId,
-                    AccountId = update.UpdateAccountId ? update.AccountId : s.AccountId,
-                    AccountType = update.UpdateAccountType ? update.AccountType : s.AccountType,
-                    Metadata = nextMetadata,
-                },
-            };
-
-            _sessions[update.SessionId] = updated;
-            return Task.FromResult<SessionRecord?>(updated.Session);
+            return Task.FromResult(_UpdateScopeLocked(_committed, update));
         }
     }
 
@@ -420,6 +335,7 @@ internal sealed class InMemorySessionStore(
         lock (_gate)
         {
             var count = _RevokeWithDescendantsLocked(
+                _committed,
                 sessionId,
                 reason,
                 revocationDetail,
@@ -445,49 +361,18 @@ internal sealed class InMemorySessionStore(
 
         lock (_gate)
         {
-            var now = _timeProvider.GetUtcNow();
-            var matching = new List<Guid>();
-
-            foreach (var stored in _sessions.Values)
-            {
-                var s = stored.Session;
-
-                if (s.IsRevoked)
-                {
-                    continue;
-                }
-
-                if (!string.Equals(s.SubjectId, subjectId, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (tenantId is not null && !string.Equals(s.TenantId, tenantId, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (accountId is not null && !string.Equals(s.AccountId, accountId, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (exceptSessionId is { } except && s.SessionId == except)
-                {
-                    continue;
-                }
-
-                matching.Add(s.SessionId);
-            }
-
-            var revoked = 0;
-
-            foreach (var id in matching)
-            {
-                revoked += _RevokeWithDescendantsLocked(id, reason, revocationDetail, revokedBySubjectId, now);
-            }
-
-            return Task.FromResult(revoked);
+            return Task.FromResult(
+                _RevokeAllLocked(
+                    _committed,
+                    subjectId,
+                    tenantId,
+                    accountId,
+                    reason,
+                    revocationDetail,
+                    revokedBySubjectId,
+                    exceptSessionId
+                )
+            );
         }
     }
 
@@ -621,6 +506,272 @@ internal sealed class InMemorySessionStore(
         }
     }
 
+    public void ValidateEnlistment(IUnitOfWork unitOfWork)
+    {
+        InMemoryEnlistment.Validate(unitOfWork, nameof(ISessionManager));
+    }
+
+    public Task<SessionStoreRecord> CreateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+
+        return _RunEnlisted(unitOfWork, rows => _CreateLocked(rows, request), cancellationToken);
+    }
+
+    public Task<SessionRecord?> UpdateScopeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        SessionStoreScopeUpdate update,
+        string? requiredRealm,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(update);
+
+        return _RunEnlisted(
+            unitOfWork,
+            rows =>
+                string.Equals(rows.Find(update.SessionId)?.Session.Realm, requiredRealm, StringComparison.Ordinal)
+                    ? _UpdateScopeLocked(rows, update)
+                    : null,
+            cancellationToken
+        );
+    }
+
+    public Task<bool> RevokeEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        Guid sessionId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunEnlisted(
+            unitOfWork,
+            rows =>
+                _RevokeWithDescendantsLocked(
+                    rows,
+                    sessionId,
+                    reason,
+                    revocationDetail,
+                    revokedBySubjectId,
+                    _timeProvider.GetUtcNow()
+                ) > 0,
+            cancellationToken
+        );
+    }
+
+    public Task<int> RevokeAllForSubjectEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string subjectId,
+        string? tenantId,
+        string? accountId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        Guid? exceptSessionId,
+        CancellationToken cancellationToken
+    )
+    {
+        return _RunEnlisted(
+            unitOfWork,
+            rows =>
+                _RevokeAllLocked(
+                    rows,
+                    subjectId,
+                    tenantId,
+                    accountId,
+                    reason,
+                    revocationDetail,
+                    revokedBySubjectId,
+                    exceptSessionId
+                ),
+            cancellationToken
+        );
+    }
+
+    private Task<T> _RunEnlisted<T>(
+        IUnitOfWork unitOfWork,
+        Func<IRowView<SessionStoreRecord>, T> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var staged = StagedRows<SessionStoreRecord>.Join(unitOfWork, _committed, _gate);
+
+        lock (_gate)
+        {
+            return Task.FromResult(operation(staged));
+        }
+    }
+
+    private SessionStoreRecord _CreateLocked(IRowView<SessionStoreRecord> rows, SessionStoreCreateRequest request)
+    {
+        var now = _timeProvider.GetUtcNow();
+
+        var absoluteExpiresAt = now + request.AbsoluteLifetime;
+
+        if (request.AbsoluteExpiresAtCap is { } cap)
+        {
+            if (cap <= now)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(request),
+                    "AbsoluteExpiresAtCap must be in the future on the store clock."
+                );
+            }
+
+            if (cap < absoluteExpiresAt)
+            {
+                absoluteExpiresAt = cap;
+            }
+        }
+
+        var idleExpiresAt = now + request.IdleLifetime;
+
+        if (idleExpiresAt > absoluteExpiresAt)
+        {
+            idleExpiresAt = absoluteExpiresAt;
+        }
+
+        var session = new SessionRecord
+        {
+            SessionId = request.SessionId,
+            TenantId = request.TenantId,
+            Realm = request.Realm,
+            SubjectId = request.SubjectId,
+            AccountId = request.AccountId,
+            AccountType = request.AccountType,
+            LifetimeClass = request.LifetimeClass,
+            AllowRefresh = request.AllowRefresh,
+            Generation = 1,
+            CreatedAt = now,
+            RotatedAt = null,
+            IdleExpiresAt = idleExpiresAt,
+            AbsoluteExpiresAt = absoluteExpiresAt,
+            RevokedAt = null,
+            RevocationReason = null,
+            RevocationDetail = null,
+            RevokedBySubjectId = null,
+            FactorProofs = [.. request.FactorProofs],
+            Impersonation = request.Impersonation,
+            DeviceMetadata = request.DeviceMetadata,
+            Metadata = request.Metadata is null
+                ? null
+                : new Dictionary<string, string>(request.Metadata, StringComparer.Ordinal),
+        };
+
+        var stored = new SessionStoreRecord
+        {
+            Session = session,
+            SessionSalt = request.SessionSalt.ToArray(),
+            KeyId = request.KeyId,
+        };
+
+        rows.Write(request.SessionId, _ => stored);
+
+        return stored;
+    }
+
+    private SessionRecord? _UpdateScopeLocked(IRowView<SessionStoreRecord> rows, SessionStoreScopeUpdate update)
+    {
+        var now = _timeProvider.GetUtcNow();
+
+        if (rows.Find(update.SessionId) is not { } stored || !_IsSingleRowActiveLocked(stored.Session, now))
+        {
+            return null;
+        }
+
+        rows.Write(
+            update.SessionId,
+            // A unit applies this at commit, when the session may have rotated, ended, or been purged since.
+            current =>
+                current is { Session.IsRevoked: false }
+                    ? current with
+                    {
+                        Session = _ApplyScope(current.Session, update),
+                    }
+                    : null
+        );
+
+        return rows.Find(update.SessionId)?.Session;
+    }
+
+    private static SessionRecord _ApplyScope(SessionRecord session, SessionStoreScopeUpdate update)
+    {
+        return session with
+        {
+            TenantId = update.UpdateTenantId ? update.TenantId : session.TenantId,
+            AccountId = update.UpdateAccountId ? update.AccountId : session.AccountId,
+            AccountType = update.UpdateAccountType ? update.AccountType : session.AccountType,
+            Metadata = AuthenticationJsonSerializer.MergeMetadata(
+                session.Metadata,
+                update.MetadataUpdates,
+                update.MetadataKeysToRemove
+            ),
+        };
+    }
+
+    private int _RevokeAllLocked(
+        IRowView<SessionStoreRecord> rows,
+        string subjectId,
+        string? tenantId,
+        string? accountId,
+        SessionRevocationReason reason,
+        string? revocationDetail,
+        string? revokedBySubjectId,
+        Guid? exceptSessionId
+    )
+    {
+        var now = _timeProvider.GetUtcNow();
+        var matching = new List<Guid>();
+
+        foreach (var stored in rows.Rows)
+        {
+            var s = stored.Session;
+
+            if (s.IsRevoked)
+            {
+                continue;
+            }
+
+            if (!string.Equals(s.SubjectId, subjectId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (tenantId is not null && !string.Equals(s.TenantId, tenantId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (accountId is not null && !string.Equals(s.AccountId, accountId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (exceptSessionId is { } except && s.SessionId == except)
+            {
+                continue;
+            }
+
+            matching.Add(s.SessionId);
+        }
+
+        var revoked = 0;
+
+        foreach (var id in matching)
+        {
+            revoked += _RevokeWithDescendantsLocked(rows, id, reason, revocationDetail, revokedBySubjectId, now);
+        }
+
+        return revoked;
+    }
+
     private bool _IsChainActiveLocked(Guid sessionId, DateTimeOffset now)
     {
         var depth = 0;
@@ -650,7 +801,8 @@ internal sealed class InMemorySessionStore(
         return !session.IsRevoked && session.IdleExpiresAt > now && session.AbsoluteExpiresAt > now;
     }
 
-    private int _RevokeWithDescendantsLocked(
+    private static int _RevokeWithDescendantsLocked(
+        IRowView<SessionStoreRecord> rows,
         Guid rootSessionId,
         SessionRevocationReason reason,
         string? revocationDetail,
@@ -666,22 +818,29 @@ internal sealed class InMemorySessionStore(
         {
             var (currentId, currentReason, isRoot) = queue.Dequeue();
 
-            if (_sessions.TryGetValue(currentId, out var stored) && !stored.Session.IsRevoked)
+            if (rows.Find(currentId) is { Session.IsRevoked: false })
             {
-                _sessions[currentId] = stored with
-                {
-                    Session = stored.Session with
-                    {
-                        RevokedAt = now,
-                        RevocationReason = currentReason,
-                        RevocationDetail = isRoot ? revocationDetail : stored.Session.RevocationDetail,
-                        RevokedBySubjectId = revokedBySubjectId ?? stored.Session.RevokedBySubjectId,
-                    },
-                };
+                rows.Write(
+                    currentId,
+                    // A unit applies this at commit, when the session may have ended or been purged since.
+                    current =>
+                        current is { Session.IsRevoked: false }
+                            ? current with
+                            {
+                                Session = current.Session with
+                                {
+                                    RevokedAt = now,
+                                    RevocationReason = currentReason,
+                                    RevocationDetail = isRoot ? revocationDetail : current.Session.RevocationDetail,
+                                    RevokedBySubjectId = revokedBySubjectId ?? current.Session.RevokedBySubjectId,
+                                },
+                            }
+                            : null
+                );
                 revoked++;
             }
 
-            foreach (var candidate in _sessions.Values)
+            foreach (var candidate in rows.Rows)
             {
                 if (!candidate.Session.IsRevoked && candidate.Session.Impersonation?.ImpersonatorSessionId == currentId)
                 {

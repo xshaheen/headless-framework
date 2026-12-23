@@ -712,10 +712,76 @@ public sealed class InternalJobsManagerTests : TestBase
         context.RecoveredFromUtc.Should().Be(earliestMissed);
     }
 
+    [Fact]
+    public async Task should_wake_the_scheduler_at_most_once_per_second_when_the_stall_pass_keeps_finding_a_due_child()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 7, 17, 10, 0, 0, TimeSpan.Zero));
+        var sut = _CreateSut(clock);
+        var scheduler = Substitute.For<IJobsHostScheduler>();
+        sut.Services.GetService(typeof(IJobsHostScheduler)).Returns(scheduler);
+        sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult<DateTime?>(_StoreNow));
+
+        await sut.Manager.ReclaimStalledResources(AbortToken);
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        await sut.Manager.ReclaimStalledResources(AbortToken);
+
+        scheduler.Received(1).RestartIfNeeded(_StoreNow);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await sut.Manager.ReclaimStalledResources(AbortToken);
+
+        scheduler.Received(2).RestartIfNeeded(_StoreNow);
+    }
+
+    [Fact]
+    public async Task should_wake_the_scheduler_at_once_when_the_stall_pass_finds_another_due_time()
+    {
+        var sut = _CreateSut(new FakeTimeProvider(new DateTimeOffset(2026, 7, 17, 10, 0, 0, TimeSpan.Zero)));
+        var scheduler = Substitute.For<IJobsHostScheduler>();
+        sut.Services.GetService(typeof(IJobsHostScheduler)).Returns(scheduler);
+        var futureChild = _StoreNow.AddHours(1);
+        sut.Provider.ApplyParentTerminalRunConditionsAsync(parentId: null, AbortToken)
+            .ReturnsForAnyArgs(Task.FromResult<DateTime?>(futureChild), Task.FromResult<DateTime?>(_StoreNow));
+
+        await sut.Manager.ReclaimStalledResources(AbortToken);
+        await sut.Manager.ReclaimStalledResources(AbortToken);
+
+        scheduler.Received(1).RestartIfNeeded(futureChild);
+        scheduler.Received(1).RestartIfNeeded(_StoreNow);
+    }
+
+    [Fact]
+    public async Task should_purge_each_status_by_its_own_window_in_bounded_batches()
+    {
+        var sut = _CreateSut();
+        var purged = new FinishedJobPurgeResult { PurgedTimeJobs = 3, PurgedCronJobOccurrences = 2 };
+        FinishedJobPurgeRequest? request = null;
+        sut.Provider.PurgeFinishedJobsAsync(
+                Arg.Do<FinishedJobPurgeRequest>(x => request = x),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromResult(purged));
+
+        var result = await sut.Manager.PurgeFinishedJobsAsync(
+            succeededRetention: TimeSpan.FromHours(24),
+            failedRetention: TimeSpan.FromDays(15),
+            AbortToken
+        );
+
+        result.Should().Be(purged);
+        request.Should().NotBeNull();
+        request!.SucceededRetention.Should().Be(TimeSpan.FromHours(24));
+        request.FailedRetention.Should().Be(TimeSpan.FromDays(15));
+        request.MaxBatchSize.Should().Be(500);
+        request.MaxBatches.Should().Be(20);
+    }
+
     private sealed record Sut(
         InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
         IJobPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,
-        IJobsNotificationHubSender Sender
+        IJobsNotificationHubSender Sender,
+        IServiceProvider Services
     );
 
     private static Sut _CreateSut(
@@ -750,7 +816,7 @@ public sealed class InternalJobsManagerTests : TestBase
             schedulerOptions ?? new SchedulerOptionsBuilder()
         );
 
-        return new Sut(manager, provider, sender);
+        return new Sut(manager, provider, sender, services);
     }
 
     private static TimeJobEntity _TimeJob(

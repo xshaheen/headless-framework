@@ -256,6 +256,9 @@ public static class SetupJobs
             configured.OnExhaustedTimeout = retryOptions.OnExhaustedTimeout;
         });
 
+        // The builder's ConfigureRetention calls registered their callbacks already; this adds the validation.
+        services.AddOptions<JobsRetentionOptions, JobsRetentionOptionsValidator>();
+
         // The soft lease/fallback ordering warning (LeaseDuration < FallbackIntervalChecker) is emitted at startup by
         // JobsInitializationHostedService, where an ILogger is available.
 

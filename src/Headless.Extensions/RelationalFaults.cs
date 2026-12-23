@@ -497,6 +497,28 @@ public static partial class RelationalFaults
         return _ReadSqliteExtendedErrorCode(fault) is { } code && (code & 0xff) is 5 or 6;
     }
 
+    /// <summary>
+    /// Returns whether <paramref name="exception" /> reports a lock another transaction holds: SQLSTATE <c>55P03</c> on
+    /// PostgreSQL, or error 1222 in any error of a SQL Server <c>SqlException</c>.
+    /// </summary>
+    /// <remarks>
+    /// A no-wait lock query fails this way at once, and any statement does after the session's lock timeout. On
+    /// PostgreSQL the failure aborts the transaction, so only a new transaction can try again.
+    /// </remarks>
+    /// <param name="exception">The failure, as thrown, or the database exception itself.</param>
+    /// <returns><see langword="true" /> when the statement gave up on a locked row or table.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="exception" /> is <see langword="null" />.</exception>
+    public static bool IsLockNotAvailable(Exception exception)
+    {
+        Argument.IsNotNull(exception);
+
+        return FindDatabaseException(exception) is { } fault
+            && (
+                string.Equals(fault.SqlState, SqlErrorCodes.PostgreSql.LockTimeout, StringComparison.Ordinal)
+                || GetSqlServerErrorNumbers(fault).Contains(SqlErrorCodes.SqlServer.LockTimeout)
+            );
+    }
+
     private static bool _IsUniqueViolation(DbException exception)
     {
         if (string.Equals(exception.SqlState, SqlErrorCodes.PostgreSql.UniqueViolation, StringComparison.Ordinal))

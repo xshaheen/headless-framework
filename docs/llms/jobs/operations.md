@@ -5,7 +5,7 @@ packages: Jobs.Dashboard
 
 # Operate and observe jobs
 
-> Part of [Jobs](../jobs.md). Readiness checks, the `describe` host manifest, OpenTelemetry traces and metrics, attempt history, failure fingerprints, and the Jobs dashboard module.
+> Part of [Jobs](../jobs.md). Readiness checks, the `describe` host manifest, OpenTelemetry traces and metrics, finished-run retention, attempt history, failure fingerprints, and the Jobs dashboard module.
 
 ## Readiness and host manifest
 
@@ -198,6 +198,37 @@ Both histograms use buckets from 5 ms to 1 hour (`0.005` to `3600` seconds). Eve
 - **The sweep's side.** The node that reclaims the row records `headless.jobs.reclaims` with the reason and the action its `OnNodeDeath` policy took.
 - **The durable record.** The dashboard's run timeline reads [attempt history](#attempt-history): `marked_failed` and `skipped` match `Failed` and `Skipped` attempts whose reason is `Lease lapsed while running!` or `Node is not alive!`, and a `released` running row matches a `Lost` attempt. A row released before it started has no attempt, so `released` can exceed the `Lost` attempts.
 - **The log.** Lease loss logs event `3130` at `Warning` with the job, function, and reason. Each function logs at most one such warning per minute, stating how many more it held back; the held-back ones log event `3131` at `Debug`. A loss before the handler starts logs its own warning (`3105`).
+
+## Finished-run retention
+
+Finished time jobs and cron occurrences stay in the store forever by default. Set a retention window so that Jobs deletes them for you. Do not write a job that deletes from the Jobs tables: it can break a chain, a workflow, or the cron schedule.
+
+```csharp
+options.ConfigureRetention(retention =>
+{
+    retention.Succeeded = TimeSpan.FromHours(24);
+    retention.Failed = TimeSpan.FromDays(15);
+});
+```
+
+`ConfigureRetention(configuration.GetSection("Headless:Jobs:Retention"))` binds the same windows from configuration. Both forms compose, last call wins. Changing a window needs a restart.
+
+| Setting | Default | Runs it deletes |
+| --- | --- | --- |
+| `Succeeded` | `null` (kept forever) | `Succeeded`, `DueDone`, `Cancelled`, and `Skipped` |
+| `Failed` | `null` (kept forever) | `Failed` |
+
+- **Validation.** A window that is zero, negative, or longer than 36,500 days fails startup.
+- **When a run expires.** The window counts from `ExecutedAt`, on the store's clock. A run without an `ExecutedAt` is kept.
+- **What goes with a run.** Its attempt history and its stored checkpoint.
+- **Chains.** A chain is deleted whole, once every member is finished and past the window of its own status. Until then every member stays.
+- **Kept whatever their age.** `Idle`, `Queued`, and `InProgress` runs, [keyed jobs](scheduling.md), and workflow members, which follow `SetWorkflowRetention`.
+- **Cron occurrences.** Each definition keeps its most recent started or finished occurrence, so the dashboard still shows its last run. An occurrence later than the definition's reconciled schedule position stays until the schedule passes it.
+- **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to 500 chains or 500 occurrences, and deletes at most 10,000 of each per pass. A large backlog therefore drains over several passes. A failed purge is logged and retried on the next pass, and does not stop the rest of the sweep.
+- **Hosts.** A host with `DisableBackgroundServices()` purges nothing.
+- **Idempotent enqueues.** A duplicate enqueue returns the first run's id. When the idempotency window outlives the retention window, that id may name a run that was already deleted.
+
+**Verify:** wait one `FallbackIntervalChecker` after a run passes its window. The node that ran the purge logs `Deleted finished runs past their retention window` with both counts at Information level, and the run is gone from the dashboard.
 
 ## Attempt history
 

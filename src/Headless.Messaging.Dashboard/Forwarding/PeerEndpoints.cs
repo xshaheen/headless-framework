@@ -5,6 +5,7 @@ using Headless.Dashboard;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -50,7 +51,9 @@ internal static class PeerEndpoints
         peer.MapGet("/payload", (HttpContext context, string? kind, string? id) =>
             _PayloadAsync(context, module, kind, id)
         );
-        peer.MapGet("/allowed", (HttpContext context, string? kind, string[]? id) =>
+        // Without the attribute the generated endpoint reads an array from the body or the query and accepts only JSON, so
+        // a GET with no content type falls through to the catch-all 404.
+        peer.MapGet("/allowed", (HttpContext context, string? kind, [FromQuery] string[]? id) =>
             _AllowedAsync(context, module, kind, id)
         );
         peer.MapGet("/changes/start", Task<IResult> (HttpContext context) =>

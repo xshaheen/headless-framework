@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Sequences module of the Headless dashboard: a read-only view of every stored sequence counter, its partitions, policy, last formatted number, and next reset.</Description>
     <PackageTags>headless;sequences;numbering;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RootNamespace>Headless.Sequences</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

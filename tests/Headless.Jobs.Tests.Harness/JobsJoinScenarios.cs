@@ -317,7 +317,15 @@ public static class JobsJoinScenarios
         {
             var start = await JobsScenarioReads.ReadAsync(store, startId, cancellationToken);
 
-            throw new TimeoutException($"{failure} within {_WaitBudget}: start {start?.Status}.", timeout);
+            var group = start?.Children.Select(x =>
+                $"{x.Function} {x.Id} {x.Status}, execution time {x.ExecutionTime:O}, changed {x.ChangedAt:O}, "
+                + $"lease {x.Lease.State} until {x.Lease.ExpiresAt:O}"
+            );
+
+            throw new TimeoutException(
+                $"{failure} within {_WaitBudget}: start {start?.Status}; {string.Join("; ", group ?? [])}.",
+                timeout
+            );
         }
     }
 }

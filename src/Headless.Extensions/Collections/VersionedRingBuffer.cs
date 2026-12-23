@@ -32,7 +32,7 @@ public sealed class VersionedRingBuffer<T>(int capacity)
     // keeps the shifts small.
     private readonly List<T> _items = [];
     private long _version;
-    private TaskCompletionSource<long> _changed = _NewSignal();
+    private readonly ChangeSignal _changed = new();
 
     /// <summary>Gets the maximum number of items the buffer keeps.</summary>
     public int Capacity { get; } = Argument.IsPositive(capacity);
@@ -76,7 +76,7 @@ public sealed class VersionedRingBuffer<T>(int capacity)
         Argument.IsNotNull(create);
 
         T item;
-        TaskCompletionSource<long> signal;
+        TaskCompletionSource<long>? signal;
         long version;
 
         lock (_lock)
@@ -90,10 +90,10 @@ public sealed class VersionedRingBuffer<T>(int capacity)
                 _items.RemoveAt(0);
             }
 
-            signal = _SwapSignal();
+            signal = _changed.Detach();
         }
 
-        signal.TrySetResult(version);
+        signal?.TrySetResult(version);
 
         return item;
     }
@@ -158,7 +158,7 @@ public sealed class VersionedRingBuffer<T>(int capacity)
     {
         Argument.IsNotNull(match);
 
-        TaskCompletionSource<long> signal;
+        TaskCompletionSource<long>? signal;
         long version;
 
         lock (_lock)
@@ -172,10 +172,10 @@ public sealed class VersionedRingBuffer<T>(int capacity)
 
             _items.RemoveAt(index);
             version = ++_version;
-            signal = _SwapSignal();
+            signal = _changed.Detach();
         }
 
-        signal.TrySetResult(version);
+        signal?.TrySetResult(version);
 
         return true;
     }
@@ -184,7 +184,7 @@ public sealed class VersionedRingBuffer<T>(int capacity)
     /// <returns>The number of items removed.</returns>
     public int Clear()
     {
-        TaskCompletionSource<long> signal;
+        TaskCompletionSource<long>? signal;
         long version;
         int removed;
 
@@ -199,10 +199,10 @@ public sealed class VersionedRingBuffer<T>(int capacity)
 
             _items.Clear();
             version = ++_version;
-            signal = _SwapSignal();
+            signal = _changed.Detach();
         }
 
-        signal.TrySetResult(version);
+        signal?.TrySetResult(version);
 
         return removed;
     }
@@ -226,24 +226,9 @@ public sealed class VersionedRingBuffer<T>(int capacity)
                 return _version;
             }
 
-            changed = _changed.Task;
+            changed = _changed.Subscribe();
         }
 
         return await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    // Called under the lock: the waiters of the old signal are completed after the lock is released.
-    private TaskCompletionSource<long> _SwapSignal()
-    {
-        var previous = _changed;
-        _changed = _NewSignal();
-
-        return previous;
-    }
-
-    private static TaskCompletionSource<long> _NewSignal()
-    {
-        // Waiters resume off the thread that completes the signal, so a writer never runs a reader's continuation.
-        return new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }
