@@ -78,12 +78,12 @@ public sealed class SitemapWriterLimitsTests : SitemapTestBase
     [Fact]
     public async Task should_write_a_shard_whose_single_entry_alone_passes_50_mb()
     {
-        // One entry with 700,000 images writes about 60 MB. Its images cannot be split across files, so WriteAsync
-        // gives it a shard of its own, and writing that shard must not throw. The direct writer refuses it.
-        var image = new SitemapImage(new Uri("https://example.com/i.jpg"));
+        // One entry with 49,000 images at a long address passes 50 MB. Its images cannot be split across files, so
+        // WriteAsync gives it a shard of its own, and writing that shard must not throw. The direct writer refuses it.
+        var image = new SitemapImage(_LongUri);
         var url = new SitemapUrl(
             new Uri("https://example.com/gallery"),
-            new SitemapUrlOptions { Images = Enumerable.Repeat(image, 700_000) }
+            new SitemapUrlOptions { Images = Enumerable.Repeat(image, 49_000) }
         );
         var counts = new List<int>();
 
