@@ -69,7 +69,7 @@ ARTIFACTS_DIR ?= artifacts
 PACKAGES_DIR ?= $(ARTIFACTS_DIR)/packages-results
 PACK_LOG_DIR ?= $(ARTIFACTS_DIR)/pack-logs
 PACKAGE_MANIFEST ?= eng/expected-packages.txt
-PACKAGE_VERSION_PROBE = $(DOTNET) msbuild src/Headless.Checks/Headless.Checks.csproj -nologo -target:MinVer -getProperty:PackageVersion
+PACKAGE_VERSION_PROBE = $(DOTNET) msbuild src/Headless.Checks/Headless.Checks.csproj -nologo -target:MinVer -p:StampVersion=true -getProperty:PackageVersion
 PACKAGE_VERSION ?= $(shell $(PACKAGE_VERSION_PROBE))
 # The file test stays in the shell because $(wildcard) misses a package-version.txt that pack-built wrote earlier in
 # the same run (ci-build). The fallback runs the probe as shell text rather than expanding $(PACKAGE_VERSION), which
@@ -203,14 +203,14 @@ export EnableTestDumps ?= true
 # timeouts. Integration and chaos targets inherit EnableTestDumps=true above. Override with UNIT_TEST_DUMPS=true.
 UNIT_TEST_DUMPS ?= false
 # Inner-loop build flags. Analyzers are over half of the compiler's CPU on this solution (6 analyzer
-# packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild), and MinVer shells out
-# to git once per src project. Neither changes the emitted IL, so a compile-only loop can skip both.
+# packs, AnalysisMode=All, AnalysisLevel=latest-all, EnforceCodeStyleInBuild). They do not change the
+# emitted IL, so a compile-only loop can skip them.
 # Headless.NET.Sdk 0.11.0+ leaves ReportAnalyzer opt-in everywhere, and RunAnalyzers=false makes it moot.
-# Property names verified against Headless.NET.Sdk 0.4.1 (SupportMandatoryAnalyzers.targets) and
-# MinVer 8.0.0 (MinVer.targets).
-# MinVerSkip pins Version to the SDK default, so alternating a fast build with an analyzed one
-# rewrites the generated AssemblyInfo and recompiles the graph; stay on one or the other per session.
-FAST_BUILD_ARGS ?= -p:RunAnalyzers=false -p:MinVerSkip=true
+# Property name verified against Headless.NET.Sdk 0.4.1 (SupportMandatoryAnalyzers.targets).
+# The version marks an assembly no analyzer saw. Without it, a normal build after a fast one would find
+# the project up to date and skip its analyzers. It also means that alternating the two recompiles the
+# graph, so stay on one or the other per session.
+FAST_BUILD_ARGS ?= -p:RunAnalyzers=false -p:InformationalVersion=fast-build
 # Base ref for the affected-scope targets: the branch's upstream when it is another branch (a stacked
 # branch tracking its parent), else origin/main. A branch's own pushed copy is never the base: once the
 # branch is pushed, diffing against it selects nothing, and every affected gate then passes with zero
@@ -493,7 +493,7 @@ help: ## Show available commands.
 	@printf "  CONFIGURATION defaults to Release, matching CI; overriding it means a separate set of build outputs.\n"
 	@printf "  PROJECT and TEST_PROJECT take a project name or a .csproj path.\n"
 	@printf "  test-class/-method/-namespace/-query find their one test project; add TEST_PROJECT=<name> when several match.\n"
-	@printf "  build-fast/build-project-fast skip analyzers and MinVer: type-checking only, never a quality gate.\n\n"
+	@printf "  build-fast/build-project-fast skip analyzers: type-checking only, never a quality gate.\n\n"
 
 # doctor report (project CLI contract v1). stdin: one check per line, `group|component|check|status|reason|fix`
 # (status: ok fail missing gated unavailable). Prints a table, or the contract JSON when JSON=1, and exits
@@ -878,6 +878,9 @@ format-changed: ## Format the C# and MSBuild files changed vs AFFECTED_BASE, com
 hook-build: ## Manual: incremental solution build over warm outputs (no restore, no clean). Agent shells fail on analyzer warnings.
 	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
+# These build or pack what ships, so they stamp the version that a local build leaves out (Directory.Build.props).
+ci-build rebuild-src pack pack-built _pack-projects: export StampVersion := true
+
 .PHONY: ci-build
 ci-build: format-check rebuild ci-test pack-built verify-packages ## CI: check formatting, clean-build, test with coverage, then pack and verify already-built projects.
 
@@ -919,11 +922,11 @@ build-project-no-restore: ## Build one project without restore; use after restor
 	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-fast
-build-fast: ## NOT A QUALITY GATE. Type-check the solution with analyzers and MinVer off; needs a prior `make restore`.
+build-fast: ## NOT A QUALITY GATE. Type-check the solution with analyzers off; needs a prior `make restore`.
 	$(DOTNET) build "$(SOLUTION)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 
 .PHONY: build-project-fast
-build-project-fast: ## NOT A QUALITY GATE. Type-check one project with analyzers and MinVer off; needs a prior restore.
+build-project-fast: ## NOT A QUALITY GATE. Type-check one project with analyzers off; needs a prior restore.
 	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make build-project-fast PROJECT=src/Headless.Api/Headless.Api.csproj" && exit 2)
 	$(DOTNET) build "$(PROJECT)" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(FAST_BUILD_ARGS) $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
 

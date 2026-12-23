@@ -9,6 +9,15 @@
     <EmitCompilerGeneratedFiles>false</EmitCompilerGeneratedFiles>
     <GenerateSBOM Condition="'$(GenerateSBOM)' == ''">true</GenerateSBOM>
   </PropertyGroup>
+  <!-- The version holds the commit height and the commit id, and the SourceLink file holds the id again. Both are inputs of
+       the compiler, so stamping them recompiles every project after each commit, amend, or rebase, although no source
+       changed. Only CI and packages need them: any other build keeps the SDK's default version and links its symbols to the
+       local files. Pass StampVersion=true to stamp a local build. -->
+  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' != 'true' and '$(_IsPacking)' != 'true' and '$(StampVersion)' != 'true'">
+    <MinVerSkip>true</MinVerSkip>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
   <!-- ReferenceTrimmer findings are a report, not a build break: `make quality-references` lists them after the build. -->
   <PropertyGroup Condition="'$(HeadlessReferenceTrimmer)' == 'true'">
     <WarningsNotAsErrors>$(WarningsNotAsErrors);RT0000;RT0001;RT0002;RT0003</WarningsNotAsErrors>
