@@ -138,6 +138,7 @@ jobs:
             tests/scripts/test-affected-imports.sh
             tests/scripts/test-affected-probes.sh
             tests/scripts/test-affected-integration-units.sh
+            tests/scripts/test-affected-lock-files.sh
             tests/scripts/test-proof-analyzers.sh
             tests/scripts/test-proof-reruns.sh
             tests/scripts/test-proof-reuse.sh
