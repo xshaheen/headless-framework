@@ -20,7 +20,8 @@ case "$(uname -s)" in
   *) echo "test-proof-resources: metering is off on this platform"; exit 0 ;;
 esac
 
-# burn.py CPU_SECONDS MIB [CHILDREN]: hold MIB of touched memory and spin, or do so in CHILDREN child processes.
+# burn.py CPU_SECONDS MIB [CHILDREN]: hold MIB of touched memory and spin, or do so in CHILDREN child processes. A spinning
+# process says so after its first CPU-second, so whoever waits for its load does not guess how long a busy machine needs.
 cat > burn.py <<'PY'
 import subprocess
 import sys
@@ -32,6 +33,9 @@ if not children:
     held = bytearray(mib * 1024 * 1024)
     held[::4096] = b"x" * len(held[::4096])
     started = time.process_time()
+    while time.process_time() - started < min(1, seconds):
+        pass
+    print("burned", flush=True)
     while time.process_time() - started < seconds:
         pass
 sys.exit(max((child.wait() for child in spawned), default=0))
@@ -42,8 +46,29 @@ import subprocess
 import sys
 import time
 
-subprocess.Popen([sys.executable, "burn.py", "6", "64"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(2.5)
+child = subprocess.Popen([sys.executable, "burn.py", "6", "64", *sys.argv[1:]], start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+child.stdout.readline()
+time.sleep(0.5)
+PY
+# An MSBuild node's shape: the parent exits without waiting for its child, and the child follows at once.
+cat > follow.py <<'PY'
+import os
+import subprocess
+import sys
+import time
+
+if len(sys.argv) > 1:
+    parent = os.getppid()
+    while time.process_time() < 3:
+        pass
+    print("burned", flush=True)
+    while os.getppid() == parent:
+        time.sleep(0.01)
+else:
+    child = subprocess.Popen([sys.executable, __file__, "child"], stdout=subprocess.PIPE)
+    child.stdout.readline()
+    # The meter samples every second; one sample has to see the child's whole load.
+    time.sleep(1.5)
 PY
 
 run=artifacts/proof/20990101T000000Z-verify
@@ -65,6 +90,28 @@ python3 scripts/proof.py run --dir "$run" --name detached -- python3 detach.py
 cpu=$(field detached cpu_seconds)
 between "$cpu" 1 6 || fail "a process that outlived the stage burned over 1 CPU-second, the meter says $cpu"
 pass "a process that outlives its parent is counted ($cpu CPU-s)"
+
+# The detached process may have children of its own, alive with it when the stage ends.
+python3 scripts/proof.py run --dir "$run" --name family -- python3 detach.py 1
+cpu=$(field family cpu_seconds)
+between "$cpu" 1 6 || fail "the child of a process that outlived the stage burned over 1 CPU-second, the meter says $cpu"
+pass "the children of a process that outlives its parent are counted ($cpu CPU-s)"
+
+# Parent and child vanish between two samples and nobody reaps the child, whether they are the whole stage or part of it.
+python3 scripts/proof.py run --dir "$run" --name follow -- python3 follow.py
+python3 scripts/proof.py run --dir "$run" --name follow-inner -- bash -c 'python3 follow.py; sleep 2; :'
+for stage in follow follow-inner; do
+  cpu=$(field "$stage" cpu_seconds)
+  between "$cpu" 2 4 || fail "$stage: a child nobody reaped burned 3 CPU-seconds, the meter says $cpu"
+done
+pass "a child that leaves with its parent, unreaped, is counted"
+
+# The same disappearance with every child reaped must not count anything twice. The last `:` keeps bash from replacing
+# itself with sleep, which on macOS would drop the time of the children it has reaped.
+python3 scripts/proof.py run --dir "$run" --name reaped-inner -- bash -c 'python3 burn.py 3 10 2; sleep 2; :'
+cpu=$(field reaped-inner cpu_seconds)
+between "$cpu" 6 9 || fail "reaped children burned 6 CPU-seconds, the meter says $cpu"
+pass "a child that leaves with its parent, reaped, is counted once ($cpu CPU-s)"
 
 # A stage keeps its exit code, and a stage without --containers reports none, whatever runs on the machine.
 status=0

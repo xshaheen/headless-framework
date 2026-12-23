@@ -43,6 +43,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -330,7 +331,12 @@ class ResourceMeter(threading.Thread):
         self._stop_sampling = threading.Event()
         self._root = 0
         self._known: dict[tuple[int, int], tuple[str, ProcessUsage]] = {}
+        self._parents: dict[tuple[int, int], tuple[int, int]] = {}
+        self._alive: set[tuple[int, int]] = set()
         self._orphans: set[tuple[int, int]] = set()
+        # What vanished with the stage's command, settled once the command has been waited for.
+        self._left_with_root: list[tuple[int, int]] = []
+        self._unreaped_cpu = 0.0
         self._peak: dict[str, int] = {}
         self._peak_total = 0
         self._peak_containers = 0
@@ -392,6 +398,8 @@ class ResourceMeter(threading.Thread):
                     live.add(child)
                     pending.append(child)
         by_kind: dict[str, int] = {}
+        before = {key: self._known[key][1] for key in self._alive}
+        alive: set[tuple[int, int]] = set()
         for pid in live:
             parent, start = table[pid]
             usage = self._processes.usage(pid)
@@ -401,14 +409,55 @@ class ResourceMeter(threading.Thread):
             command = self._processes.command(pid)
             kind = process_kind(command) if command else self._known.get(key, ("other", usage))[0]
             self._known[key] = (kind, usage)
+            self._parents.setdefault(key, (parent, table.get(parent, (0, 0))[1]))
+            alive.add(key)
             if pid != self._root and parent not in live:
                 self._orphans.add(key)
             by_kind[kind] = by_kind.get(kind, 0) + usage.memory
+        self._alive = alive
+        self._settle_vanished(before)
         for kind, memory in by_kind.items():
             self._peak[kind] = max(self._peak.get(kind, 0), memory)
         total = sum(by_kind.values()) + self._containers.memory
         if total > self._peak_total:
             self._peak_total, self._peak_by_kind, self._peak_containers = total, by_kind, self._containers.memory
+
+    def _settle_vanished(self, before: dict[tuple[int, int], ProcessUsage]) -> None:
+        vanished: dict[tuple[int, int] | None, list[tuple[int, int]]] = {}
+        for key in before.keys() - self._alive:
+            ancestor: tuple[int, int] | None = key
+            while ancestor is not None and ancestor not in self._alive:
+                if ancestor[0] == self._root:
+                    self._left_with_root.append(key)
+                    break
+                ancestor = None if ancestor in self._orphans else self._parents.get(ancestor)
+            else:
+                vanished.setdefault(ancestor, []).append(key)
+        for ancestor, keys in vanished.items():
+            reaped = 0.0
+            if ancestor is not None:
+                now, then = self._known[ancestor][1], before.get(ancestor)
+                reaped = now.tree_cpu - now.own_cpu - (then.tree_cpu - then.own_cpu if then else 0.0)
+            children = [key for key in keys if self._parents[key] == ancestor]
+            # An orphan's time is in the total already, whether it is alive or gone.
+            self._settle(set(keys) - set(children) - self._orphans, reaped - self._tree_cpu(children))
+
+    def _settle(self, keys: set[tuple[int, int]], reaped: float) -> None:
+        """Counts those of `keys` that nobody reaped, given the CPU time reaped on their behalf.
+
+        MSBuild exits without waiting for its nodes or the compiler server, so parent and children can vanish between two
+        samples: too late to be seen as orphans, and with their CPU time charged to nobody. The time their closest
+        surviving ancestor reaped in that interval tells whether it holds theirs.
+        """
+        for cpu in sorted((self._known[key][1].tree_cpu for key in keys), reverse=True):
+            # The kernel rounds each process's time down to a clock tick, so a reaped process may look slightly short.
+            if cpu <= reaped + 0.1:
+                reaped -= cpu
+            else:
+                self._unreaped_cpu += cpu
+
+    def _tree_cpu(self, keys: Iterable[tuple[int, int]]) -> float:
+        return sum(self._known[key][1].tree_cpu for key in keys)
 
     def finish(self) -> dict[str, object]:
         """The stage's totals. Call it once the stage's command has been waited for."""
@@ -418,7 +467,12 @@ class ResourceMeter(threading.Thread):
             # Whatever outlived the command has lost its parent by now, so this sample is what counts its CPU time.
             self._containers.sample()
             self._sample()
-        cpu = self._reaped() - self._reaped_before + sum(self._known[key][1].tree_cpu for key in self._orphans)
+        reaped = self._reaped() - self._reaped_before
+        root = {key for key in self._left_with_root if key[0] == self._root}
+        self._settle(set(self._left_with_root) - root, reaped - self._tree_cpu(root))
+        # A process still alive has been reaped by nobody, even when its parent is one of the stage's own processes. After
+        # an error the last sample is old, so what it saw alive may have been reaped since.
+        cpu = reaped + self._unreaped_cpu + self._tree_cpu(self._orphans if self._error else self._orphans | self._alive)
         containers = self._containers.report()
         by_kind: dict[str, float] = {}
         for kind, usage in self._known.values():
