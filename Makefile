@@ -148,6 +148,9 @@ export DOTNET_CLI_USE_MSBUILD_SERVER ?= false
 # hot method and compiles it twice. The setting changes no build output and no test. Benchmarks measure the runtime's
 # own defaults, so they drop it.
 export DOTNET_TieredPGO ?= 0
+# The test SDK adds --coverage to every test run it finds on a CI machine, so CI instrumented each module and dropped the
+# result, whatever CI_COVERAGE said. The targets that report coverage ask for it themselves.
+export EnableCodeCoverage ?= false
 AUTO_RESTORE ?= true
 MSBUILD_ARGS ?=
 # Optional core budget passed to MSBuild outside MSBUILD_ARGS so changing concurrency does not invalidate proof-reuse
