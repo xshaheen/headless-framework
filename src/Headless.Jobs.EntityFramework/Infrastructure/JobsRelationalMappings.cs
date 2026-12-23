@@ -149,6 +149,7 @@ internal sealed record TimeJobRelationalMapping(
     string Table,
     string Id,
     string? IdIndex,
+    string? ClaimableIndex,
     string Status,
     JobsLeaseColumns Lease,
     string OnNodeDeath,
@@ -196,11 +197,13 @@ internal sealed record TimeJobRelationalMapping(
             return sql.DelimitIdentifier(column);
         }
 
+        var statusColumn = Column(nameof(TimeJobEntity.Status));
         return new TimeJobRelationalMapping(
             sql.DelimitIdentifier(tableName, entity.GetSchema()),
             Column(nameof(TimeJobEntity.Id)),
             JobsIndexNames.PrimaryKey(entity, store, sql),
-            Column(nameof(TimeJobEntity.Status)),
+            JobsIndexNames.Claimable(entity, statusColumn, store, sql),
+            statusColumn,
             JobsLeaseColumns.Create(entity, store, sql),
             Column(nameof(TimeJobEntity.OnNodeDeath)),
             Column(nameof(TimeJobEntity.UpdatedAt)),
@@ -257,6 +260,37 @@ internal static class JobsIndexNames
             && entity.FindIndex(property)?.GetDatabaseName(store) is { } name
             ? sql.DelimitIdentifier(name)
             : null;
+    }
+
+    /// <summary>
+    /// The filtered <c>(ExecutionTime, Id)</c> claimable index over <c>Idle</c> and <c>Queued</c> rows, or
+    /// <see langword="null"/> when the model omits it.
+    /// </summary>
+    public static string? Claimable(
+        IEntityType entity,
+        string delimitedStatusColumn,
+        StoreObjectIdentifier store,
+        ISqlGenerationHelper sql
+    )
+    {
+        var executionTime = entity.FindProperty(nameof(TimeJobEntity.ExecutionTime));
+        var id = entity.FindProperty(nameof(TimeJobEntity.Id));
+        var expectedFilter = $"{delimitedStatusColumn} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')";
+        foreach (var index in entity.GetIndexes())
+        {
+            if (
+                index.Properties.Count == 2
+                && index.Properties[0] == executionTime
+                && index.Properties[1] == id
+                && string.Equals(index.GetFilter(), expectedFilter, StringComparison.Ordinal)
+                && index.GetDatabaseName(store) is { } name
+            )
+            {
+                return sql.DelimitIdentifier(name);
+            }
+        }
+
+        return null;
     }
 }
 

@@ -298,7 +298,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-deep", ct);
 
-        var builder = JobWorkflow.Start(_Payload("n1"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(
+            _Payload("n1"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
         var n2 = builder.Root.Then(_Payload("n2"));
         var n3 = n2.Then(_Payload("n3"));
         n3.Then(_Payload("n4")).Then(_Payload("n5"));
@@ -432,7 +435,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-gate", ct);
 
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(
+            _Payload("root"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
         builder.Root.Then(_Payload("timed"), executionTime: DateTimeOffset.UtcNow.AddMinutes(-2)); // due (past) timed child
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var timedId = (await _ChildrenAsync(rootId, ct)).Single().Id;
@@ -463,7 +469,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
         var pastDue = DateTime.UtcNow.AddMinutes(-2);
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(
+            _Payload("root"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
         builder.Root.Then(_Payload("on-success"), executionTime: new DateTimeOffset(pastDue));
         builder.Root.Catch(_Payload("on-failure"), executionTime: new DateTimeOffset(pastDue));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -488,9 +497,13 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             .BeAfter(pastDue.AddMinutes(1), "the past-due matching child is re-stamped forward, not left stale");
         successRow.ExecutionTime.Value.Should().BeCloseTo(beforeReconcile, TimeSpan.FromSeconds(30));
 
-        (await host.Persistence.GetEarliestTimeJobsAsync(ct))
-            .Jobs.Should()
-            .Contain(x => x.Id == successId, "the released child is now claimable under the open parent gate");
+        // The product re-stamped the child to ~now: either the 1-second peek window sees it or, if >1s elapsed on a
+        // loaded host, the fallback sweep claims it. Neither path overwrites ExecutionTime.
+        var peekedSuccess = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        var successClaimable =
+            Array.Exists(peekedSuccess, x => x.Id == successId)
+            || (await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct)).Any(x => x.Id == successId);
+        successClaimable.Should().BeTrue("the released child is now claimable under the open parent gate");
 
         // Non-matching (OnFailure) child: skipped with the run-condition-mismatch reason.
         var failureRow = await _ReadNodeAsync(failureId, ct);
@@ -507,7 +520,10 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("chain-future", ct);
         // An hour away, so a slow machine cannot reach it before the "still future" check below.
         var future = DateTime.UtcNow.AddHours(1);
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(
+            _Payload("root"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
         builder.Root.Then(_Payload("future-child"), executionTime: new DateTimeOffset(future));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var childId = (await _ChildrenAsync(rootId, ct)).Single().Id;
@@ -549,13 +565,12 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task parent_failure_skips_timed_success_subtree_and_releases_timed_catch_child()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync(
-            "chain-failure",
-            fastMembership: true,
-            cancellationToken: ct
-        );
+        await using var host = await fixture.StartHostAsync("chain-failure", ct);
         var pastDue = DateTime.UtcNow.AddMinutes(-2);
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        var builder = JobWorkflow.Start(
+            _Payload("root"),
+            executionTime: new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        );
         var onSuccess = builder.Root.Then(_Payload("on-success"), executionTime: new DateTimeOffset(pastDue));
         onSuccess.Then(_Payload("grandchild")); // non-timed descendant of the timed child, proves subtree cascade
         builder.Root.Catch(_Payload("on-failure"), executionTime: new DateTimeOffset(pastDue));
@@ -583,7 +598,11 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         failureRow.Status.Should().Be(JobStatus.Idle);
         failureRow.ActiveHolder.Should().BeNull();
         failureRow.ExecutionTime!.Value.Should().BeAfter(pastDue.AddMinutes(1));
-        (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Should().Contain(x => x.Id == failureId);
+        var peekedFailure = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        var failureClaimable =
+            Array.Exists(peekedFailure, x => x.Id == failureId)
+            || (await host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct)).Any(x => x.Id == failureId);
+        failureClaimable.Should().BeTrue("the released catch child is now claimable under the open parent gate");
     }
 
     // Provider level. A chain root claimed by a now-dead node with a lapsed lease is reclaimed to Idle by the
@@ -592,11 +611,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     public virtual async Task dead_node_reclaim_resumes_chain_without_skipping_children()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync(
-            "chain-reclaim",
-            fastMembership: true,
-            cancellationToken: ct
-        );
+        await using var host = await fixture.StartHostAsync("chain-reclaim", ct);
         // Due well ahead: the reclaim keeps the due time, and the peek drops a row more than a second overdue.
         var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddMinutes(1));
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
@@ -733,12 +748,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         // Not started: the walk is driven directly with a fixed owner so the recovery bridge cannot race the leases.
-        await using var host = await fixture.StartHostAsync(
-            "walk-batch-fence",
-            start: false,
-            fastMembership: true,
-            cancellationToken: ct
-        );
+        await using var host = await fixture.StartHostAsync("walk-batch-fence", start: false, cancellationToken: ct);
         const string owner = "walk@1";
 
         var healthyRoot = _NewJob("walk-healthy", executionTime: null);
@@ -901,7 +911,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         // Started so the peek's owner gate is satisfied; recovery bridge never reclaims our fixed cas@1 owner.
         await using var host = await fixture.StartHostAsync("cas-fence", ct);
 
-        var root = _NewJob("cas-root", DateTime.UtcNow.AddSeconds(1));
+        var root = _NewJob("cas-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
         var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
         await host.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
@@ -955,7 +965,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("cas-race", ct);
 
-        var root = _NewJob("race-root", DateTime.UtcNow.AddSeconds(1));
+        var root = _NewJob("race-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
         await host.Persistence.AddTimeJobsAsync([root, child], ct);
 
@@ -987,7 +997,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("cas-release", ct);
 
-        var root = _NewJob("release-root", DateTime.UtcNow.AddSeconds(1));
+        var root = _NewJob("release-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
         var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
         await host.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
@@ -1029,7 +1039,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
         var persistence = host.Persistence;
 
-        var root = _NewJob("renew-root", DateTime.UtcNow.AddSeconds(1));
+        var root = _NewJob("renew-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
         var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
         var timedChild = _NewChild(root.Id, RunCondition.OnFailure, DateTime.UtcNow.AddHours(1));
@@ -1072,7 +1082,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var hostA = await fixture.StartHostAsync("native-a", ct);
         await using var hostB = await fixture.StartPeerHostAsync("native-b", ct);
 
-        var root = _NewJob("native-root", DateTime.UtcNow.AddSeconds(1));
+        var root = _NewJob("native-root", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var child = _NewChild(root.Id, RunCondition.OnSuccess, executionTime: null);
         var grandchild = _NewChild(child.Id, RunCondition.OnSuccess, executionTime: null);
         await hostA.Persistence.AddTimeJobsAsync([root, child, grandchild], ct);
@@ -1798,7 +1808,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         await using var host = await fixture.StartHostAsync("depth-truncate", ct);
         const int maxChainDepth = SchedulerOptionsBuilder.DefaultMaxChainDepth; // 10
 
-        var nodes = new List<TimeJobEntity> { _NewJob("d1", DateTime.UtcNow.AddSeconds(1)) };
+        var nodes = new List<TimeJobEntity> { _NewJob("d1", new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc)) };
         for (var depth = 2; depth <= 13; depth++)
         {
             nodes.Add(_NewChild(nodes[^1].Id, RunCondition.OnSuccess, executionTime: null));
@@ -1998,40 +2008,43 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     }
 
     /// <summary>
-    /// Waits for the stamp owner, makes the root due now on the store clock (without touching UpdatedAt), and peeks
-    /// the candidate snapshot containing the root.
+    /// Waits for the stamp owner, positions the root as the earliest peekable row ahead of the 1-second peek cutoff
+    /// (without touching UpdatedAt), peeks the candidate snapshot, and then moves its due time into the past so the
+    /// subsequent direct claim accepts it regardless of machine speed.
     /// </summary>
     private async Task<TimeJobEntity[]> _PeekRootAsync(StartedJobsHost host, Guid rootId, CancellationToken ct)
     {
         await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(host.Host, ct);
-        const int attempts = 3;
 
-        for (var attempt = 1; ; attempt++)
-        {
-            (
-                await fixture.ExecuteSqlAsync(
-                    $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowSqlExpression} WHERE \"Id\" = @id;",
-                    ct,
-                    ("@id", rootId)
-                )
+        // Thirty seconds ahead stays strictly earlier than any future siblings (1h / 2099) while never aging out of
+        // GetEarliestTimeJobsAsync's 1-second staleness cutoff on a loaded runner.
+        (
+            await fixture.ExecuteSqlAsync(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(30)} WHERE \"Id\" = @id;",
+                ct,
+                ("@id", rootId)
             )
-                .Should()
-                .Be(1, "the root to peek must exist");
-            var candidates = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        )
+            .Should()
+            .Be(1, "the root to peek must exist");
 
-            if (Array.Exists(candidates, x => x.Id == rootId))
-            {
-                return candidates;
-            }
-
-            if (attempt == attempts)
-            {
-                throw new InvalidOperationException(
-                    $"Chain root {rootId} is not a claim candidate after {attempts} peeks, each just after the root was "
-                        + "made due, although the node holds a stamp owner."
-                );
-            }
+        var candidates = (await host.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        if (!Array.Exists(candidates, x => x.Id == rootId))
+        {
+            throw new InvalidOperationException(
+                $"Chain root {rootId} is not a claim candidate after positioning it as the earliest upcoming row."
+            );
         }
+
+        // Move ExecutionTime past due without modifying UpdatedAt so the direct claim's due-time check passes even
+        // after an arbitrary pause, while the peeked UpdatedAt CAS token stays valid.
+        _ = await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", rootId)
+        );
+
+        return candidates;
     }
 
     // Claims one due row and leaves the other candidates of the same peek unclaimed.

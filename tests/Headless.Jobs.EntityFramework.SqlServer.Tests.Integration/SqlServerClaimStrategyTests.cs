@@ -12,6 +12,7 @@ using Headless.Jobs.Infrastructure;
 using Headless.Messaging;
 using Headless.Sql;
 using Headless.Sql.SqlServer;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
@@ -520,6 +521,261 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
         {
             await host.StopAsync(ct);
         }
+    }
+
+    [Fact]
+    public async Task direct_claim_does_not_lock_unrelated_descendants_or_deadlock_with_peers()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("claim-no-desc-lock", ct);
+        var persistence = host.Persistence;
+
+        // Two disjoint trees: rootA is due and in candidates; rootB is future and not in candidates, but childB is an
+        // untimed Idle descendant (ExecutionTime IS NULL). Without a PK seek on _ClaimRootsAsync, SQL Server walks the
+        // filtered claimable index from ExecutionTime IS NULL under UPDLOCK, skipping childA via READPAST and holding
+        // a transaction-duration U lock on childB until commit. When a peer holding childA updates childB while
+        // _StampDescendantsAsync waits on childA, SQL Server raises error 1205 on every retry attempt.
+        var childA = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "desc-lock-child-a",
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var rootA = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "desc-lock-root-a",
+            ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            Children = [childA],
+        };
+        var childB = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "desc-lock-child-b",
+            RunCondition = RunCondition.OnSuccess,
+        };
+        var rootB = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "desc-lock-root-b",
+            ExecutionTime = new DateTime(2099, 1, 2, 0, 0, 0, DateTimeKind.Utc),
+            Children = [childB],
+        };
+        await persistence.AddTimeJobsAsync([rootA, rootB], ct);
+
+        var candidates = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        candidates.Should().ContainSingle().Which.Id.Should().Be(rootA.Id);
+
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = {fixture.UtcNowOffsetSqlExpression(-10)} WHERE [Id] = @id;",
+            ct,
+            ("@id", rootA.Id)
+        );
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        // LOW priority makes the competitor transaction the deterministic deadlock victim if _ClaimRootsAsync leaked
+        // an UPDLOCK onto childB, surfacing error 1205 immediately instead of being masked by claim retries.
+        await using (var priority = new SqlCommand("SET DEADLOCK_PRIORITY LOW;", competitor))
+        {
+            await priority.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var tx = (SqlTransaction)
+            await competitor.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
+        int competitorSpid;
+        await using (var spidCmd = new SqlCommand("SELECT CAST(@@SPID AS int);", competitor, tx))
+        {
+            competitorSpid = (int)(await spidCmd.ExecuteScalarAsync(ct))!;
+        }
+
+        // Hold an X lock on childA so host's claim pauses inside _StampDescendantsAsync right after _ClaimRootsAsync.
+#pragma warning disable CA2100 // Fixture-qualified table name with parameterized id.
+        await using (
+            var lockChildA = new SqlCommand(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] + 1 WHERE [Id] = @id;",
+                competitor,
+                tx
+            )
+        )
+#pragma warning restore CA2100
+        {
+            lockChildA.Parameters.AddWithValue("@id", childA.Id);
+            (await lockChildA.ExecuteNonQueryAsync(ct)).Should().Be(1);
+        }
+
+        Task<TimeJobEntity[]>? claimTask = null;
+        try
+        {
+            claimTask = persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct).AsTask();
+
+            // Wait until the claim has finished _ClaimRootsAsync and blocked on childA inside _StampDescendantsAsync.
+            await Eventually.UntilAsync(
+                async probeCt =>
+                {
+                    await using var monitor = (SqlConnection)fixture.CreateConnection();
+                    await monitor.OpenAsync(probeCt);
+                    await using var check = new SqlCommand(
+                        "SELECT COUNT(*) FROM sys.dm_os_waiting_tasks WHERE blocking_session_id = @spid AND wait_type LIKE 'LCK_M_%';",
+                        monitor
+                    );
+                    check.Parameters.AddWithValue("@spid", competitorSpid);
+                    return Convert.ToInt32(await check.ExecuteScalarAsync(probeCt), CultureInfo.InvariantCulture) > 0;
+                },
+                blocked => blocked,
+                timeout: TimeSpan.FromSeconds(15),
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+
+            // If _ClaimRootsAsync leaked an UPDLOCK onto childB, this UPDATE blocks on the claim's transaction and
+            // closes a real 1205 deadlock cycle; with the PK seek pinned, childB is unlocked and updates immediately.
+#pragma warning disable CA2100 // Fixture-qualified table name with parameterized id.
+            await using var touchChildB = new SqlCommand(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET [RetryCount] = [RetryCount] + 1 WHERE [Id] = @id;",
+                competitor,
+                tx
+            );
+#pragma warning restore CA2100
+            touchChildB.Parameters.AddWithValue("@id", childB.Id);
+            (await touchChildB.ExecuteNonQueryAsync(ct)).Should().Be(1);
+        }
+        finally
+        {
+            if (tx.Connection is not null)
+            {
+                await tx.RollbackAsync(CancellationToken.None);
+            }
+        }
+
+        var claimed = await claimTask;
+        claimed.Should().ContainSingle().Which.Id.Should().Be(rootA.Id);
+        var (_, rootLease, _, _) = await fixture.ReadTimeJobDetailAsync(rootA.Id, ct);
+        var (childStatus, childLease, _, _) = await fixture.ReadTimeJobDetailAsync(childA.Id, ct);
+        childStatus.Should().Be((int)JobStatus.Idle);
+        childLease.Holder.Should().Be(rootLease.Holder);
+        childLease.ExpiresAt.Should().Be(rootLease.ExpiresAt);
+        childLease.State.Should().Be(RowLeaseState.Active);
+    }
+
+    [Fact]
+    public async Task direct_claim_leaves_candidates_past_its_batch_unlocked_for_concurrent_claimers()
+    {
+        var ct = AbortToken;
+        await using var hostA = await fixture.StartHostAsync("claim-chunk-a", ct);
+        await using var hostB = await fixture.StartPeerHostAsync("claim-chunk-b", ct);
+
+        // 120 due trees (20 past the 100-root MaxClaimBatchSize). Root 0 is made earlier than roots 1..119 so hostA's
+        // first 100-root chunk always includes it; holding an X lock on root 0's child pauses hostA inside
+        // _StampDescendantsAsync while its transaction still holds every lock from _ClaimRootsAsync.
+        var children = new TimeJobEntity[120];
+        var roots = new TimeJobEntity[120];
+        var firstRootTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var otherRootsTime = firstRootTime.AddMilliseconds(100);
+        for (var i = 0; i < roots.Length; i++)
+        {
+            children[i] = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "chunk-child",
+                RunCondition = RunCondition.OnSuccess,
+            };
+            roots[i] = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                Function = "chunk-root",
+                ExecutionTime = i == 0 ? firstRootTime : otherRootsTime,
+                Children = [children[i]],
+            };
+        }
+
+        await hostA.Persistence.AddTimeJobsAsync(roots, ct);
+
+        var candidates = (await hostA.Persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        candidates.Should().HaveCount(roots.Length);
+
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET [ExecutionTime] = CASE WHEN [Id] = @firstId THEN {fixture.UtcNowOffsetSqlExpression(-60)} ELSE {fixture.UtcNowOffsetSqlExpression(-10)} END WHERE [ExecutionTime] IS NOT NULL;",
+            ct,
+            ("@firstId", roots[0].Id)
+        );
+
+        await using var holder = (SqlConnection)fixture.CreateConnection();
+        await holder.OpenAsync(ct);
+        await using var tx = (SqlTransaction)
+            await holder.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
+        int holderSpid;
+        await using (var spidCmd = new SqlCommand("SELECT CAST(@@SPID AS int);", holder, tx))
+        {
+            holderSpid = (int)(await spidCmd.ExecuteScalarAsync(ct))!;
+        }
+
+#pragma warning disable CA2100 // Fixture-qualified table name with parameterized id.
+        await using (
+            var lockFirstChild = new SqlCommand(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET [LeaseHolder] = 'pause@1' WHERE [Id] = @id;",
+                holder,
+                tx
+            )
+        )
+#pragma warning restore CA2100
+        {
+            lockFirstChild.Parameters.AddWithValue("@id", children[0].Id);
+            (await lockFirstChild.ExecuteNonQueryAsync(ct)).Should().Be(1);
+        }
+
+        Task<TimeJobEntity[]>? hostAClaimTask = null;
+        TimeJobEntity[] hostBClaimed;
+        try
+        {
+            hostAClaimTask = hostA.Persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct).AsTask();
+
+            // Wait deterministically until hostA has finished _ClaimRootsAsync and paused on children[0] inside
+            // _StampDescendantsAsync while still holding its open transaction.
+            await Eventually.UntilAsync(
+                async probeCt =>
+                {
+                    await using var monitor = (SqlConnection)fixture.CreateConnection();
+                    await monitor.OpenAsync(probeCt);
+                    await using var check = new SqlCommand(
+                        "SELECT COUNT(*) FROM sys.dm_os_waiting_tasks WHERE blocking_session_id = @spid AND wait_type LIKE 'LCK_M_%';",
+                        monitor
+                    );
+                    check.Parameters.AddWithValue("@spid", holderSpid);
+                    return Convert.ToInt32(await check.ExecuteScalarAsync(probeCt), CultureInfo.InvariantCulture) > 0;
+                },
+                blocked => blocked,
+                timeout: TimeSpan.FromSeconds(15),
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+
+            // While hostA holds its 100-root claim transaction open, hostB must claim the 20 remaining roots
+            // immediately instead of skipping them due to leftover UPDLOCKs past hostA's batch.
+            hostBClaimed = await hostB.Persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct);
+        }
+        finally
+        {
+            await tx.RollbackAsync(ct);
+            if (hostAClaimTask is not null)
+            {
+                await hostAClaimTask;
+            }
+        }
+
+        var hostAClaimed = await hostAClaimTask;
+        hostAClaimed.Should().HaveCount(100);
+        hostBClaimed
+            .Should()
+            .HaveCount(
+                20,
+                "a concurrent claimer must claim the candidates past hostA's 100-root batch while hostA's transaction is open"
+            );
+        hostAClaimed
+            .Select(x => x.Id)
+            .Concat(hostBClaimed.Select(x => x.Id))
+            .Should()
+            .BeEquivalentTo(roots.Select(x => x.Id));
     }
 }
 

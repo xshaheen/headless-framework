@@ -31,13 +31,19 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
     [Fact]
     public virtual async Task crash_points_around_arming_invocation_effect_and_round_publication()
     {
-        await using var host = await _StartStoppedHostAsync(
-            "comp-crash",
-            AbortToken,
-            leaseDuration: TimeSpan.FromSeconds(1)
-        );
+        await using var host = await _StartStoppedHostAsync("comp-crash", AbortToken);
         await JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync(
             host.Services,
+            async (jobId, ct) =>
+            {
+                _ = await fixture.ExecuteSqlAsync(
+                    $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = {fixture.UtcNowOffsetSqlExpression(-60)}, "
+                        + $"\"EligibleAt\" = CASE WHEN \"EligibleAt\" IS NOT NULL THEN {fixture.UtcNowOffsetSqlExpression(-60)} ELSE NULL END "
+                        + "WHERE \"Id\" = @id;",
+                    ct,
+                    ("@id", jobId)
+                );
+            },
             AbortToken
         );
     }

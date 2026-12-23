@@ -538,10 +538,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (needsAttempt || needsValues)
         {
-            return await JobsStoreTransaction
-                .ExecuteAsync<TDbContext, int>(
-                    DbContextFactory,
-                    async (attempt, ct) =>
+            return await ExecuteTransactionWithDeadlockRetryAsync(
+                    async (attempt, markCommitStarted, ct) =>
                     {
                         var outcome = await write(attempt.DbContext, ct).ConfigureAwait(false);
                         if (outcome == ClaimedWriteOutcome.Rejected)
@@ -583,6 +581,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     .ConfigureAwait(false);
                             }
 
+                            markCommitStarted();
                             await attempt.CommitAsync(ct).ConfigureAwait(false);
                         }
 
@@ -593,11 +592,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 .ConfigureAwait(false);
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
+        return await _ExecuteAutonomousWithDeadlockRetryAsync(
+                async (dbContext, ct) =>
+                    await write(dbContext, ct).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0,
+                maxDuration: null,
+                includeSerializationConflict: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-
-        return await write(dbContext, cancellationToken).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0;
     }
 
     public async Task<Guid[]> UpdateTimeJobsWithUnifiedContextAsync(
@@ -655,28 +657,31 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         if (ordered.Length == 1 && guard is null && onApplied is null)
         {
             // One row needs no shared transaction: the transition commits on its own.
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
+            return await _ExecuteAutonomousWithDeadlockRetryAsync(
+                    async (dbContext, ct) =>
+                    {
+                        var outcome = await JobsClaimedWrite
+                            .ApplyAsync(
+                                table(dbContext),
+                                dbContext,
+                                ordered[0],
+                                functionContext,
+                                render(dbContext, functionContext),
+                                ct
+                            )
+                            .ConfigureAwait(false);
 
-            var outcome = await JobsClaimedWrite
-                .ApplyAsync(
-                    table(dbContext),
-                    dbContext,
-                    ordered[0],
-                    functionContext,
-                    render(dbContext, functionContext),
+                        return outcome != ClaimedWriteOutcome.Rejected ? new[] { ordered[0].Key } : [];
+                    },
+                    maxDuration: null,
+                    includeSerializationConflict: false,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-
-            return outcome != ClaimedWriteOutcome.Rejected ? [ordered[0].Key] : [];
         }
 
-        return await JobsStoreTransaction
-            .ExecuteAsync(
-                DbContextFactory,
-                async (attempt, ct) =>
+        return await ExecuteTransactionWithDeadlockRetryAsync(
+                async (attempt, markCommitStarted, ct) =>
                 {
                     var context = attempt.DbContext;
                     var descriptor = table(context);
@@ -712,6 +717,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         await onApplied(context, freshlyApplied, ct).ConfigureAwait(false);
                     }
 
+                    markCommitStarted();
                     await attempt.CommitAsync(ct).ConfigureAwait(false);
 
                     return updated.ToArray();
@@ -5917,10 +5923,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (needsAttempt || needsValues)
         {
-            return await JobsStoreTransaction
-                .ExecuteAsync<TDbContext, int>(
-                    DbContextFactory,
-                    async (attempt, ct) =>
+            return await ExecuteTransactionWithDeadlockRetryAsync(
+                    async (attempt, markCommitStarted, ct) =>
                     {
                         var outcome = await write(attempt.DbContext, ct).ConfigureAwait(false);
                         if (outcome == ClaimedWriteOutcome.Rejected)
@@ -5955,6 +5959,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     .ConfigureAwait(false);
                             }
 
+                            markCommitStarted();
                             await attempt.CommitAsync(ct).ConfigureAwait(false);
                         }
 
@@ -5965,11 +5970,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 .ConfigureAwait(false);
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
+        return await _ExecuteAutonomousWithDeadlockRetryAsync(
+                async (dbContext, ct) =>
+                    await write(dbContext, ct).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0,
+                maxDuration: null,
+                includeSerializationConflict: false,
+                cancellationToken
+            )
             .ConfigureAwait(false);
-
-        return await write(dbContext, cancellationToken).ConfigureAwait(false) != ClaimedWriteOutcome.Rejected ? 1 : 0;
     }
 
     public IAsyncEnumerable<CronJobOccurrenceEntity<TCronJob>> QueueTimedOutCronJobOccurrencesAsync(

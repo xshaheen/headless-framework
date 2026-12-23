@@ -649,6 +649,7 @@ public sealed class JobDecisionTests : TestBase
             Table: "\"time_jobs\"",
             Id: "\"id\"",
             IdIndex: null,
+            ClaimableIndex: null,
             Status: "\"status\"",
             Lease: new Headless.Jobs.Infrastructure.JobsLeaseColumns(
                 "\"lease_generation\"",

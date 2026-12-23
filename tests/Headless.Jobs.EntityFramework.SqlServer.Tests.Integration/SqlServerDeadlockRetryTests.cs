@@ -89,6 +89,71 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
     }
 
     [Fact]
+    public async Task time_job_completion_write_retries_real_sql_server_deadlock()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sql-deadlock-time-complete", ct);
+        var owner = host.OwnerTag;
+        var id = Guid.NewGuid();
+        // wall-clock: the real store judges lease expiry against SQL Server's SYSUTCDATETIME().
+        var initialExpiry = DateTime.UtcNow.AddMinutes(5);
+        await fixture.SeedTimeJobAsync(
+            id,
+            "deadlock-time-complete",
+            (int)JobStatus.InProgress,
+            owner,
+            ct,
+            lockedUntil: initialExpiry
+        );
+
+        await using var competitor = (SqlConnection)fixture.CreateConnection();
+        await competitor.OpenAsync(ct);
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
+
+        // Hold an exclusive lock on the nonclustered status index key without touching PK_TimeJobs; the completion
+        // write locks PK_TimeJobs first and then updates Status in IX_TimeJobs_Status_ExecutionTime.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [Status] FROM {fixture.QualifiedTimeJobsTable} WITH (XLOCK, HOLDLOCK, ROWLOCK, INDEX([IX_TimeJobs_Status_ExecutionTime])) WHERE [Status] = 'InProgress';",
+            ct
+        );
+
+        var completion = new JobExecutionState
+        {
+            JobId = id,
+            FunctionName = "deadlock-time-complete",
+            Type = JobType.TimeJob,
+            ClaimOwner = owner,
+            ClaimGeneration = 1,
+        };
+        completion.SetProperty(static x => x.Status, JobStatus.Succeeded);
+
+        var updateTask = host.Persistence.UpdateTimeJobAsync(completion, ct);
+
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
+
+        // Request PK_TimeJobs (which UpdateTimeJobAsync holds), closing a real 1205 cycle where UpdateTimeJobAsync is
+        // chosen as the deadlock victim and must retry cleanly.
+        await _ExecuteAsync(
+            competitor,
+            tx,
+            $"SELECT [Description] FROM {fixture.QualifiedTimeJobsTable} WITH (HOLDLOCK, ROWLOCK) WHERE [Id] = @id;",
+            ct,
+            ("@id", id)
+        );
+        await tx.CommitAsync(ct);
+
+        var affected = await updateTask;
+        affected.Should().Be(1);
+
+        var (status, lease, _, _) = await fixture.ReadTimeJobDetailAsync(id, ct);
+        status.Should().Be((int)JobStatus.Succeeded);
+        lease.State.Should().Be(RowLeaseState.Settled);
+    }
+
+    [Fact]
     public async Task cron_occurrence_lease_renewal_retries_real_sql_server_deadlock()
     {
         var ct = AbortToken;

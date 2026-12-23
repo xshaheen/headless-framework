@@ -21,6 +21,8 @@ namespace Tests;
 public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    protected TFixture Fixture => fixture;
+
     private const int _FinishedRows = 5000;
     private const int _DueRows = 5;
 

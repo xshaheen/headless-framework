@@ -210,6 +210,7 @@ public static class JobsCompensationScenarios
 
     public static async Task CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync(
         IServiceProvider services,
+        Func<Guid, CancellationToken, Task> lapseLeaseAsync,
         CancellationToken ct
     )
     {
@@ -230,8 +231,8 @@ public static class JobsCompensationScenarios
             var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
             var step = (await store.AcquireImmediateTimeJobsAsync([wfId], ct)).Single();
 
-            // Do NOT arm static compensation; let the claimed lease expire and recover through ReclaimStalledTimeJobsAsync.
-            await _WaitForReclaimToFailAsync(store, step.Id, ct);
+            // Do NOT arm static compensation; lapse the claimed lease and recover through ReclaimStalledTimeJobsAsync.
+            await _LapseAndReclaimToFailAsync(store, lapseLeaseAsync, step.Id, ct);
 
             await _RunCompletionStepAsync(store, wfId, ct);
             var run = await scheduler.GetWorkflowAsync(wfId, ct);
@@ -261,7 +262,7 @@ public static class JobsCompensationScenarios
             arm.Should().Be(JobCompensationArmOutcome.Armed);
 
             // Simulate crash before handler runs -> recover via lease expiry and reclaim.
-            await _WaitForReclaimToFailAsync(store, step.Id, ct);
+            await _LapseAndReclaimToFailAsync(store, lapseLeaseAsync, step.Id, ct);
             await _RunCompletionStepAsync(store, wfId, ct);
 
             var run = await scheduler.GetWorkflowAsync(wfId, ct);
@@ -295,7 +296,7 @@ public static class JobsCompensationScenarios
             reg.Outcome.Should().Be(JobCompensationRegistrationOutcome.Registered);
 
             // Step crashes after registering its undo -> lease expires and reclaim settles Failed.
-            await _WaitForReclaimToFailAsync(store, step.Id, ct);
+            await _LapseAndReclaimToFailAsync(store, lapseLeaseAsync, step.Id, ct);
 
             // CompleteWorkflowAsync publishes round 1 atomically with releasing the completion row.
             var completionToken = await _RunCompletionStepReturningTokenAsync(store, wfId, ct);
@@ -389,16 +390,8 @@ public static class JobsCompensationScenarios
 
             (await scheduler.CancelWorkflowAsync(wfId, ct)).Should().BeTrue();
 
-            // Wait until the queued lease expires, then run dispatch sweep BEFORE reclaim with a tiny grace.
-            var cancelledStep = await Eventually.UntilAsync(
-                async probeCt => await store.GetTimeJobByIdAsync(wfId, probeCt),
-                // wall-clock: compares against the database store's persisted lease expiry timestamp.
-                row => row is not null && row.Lease.ExpiresAt is { } exp && exp <= DateTimeOffset.UtcNow,
-                timeout: _WaitBudget,
-                interval: TimeSpan.FromMilliseconds(50),
-                cancellationToken: ct
-            );
-            cancelledStep.Should().NotBeNull();
+            // Lapse the queued lease deterministically, then run dispatch sweep BEFORE reclaim with a tiny grace.
+            await lapseLeaseAsync(wfId, ct);
 
             var sweep = await store.SweepExpiredWorkflowDispatchGraceAsync(
                 TimeSpan.FromMilliseconds(1),
@@ -1250,23 +1243,16 @@ public static class JobsCompensationScenarios
         (await store.UpdateTimeJobAsync(state, ct)).Should().Be(1);
     }
 
-    private static async Task _WaitForReclaimToFailAsync(
+    private static async Task _LapseAndReclaimToFailAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Func<Guid, CancellationToken, Task> lapseLeaseAsync,
         Guid jobId,
         CancellationToken ct
     )
     {
-        var settled = await Eventually.UntilAsync(
-            async probeCt =>
-            {
-                await store.ReclaimStalledTimeJobsAsync(probeCt);
-                return await store.GetTimeJobByIdAsync(jobId, probeCt);
-            },
-            row => row is not null && row.Status == JobStatus.Failed,
-            timeout: _WaitBudget,
-            interval: TimeSpan.FromMilliseconds(50),
-            cancellationToken: ct
-        );
+        await lapseLeaseAsync(jobId, ct);
+        await store.ReclaimStalledTimeJobsAsync(ct);
+        var settled = await store.GetTimeJobByIdAsync(jobId, ct);
         settled.Should().NotBeNull();
         settled!.Status.Should().Be(JobStatus.Failed);
     }
@@ -1286,15 +1272,33 @@ public static class JobsCompensationScenarios
         CancellationToken ct
     )
     {
-        await store.ReleaseWorkflowCompletionAsync(workflowId, ct);
-        var peeked = await store.GetEarliestTimeJobsAsync(ct);
-        var candidate = peeked.Jobs.Single(x =>
-            x.WorkflowId == workflowId && JobContract.IsWorkflowCompletionFunction(x.Function)
-        );
-        var claimed = (await store.QueueTimeJobsAsync([candidate], ct).ToArrayAsync(ct)).Single();
-        var token = JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation);
-        await store.CompleteWorkflowAsync(token, workflowId, ct);
-        return token;
+        const int attempts = 3;
+        for (var attempt = 1; ; attempt++)
+        {
+            (await store.ReleaseWorkflowCompletionAsync(workflowId, ct))
+                .Should()
+                .NotBeNull("releasing a ready workflow completion must stamp its due time");
+            var peeked = await store.GetEarliestTimeJobsAsync(ct);
+            var candidate = peeked.Jobs.SingleOrDefault(x =>
+                x.WorkflowId == workflowId && JobContract.IsWorkflowCompletionFunction(x.Function)
+            );
+            if (candidate is null)
+            {
+                if (attempt == attempts)
+                {
+                    throw new InvalidOperationException(
+                        $"Workflow {workflowId} completion row did not surface in GetEarliestTimeJobsAsync after {attempts} releases."
+                    );
+                }
+
+                continue;
+            }
+
+            var claimed = (await store.QueueTimeJobsAsync([candidate], ct).ToArrayAsync(ct)).Single();
+            var token = JobsLeaseTables.TimeJob(claimed.Id, claimed.Lease.Generation);
+            await store.CompleteWorkflowAsync(token, workflowId, ct);
+            return token;
+        }
     }
 }
 

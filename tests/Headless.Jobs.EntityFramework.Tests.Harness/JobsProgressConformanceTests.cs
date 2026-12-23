@@ -206,11 +206,7 @@ public abstract class JobsProgressConformanceTests<TFixture>(TFixture fixture) :
     public virtual async Task crash_recovery_keeps_progress_and_a_requeue_clears_it()
     {
         var ct = AbortToken;
-        await using var host = await fixture.StartHostAsync(
-            "progress-recovery",
-            fastMembership: true,
-            cancellationToken: ct
-        );
+        await using var host = await fixture.StartHostAsync("progress-recovery", ct);
         var owner = host.OwnerTag;
         var crashed = Guid.NewGuid();
         var failed = Guid.NewGuid();

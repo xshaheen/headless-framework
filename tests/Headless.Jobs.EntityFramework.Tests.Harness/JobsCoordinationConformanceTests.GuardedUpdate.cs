@@ -93,11 +93,16 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "Guarded",
-            // Due now, so the claim below takes it: a direct claim refuses a row that is not yet due.
-            ExecutionTime = DateTime.UtcNow.AddMilliseconds(500),
+            // Inserted in the future so the peek never races the 1-second cutoff, then moved past due before claiming.
+            ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
         };
         await persistence.AddTimeJobsAsync([job], ct);
         var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        await Fixture.ExecuteSqlAsync(
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", job.Id)
+        );
         (await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct)).Should().ContainSingle();
         (await Fixture.ReadTimeJobAsync(job.Id, ct)).Should().Be(((int)JobStatus.Queued, owner));
 
@@ -212,12 +217,17 @@ public abstract partial class JobsCoordinationConformanceTests<TFixture>
         {
             Id = Guid.NewGuid(),
             Function = "root",
-            // Due now, so the claim below takes it: a direct claim refuses a row that is not yet due.
-            ExecutionTime = DateTime.UtcNow.AddMilliseconds(500),
+            // Inserted in the future so the peek never races the 1-second cutoff, then moved past due before claiming.
+            ExecutionTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             Children = [child],
         };
         await persistence.AddTimeJobsAsync([root], ct);
         var due = (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs;
+        await Fixture.ExecuteSqlAsync(
+            $"UPDATE {Fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {Fixture.UtcNowOffsetSqlExpression(-10)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", root.Id)
+        );
         (await persistence.QueueTimeJobsAsync(due, ct).ToListAsync(ct)).Should().ContainSingle();
         (await Fixture.ReadTimeJobAsync(child.Id, ct)).Should().Be(((int)JobStatus.Idle, owner));
 

@@ -5,6 +5,7 @@ using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Workflows;
 
@@ -16,11 +17,23 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         _RunLiveAsync(JobsCompensationScenarios.ReverseOrderAcrossTopologiesAndCatchAsync);
 
     [Fact]
-    public Task crash_points_around_arming_invocation_effect_and_round_publication() =>
-        _RunStoppedAsync(
-            JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync,
-            leaseDuration: TimeSpan.FromSeconds(1)
+    public Task crash_points_around_arming_invocation_effect_and_round_publication()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 17, 12, 0, 0, TimeSpan.Zero));
+        return _RunStoppedAsync(
+            (services, ct) =>
+                JobsCompensationScenarios.CrashPointsAroundArmingInvocationEffectAndRoundPublicationAsync(
+                    services,
+                    (_, _) =>
+                    {
+                        clock.Advance(TimeSpan.FromMinutes(10));
+                        return Task.CompletedTask;
+                    },
+                    ct
+                ),
+            timeProvider: clock
         );
+    }
 
     [Fact]
     public Task undo_read_visibility_and_write_refusal() =>
@@ -126,13 +139,19 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
 
     private async Task _RunStoppedAsync(
         Func<IServiceProvider, CancellationToken, Task> scenario,
-        TimeSpan? leaseDuration = null
+        TimeSpan? leaseDuration = null,
+        TimeProvider? timeProvider = null
     )
     {
         using var host = new HostBuilder()
             .UseEnvironment(Headless.EnvironmentNames.Test)
             .ConfigureServices(services =>
             {
+                if (timeProvider is not null)
+                {
+                    services.AddSingleton(timeProvider);
+                }
+
                 services.AddHeadlessJobs(jobs =>
                 {
                     jobs.AddModule<CompensationTestModule>();

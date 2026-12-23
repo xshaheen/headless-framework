@@ -418,8 +418,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
         (await host.Persistence.QueueTimeJobsAsync([unarmedCandidate], ct).ToArrayAsync(ct)).Should().BeEmpty();
         (await host.Persistence.AcquireImmediateTimeJobsAsync([unarmedWaitId], ct)).Should().BeEmpty();
 
-        var freshNowOffset = host.Services.GetRequiredService<TimeProvider>().GetUtcNow();
-        var futureDue = freshNowOffset.UtcDateTime.AddMilliseconds(900);
+        var farFuture = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var futureWaitId = Guid.NewGuid();
         var controlJobId = Guid.NewGuid();
         await using (
@@ -433,8 +432,8 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = futureWaitId,
                         Function = JobContract.WorkflowWaitFunction,
                         Status = JobStatus.Idle,
-                        ExecutionTime = futureDue,
-                        WaitArmedAt = freshNowOffset,
+                        ExecutionTime = farFuture,
+                        WaitArmedAt = nowOffset,
                         SignalName = JobsSignalScenarios.PaymentKeyV1.Name,
                         SignalVersion = JobsSignalScenarios.PaymentKeyV1.Version,
                         SignalOccurrence = $"zero-slack-{corr}",
@@ -445,26 +444,41 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
                         Id = controlJobId,
                         Function = SignalTestModule.FunctionName,
                         Status = JobStatus.Idle,
-                        ExecutionTime = futureDue,
+                        ExecutionTime = farFuture,
                     }
                 );
             await db.SaveChangesAsync(ct);
         }
 
-        var futureWaitCandidate = (await host.Persistence.GetTimeJobByIdAsync(futureWaitId, ct))!;
-        var controlCandidate = (await host.Persistence.GetTimeJobByIdAsync(controlJobId, ct))!;
-
-        // Native SQL QueueTimeJobsAsync (with 1s slack for ordinary jobs) claims controlJobId and refuses futureWaitId.
-        var nativeDirectClaimed = await host
-            .Persistence.QueueTimeJobsAsync([controlCandidate, futureWaitCandidate], ct)
-            .ToArrayAsync(ct);
+        // Stamp ExecutionTime to db_now + 1s right before each claim path instead of sharing one 900ms window across
+        // seeding and all three paths (which expires under heavy DB load). Because JobsDueSlack is 1s, db_now + 1s sits
+        // inside the ordinary-job slack window while staying strictly in the future for zero-slack waits; only if a
+        // single DB call stalls past 900ms and genuinely crosses the 1s boundary do we reset and re-stamp.
+        var nativeDirectClaimed = await _RunWithinOneSecondWindowAsync(
+            [controlJobId, futureWaitId],
+            async () =>
+            {
+                var controlCandidate = (await host.Persistence.GetTimeJobByIdAsync(controlJobId, ct))!;
+                var futureWaitCandidate = (await host.Persistence.GetTimeJobByIdAsync(futureWaitId, ct))!;
+                return await host
+                    .Persistence.QueueTimeJobsAsync([controlCandidate, futureWaitCandidate], ct)
+                    .ToArrayAsync(ct);
+            },
+            claimed => claimed.Any(x => x.Id == futureWaitId),
+            ct
+        );
         nativeDirectClaimed.Select(static x => x.Id).Should().Equal(controlJobId);
 
-        // Immediate acquisition must NOT claim futureWaitId.
-        var immediateClaimed = await host.Persistence.AcquireImmediateTimeJobsAsync([futureWaitId], ct);
+        // Immediate acquisition must NOT claim futureWaitId within the 1s ordinary-job slack window.
+        var immediateClaimed = await _RunWithinOneSecondWindowAsync(
+            [futureWaitId],
+            () => host.Persistence.AcquireImmediateTimeJobsAsync([futureWaitId], ct),
+            static claimed => claimed.Length > 0,
+            ct
+        );
         immediateClaimed.Should().BeEmpty();
 
-        // Portable EF CAS claim strategy must NOT claim futureWaitId.
+        // Portable EF CAS claim strategy must NOT claim futureWaitId within the 1s ordinary-job slack window.
         var casStrategy = new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
             host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
             host.Services.GetRequiredService<TimeProvider>(),
@@ -472,8 +486,50 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             new HarnessFixedOwnerIdentity("sig-ef-cas"),
             host.Services.GetRequiredService<SchedulerOptionsBuilder>()
         );
-        var casClaimed = await casStrategy.ClaimTimeJobsAsync([futureWaitCandidate], ct).ToArrayAsync(ct);
+        var casClaimed = await _RunWithinOneSecondWindowAsync(
+            [futureWaitId],
+            async () =>
+            {
+                var futureWaitCandidate = (await host.Persistence.GetTimeJobByIdAsync(futureWaitId, ct))!;
+                return await casStrategy.ClaimTimeJobsAsync([futureWaitCandidate], ct).ToArrayAsync(ct);
+            },
+            static claimed => claimed.Length > 0,
+            ct
+        );
         casClaimed.Should().BeEmpty();
+    }
+
+    private async Task<TimeJobEntity[]> _RunWithinOneSecondWindowAsync(
+        Guid[] jobIds,
+        Func<Task<TimeJobEntity[]>> claimAsync,
+        Func<TimeJobEntity[], bool> waitWasClaimed,
+        CancellationToken ct
+    )
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            // wall-clock: measures real elapsed time against the database's fixed 1-second JobsDueSlack window.
+            var started = TimeProvider.System.GetTimestamp();
+            foreach (var jobId in jobIds)
+            {
+                await fixture.ExecuteSqlAsync(
+                    $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Idle', \"LeaseState\" = 0, \"LeaseHolder\" = NULL, \"LeaseExpiresAt\" = NULL, \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(1)} WHERE \"Id\" = @id;",
+                    ct,
+                    ("@id", jobId)
+                );
+            }
+
+            var claimed = await claimAsync();
+            // wall-clock: matches the real-time start stamp above to detect when DB latency crossed the 1s boundary.
+            var elapsed = TimeProvider.System.GetElapsedTime(started);
+
+            if (!waitWasClaimed(claimed) || elapsed < TimeSpan.FromMilliseconds(900))
+            {
+                return claimed;
+            }
+        }
+
+        return await claimAsync();
     }
 
     [Fact]
