@@ -75,30 +75,16 @@ internal sealed class EnumNamingRequestRewriter
             return RequestEnumText.RefuseAsync(context, refused);
         }
 
-        return _form.Length == 0 || !RequestEnumText.HasReadableForm(context)
-            ? _next(context)
-            : _InvokeWithFormAsync(context);
+        return _form.Length == 0 || !RequestForm.IsReadable(context) ? _next(context) : _InvokeWithFormAsync(context);
     }
 
     private async Task _InvokeWithFormAsync(HttpContext context)
     {
-        IFormCollection form;
-
-        try
-        {
-            form = await context.Request.ReadFormAsync(context.RequestAborted).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is InvalidDataException or IOException)
-        {
-            // A malformed or oversized form is ASP.NET Core's to answer: it caches the failed read and turns it into its
-            // own 400 when it binds, where escaping here would surface as a 500.
-            await _next(context).ConfigureAwait(false);
-
-            return;
-        }
-
         // A re-executed request, such as an error page's, still carries the form the first endpoint rewrote.
-        if (_RewriteForm(context.Request, (form as RewrittenFormCollection)?.Source ?? form) is { } refused)
+        if (
+            await RequestForm.TryReadAsync(context).ConfigureAwait(false) is { } form
+            && _RewriteForm(context.Request, (form as RewrittenFormCollection)?.Source ?? form) is { } refused
+        )
         {
             await RequestEnumText.RefuseAsync(context, refused).ConfigureAwait(false);
 
@@ -338,7 +324,8 @@ internal sealed class EnumNamingRequestRewriter
         {
             foreach (var bound in _form)
             {
-                if (form.TryGetValue(bound.Value.Name, out var raw))
+                // A field sent blank, once or repeated, may be dropped before it binds: TreatBlankFormValuesAsMissing().
+                if (form.TryGetValue(bound.Value.Name, out var raw) && !RequestForm.IsBlank(raw))
                 {
                     if (!_TryRewrite(bound, raw, out var rewritten))
                     {
@@ -354,7 +341,7 @@ internal sealed class EnumNamingRequestRewriter
         {
             foreach (var (key, raw) in form)
             {
-                if (_FindForm(_WithoutIndexes(key)) is not { } bound)
+                if (RequestForm.IsBlank(raw) || _FindForm(_WithoutIndexes(key)) is not { } bound)
                 {
                     continue;
                 }

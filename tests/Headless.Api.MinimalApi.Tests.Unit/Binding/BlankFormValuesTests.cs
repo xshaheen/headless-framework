@@ -13,6 +13,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Primitives;
 
 namespace Tests.Binding;
 
@@ -107,6 +108,7 @@ public sealed class BlankFormValuesTests : TestBase
 
         // when
         using var blank = await _PostAsync(app, "/forms/size", multipart: false, ("size", ""), ("other", "x"));
+        using var repeated = await _PostAsync(app, "/forms/size", multipart: false, ("size", ""), ("size", " "));
         using var sent = await _PostAsync(
             app,
             "/forms/size",
@@ -117,6 +119,7 @@ public sealed class BlankFormValuesTests : TestBase
 
         // then
         (await blank.Content.ReadAsStringAsync(AbortToken)).Should().Be("none");
+        (await repeated.Content.ReadAsStringAsync(AbortToken)).Should().Be("none");
         (await sent.Content.ReadAsStringAsync(AbortToken)).Should().Be("ExtraLarge");
     }
 
@@ -159,6 +162,95 @@ public sealed class BlankFormValuesTests : TestBase
         (await response.Content.ReadAsStringAsync(AbortToken))
             .Should()
             .Be("""{"phones":["","0123"],"rows":[{"name":"","note":""},{"name":"Pen","note":null}]}""");
+    }
+
+    [Fact]
+    public async Task should_drop_the_blank_fields_of_an_item_that_was_sent_as_a_file()
+    {
+        // given
+        await using var app = await _StartAsync();
+        using var content = new MultipartFormDataContent
+        {
+            { new StringContent(""), "Pages[0].Number" },
+            { new StringContent("first"), "Pages[0].Scan", "first.pdf" },
+            { new StringContent("2"), "Pages[1].Number" },
+            { new StringContent("second"), "Pages[1].Scan", "second.pdf" },
+        };
+
+        // when
+        using var response = await app.GetTestClient().PostAsync("/forms/scans", content, AbortToken);
+
+        // then
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("first.pdf=none;second.pdf=2");
+    }
+
+    [Theory]
+    [InlineData("/forms/named-scans", "Pages[front]")]
+    [InlineData("/forms/numbered-scans", "Pages[7]")]
+    public async Task should_keep_an_entry_of_a_dictionary_that_was_sent_as_a_file(string url, string entry)
+    {
+        // given
+        await using var app = await _StartAsync();
+        using var content = new MultipartFormDataContent
+        {
+            { new StringContent(""), $"{entry}.Number" },
+            { new StringContent("scan"), $"{entry}.Scan", "scan.pdf" },
+        };
+
+        // when
+        using var response = await app.GetTestClient().PostAsync(url, content, AbortToken);
+
+        // then
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("scan.pdf=none");
+    }
+
+    [Fact]
+    public async Task should_drop_a_blank_entry_of_a_dictionary()
+    {
+        // given
+        await using var app = await _StartAsync();
+
+        // when
+        using var response = await _PostAsync(
+            app,
+            "/forms/labels",
+            multipart: false,
+            ("Labels[color]", ""),
+            ("Labels[size]", "xl")
+        );
+
+        // then
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("size=xl");
+    }
+
+    [Fact]
+    public async Task should_not_copy_every_index_of_a_deeply_indexed_form()
+    {
+        // given: about 2 MB of keys, within ASP.NET Core's default limits on the count and length of form fields
+        await using var app = await _StartAsync();
+        var endpoint = app
+            .Services.GetRequiredService<EndpointDataSource>()
+            .Endpoints.OfType<RouteEndpoint>()
+            .Single(x => string.Equals(x.RoutePattern.RawText, "/forms/size", StringComparison.Ordinal));
+        var indexes = string.Concat(Enumerable.Repeat("[0]", 680));
+        var fields = Enumerable
+            .Range(0, 1_000)
+            .ToDictionary(x => $"a{x}{indexes}", static _ => new StringValues("x"), StringComparer.Ordinal);
+        fields.Add("size", "");
+        await using var scope = app.Services.CreateAsyncScope();
+        var context = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        context.Request.Method = HttpMethods.Post;
+        context.Request.Form = new FormCollection(fields);
+
+        // when: the form is already read, so the whole endpoint runs on this thread
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var running = endpoint.RequestDelegate!(context);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        await running;
+
+        // then
+        context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+        allocated.Should().BeLessThan(4 * 1024 * 1024);
     }
 
     [Fact]
@@ -363,6 +455,12 @@ public sealed class BlankFormValuesTests : TestBase
             string.Join(';', form.Select(field => $"{field.Key}={string.Join(',', field.Value!)}"))
         );
         group.MapPost("/order", ([FromForm] Order order) => order);
+        group.MapPost("/labels", ([FromForm] Tagged tagged) =>
+            string.Join(';', tagged.Labels.Select(label => $"{label.Key}={label.Value}"))
+        );
+        group.MapPost("/scans", ([FromForm] Scans scans) => _Describe(scans.Pages));
+        group.MapPost("/named-scans", ([FromForm] NamedScans scans) => _Describe(scans.Pages.Values));
+        group.MapPost("/numbered-scans", ([FromForm] NumberedScans scans) => _Describe(scans.Pages.Values));
         group.MapPost("/upload", (IFormFile file, [FromForm] string? title) =>
             $"{file.FileName} {file.Length} {title ?? "none"}"
         );
@@ -376,6 +474,9 @@ public sealed class BlankFormValuesTests : TestBase
             .MapPost("/limited", ([FromForm] Profile profile, HandlerCalls calls) => calls.Ran(profile))
             .WithFormOptions(valueCountLimit: 2);
     }
+
+    private static string _Describe(IEnumerable<ScannedPage> pages) =>
+        string.Join(';', pages.Select(page => $"{page.Scan?.FileName}={page.Number ?? "none"}"));
 
     public sealed class Profile
     {
@@ -407,6 +508,33 @@ public sealed class BlankFormValuesTests : TestBase
         public string? Name { get; init; }
 
         public string? Note { get; init; }
+    }
+
+    public sealed class Tagged
+    {
+        public Dictionary<string, string> Labels { get; init; } = [];
+    }
+
+    public sealed class Scans
+    {
+        public List<ScannedPage> Pages { get; init; } = [];
+    }
+
+    public sealed class NamedScans
+    {
+        public Dictionary<string, ScannedPage> Pages { get; init; } = [];
+    }
+
+    public sealed class NumberedScans
+    {
+        public Dictionary<int, ScannedPage> Pages { get; init; } = [];
+    }
+
+    public sealed class ScannedPage
+    {
+        public string? Number { get; init; }
+
+        public IFormFile? Scan { get; init; }
     }
 
     public enum Size

@@ -86,47 +86,35 @@ internal sealed class EnumNumberGuard
             return RequestEnumText.RefuseAsync(context, failed);
         }
 
-        if (_form.Length == 0 || !RequestEnumText.HasReadableForm(context))
+        if (_form.Length == 0 || !RequestForm.IsReadable(context))
         {
             return _next(context);
         }
 
         // ASP.NET Core reads the form before it binds, so reading it here costs nothing extra; awaiting it costs a state
         // machine only when the body has not arrived yet.
-        var reading = request.ReadFormAsync(context.RequestAborted);
+        var reading = RequestForm.TryReadAsync(context);
 
         if (!reading.IsCompletedSuccessfully)
         {
             return _InvokeAfterFormAsync(context, reading);
         }
 
-#pragma warning disable CA1849 // False positive: the task completed successfully above, so Result returns without blocking.
-        failed = _CheckForm(reading.Result);
+#pragma warning disable CA1849 // False positive: the read completed successfully above, so Result returns without blocking.
+        return _AnswerAsync(context, reading.Result);
 #pragma warning restore CA1849
-
-        return failed is null ? _next(context) : RequestEnumText.RefuseAsync(context, failed);
     }
 
-    private async Task _InvokeAfterFormAsync(HttpContext context, Task<IFormCollection> reading)
+    private async Task _InvokeAfterFormAsync(HttpContext context, ValueTask<IFormCollection?> reading)
     {
-        IFormCollection form;
+        await _AnswerAsync(context, await reading.ConfigureAwait(false)).ConfigureAwait(false);
+    }
 
-        try
-        {
-            form = await reading.ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is InvalidDataException or IOException)
-        {
-            // A malformed or oversized form is ASP.NET Core's to answer: it caches the failed read and turns it into its
-            // own 400 when it binds, where escaping here would surface as a 500.
-            await _next(context).ConfigureAwait(false);
-
-            return;
-        }
-
-        var failed = _CheckForm(form);
-
-        await (failed is null ? _next(context) : RequestEnumText.RefuseAsync(context, failed)).ConfigureAwait(false);
+    private Task _AnswerAsync(HttpContext context, IFormCollection? form)
+    {
+        return form is not null && _CheckForm(form) is { } failed
+            ? RequestEnumText.RefuseAsync(context, failed)
+            : _next(context);
     }
 
     private string? _CheckRoute(HttpRequest request)

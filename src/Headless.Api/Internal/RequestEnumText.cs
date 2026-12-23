@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api.Resources;
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -49,12 +48,4 @@ internal static class RequestEnumText
 
         return TypedResults.Problem(creator.BadRequest(error.Description, error)).ExecuteAsync(context);
     }
-
-    /// <summary>
-    /// Whether the request carries a form that may be read before binding. One that failed the antiforgery check throws
-    /// when read, so ASP.NET Core has to answer it.
-    /// </summary>
-    public static bool HasReadableForm(HttpContext context) =>
-        context.Features.Get<IAntiforgeryValidationFeature>() is not { IsValid: false }
-        && context.Request.HasFormContentType;
 }

@@ -24,14 +24,6 @@ internal sealed class BlankFormValues
     /// <summary>Wraps <paramref name="endpoint"/>'s request delegate when its handler binds a form.</summary>
     public static void Apply(EndpointBuilder endpoint)
     {
-        // A group and an explicit call on the same endpoint must not wrap it twice.
-        if (endpoint.Metadata.Contains(AppliedMarker.Instance))
-        {
-            return;
-        }
-
-        endpoint.Metadata.Add(AppliedMarker.Instance);
-
         // An endpoint that binds no form may read the body itself, so reading it here would take it away.
         if (
             endpoint.RequestDelegate is { } next
@@ -83,27 +75,15 @@ internal sealed class BlankFormValues
 
     private Task _InvokeAsync(HttpContext context)
     {
-        return RequestEnumText.HasReadableForm(context) ? _InvokeWithFormAsync(context) : _next(context);
+        return RequestForm.IsReadable(context) ? _InvokeWithFormAsync(context) : _next(context);
     }
 
     private async Task _InvokeWithFormAsync(HttpContext context)
     {
-        IFormCollection form;
-
-        try
-        {
-            form = await context.Request.ReadFormAsync(context.RequestAborted).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is InvalidDataException or IOException)
-        {
-            // A malformed or oversized form is ASP.NET Core's to answer: it caches the failed read and turns it into its
-            // own 400 when it binds, where escaping here would surface as a 500.
-            await _next(context).ConfigureAwait(false);
-
-            return;
-        }
-
-        if (_WithoutBlanks(form) is not { } sent)
+        if (
+            await RequestForm.TryReadAsync(context).ConfigureAwait(false) is not { } form
+            || _WithoutBlanks(form) is not { } sent
+        )
         {
             await _next(context).ConfigureAwait(false);
 
@@ -125,20 +105,19 @@ internal sealed class BlankFormValues
 
     private static FormCollection? _WithoutBlanks(IFormCollection form)
     {
-        if (!form.Any(static field => _IsBlank(field.Value)))
+        if (!form.Any(static field => RequestForm.IsBlank(field.Value)))
         {
             return null;
         }
 
-        var sentItems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var (key, values) in form)
-        {
-            if (!_IsBlank(values))
-            {
-                sentItems.UnionWith(_ItemsOf(key));
-            }
-        }
+        // Sorted, so one search tells whether an item was sent. Listing every item of every key would let a small form
+        // of deeply indexed keys fill the memory.
+        string[] sentKeys =
+        [
+            .. form.Where(static field => !RequestForm.IsBlank(field.Value)).Select(static field => field.Key),
+            .. form.Files.Select(static file => file.Name),
+        ];
+        Array.Sort(sentKeys, StringComparer.OrdinalIgnoreCase);
 
         var sent = new Dictionary<string, StringValues>(form.Count, StringComparer.OrdinalIgnoreCase);
 
@@ -146,46 +125,62 @@ internal sealed class BlankFormValues
         {
             // ASP.NET Core reads a collection up to its first missing index, so dropping a blank item would lose every
             // item after it.
-            if (!_IsBlank(values) || !_ItemsOf(key).All(sentItems.Contains))
+            if (!RequestForm.IsBlank(values) || (_ItemOf(key) is { } item && !_IsSent(sentKeys, item)))
             {
                 sent.Add(key, values);
             }
         }
 
-        return sent.Count == form.Count ? null : new FormCollection(sent, form.Files);
-    }
-
-    private static bool _IsBlank(StringValues values)
-    {
-        for (var index = 0; index < values.Count; index++)
+        if (sent.Count == form.Count)
         {
-            if (!string.IsNullOrWhiteSpace(values[index]))
+            return null;
+        }
+
+        // ASP.NET Core finds the entries of a dictionary by their fields, never by their files, so an entry left with only
+        // a file would take the upload with it.
+        foreach (var file in form.Files)
+        {
+            if (file.Name.Contains('[', StringComparison.Ordinal))
             {
-                return false;
+                sent.TryAdd(file.Name, "");
             }
         }
 
-        return true;
+        return new FormCollection(sent, form.Files);
     }
 
-    // The collection items a key belongs to: "Rows[0]" and "Rows[0].Tags[1]" for "Rows[0].Tags[1].Name".
-    private static IEnumerable<string> _ItemsOf(string key)
+    // The innermost collection item a key belongs to: "Rows[0].Tags[1]" for "Rows[0].Tags[1].Name". A field sent for it
+    // was sent for the items around it too.
+    private static string? _ItemOf(string key)
     {
-        for (var open = key.IndexOf('[', StringComparison.Ordinal); open >= 0; open = key.IndexOf('[', open + 1))
+        for (var close = key.LastIndexOf(']'); close > 0; )
         {
-            var close = key.IndexOf(']', open);
+            var open = key.LastIndexOf('[', close);
 
-            if (close < 0)
+            if (open < 0)
             {
-                yield break;
+                return null;
             }
 
             // A dictionary's key is not a position, so leaving one out hides nothing.
             if (close > open + 1 && key.AsSpan()[(open + 1)..close].IndexOfAnyExceptInRange('0', '9') < 0)
             {
-                yield return key[..(close + 1)];
+                return key[..(close + 1)];
             }
+
+            close = key.LastIndexOf(']', open);
         }
+
+        return null;
+    }
+
+    // The keys that start with an item sort right after it, so only the first one at or after it can match.
+    private static bool _IsSent(string[] sentKeys, string item)
+    {
+        var index = Array.BinarySearch(sentKeys, item, StringComparer.OrdinalIgnoreCase);
+        index = index < 0 ? ~index : index;
+
+        return index < sentKeys.Length && sentKeys[index].StartsWith(item, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool _BindsForm(MethodInfo method)
@@ -207,9 +202,4 @@ internal sealed class BlankFormValues
         || type == typeof(IFormFileCollection)
         || type == typeof(IFormCollection)
         || type == typeof(IReadOnlyList<IFormFile>);
-
-    private sealed class AppliedMarker
-    {
-        public static readonly AppliedMarker Instance = new();
-    }
 }
