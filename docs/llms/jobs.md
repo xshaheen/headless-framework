@@ -176,6 +176,8 @@ builder.Services.AddHeadlessJobs(options =>
     {
         retention.Succeeded = TimeSpan.FromDays(1); // default: null (kept forever); also DueDone, Cancelled, Skipped
         retention.Failed = TimeSpan.FromDays(15); // default: null (kept forever)
+        retention.CronOccurrenceSucceeded = TimeSpan.FromDays(15); // default: null (follows Succeeded)
+        retention.CronOccurrenceFailed = TimeSpan.FromDays(30); // default: null (follows Failed)
     });
     options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
     options.SetExceptionHandler<MyJobExceptionHandler>();

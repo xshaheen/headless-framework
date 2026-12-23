@@ -219,6 +219,123 @@ public static class JobsRetentionScenarios
         remaining.Select(x => x.Id).Should().BeEquivalentTo(kept.Select(x => x.Id));
     }
 
+    /// <summary>
+    /// A cron occurrence is held to the cron window of its status when one is set, and time jobs never are. The
+    /// definition's last run stays whatever its age.
+    /// </summary>
+    public static async Task HoldsOccurrencesToTheirOwnWindowsAsync(
+        IJobsRetentionBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var cron = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
+        var idleCron = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
+        TimeJobEntity[] expiredJobs =
+        [
+            _Job(backend, JobStatus.Succeeded, TimeSpan.FromHours(48)),
+            _Job(backend, JobStatus.Failed, TimeSpan.FromDays(16)),
+        ];
+        var keptJob = _Job(backend, JobStatus.Failed, TimeSpan.FromDays(6));
+        await backend.Store.AddTimeJobsAsync([.. expiredJobs, keptJob], cancellationToken);
+        CronJobOccurrenceEntity<CronJobEntity>[] expired =
+        [
+            _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromDays(16)),
+            _Occurrence(backend, cron, JobStatus.Failed, TimeSpan.FromDays(6)),
+        ];
+        CronJobOccurrenceEntity<CronJobEntity>[] kept =
+        [
+            _Occurrence(backend, cron, JobStatus.Failed, TimeSpan.FromDays(4)),
+            _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(48)),
+            _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(1)),
+            _Occurrence(backend, idleCron, JobStatus.Succeeded, TimeSpan.FromDays(17)),
+        ];
+        await backend.Store.InsertCronJobOccurrencesAsync([.. expired, .. kept], cancellationToken);
+
+        var result = await backend.Store.PurgeFinishedJobsAsync(
+            _Request with
+            {
+                CronOccurrenceSucceededRetention = TimeSpan.FromDays(15),
+                CronOccurrenceFailedRetention = TimeSpan.FromDays(5),
+            },
+            cancellationToken
+        );
+
+        result
+            .Should()
+            .Be(
+                new FinishedJobPurgeResult
+                {
+                    PurgedTimeJobs = expiredJobs.Length,
+                    PurgedCronJobOccurrences = expired.Length,
+                }
+            );
+        await _AssertOnlyRemainAsync(backend, expiredJobs, [keptJob], cancellationToken);
+        await _AssertOnlyOccurrencesRemainAsync(backend, [cron, idleCron], kept, cancellationToken);
+    }
+
+    /// <summary>
+    /// An unset cron window applies the general one of the same status, and a cron window alone deletes no time job.
+    /// </summary>
+    public static async Task AppliesTheGeneralWindowToOccurrencesWithoutTheirOwnAsync(
+        IJobsRetentionBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var cron = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
+        TimeJobEntity[] jobs =
+        [
+            _Job(backend, JobStatus.Succeeded, _PastFailed),
+            _Job(backend, JobStatus.Failed, _PastFailed),
+        ];
+        await backend.Store.AddTimeJobsAsync(jobs, cancellationToken);
+        var succeeded = _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(48));
+        var failed = _Occurrence(backend, cron, JobStatus.Failed, _PastFailed);
+        var last = _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(1));
+        await backend.Store.InsertCronJobOccurrencesAsync([succeeded, failed, last], cancellationToken);
+
+        var cronOnly = await backend.Store.PurgeFinishedJobsAsync(
+            new FinishedJobPurgeRequest
+            {
+                CronOccurrenceFailedRetention = TimeSpan.FromDays(15),
+                MaxBatchSize = 500,
+                MaxBatches = 1,
+            },
+            cancellationToken
+        );
+
+        cronOnly.Should().Be(new FinishedJobPurgeResult { PurgedCronJobOccurrences = 1 });
+        await _AssertOnlyRemainAsync(backend, [], jobs, cancellationToken);
+        await _AssertOnlyOccurrencesRemainAsync(backend, [cron], [succeeded, last], cancellationToken);
+
+        var general = await backend.Store.PurgeFinishedJobsAsync(
+            _Request with
+            {
+                CronOccurrenceFailedRetention = TimeSpan.FromDays(30),
+            },
+            cancellationToken
+        );
+
+        general.Should().Be(new FinishedJobPurgeResult { PurgedTimeJobs = 2, PurgedCronJobOccurrences = 1 });
+        await _AssertOnlyOccurrencesRemainAsync(backend, [cron], [last], cancellationToken);
+
+        var otherCron = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
+        var otherFailed = _Occurrence(backend, otherCron, JobStatus.Failed, _PastFailed);
+        var otherKept = _Occurrence(backend, otherCron, JobStatus.Skipped, _PastFailed);
+        var otherLast = _Occurrence(backend, otherCron, JobStatus.Succeeded, TimeSpan.FromHours(1));
+        await backend.Store.InsertCronJobOccurrencesAsync([otherFailed, otherKept, otherLast], cancellationToken);
+
+        var failedFollowsGeneral = await backend.Store.PurgeFinishedJobsAsync(
+            _Request with
+            {
+                CronOccurrenceSucceededRetention = TimeSpan.FromDays(30),
+            },
+            cancellationToken
+        );
+
+        failedFollowsGeneral.Should().Be(new FinishedJobPurgeResult { PurgedCronJobOccurrences = 1 });
+        await _AssertOnlyOccurrencesRemainAsync(backend, [otherCron], [otherKept, otherLast], cancellationToken);
+    }
+
     /// <summary>Occurrences are bounded by the same batch size, oldest first.</summary>
     public static async Task DeletesOccurrencesInBoundedBatchesAsync(
         IJobsRetentionBackend backend,
@@ -386,6 +503,20 @@ public static class JobsRetentionScenarios
                 .Should()
                 .NotBeNull("the {0} job must be kept", job.Status);
         }
+    }
+
+    private static async Task _AssertOnlyOccurrencesRemainAsync(
+        IJobsRetentionBackend backend,
+        Guid[] cronJobIds,
+        CronJobOccurrenceEntity<CronJobEntity>[] kept,
+        CancellationToken cancellationToken
+    )
+    {
+        var remaining = await backend.Store.GetAllCronJobOccurrencesAsync(
+            x => ((IEnumerable<Guid>)cronJobIds).Contains(x.CronJobId),
+            cancellationToken
+        );
+        remaining.Select(x => x.Id).Should().BeEquivalentTo(kept.Select(x => x.Id));
     }
 
     /// <summary>Links the jobs parent to child in order, so the first one is the root.</summary>

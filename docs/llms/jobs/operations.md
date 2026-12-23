@@ -208,6 +208,7 @@ options.ConfigureRetention(retention =>
 {
     retention.Succeeded = TimeSpan.FromHours(24);
     retention.Failed = TimeSpan.FromDays(15);
+    retention.CronOccurrenceSucceeded = TimeSpan.FromDays(15); // optional: longer history for recurring jobs
 });
 ```
 
@@ -217,13 +218,17 @@ options.ConfigureRetention(retention =>
 | --- | --- | --- |
 | `Succeeded` | `null` (kept forever) | `Succeeded`, `DueDone`, `Cancelled`, and `Skipped` |
 | `Failed` | `null` (kept forever) | `Failed` |
+| `CronOccurrenceSucceeded` | `null` (follows `Succeeded`) | Cron occurrences in the `Succeeded` window's statuses |
+| `CronOccurrenceFailed` | `null` (follows `Failed`) | `Failed` cron occurrences |
+
+When a cron occurrence window is set, it replaces the general window for occurrences of those statuses, and time jobs keep following the general one. To delete time jobs but keep cron occurrences indefinitely, set the cron windows to the longest allowed value, because `null` follows the general window.
 
 - **Validation.** A window that is zero, negative, or longer than 36,500 days fails startup.
 - **When a run expires.** The window counts from `ExecutedAt`, on the store's clock. A run without an `ExecutedAt` is kept.
 - **What goes with a run.** Its attempt history and its stored checkpoint.
 - **Chains.** A chain is deleted whole, once every member is finished and past the window of its own status. Until then every member stays.
 - **Kept whatever their age.** `Idle`, `Queued`, and `InProgress` runs, [keyed jobs](scheduling.md), and workflow members, which follow `SetWorkflowRetention`.
-- **Cron occurrences.** Each definition keeps its most recent started or finished occurrence, so the dashboard still shows its last run. An occurrence later than the definition's reconciled schedule position stays until the schedule passes it.
+- **Cron occurrences.** Whatever the windows, each definition keeps its most recent started or finished occurrence, so the dashboard still shows its last run. An occurrence later than the definition's reconciled schedule position stays until the schedule passes it.
 - **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to 500 chains or 500 occurrences, and deletes at most 10,000 of each per pass. A large backlog therefore drains over several passes. A failed purge is logged and retried on the next pass, and does not stop the rest of the sweep.
 - **Hosts.** A host with `DisableBackgroundServices()` purges nothing.
 - **Idempotent enqueues.** A duplicate enqueue returns the first run's id. When the idempotency window outlives the retention window, that id may name a run that was already deleted.

@@ -17,6 +17,8 @@ public sealed class JobsRetentionOptionsRegistrationTests
 
         options.Succeeded.Should().BeNull();
         options.Failed.Should().BeNull();
+        options.CronOccurrenceSucceeded.Should().BeNull();
+        options.CronOccurrenceFailed.Should().BeNull();
         options.IsEnabled.Should().BeFalse();
     }
 
@@ -26,6 +28,20 @@ public sealed class JobsRetentionOptionsRegistrationTests
         var options = _Resolve(jobs => jobs.ConfigureRetention(_Section(("Succeeded", "1.00:00:00"))));
 
         options.Succeeded.Should().Be(TimeSpan.FromDays(1));
+        options.Failed.Should().BeNull();
+        options.IsEnabled.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("CronOccurrenceSucceeded")]
+    [InlineData("CronOccurrenceFailed")]
+    public void a_cron_occurrence_window_binds_and_turns_retention_on_by_itself(string key)
+    {
+        var options = _Resolve(jobs => jobs.ConfigureRetention(_Section((key, "15.00:00:00"))));
+
+        options.CronOccurrenceSucceeded.Should().Be(key is "CronOccurrenceSucceeded" ? TimeSpan.FromDays(15) : null);
+        options.CronOccurrenceFailed.Should().Be(key is "CronOccurrenceFailed" ? TimeSpan.FromDays(15) : null);
+        options.Succeeded.Should().BeNull();
         options.Failed.Should().BeNull();
         options.IsEnabled.Should().BeTrue();
     }
@@ -54,9 +70,15 @@ public sealed class JobsRetentionOptionsRegistrationTests
     {
         var succeeded = () => _Resolve(jobs => jobs.ConfigureRetention(r => r.Succeeded = TimeSpan.FromDays(days)));
         var failed = () => _Resolve(jobs => jobs.ConfigureRetention(r => r.Failed = TimeSpan.FromDays(days)));
+        var cronSucceeded = () =>
+            _Resolve(jobs => jobs.ConfigureRetention(r => r.CronOccurrenceSucceeded = TimeSpan.FromDays(days)));
+        var cronFailed = () =>
+            _Resolve(jobs => jobs.ConfigureRetention(r => r.CronOccurrenceFailed = TimeSpan.FromDays(days)));
 
         succeeded.Should().Throw<OptionsValidationException>();
         failed.Should().Throw<OptionsValidationException>();
+        cronSucceeded.Should().Throw<OptionsValidationException>();
+        cronFailed.Should().Throw<OptionsValidationException>();
     }
 
     private static IConfiguration _Section(params (string Key, string Value)[] values)

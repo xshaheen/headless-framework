@@ -766,6 +766,8 @@ public sealed class InternalJobsManagerTests : TestBase
         var result = await sut.Manager.PurgeFinishedJobsAsync(
             succeededRetention: TimeSpan.FromHours(24),
             failedRetention: TimeSpan.FromDays(15),
+            cronOccurrenceSucceededRetention: TimeSpan.FromDays(20),
+            cronOccurrenceFailedRetention: TimeSpan.FromDays(30),
             AbortToken
         );
 
@@ -773,6 +775,8 @@ public sealed class InternalJobsManagerTests : TestBase
         request.Should().NotBeNull();
         request!.SucceededRetention.Should().Be(TimeSpan.FromHours(24));
         request.FailedRetention.Should().Be(TimeSpan.FromDays(15));
+        request.CronOccurrenceSucceededRetention.Should().Be(TimeSpan.FromDays(20));
+        request.CronOccurrenceFailedRetention.Should().Be(TimeSpan.FromDays(30));
         request.MaxBatchSize.Should().Be(500);
         request.MaxBatches.Should().Be(20);
     }
