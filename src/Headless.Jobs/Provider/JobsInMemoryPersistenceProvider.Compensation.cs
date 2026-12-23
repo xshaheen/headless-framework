@@ -1828,6 +1828,20 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    internal void SetWorkflowDeadlineAtForTest(Guid workflowId, DateTimeOffset? deadlineAt)
+    {
+        lock (_keyedOperations)
+        {
+            if (_workflowInstances.TryGetValue(workflowId, out var instance))
+            {
+                var updated = _CloneWorkflowInstance(instance);
+                updated.DeadlineAt = deadlineAt;
+                _workflowInstances[workflowId] = updated;
+                _SyncDeadlineIndex(updated, workflowId);
+            }
+        }
+    }
+
     private bool _CanPurgeWorkflowMembersLocked(Guid workflowId, DateTimeOffset now)
     {
         if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))

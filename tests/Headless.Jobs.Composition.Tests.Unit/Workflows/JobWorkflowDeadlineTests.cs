@@ -534,12 +534,40 @@ public sealed class JobWorkflowDeadlineTests : TestBase
             var occ = $"metric-dl-{corrComp[..12]}";
             var compWf = JobWorkflow
                 .Named("metric-dl-comp")
-                .Deadline(TimeSpan.FromMilliseconds(400))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrComp, "s1", "ok"), new JobOptions { Retries = 0 });
             compWf
                 .Root.CompensateWith(new CompUndoArgs(corrComp, "u1"), new JobCompensationOptions { Retries = 0 })
                 .WaitFor(JobsCompensationScenarios.PaymentSignalKey, occ, TimeSpan.FromMinutes(10));
             var compId = await scheduler.EnqueueAsync(compWf.Build(), AbortToken);
+
+            var waitArmed = await Eventually.UntilAsync(
+                async ct =>
+                {
+                    var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, compId, ct);
+                    return steps.Any(static s =>
+                        JobContract.IsWorkflowWaitFunction(s.Function)
+                        && s.Status == JobStatus.Idle
+                        && s.WaitArmedAt is not null
+                    );
+                },
+                static ready => ready,
+                timeout: TimeSpan.FromSeconds(10),
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: AbortToken
+            );
+            waitArmed.Should().BeTrue();
+
+            var inMemoryStore = (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)store;
+            var currentNow = new DateTimeOffset(
+                DateTime.SpecifyKind(
+                    (await store.GetNextWorkflowDeadlineAsync(AbortToken)).StoreUtcNow!.Value,
+                    DateTimeKind.Utc
+                )
+            );
+            inMemoryStore.SetWorkflowDeadlineAtForTest(compId, currentNow.AddMilliseconds(-50));
+            host.Services.GetService<IJobsHostScheduler>()
+                ?.RestartIfNeeded(currentNow.AddMilliseconds(-50).UtcDateTime);
 
             var doneFailed = await Eventually.UntilAsync(
                 ct => scheduler.GetWorkflowAsync(failedId, ct),

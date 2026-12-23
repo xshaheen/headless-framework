@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.UnitOfWork;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -35,5 +37,47 @@ public sealed class SqlServerWorkflowDeadlineConformanceTests(SqlServerJobsCoord
 
         run.Should().NotBeNull();
         run!.DeadlineAt.Should().Be(preciseDeadline);
+    }
+
+    [Fact]
+    public async Task sqlserver_deadline_peek_does_not_block_behind_uncommitted_enqueue_transaction()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "sql-dl-readpast",
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+
+        var scheduler = host.Services.GetRequiredService<IJobScheduler>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var uowFactory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+
+        var committedDeadline = new DateTimeOffset(2030, 6, 15, 12, 30, 0, TimeSpan.Zero);
+        var committedWf = JobWorkflow
+            .Named("sql-dl-committed")
+            .Deadline(committedDeadline)
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+        await scheduler.EnqueueAsync(committedWf.Build(), ct);
+
+        // Hold an uncommitted transaction inserting an EARLIER deadline so WorkflowInstances + TimeJobs carry X-locks.
+        var uncommittedWf = JobWorkflow
+            .Named("sql-dl-uncommitted")
+            .Deadline(committedDeadline.AddMinutes(-5))
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        await using var unit = await uowFactory.BeginAsync(db, ct);
+        await unit.Jobs.EnqueueAsync(uncommittedWf.Build(), ct);
+
+        // Peek must skip the uncommitted row via READPAST on WorkflowInstances and return the committed deadline fast.
+        using var peekTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        peekTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var peek = await store.GetNextWorkflowDeadlineAsync(peekTimeout.Token);
+        peek.NextWakeUtc.Should().Be(committedDeadline.UtcDateTime);
+
+        await unit.RollbackAsync();
     }
 }

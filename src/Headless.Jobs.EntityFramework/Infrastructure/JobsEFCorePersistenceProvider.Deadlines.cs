@@ -579,7 +579,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 SELECT TOP (1) @readyDue = wf.{wf.DeadlineAt}
                 FROM {wf.Table} AS wf WITH (READPAST)
-                INNER JOIN {tj.Table} AS t WITH (READPAST)
+                INNER LOOP JOIN {tj.Table} AS t
                     ON t.{tj.WorkflowId} = wf.{wf.Id}
                    AND t.{tj.Function} = @completionFunction
                 WHERE wf.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
@@ -603,7 +603,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     FROM (
                         SELECT TOP ({scanLimit}) wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ExecutionTime} AS execution_time
                         FROM {wf.Table} AS wf2 WITH (READPAST)
-                        INNER JOIN {tj.Table} AS t2 WITH (READPAST)
+                        INNER LOOP JOIN {tj.Table} AS t2
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
                            AND t2.{tj.Function} = @completionFunction
                         WHERE wf2.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'

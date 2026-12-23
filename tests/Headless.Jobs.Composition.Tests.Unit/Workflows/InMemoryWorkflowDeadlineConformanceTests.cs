@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Jobs.Internal;
+using Headless.Jobs.Provider;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,21 +16,57 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
     [Fact]
     public Task deadline_lifecycle_scenarios() =>
         _RunLiveAsync(
-            JobsWorkflowDeadlineScenarios.DeadlineLifecycleScenariosAsync,
+            (services, ct) =>
+                JobsWorkflowDeadlineScenarios.DeadlineLifecycleScenariosAsync(
+                    services,
+                    (wfId, deadlineAt, _) => _SetWorkflowDeadlineAtAsync(services, wfId, deadlineAt, wake: true),
+                    ct
+                ),
             cancellationGrace: TimeSpan.FromSeconds(1),
             leaseDuration: TimeSpan.FromSeconds(30)
         );
 
     [Fact]
     public Task deadline_store_protocol_scenarios() =>
-        _RunStoppedAsync(JobsWorkflowDeadlineScenarios.DeadlineStoreProtocolScenariosAsync);
+        _RunStoppedAsync(
+            (services, ct) =>
+                JobsWorkflowDeadlineScenarios.DeadlineStoreProtocolScenariosAsync(
+                    services,
+                    (wfId, deadlineAt, _) => _SetWorkflowDeadlineAtAsync(services, wfId, deadlineAt, wake: false),
+                    ct
+                )
+        );
 
     [Fact]
     public Task deadline_retention_scenarios() =>
         _RunStoppedAsync(
-            JobsWorkflowDeadlineScenarios.DeadlineRetentionScenariosAsync,
+            (services, ct) =>
+                JobsWorkflowDeadlineScenarios.DeadlineRetentionScenariosAsync(
+                    services,
+                    (wfId, deadlineAt, _) => _SetWorkflowDeadlineAtAsync(services, wfId, deadlineAt, wake: false),
+                    ct
+                ),
             workflowRetention: TimeSpan.FromSeconds(1)
         );
+
+    private static Task _SetWorkflowDeadlineAtAsync(
+        IServiceProvider services,
+        Guid workflowId,
+        DateTimeOffset deadlineAt,
+        bool wake
+    )
+    {
+        var store =
+            (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
+                services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        store.SetWorkflowDeadlineAtForTest(workflowId, deadlineAt);
+        if (wake)
+        {
+            services.GetService<IJobsHostScheduler>()?.RestartIfNeeded(deadlineAt.UtcDateTime);
+        }
+
+        return Task.CompletedTask;
+    }
 
     [Fact]
     public async Task sleeping_scheduler_wakes_immediately_when_nearer_deadline_is_enqueued()
@@ -143,7 +181,7 @@ public sealed class InMemoryWorkflowDeadlineConformanceTests : TestBase
                 {
                     jobs.AddModule<CompensationTestModule>();
                     jobs.SetWorkflowRetention(workflowRetention ?? TimeSpan.FromDays(7));
-                    jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(1));
+                    jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(30));
                     jobs.DisableBackgroundServices();
                 });
             })

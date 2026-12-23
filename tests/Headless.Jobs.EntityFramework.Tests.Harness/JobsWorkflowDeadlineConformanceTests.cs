@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless;
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -32,14 +33,22 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             cancellationGrace: TimeSpan.FromSeconds(1),
             leaseDuration: TimeSpan.FromSeconds(30)
         );
-        await JobsWorkflowDeadlineScenarios.DeadlineLifecycleScenariosAsync(host.Services, AbortToken);
+        await JobsWorkflowDeadlineScenarios.DeadlineLifecycleScenariosAsync(
+            host.Services,
+            (wfId, deadlineAt, ct) => _SetWorkflowDeadlineAtAsync(host.Services, wfId, deadlineAt, ct),
+            AbortToken
+        );
     }
 
     [Fact]
     public virtual async Task deadline_store_protocol_scenarios()
     {
         await using var host = await _StartStoppedHostAsync("dl-proto", AbortToken);
-        await JobsWorkflowDeadlineScenarios.DeadlineStoreProtocolScenariosAsync(host.Services, AbortToken);
+        await JobsWorkflowDeadlineScenarios.DeadlineStoreProtocolScenariosAsync(
+            host.Services,
+            (wfId, deadlineAt, ct) => _SetWorkflowDeadlineAtAsync(host.Services, wfId, deadlineAt, ct),
+            AbortToken
+        );
     }
 
     [Fact]
@@ -50,7 +59,11 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             AbortToken,
             workflowRetention: TimeSpan.FromSeconds(1)
         );
-        await JobsWorkflowDeadlineScenarios.DeadlineRetentionScenariosAsync(host.Services, AbortToken);
+        await JobsWorkflowDeadlineScenarios.DeadlineRetentionScenariosAsync(
+            host.Services,
+            (wfId, deadlineAt, ct) => _SetWorkflowDeadlineAtAsync(host.Services, wfId, deadlineAt, ct),
+            AbortToken
+        );
     }
 
     [Fact]
@@ -134,14 +147,14 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
 
             var wf = JobWorkflow
                 .Named("dl-skew-ahead-ok")
-                .Deadline(TimeSpan.FromSeconds(20))
+                .Deadline(TimeSpan.FromSeconds(60))
                 .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), _NoRetries);
 
             var wfId = await scheduler.EnqueueAsync(wf.Build(), ct);
             var run = await Eventually.UntilAsync(
                 probeCt => scheduler.GetWorkflowAsync(wfId, probeCt),
                 r => r is not null && r.Status == JobWorkflowStatus.Succeeded,
-                timeout: TimeSpan.FromSeconds(15),
+                timeout: TimeSpan.FromSeconds(30),
                 interval: TimeSpan.FromMilliseconds(25),
                 cancellationToken: ct
             );
@@ -149,8 +162,8 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             run.Should().NotBeNull();
             run!.EndReason.Should().BeNull();
             run.DeadlineAt.Should().NotBeNull();
-            // Stored deadline is near DB clock + 20s, NOT worker clock (+1 hour).
-            (run.DeadlineAt!.Value - beforeStore).Should().BeLessThan(TimeSpan.FromMinutes(2));
+            // Stored deadline is near DB clock + 60s, NOT worker clock (+1 hour).
+            (run.DeadlineAt!.Value - beforeStore).Should().BeLessThan(TimeSpan.FromMinutes(5));
         }
 
         // 2. Worker clock 1 hour BEHIND store clock: deadline still expires on DB clock and ends Failed (Deadline).
@@ -180,7 +193,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var run = await Eventually.UntilAsync(
                 probeCt => scheduler.GetWorkflowAsync(wfId, probeCt),
                 r => r is not null && r.Status == JobWorkflowStatus.Failed,
-                timeout: TimeSpan.FromSeconds(15),
+                timeout: TimeSpan.FromSeconds(30),
                 interval: TimeSpan.FromMilliseconds(25),
                 cancellationToken: ct
             );
@@ -244,11 +257,14 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
     {
         var ct = AbortToken;
 
-        // 1. Same-process wake: scheduler has a 30s fallback interval, yet expires a 350ms deadline immediately.
+        // 1. Same-process wake: scheduler has a 30s fallback interval, yet expires a 350ms deadline well before
+        //    fallback fires (15s timeout < 30s fallback proves the enqueue wake drove adjudication).
         await using (
             var sameHost = await _StartLiveHostAsync("dl-wake-same", ct, fallbackInterval: TimeSpan.FromSeconds(30))
         )
         {
+            await sameHost.Services.WaitForWarmupAsync(ct);
+            await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(sameHost.Host, ct);
             var scheduler = sameHost.Services.GetRequiredService<IJobScheduler>();
             var store = sameHost.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
             var storeNow = new DateTimeOffset(
@@ -267,7 +283,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var run = await Eventually.UntilAsync(
                 probeCt => scheduler.GetWorkflowAsync(wfId, probeCt),
                 r => r is not null && r.Status == JobWorkflowStatus.Failed,
-                timeout: TimeSpan.FromSeconds(8),
+                timeout: TimeSpan.FromSeconds(15),
                 interval: TimeSpan.FromMilliseconds(25),
                 cancellationToken: ct
             );
@@ -276,16 +292,22 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             run!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
         }
 
-        // 2. Cross-process wake: worker node A sleeps with a 4s fallback interval while producer node B (stopped)
-        // enqueues a workflow whose deadline falls at 4.8s (after fallback tick 1 at ~4s, well before tick 2 at ~8s).
-        // Tick 1 finds 0 expired rows and must update the sleeping scheduler's wake from GetNextWorkflowDeadlineAsync
-        // so the workflow finishes before tick 2.
+        // 2. Cross-process wake: producer node B (stopped) boots first so its startup does not eat worker node A's
+        // fallback period. Worker node A sleeps with a 10s fallback interval; once warmup opens its activation barrier,
+        // producer enqueues a workflow whose deadline lands ~11.5s after warmup (after fallback tick 1 at ~10s, well
+        // before tick 2 at ~20s). Tick 1 finds 0 expired rows and updates the sleeping scheduler's wake from
+        // GetNextWorkflowDeadlineAsync so the workflow finishes strictly before tick 2.
+        await using var producerNode = await _StartStoppedHostAsync("dl-wake-producer", ct, resetDatabase: true);
         await using var workerNode = await _StartLiveHostAsync(
             "dl-wake-worker",
             ct,
-            fallbackInterval: TimeSpan.FromSeconds(4)
+            resetDatabase: false,
+            fallbackInterval: TimeSpan.FromSeconds(10)
         );
-        await using var producerNode = await _StartStoppedHostAsync("dl-wake-producer", ct, resetDatabase: false);
+        await workerNode.Services.WaitForWarmupAsync(ct);
+        var workerClock = workerNode.Services.GetRequiredService<TimeProvider>();
+        var workerReadyAt = workerClock.GetTimestamp();
+        await JobsCoordinationFixtureExtensions.WaitForStampOwnerAsync(workerNode.Host, ct);
 
         var producerScheduler = producerNode.Services.GetRequiredService<IJobScheduler>();
         var workerStore = workerNode.Services.GetRequiredService<
@@ -298,27 +320,73 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             )
         );
 
+        var elapsedSinceWorkerReady = workerClock.GetElapsedTime(workerReadyAt);
+        var deadlineFromEnqueue = TimeSpan.FromMilliseconds(11500) - elapsedSinceWorkerReady;
+        if (deadlineFromEnqueue < TimeSpan.FromSeconds(2))
+        {
+            deadlineFromEnqueue = TimeSpan.FromSeconds(2);
+        }
+
         var remoteWf = JobWorkflow
             .Named("dl-wake-other-proc")
-            .Deadline(TimeSpan.FromMilliseconds(4800))
+            .Deadline(deadlineFromEnqueue)
             .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), nowUtc.AddHours(1), _NoRetries);
 
         var remoteId = await producerScheduler.EnqueueAsync(remoteWf.Build(), ct);
-        var remoteRun = await Eventually.UntilAsync(
-            probeCt => producerScheduler.GetWorkflowAsync(remoteId, probeCt),
-            r => r is not null && r.Status == JobWorkflowStatus.Failed,
-            timeout: TimeSpan.FromMilliseconds(7200),
-            interval: TimeSpan.FromMilliseconds(25),
-            cancellationToken: ct
-        );
+        var remainingBeforeTick2 = TimeSpan.FromMilliseconds(18500) - workerClock.GetElapsedTime(workerReadyAt);
+        if (remainingBeforeTick2 < TimeSpan.FromSeconds(5))
+        {
+            remainingBeforeTick2 = TimeSpan.FromSeconds(5);
+        }
+
+        JobWorkflowRun? remoteRun;
+        try
+        {
+            remoteRun = await Eventually.UntilAsync(
+                probeCt => producerScheduler.GetWorkflowAsync(remoteId, probeCt),
+                r => r is not null && r.Status == JobWorkflowStatus.Failed,
+                timeout: remainingBeforeTick2,
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+        }
+        catch (TimeoutException ex)
+        {
+            var diagPeek = await workerStore.GetNextWorkflowDeadlineAsync(ct);
+            var diagSteps = await JobsSignalScenarios.LoadWorkflowStepsAsync(workerStore, remoteId, ct);
+            var diagComp = diagSteps.FirstOrDefault(static s => JobContract.IsWorkflowCompletionFunction(s.Function));
+            var diagElapsed = workerClock.GetElapsedTime(workerReadyAt);
+            throw new TimeoutException(
+                $"{ex.Message}\n[diag] elapsed={diagElapsed.TotalSeconds:F2}s deadlineFromEnqueue={deadlineFromEnqueue.TotalSeconds:F2}s "
+                    + $"peek=(now={diagPeek.StoreUtcNow:O}, next={diagPeek.NextWakeUtc:O}, due={diagPeek.HasDueExpired}) "
+                    + $"comp=(status={diagComp?.Status}, leaseState={diagComp?.Lease.State}, holder={diagComp?.Lease.Holder}, retries={diagComp?.RetryCount}, exec={diagComp?.ExecutionTime:O})",
+                ex
+            );
+        }
 
         remoteRun.Should().NotBeNull();
         remoteRun!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
     }
 
+    private static async Task _SetWorkflowDeadlineAtAsync(
+        IServiceProvider services,
+        Guid workflowId,
+        DateTimeOffset deadlineAt,
+        CancellationToken ct
+    )
+    {
+        var dbFactory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var updated = await db.Set<JobWorkflowInstanceEntity>()
+            .Where(x => x.Id == workflowId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.DeadlineAt, deadlineAt), ct);
+        updated.Should().Be(1);
+    }
+
     private Task<StartedJobsHost> _StartLiveHostAsync(
         string nodePrefix,
         CancellationToken ct,
+        bool resetDatabase = true,
         TimeSpan? cancellationGrace = null,
         TimeSpan? leaseDuration = null,
         TimeSpan? fallbackInterval = null,
@@ -326,6 +394,8 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
     ) =>
         fixture.StartHostAsync(
             nodePrefix,
+            resetDatabase: resetDatabase,
+            createSchema: resetDatabase,
             timeProvider: timeProvider,
             configureServices: static services => services.AddJobStateObserver(),
             configureJobs: jobs =>
@@ -365,7 +435,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             {
                 jobs.AddModule<CompensationTestModule>();
                 jobs.SetWorkflowRetention(workflowRetention ?? TimeSpan.FromDays(7));
-                jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(1));
+                jobs.SetWorkflowCancellationGrace(TimeSpan.FromSeconds(30));
             },
             runBackgroundServices: false,
             cancellationToken: ct

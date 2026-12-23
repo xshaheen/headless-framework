@@ -23,7 +23,11 @@ public static class JobsWorkflowDeadlineScenarios
     //    for a signal, during retry backoff, stubborn step past grace, and Catch
     // -------------------------------------------------------------------------
 
-    public static async Task DeadlineLifecycleScenariosAsync(IServiceProvider services, CancellationToken ct)
+    public static async Task DeadlineLifecycleScenariosAsync(
+        IServiceProvider services,
+        Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
+        CancellationToken ct
+    )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
@@ -71,7 +75,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             var builder = JobWorkflow
                 .Named("dl-while-running")
-                .Deadline(TimeSpan.FromSeconds(2.5))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
             builder
                 .Root.Named("s1")
@@ -81,6 +85,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
             await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, wfId, ct);
 
             var run = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Compensated, ct);
             run.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
@@ -105,7 +110,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             var builder = JobWorkflow
                 .Named("dl-while-waiting")
-                .Deadline(TimeSpan.FromSeconds(2))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
             builder
                 .Root.Named("s1")
@@ -116,6 +121,27 @@ public static class JobsWorkflowDeadlineScenarios
                 .Named("after-wait");
 
             var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var waitArmed = await Eventually.UntilAsync(
+                async probeCt =>
+                {
+                    var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, probeCt);
+                    return steps.Any(static s =>
+                            string.Equals(s.StepName, "s1", StringComparison.Ordinal) && s.Status == JobStatus.Succeeded
+                        )
+                        && steps.Any(static s =>
+                            JobContract.IsWorkflowWaitFunction(s.Function)
+                            && s.Status == JobStatus.Idle
+                            && s.WaitArmedAt is not null
+                        );
+                },
+                static ready => ready,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+            waitArmed.Should().BeTrue();
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, wfId, ct);
+
             var run = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Compensated, ct);
             run.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
             probe.Undos.Should().Equal("u1");
@@ -137,7 +163,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             var builder = JobWorkflow
                 .Named("dl-during-retry")
-                .Deadline(TimeSpan.FromSeconds(2))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
             builder
                 .Root.Named("s1")
@@ -149,6 +175,24 @@ public static class JobsWorkflowDeadlineScenarios
                 .Named("s2-retry");
 
             var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+            var inRetryBackoff = await Eventually.UntilAsync(
+                async probeCt =>
+                {
+                    var steps = await JobsSignalScenarios.LoadWorkflowStepsAsync(store, wfId, probeCt);
+                    return steps.Any(static s =>
+                        string.Equals(s.StepName, "s2-retry", StringComparison.Ordinal)
+                        && s.RetryCount >= 1
+                        && (s.Status == JobStatus.InProgress || s.Status == JobStatus.Idle)
+                    );
+                },
+                static ready => ready,
+                timeout: _WaitBudget,
+                interval: TimeSpan.FromMilliseconds(25),
+                cancellationToken: ct
+            );
+            inRetryBackoff.Should().BeTrue();
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, wfId, ct);
+
             var run = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Compensated, ct);
             run.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
             probe.Steps.Count(static s => string.Equals(s, "s2-retry", StringComparison.Ordinal)).Should().Be(1);
@@ -165,7 +209,7 @@ public static class JobsWorkflowDeadlineScenarios
             {
                 var builder = JobWorkflow
                     .Named("dl-stubborn-past-grace")
-                    .Deadline(TimeSpan.FromSeconds(2))
+                    .Deadline(TimeSpan.FromMinutes(10))
                     .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
                 builder
                     .Root.Named("s1")
@@ -175,6 +219,7 @@ public static class JobsWorkflowDeadlineScenarios
 
                 var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
                 await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
+                await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, wfId, ct);
 
                 var run = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Compensated, ct);
                 run.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
@@ -193,7 +238,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             var handled = JobWorkflow
                 .Named("dl-catch-handled-in-time")
-                .Deadline(TimeSpan.FromSeconds(30))
+                .Deadline(TimeSpan.FromMinutes(5))
                 .Start(new CompStepArgs(handledCorr, "s1-fail", "fail"), _NoRetries);
             handled
                 .Root.Named("s1-fail")
@@ -210,7 +255,7 @@ public static class JobsWorkflowDeadlineScenarios
             var catchGate = CompensationTestModule.RegisterGate(expiredCatchCorr);
             var expiredCatch = JobWorkflow
                 .Named("dl-catch-expires")
-                .Deadline(TimeSpan.FromSeconds(2.5))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(expiredCatchCorr, "s1-fail", "fail"), _NoRetries);
             expiredCatch
                 .Root.Named("s1-fail")
@@ -219,6 +264,8 @@ public static class JobsWorkflowDeadlineScenarios
 
             var expiredCatchId = await scheduler.EnqueueAsync(expiredCatch.Build(), ct);
             await catchGate.Entered.Task.WaitAsync(_WaitBudget, ct);
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, expiredCatchId, ct);
+
             var expiredCatchRun = await _WaitForStatusAsync(scheduler, expiredCatchId, JobWorkflowStatus.Failed, ct);
             expiredCatchRun.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
         }
@@ -231,7 +278,11 @@ public static class JobsWorkflowDeadlineScenarios
     //    batch overflow, pre-execution renewal & SettleDeadlineExpiredMemberAsync
     // -------------------------------------------------------------------------
 
-    public static async Task DeadlineStoreProtocolScenariosAsync(IServiceProvider services, CancellationToken ct)
+    public static async Task DeadlineStoreProtocolScenariosAsync(
+        IServiceProvider services,
+        Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
+        CancellationToken ct
+    )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
@@ -304,7 +355,7 @@ public static class JobsWorkflowDeadlineScenarios
             var now = await _GetStoreUtcNowAsync(store, ct);
             var wfBefore = JobWorkflow
                 .Named("dl-cancel-before")
-                .Deadline(TimeSpan.FromMilliseconds(350))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrBefore, "s1", "ok"), _NoRetries);
             var idBefore = await scheduler.EnqueueAsync(wfBefore.Build(), ct);
 
@@ -316,7 +367,7 @@ public static class JobsWorkflowDeadlineScenarios
             var runBefore = (await scheduler.GetWorkflowAsync(idBefore, ct))!;
             runBefore.EndReason.Should().Be(JobWorkflowEndReason.Cancellation);
 
-            await _WaitForStoreClockPastAsync(store, runBefore.DeadlineAt!.Value, ct);
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, idBefore, ct);
             await _SetStatusAsync(store, claimedBefore, JobStatus.Cancelled, ct);
             await _RunReadyCompletionAsync(store, idBefore, ct);
 
@@ -370,15 +421,14 @@ public static class JobsWorkflowDeadlineScenarios
             var corrArm = Guid.NewGuid().ToString("N");
             var wfArm = JobWorkflow
                 .Named("dl-arm-race")
-                .Deadline(TimeSpan.FromMilliseconds(250))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrArm, "s1", "ok"), _NoRetries);
             wfArm.Root.CompensateWith(new CompUndoArgs(corrArm, "u1"), new JobCompensationOptions { Retries = 0 });
             var idArm = await scheduler.EnqueueAsync(wfArm.Build(), ct);
 
             var claimedStep = await _ClaimWorkflowStepAsync(store, idArm, ct);
             await _SetStatusAsync(store, claimedStep, JobStatus.InProgress, ct);
-            var runArm = (await scheduler.GetWorkflowAsync(idArm, ct))!;
-            await _WaitForStoreClockPastAsync(store, runArm.DeadlineAt!.Value, ct);
+            var expiredArmAt = await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, idArm, ct);
 
             var token = JobsLeaseTables.TimeJob(claimedStep.Id, claimedStep.Lease.Generation);
             (await store.ArmStaticCompensationAsync(token, idArm, ct))
@@ -420,7 +470,7 @@ public static class JobsWorkflowDeadlineScenarios
 
             // Open attempt #1 (matching JobsExecutionTaskHandler opening the attempt before ArmStaticCompensationAsync),
             // then settle via SettleDeadlineExpiredMemberAsync and verify the open attempt closes cleanly as Cancelled.
-            var startedAt = runArm.DeadlineAt!.Value.AddMilliseconds(-50).UtcDateTime;
+            var startedAt = expiredArmAt.AddMilliseconds(-50).UtcDateTime;
             (await store.OpenTimeJobAttemptAsync(token, claimedStep.Lease.Holder!, startedAt, ct)).Should().BeTrue();
 
             var armSettled = await store.SettleDeadlineExpiredMemberAsync(token, [], idArm, ct);
@@ -442,7 +492,7 @@ public static class JobsWorkflowDeadlineScenarios
             var corrEarly = Guid.NewGuid().ToString("N");
             var wfEarly = JobWorkflow
                 .Named("dl-finished-before")
-                .Deadline(TimeSpan.FromMilliseconds(450))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrEarly, "s1", "ok"), _NoRetries);
             var idEarly = await scheduler.EnqueueAsync(wfEarly.Build(), ct);
 
@@ -450,8 +500,13 @@ public static class JobsWorkflowDeadlineScenarios
             await _SetStatusAsync(store, claimedEarly, JobStatus.InProgress, ct);
             await _SetStatusAsync(store, claimedEarly, JobStatus.Succeeded, ct);
 
-            var runEarly = (await scheduler.GetWorkflowAsync(idEarly, ct))!;
-            await _WaitForStoreClockPastAsync(store, runEarly.DeadlineAt!.Value, ct);
+            await _SetDeadlineStrictlyAfterStepExecutedAndWaitPastAsync(
+                store,
+                setWorkflowDeadlineAtAsync,
+                idEarly,
+                claimedEarly.Id,
+                ct
+            );
 
             await _ClaimAndCompleteExpiredAsync(store, idEarly, ct);
             var finalEarly = (await scheduler.GetWorkflowAsync(idEarly, ct))!;
@@ -462,14 +517,13 @@ public static class JobsWorkflowDeadlineScenarios
             var corrLate = Guid.NewGuid().ToString("N");
             var wfLate = JobWorkflow
                 .Named("dl-finished-after")
-                .Deadline(TimeSpan.FromMilliseconds(200))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrLate, "s1", "ok"), _NoRetries);
             var idLate = await scheduler.EnqueueAsync(wfLate.Build(), ct);
 
             var claimedLate = await _ClaimWorkflowStepAsync(store, idLate, ct);
             await _SetStatusAsync(store, claimedLate, JobStatus.InProgress, ct);
-            var runLate = (await scheduler.GetWorkflowAsync(idLate, ct))!;
-            await _WaitForStoreClockPastAsync(store, runLate.DeadlineAt!.Value, ct);
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, idLate, ct);
 
             await _SetStatusAsync(store, claimedLate, JobStatus.Succeeded, ct);
             await _ClaimAndCompleteExpiredAsync(store, idLate, ct);
@@ -482,7 +536,7 @@ public static class JobsWorkflowDeadlineScenarios
             var corrCatchIdle = Guid.NewGuid().ToString("N");
             var wfCatchIdle = JobWorkflow
                 .Named("dl-untaken-catch-idle")
-                .Deadline(TimeSpan.FromMilliseconds(450))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrCatchIdle, "s1", "ok"), _NoRetries);
             wfCatchIdle.Root.Catch(new CompStepArgs(corrCatchIdle, "catch", "ok"), _NoRetries);
             var idCatchIdle = await scheduler.EnqueueAsync(wfCatchIdle.Build(), ct);
@@ -491,8 +545,13 @@ public static class JobsWorkflowDeadlineScenarios
             await _SetStatusAsync(store, claimedCatchRoot, JobStatus.InProgress, ct);
             await _SetStatusAsync(store, claimedCatchRoot, JobStatus.Succeeded, ct);
 
-            var runCatchIdle = (await scheduler.GetWorkflowAsync(idCatchIdle, ct))!;
-            await _WaitForStoreClockPastAsync(store, runCatchIdle.DeadlineAt!.Value, ct);
+            await _SetDeadlineStrictlyAfterStepExecutedAndWaitPastAsync(
+                store,
+                setWorkflowDeadlineAtAsync,
+                idCatchIdle,
+                claimedCatchRoot.Id,
+                ct
+            );
 
             await _ClaimAndCompleteExpiredAsync(store, idCatchIdle, ct);
             var finalCatchIdle = (await scheduler.GetWorkflowAsync(idCatchIdle, ct))!;
@@ -503,7 +562,7 @@ public static class JobsWorkflowDeadlineScenarios
             var corrCatchPruned = Guid.NewGuid().ToString("N");
             var wfCatchPruned = JobWorkflow
                 .Named("dl-untaken-catch-pruned")
-                .Deadline(TimeSpan.FromMilliseconds(450))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrCatchPruned, "s1", "ok"), _NoRetries);
             wfCatchPruned.Root.Catch(new CompStepArgs(corrCatchPruned, "catch", "ok"), _NoRetries);
             var idCatchPruned = await scheduler.EnqueueAsync(wfCatchPruned.Build(), ct);
@@ -512,8 +571,13 @@ public static class JobsWorkflowDeadlineScenarios
             await _SetStatusAsync(store, claimedPrunedRoot, JobStatus.InProgress, ct);
             await _SetStatusAsync(store, claimedPrunedRoot, JobStatus.Succeeded, ct);
 
-            var runCatchPruned = (await scheduler.GetWorkflowAsync(idCatchPruned, ct))!;
-            await _WaitForStoreClockPastAsync(store, runCatchPruned.DeadlineAt!.Value, ct);
+            await _SetDeadlineStrictlyAfterStepExecutedAndWaitPastAsync(
+                store,
+                setWorkflowDeadlineAtAsync,
+                idCatchPruned,
+                claimedPrunedRoot.Id,
+                ct
+            );
 
             // Reconcile runs AFTER deadline, stamping the dead Catch branch Skipped with ExecutedAt >= DeadlineAt.
             await store.ApplyParentTerminalRunConditionsAsync(claimedPrunedRoot.Id, ct);
@@ -528,14 +592,13 @@ public static class JobsWorkflowDeadlineScenarios
             var corrCrash = Guid.NewGuid().ToString("N");
             var wfCrash = JobWorkflow
                 .Named("dl-crash-after-cause")
-                .Deadline(TimeSpan.FromMilliseconds(200))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrCrash, "s1", "ok"), _NoRetries);
             var idCrash = await scheduler.EnqueueAsync(wfCrash.Build(), ct);
 
             var stepCrash = await _ClaimWorkflowStepAsync(store, idCrash, ct);
             await _SetStatusAsync(store, stepCrash, JobStatus.InProgress, ct);
-            var runCrash = (await scheduler.GetWorkflowAsync(idCrash, ct))!;
-            await _WaitForStoreClockPastAsync(store, runCrash.DeadlineAt!.Value, ct);
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, idCrash, ct);
 
             // First completion pass records EndReason = Deadline, marks s1 CancelRequested, releases completion row.
             var comp1 = (await store.ClaimExpiredWorkflowCompletionsAsync(10, ct).ToArrayAsync(ct)).Single(j =>
@@ -613,7 +676,7 @@ public static class JobsWorkflowDeadlineScenarios
             var corrPre = Guid.NewGuid().ToString("N");
             var wfPre = JobWorkflow
                 .Named("dl-pre-exec-settle")
-                .Deadline(TimeSpan.FromMilliseconds(220))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corrPre, "root", "ok"), _NoRetries);
             wfPre.Root.Then(new CompStepArgs(corrPre, "child", "ok"), _NoRetries);
             var idPre = await scheduler.EnqueueAsync(wfPre.Build(), ct);
@@ -621,8 +684,7 @@ public static class JobsWorkflowDeadlineScenarios
             var claimedRoot = await _ClaimWorkflowStepAsync(store, idPre, ct);
             await _SetStatusAsync(store, claimedRoot, JobStatus.InProgress, ct);
             var child = claimedRoot.Children.Single();
-            var runPre = (await scheduler.GetWorkflowAsync(idPre, ct))!;
-            await _WaitForStoreClockPastAsync(store, runPre.DeadlineAt!.Value, ct);
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, idPre, ct);
 
             var renewal = await store.RenewTimeJobLeaseAsync(
                 JobsLeaseTables.TimeJob(claimedRoot.Id, claimedRoot.Lease.Generation),
@@ -670,6 +732,34 @@ public static class JobsWorkflowDeadlineScenarios
 
             await _ClaimAndCompleteExpiredAsync(store, idGate, ct);
         }
+    }
+
+    private static async Task<DateTimeOffset> _ExpireDeadlineNowAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
+        Guid workflowId,
+        CancellationToken ct
+    )
+    {
+        var storeNow = await _GetStoreUtcNowAsync(store, ct);
+        var expiredAt = storeNow.AddMilliseconds(-50);
+        await setWorkflowDeadlineAtAsync(workflowId, expiredAt, ct);
+        return expiredAt;
+    }
+
+    private static async Task _SetDeadlineStrictlyAfterStepExecutedAndWaitPastAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
+        Guid workflowId,
+        Guid stepId,
+        CancellationToken ct
+    )
+    {
+        var step = (await store.GetTimeJobByIdAsync(stepId, ct))!;
+        step.ExecutedAt.Should().NotBeNull();
+        var deadlineAfterExec = step.ExecutedAt!.Value.AddMilliseconds(25);
+        await setWorkflowDeadlineAtAsync(workflowId, deadlineAfterExec, ct);
+        await _WaitForStoreClockPastAsync(store, deadlineAfterExec, ct);
     }
 
     private static async Task<DateTimeOffset> _GetStoreUtcNowAsync(
@@ -824,7 +914,11 @@ public static class JobsWorkflowDeadlineScenarios
     /// <c>PurgeAfter</c> and is deleted by <see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.PurgeExpiredWorkflowsAsync"/>
     /// once retention elapses. Requires host retention configured to 1 second.
     /// </summary>
-    public static async Task DeadlineRetentionScenariosAsync(IServiceProvider services, CancellationToken ct)
+    public static async Task DeadlineRetentionScenariosAsync(
+        IServiceProvider services,
+        Func<Guid, DateTimeOffset, CancellationToken, Task> setWorkflowDeadlineAtAsync,
+        CancellationToken ct
+    )
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
@@ -868,7 +962,7 @@ public static class JobsWorkflowDeadlineScenarios
             var now = await _GetStoreUtcNowAsync(store, ct);
             var wf = JobWorkflow
                 .Named("dl-ret-comp")
-                .Deadline(TimeSpan.FromMilliseconds(350))
+                .Deadline(TimeSpan.FromMinutes(10))
                 .Start(new CompStepArgs(corr, "s1", "ok"), _NoRetries);
             wf.Root.CompensateWith(new CompUndoArgs(corr, "u1"), new JobCompensationOptions { Retries = 0 })
                 .Then(new CompStepArgs(corr, "s2", "ok"), now.AddMinutes(30), _NoRetries);
@@ -881,9 +975,8 @@ public static class JobsWorkflowDeadlineScenarios
             (await store.ArmStaticCompensationAsync(s1Token, wfId, ct)).Should().Be(JobCompensationArmOutcome.Armed);
             await _SetStatusAsync(store, s1, JobStatus.Succeeded, ct);
 
-            // Let deadline pass and enter Compensating.
-            var run = (await scheduler.GetWorkflowAsync(wfId, ct))!;
-            await _WaitForStoreClockPastAsync(store, run.DeadlineAt!.Value, ct);
+            // Expire the deadline and enter Compensating.
+            await _ExpireDeadlineNowAsync(store, setWorkflowDeadlineAtAsync, wfId, ct);
             await _ClaimAndCompleteExpiredAsync(store, wfId, ct);
 
             var compensating = (await scheduler.GetWorkflowAsync(wfId, ct))!;
