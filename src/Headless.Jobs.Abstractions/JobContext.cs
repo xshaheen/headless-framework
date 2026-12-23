@@ -528,7 +528,7 @@ public class JobContext
         attemptState.EnsureForwardWorkflowStep("Compensations can only be registered inside a forward workflow step.");
         var manager = ServiceScope.ServiceProvider.GetRequiredService<IInternalJobManager>();
 
-        return attemptState.ExecuteSerializedWriteAsync(
+        return attemptState.ExecuteSerializedCompensationWriteAsync(
             ct =>
                 manager.RegisterCompensationAsync(
                     workflowId,
@@ -542,8 +542,7 @@ public class JobContext
                     UICulture,
                     ct
                 ),
-            cancellationToken,
-            "The job attempt lost its lease fence while registering a compensation."
+            cancellationToken
         );
     }
 
@@ -580,7 +579,7 @@ public class JobContext
         attemptState.EnsureForwardWorkflowStep("Compensations can only be registered inside a forward workflow step.");
         var manager = ServiceScope.ServiceProvider.GetRequiredService<IInternalJobManager>();
 
-        return attemptState.ExecuteSerializedWriteAsync(
+        return attemptState.ExecuteSerializedCompensationWriteAsync(
             ct =>
                 manager.RegisterCompensationAsync(
                     workflowId,
@@ -594,8 +593,7 @@ public class JobContext
                     UICulture,
                     ct
                 ),
-            cancellationToken,
-            "The job attempt lost its lease fence while registering a compensation."
+            cancellationToken
         );
     }
 

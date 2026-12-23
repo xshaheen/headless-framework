@@ -235,7 +235,15 @@ public sealed class JobsPayloadPolicyTests : TestBase
             CreatedAt = now,
         };
         var store = _Store(app);
-        await store.AddWorkflowAsync(instance, root, completion, [staticComp], seeder: null, AbortToken);
+        await store.AddWorkflowAsync(
+            instance,
+            root,
+            completion,
+            [staticComp],
+            deadlineDuration: null,
+            seeder: null,
+            AbortToken
+        );
 
         // Drive workflow through real arm -> root fail -> publish undo -> undo fail -> CompensationFailed.
         var rootClaim = (await store.AcquireImmediateTimeJobsAsync([workflowId], AbortToken)).Single();
@@ -526,6 +534,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
                 ExecutionTime = now.UtcDateTime,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );

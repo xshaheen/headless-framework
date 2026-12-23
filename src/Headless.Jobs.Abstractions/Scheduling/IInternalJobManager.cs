@@ -285,6 +285,19 @@ internal interface IInternalJobManager
     /// </summary>
     Task ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Settles a forward workflow member row and its leased untimed descendants to <see cref="JobStatus.Cancelled"/>
+    /// when a worker's pre-execution lease renewal observed an elapsed workflow deadline, then wakes the scheduler so
+    /// the deadline scan adjudicates the workflow promptly.
+    /// </summary>
+    Task<Guid[]> SettleDeadlineExpiredMemberAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Wakes the local host scheduler immediately so the deadline scan adjudicates an expired workflow.</summary>
+    void WakeSchedulerForWorkflowDeadline();
+
     Task UpdateSkipTimeJobsWithUnifiedContextAsync(
         JobExecutionState[] context,
         CancellationToken cancellationToken = default
@@ -311,10 +324,13 @@ internal interface IInternalJobManager
 
     /// <summary>
     /// Durably registers an armed dynamic compensation descriptor under the step's active lease fence.
-    /// Returns <see langword="false"/> when the fence is lost; throws <see cref="InvalidOperationException"/> on
-    /// conflict or limit exhaustion.
+    /// Returns the store outcome (<see cref="JobCompensationRegistrationOutcome.Registered"/>,
+    /// <see cref="JobCompensationRegistrationOutcome.Replayed"/>,
+    /// <see cref="JobCompensationRegistrationOutcome.FenceLost"/>, or
+    /// <see cref="JobCompensationRegistrationOutcome.DeadlineExpired"/>); throws
+    /// <see cref="InvalidOperationException"/> on conflict or limit exhaustion.
     /// </summary>
-    Task<bool> RegisterCompensationAsync(
+    Task<JobCompensationRegistrationOutcome> RegisterCompensationAsync(
         Guid workflowId,
         Guid stepId,
         long claimGeneration,
@@ -329,10 +345,14 @@ internal interface IInternalJobManager
 
     /// <summary>
     /// Durably arms the static compensation descriptor of <paramref name="context"/> immediately before handler
-    /// invocation under its active lease fence and <c>!CancelRequested</c>. Returns <see langword="false"/> when
-    /// refused, in which case the handler must not run.
+    /// invocation under its active lease fence and <c>!CancelRequested</c>. Any outcome other than
+    /// <see cref="JobCompensationArmOutcome.Armed"/> or <see cref="JobCompensationArmOutcome.AlreadyArmed"/> means the
+    /// handler must not run.
     /// </summary>
-    Task<bool> ArmStaticCompensationAsync(JobExecutionState context, CancellationToken cancellationToken = default);
+    Task<JobCompensationArmOutcome> ArmStaticCompensationAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Releases a claimed workflow member whose handler is not registered on this host, stamping

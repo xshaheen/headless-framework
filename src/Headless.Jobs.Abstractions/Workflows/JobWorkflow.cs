@@ -30,11 +30,19 @@ public sealed class JobWorkflow
     /// </summary>
     public const int MaxStructuralDepth = 64;
 
-    internal JobWorkflow(JobWorkflowNode root, int depth, string? name = null)
+    internal JobWorkflow(
+        JobWorkflowNode root,
+        int depth,
+        string? name = null,
+        TimeSpan? deadlineDuration = null,
+        DateTimeOffset? deadlineAt = null
+    )
     {
         Root = root;
         Depth = depth;
         Name = name;
+        DeadlineDuration = deadlineDuration;
+        DeadlineAt = deadlineAt;
     }
 
     /// <summary>The immutable root step of the chain.</summary>
@@ -45,6 +53,18 @@ public sealed class JobWorkflow
     /// the persisted workflow instance uses the root step's function name.
     /// </summary>
     public string? Name { get; }
+
+    /// <summary>
+    /// Optional relative deadline duration declared via <see cref="JobWorkflowBuilder.Deadline(TimeSpan)"/>, counted
+    /// from the enqueue store write. Mutually exclusive with <see cref="DeadlineAt"/>.
+    /// </summary>
+    public TimeSpan? DeadlineDuration { get; }
+
+    /// <summary>
+    /// Optional absolute UTC deadline instant declared via <see cref="JobWorkflowBuilder.Deadline(DateTimeOffset)"/>.
+    /// Mutually exclusive with <see cref="DeadlineDuration"/>.
+    /// </summary>
+    public DateTimeOffset? DeadlineAt { get; }
 
     /// <summary>
     /// The number of nodes on the longest root-to-leaf path (on-success and on-failure edges both count). Computed once

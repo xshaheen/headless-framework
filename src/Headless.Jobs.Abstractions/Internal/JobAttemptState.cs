@@ -21,6 +21,7 @@ internal sealed class JobAttemptState : IDisposable
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly Func<object?, Type, byte[]>? _serializeValue;
     private readonly Action? _onLeaseLost;
+    private readonly Action? _onDeadlineExpired;
     private readonly HashSet<string>? _declaredDecisionPaths;
     private bool _invalidated;
     private bool _disposed;
@@ -39,7 +40,8 @@ internal sealed class JobAttemptState : IDisposable
         Func<object?, Type, byte[]> serializeValue,
         Action? onLeaseLost = null,
         IReadOnlyCollection<string>? declaredDecisionPaths = null,
-        bool isCompensationJob = false
+        bool isCompensationJob = false,
+        Action? onDeadlineExpired = null
     )
     {
         JobId = jobId;
@@ -51,6 +53,7 @@ internal sealed class JobAttemptState : IDisposable
         MaxValueBytes = Argument.IsPositive(maxValueBytes);
         _serializeValue = Argument.IsNotNull(serializeValue);
         _onLeaseLost = onLeaseLost;
+        _onDeadlineExpired = onDeadlineExpired;
         _declaredDecisionPaths = declaredDecisionPaths is { Count: > 0 }
             ? new HashSet<string>(declaredDecisionPaths, StringComparer.Ordinal)
             : null;
@@ -333,6 +336,63 @@ internal sealed class JobAttemptState : IDisposable
                 _onLeaseLost?.Invoke();
                 throw new OperationCanceledException(fenceLostMessage);
             }
+        }
+        catch (ObjectDisposedException)
+        {
+            throw _StaleContextException();
+        }
+        finally
+        {
+            if (entered)
+            {
+                try
+                {
+                    _writeGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Disposed concurrently during shutdown; nothing to release.
+                }
+            }
+        }
+    }
+
+    internal async Task ExecuteSerializedCompensationWriteAsync(
+        Func<CancellationToken, Task<JobCompensationRegistrationOutcome>> write,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureMutable();
+
+        var entered = false;
+        try
+        {
+            await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            entered = true;
+
+            EnsureMutable();
+
+            var outcome = await write(cancellationToken).ConfigureAwait(false);
+            if (outcome is JobCompensationRegistrationOutcome.Registered or JobCompensationRegistrationOutcome.Replayed)
+            {
+                return;
+            }
+
+            lock (_stateLock)
+            {
+                _invalidated = true;
+            }
+
+            if (outcome == JobCompensationRegistrationOutcome.DeadlineExpired)
+            {
+                _onDeadlineExpired?.Invoke();
+                throw new OperationCanceledException("The workflow deadline elapsed while registering a compensation.");
+            }
+
+            _onLeaseLost?.Invoke();
+            throw new OperationCanceledException(
+                "The job attempt lost its lease fence while registering a compensation."
+            );
         }
         catch (ObjectDisposedException)
         {

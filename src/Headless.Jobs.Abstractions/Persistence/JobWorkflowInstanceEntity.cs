@@ -38,6 +38,12 @@ public class JobWorkflowInstanceEntity
     public virtual JobWorkflowEndReason? EndReason { get; set; }
 
     /// <summary>
+    /// Optional UTC deadline instant after which running forward work is terminated with
+    /// <see cref="JobWorkflowEndReason.Deadline"/>, stored once on the workflow instance.
+    /// </summary>
+    public virtual DateTimeOffset? DeadlineAt { get; set; }
+
+    /// <summary>
     /// Current rollback round number (<c>1, 2, ...</c>) once compensation has started, or <c>0</c> otherwise.
     /// </summary>
     public virtual int CurrentCompensationRound { get; set; }

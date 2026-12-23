@@ -417,6 +417,13 @@ export default function WorkflowsView() {
                 width: '0.9fr',
               },
               {
+                id: 'deadlineAt',
+                header: 'Deadline',
+                kind: 'time',
+                cell: (row) => (row.deadlineAt ? <Timestamp value={row.deadlineAt} /> : <CellText>—</CellText>),
+                width: '1.1fr',
+              },
+              {
                 id: 'failedUndos',
                 header: 'Failed undos',
                 cell: (row) => (

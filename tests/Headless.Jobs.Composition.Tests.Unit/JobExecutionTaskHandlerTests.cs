@@ -551,6 +551,107 @@ public sealed class JobExecutionTaskHandlerTests : TestBase
         root.LeaseLost.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task should_treat_retry_deadline_renewal_store_fault_as_lease_loss_instead_of_burning_retry_budget()
+    {
+        await using var h = new HandlerHarness();
+        var renewalCalls = 0;
+        h.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                var call = Interlocked.Increment(ref renewalCalls);
+                return call == 1
+                    ? Task.FromResult(JobLeaseRenewalResult.Active with { HasWorkflowDeadline = true })
+                    : Task.FromException<JobLeaseRenewalResult>(new TimeoutException("store dropped"));
+            });
+
+        var runs = 0;
+        var job = _Job("WfRetryStep", RunCondition.OnAnyCompletedStatus, (_, _, _) =>
+        {
+            Interlocked.Increment(ref runs);
+            throw new InvalidOperationException("transient attempt 1 failure");
+        });
+        job.WorkflowId = Guid.NewGuid();
+        job.Retries = 1;
+        job.RetryIntervals = [0];
+
+        await h.ExecuteAsync(job);
+
+        runs.Should().Be(1);
+        renewalCalls.Should().Be(2);
+        job.LeaseLost.Should().BeTrue("a store fault on retry-time deadline renewal must stop as lease loss");
+        job.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalFailed);
+        job.Status.Should().NotBe(JobStatus.Failed);
+    }
+
+    [Fact]
+    public async Task should_treat_deadline_settle_store_fault_during_retry_as_lease_loss()
+    {
+        await using var h = new HandlerHarness();
+        var renewalCalls = 0;
+        h.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                var call = Interlocked.Increment(ref renewalCalls);
+                return call == 1
+                    ? Task.FromResult(JobLeaseRenewalResult.Active with { HasWorkflowDeadline = true })
+                    : Task.FromResult(JobLeaseRenewalResult.Expired);
+            });
+        h.Manager.SettleDeadlineExpiredMemberAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ => Task.FromException<Guid[]>(new TimeoutException("settle store dropped")));
+
+        var runs = 0;
+        var job = _Job("WfRetrySettleStep", RunCondition.OnAnyCompletedStatus, (_, _, _) =>
+        {
+            Interlocked.Increment(ref runs);
+            throw new InvalidOperationException("transient attempt 1 failure");
+        });
+        job.WorkflowId = Guid.NewGuid();
+        job.Retries = 1;
+        job.RetryIntervals = [0];
+
+        await h.ExecuteAsync(job);
+
+        runs.Should().Be(1);
+        job.LeaseLost.Should().BeTrue("a store fault settling a deadline-expired retry must stop as lease loss");
+        job.LeaseLossReason.Should().Be(JobsLeaseLossReason.RenewalFailed);
+        job.SettledByWorkflowDeadline.Should().BeFalse();
+        job.Status.Should().NotBe(JobStatus.Failed);
+    }
+
+    [Fact]
+    public async Task should_skip_retry_deadline_renewal_for_workflow_without_deadline()
+    {
+        await using var h = new HandlerHarness();
+        var renewalCalls = 0;
+        h.Manager.RenewLeaseAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(_ =>
+            {
+                Interlocked.Increment(ref renewalCalls);
+                return Task.FromResult(JobLeaseRenewalResult.Active);
+            });
+
+        var runs = 0;
+        var job = _Job("WfNoDeadlineRetryStep", RunCondition.OnAnyCompletedStatus, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref runs) == 1)
+            {
+                throw new InvalidOperationException("transient attempt 1 failure");
+            }
+
+            return Task.CompletedTask;
+        });
+        job.WorkflowId = Guid.NewGuid();
+        job.Retries = 1;
+        job.RetryIntervals = [0];
+
+        await h.ExecuteAsync(job);
+
+        runs.Should().Be(2);
+        job.Status.Should().Be(JobStatus.Succeeded);
+        renewalCalls.Should().Be(1, "workflows without a deadline must pay zero extra renewal round trips on retry");
+    }
+
     private sealed class HandlerHarness : IAsyncDisposable
     {
         private readonly ServiceProvider _services;

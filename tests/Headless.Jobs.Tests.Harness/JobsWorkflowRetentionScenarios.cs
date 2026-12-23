@@ -318,6 +318,7 @@ public static class JobsWorkflowRetentionScenarios
             root,
             completion,
             [staticDescriptor],
+            deadlineDuration: null,
             seeder: null,
             cancellationToken
         );
@@ -830,7 +831,7 @@ public static class JobsWorkflowRetentionScenarios
             UpdatedAt = backend.Now,
         };
         var completion = _CompletionRow(workflowId, completionId, backend.Now);
-        await backend.Store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
+        await backend.Store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
 
         var claimedRoot = (await backend.Store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
         var rootDone = new JobExecutionState
@@ -909,7 +910,15 @@ public static class JobsWorkflowRetentionScenarios
             ? [_StaticDescriptor(workflowId, workflowId, backend.Now)]
             : [];
 
-        await backend.Store.AddWorkflowAsync(instance, root, completion, descriptors, seeder: null, ct);
+        await backend.Store.AddWorkflowAsync(
+            instance,
+            root,
+            completion,
+            descriptors,
+            deadlineDuration: null,
+            seeder: null,
+            ct
+        );
         return new SeededWorkflow(workflowId, completionId);
     }
 

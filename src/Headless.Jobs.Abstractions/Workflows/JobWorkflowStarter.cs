@@ -12,11 +12,64 @@ namespace Headless.Jobs;
 public sealed class JobWorkflowStarter
 {
     private readonly string _name;
+    private readonly TimeSpan? _deadlineDuration;
+    private readonly DateTimeOffset? _deadlineAt;
 
-    internal JobWorkflowStarter(string name)
+    internal JobWorkflowStarter(string name, TimeSpan? deadlineDuration = null, DateTimeOffset? deadlineAt = null)
     {
         _name = name;
+        _deadlineDuration = deadlineDuration;
+        _deadlineAt = deadlineAt;
     }
+
+    /// <summary>
+    /// Sets a relative workflow deadline counted from the enqueue store write. Rejects non-positive durations,
+    /// overflows, and duplicate deadline declarations.
+    /// </summary>
+    /// <param name="duration">Positive duration from the enqueue store write until the workflow expires.</param>
+    /// <returns>A starter carrying the workflow name and relative deadline into <c>Start(...)</c>.</returns>
+    public JobWorkflowStarter Deadline(TimeSpan duration)
+    {
+        if (_deadlineDuration is not null || _deadlineAt is not null)
+        {
+            throw new InvalidOperationException(
+                "A workflow deadline has already been declared on this builder; declare at most one deadline per workflow."
+            );
+        }
+
+        return new JobWorkflowStarter(
+            _name,
+            deadlineDuration: JobContract.ValidateWorkflowDeadline(duration, nameof(duration))
+        );
+    }
+
+    /// <summary>
+    /// Sets an absolute workflow deadline instant (normalized to UTC). Rejects duplicate deadline declarations.
+    /// </summary>
+    /// <param name="deadlineAt">Absolute UTC instant at which the workflow expires.</param>
+    /// <returns>A starter carrying the workflow name and absolute deadline into <c>Start(...)</c>.</returns>
+    public JobWorkflowStarter Deadline(DateTimeOffset deadlineAt)
+    {
+        if (_deadlineDuration is not null || _deadlineAt is not null)
+        {
+            throw new InvalidOperationException(
+                "A workflow deadline has already been declared on this builder; declare at most one deadline per workflow."
+            );
+        }
+
+        return new JobWorkflowStarter(_name, deadlineAt: deadlineAt.ToUniversalTime());
+    }
+
+    /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
+    [Obsolete(
+        "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset.",
+        error: true
+    )]
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public JobWorkflowStarter Deadline(DateTime deadlineAt) =>
+        throw new NotSupportedException(
+            "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
+        );
 
     /// <summary>Starts a named workflow whose root is a payload step; its descriptor is resolved at enqueue from the payload type.</summary>
     /// <typeparam name="TRequest">The request payload type used to resolve the generated descriptor.</typeparam>
@@ -35,7 +88,9 @@ public sealed class JobWorkflowStarter
             payloadType: typeof(TRequest),
             options,
             executionTime: null,
-            name: _name
+            name: _name,
+            deadlineDuration: _deadlineDuration,
+            deadlineAt: _deadlineAt
         );
     }
 
@@ -55,7 +110,9 @@ public sealed class JobWorkflowStarter
             payloadType: typeof(TRequest),
             options,
             executionTime,
-            name: _name
+            name: _name,
+            deadlineDuration: _deadlineDuration,
+            deadlineAt: _deadlineAt
         );
     }
 
@@ -84,7 +141,9 @@ public sealed class JobWorkflowStarter
             payloadType: null,
             options,
             executionTime: null,
-            name: _name
+            name: _name,
+            deadlineDuration: _deadlineDuration,
+            deadlineAt: _deadlineAt
         );
     }
 
@@ -98,7 +157,9 @@ public sealed class JobWorkflowStarter
             payloadType: null,
             options,
             executionTime,
-            name: _name
+            name: _name,
+            deadlineDuration: _deadlineDuration,
+            deadlineAt: _deadlineAt
         );
     }
 

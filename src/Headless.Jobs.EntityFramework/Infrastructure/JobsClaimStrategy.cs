@@ -313,6 +313,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             )
                             .WhereRunnable(_runFilter)
                             .WhereNotIncompatibleBackedOff(storeNow)
+                            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
                             .WhereCanAcquireUsingDatabaseClock(owner)
                             .WhereClaimableUnderParentTerminalGate(jobs)
                             .WhereJoinGroupComplete(jobs)
@@ -379,6 +380,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .Where(x => x.ExecutionTime != null)
             .WhereRunnable(_runFilter)
             .WhereNotIncompatibleBackedOff(storeNow)
+            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
             .WhereCanFallbackClaimUsingDatabaseClock()
             .Where(x => x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
             // The fallback selects timed rows directly (ExecutionTime != null), so a timed descendant is
@@ -422,6 +424,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             .Where(x => x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
                             .WhereRunnable(_runFilter)
                             .WhereNotIncompatibleBackedOff(storeNow)
+                            .WhereWorkflowDeadlineNotExpired(dbContext, storeNow)
                             .WhereCanFallbackClaimUsingDatabaseClock()
                             .WhereClaimableUnderParentTerminalGate(context)
                             .WhereJoinGroupComplete(context)
@@ -823,6 +826,10 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
             + $" AND ({backoffCol} IS NULL OR {backoffCol} <= {backoffNow})"
             + $" AND {inlineDue(set)}";
+        if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, timeProvider.GetUtcNow()) is { } deadlineGate)
+        {
+            condition += $" AND {deadlineGate}";
+        }
         set.Value(nameof(TimeJobEntity.Status), JobStatus.Queued).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
         var granted = await JobsLeaseGrant
@@ -857,7 +864,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 _leaseDuration,
                 _maxChainDepth,
                 OnFrontierBeforeLease,
-                cancellationToken
+                sqliteStoreNow: timeProvider.GetUtcNow(),
+                cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
 

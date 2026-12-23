@@ -398,7 +398,15 @@ public static class JobsRetentionScenarios
             RootFunction = _Function,
             Status = JobWorkflowStatus.Succeeded,
         };
-        await backend.Store.AddWorkflowAsync(instance, member, completion, [], seeder: null, cancellationToken);
+        await backend.Store.AddWorkflowAsync(
+            instance,
+            member,
+            completion,
+            [],
+            deadlineDuration: null,
+            seeder: null,
+            cancellationToken
+        );
         var expired = _Job(backend, JobStatus.Succeeded, _PastFailed);
         await backend.Store.AddTimeJobsAsync([expired], cancellationToken);
 

@@ -284,6 +284,7 @@ public sealed class JobsSqliteRetentionTests : TestBase
                 root,
                 completion,
                 [],
+                deadlineDuration: null,
                 seeder: null,
                 cancellationToken
             );

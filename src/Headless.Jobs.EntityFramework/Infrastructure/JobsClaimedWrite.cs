@@ -375,7 +375,8 @@ internal static class JobsClaimedWrite
         TimeSpan duration,
         bool readCancellation,
         CancellationToken cancellationToken,
-        TimeSpan? workflowCancellationGrace = null
+        TimeSpan? workflowCancellationGrace = null,
+        DateTimeOffset? sqliteStoreNow = null
     )
         where TEntity : class
     {
@@ -387,17 +388,26 @@ internal static class JobsClaimedWrite
         var generation = set.LeaseParameter(nameof(RowLeaseSnapshot.Generation), row.Generation);
         var running = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.InProgress);
         var baseDeadline = dialect.ShiftByDuration(SqlDialectTokens.Now, _RenewDurationParameter);
-        var projected = readCancellation ? set.Column(nameof(TimeJobEntity.CancelRequested)) : columns.Id;
-        var where =
-            $"{columns.Id} = {id} AND {columns.Generation} = {generation}"
-            + $" AND {columns.State} = {_ActiveLiteral} AND {columns.ExpiresAt} > {SqlDialectTokens.Now}"
-            + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {running}";
-        var deadline = baseDeadline;
+        var provider = context.Database.ProviderName;
+        var isTimeJob = typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity));
+        var wfMapping = isTimeJob && readCancellation ? WorkflowInstanceRelationalMapping.TryCreate(context) : null;
+        var readDeadline = wfMapping is not null;
+        var isSqlServerWithDeadline =
+            readDeadline
+            && string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal);
+        var rowPrefix = isSqlServerWithDeadline ? "t." : string.Empty;
 
-        if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        var where =
+            $"{rowPrefix}{columns.Id} = {id} AND {rowPrefix}{columns.Generation} = {generation}"
+            + $" AND {rowPrefix}{columns.State} = {_ActiveLiteral} AND {rowPrefix}{columns.ExpiresAt} > {SqlDialectTokens.Now}"
+            + $" AND {rowPrefix}{set.Column(nameof(TimeJobEntity.Status))} = {running}";
+        var deadline = baseDeadline;
+        var projected = readCancellation ? set.Column(nameof(TimeJobEntity.CancelRequested)) : columns.Id;
+
+        if (isTimeJob)
         {
-            var provider = context.Database.ProviderName;
             var workflowCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+            var fnCol = set.Column(nameof(TimeJobEntity.Function));
             var cancelReqCol = set.Column(nameof(TimeJobEntity.CancelRequested));
             var cancelAtCol = set.Column(nameof(TimeJobEntity.CancelRequestedAt));
             var compStepCol = set.Column(nameof(TimeJobEntity.CompensationForStepId));
@@ -407,9 +417,17 @@ internal static class JobsClaimedWrite
             var grace = workflowCancellationGrace ?? JobValueLimits.DefaultWorkflowCancellationGrace;
             var graceTicks = grace.Ticks;
 
-            var cancelCond = $"{workflowCol} IS NOT NULL AND {cancelReqCol} = {isTrue} AND {cancelAtCol} IS NOT NULL";
+            var qWorkflowCol = rowPrefix + workflowCol;
+            var qCancelReqCol = rowPrefix + cancelReqCol;
+            var qCancelAtCol = rowPrefix + cancelAtCol;
+            var qCompStepCol = rowPrefix + compStepCol;
+            var qCompTimeoutCol = rowPrefix + compTimeoutCol;
+            var qAttemptStartCol = rowPrefix + attemptStartCol;
+
+            var cancelCond =
+                $"{qWorkflowCol} IS NOT NULL AND {qCancelReqCol} = {isTrue} AND {qCancelAtCol} IS NOT NULL";
             var attemptCond =
-                $"{compStepCol} IS NOT NULL AND {compTimeoutCol} IS NOT NULL AND {compTimeoutCol} > 0 AND {attemptStartCol} IS NOT NULL";
+                $"{qCompStepCol} IS NOT NULL AND {qCompTimeoutCol} IS NOT NULL AND {qCompTimeoutCol} > 0 AND {qAttemptStartCol} IS NOT NULL";
 
             if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
             {
@@ -423,6 +441,13 @@ internal static class JobsClaimedWrite
                     $"LEAST({baseDeadline}, "
                     + $"CASE WHEN {cancelCond} THEN {cancelCutoff} ELSE {baseDeadline} END, "
                     + $"CASE WHEN {attemptCond} THEN {attemptCutoff} ELSE {baseDeadline} END)";
+
+                if (wfMapping is not null)
+                {
+                    // 0 = no workflow deadline (or non-forward member), 1 = unexpired deadline, 2 = expired deadline.
+                    projected =
+                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' THEN COALESCE((SELECT CASE WHEN wf_dl.{wfMapping.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{wfMapping.DeadlineAt} <= {SqlDialectTokens.Now} THEN 2 ELSE 1 END FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol}), 0) ELSE 0 END";
+                }
             }
             else if (string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
             {
@@ -434,11 +459,11 @@ internal static class JobsClaimedWrite
                     CultureInfo.InvariantCulture
                 );
                 var cancelCutoff =
-                    $"DATEADD(nanosecond, {graceRemNs}, DATEADD(millisecond, {graceRemMs}, DATEADD(day, {graceDays}, {cancelAtCol})))";
+                    $"DATEADD(nanosecond, {graceRemNs}, DATEADD(millisecond, {graceRemMs}, DATEADD(day, {graceDays}, {qCancelAtCol})))";
                 var attemptCutoff =
-                    $"DATEADD(nanosecond, CAST(({compTimeoutCol} % 10000) * 100 AS int), "
-                    + $"DATEADD(millisecond, CAST(({compTimeoutCol} % 864000000000) / 10000 AS int), "
-                    + $"DATEADD(day, CAST({compTimeoutCol} / 864000000000 AS int), {attemptStartCol})))";
+                    $"DATEADD(nanosecond, CAST(({qCompTimeoutCol} % 10000) * 100 AS int), "
+                    + $"DATEADD(millisecond, CAST(({qCompTimeoutCol} % 864000000000) / 10000 AS int), "
+                    + $"DATEADD(day, CAST({qCompTimeoutCol} / 864000000000 AS int), {qAttemptStartCol})))";
                 where +=
                     $" AND NOT ({cancelCond} AND {SqlDialectTokens.Now} >= {cancelCutoff})"
                     + $" AND NOT ({attemptCond} AND {SqlDialectTokens.Now} >= {attemptCutoff})";
@@ -463,12 +488,48 @@ internal static class JobsClaimedWrite
                     $"MIN({baseDeadline}, "
                     + $"CASE WHEN {cancelCond} THEN {cancelCutoffText} ELSE {baseDeadline} END, "
                     + $"CASE WHEN {attemptCond} THEN {attemptCutoffText} ELSE {baseDeadline} END)";
+
+                if (wfMapping is not null)
+                {
+                    var deadlineNowSql = sqliteStoreNow is { } boundNow
+                        ? set.Parameter<JobWorkflowInstanceEntity>(
+                            context,
+                            nameof(JobWorkflowInstanceEntity.DeadlineAt),
+                            boundNow
+                        )
+                        : nowTicks;
+                    projected =
+                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' THEN COALESCE((SELECT CASE WHEN wf_dl.{wfMapping.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{wfMapping.DeadlineAt} <= {deadlineNowSql} THEN 2 ELSE 1 END FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol}), 0) ELSE 0 END";
+                }
             }
         }
 
-        var sql = JobsSqlDialects.UsesReturning(context)
-            ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {projected};"
-            : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";
+        string sql;
+        if (JobsSqlDialects.UsesReturning(context))
+        {
+            sql = $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {projected};";
+        }
+        else if (isSqlServerWithDeadline && wfMapping is not null)
+        {
+            var workflowCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+            var compStepCol = set.Column(nameof(TimeJobEntity.CompensationForStepId));
+            var fnCol = set.Column(nameof(TimeJobEntity.Function));
+            var cancelReqCol = set.Column(nameof(TimeJobEntity.CancelRequested));
+
+            // WITH (NOLOCK) applies strictly to WorkflowInstances (reading immutable DeadlineAt of an already-committed
+            // instance) so this Level 2 TimeJobs UPDATE never acquires a Level 1 S-lock under non-RCSI Read Committed.
+            sql =
+                $"UPDATE t SET t.{columns.ExpiresAt} = {deadline}"
+                + $" OUTPUT inserted.{cancelReqCol}, CASE WHEN inserted.{workflowCol} IS NOT NULL AND inserted.{compStepCol} IS NULL AND inserted.{fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL THEN CASE WHEN wf_dl.{wfMapping.DeadlineAt} <= {SqlDialectTokens.Now} THEN 2 ELSE 1 END ELSE 0 END"
+                + $" FROM {columns.Table} AS t"
+                + $" LEFT JOIN {wfMapping.Table} AS wf_dl WITH (NOLOCK) ON wf_dl.{wfMapping.Id} = t.{workflowCol}"
+                + $" WHERE {where};";
+        }
+        else
+        {
+            sql =
+                $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";
+        }
 
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;
@@ -502,7 +563,14 @@ internal static class JobsClaimedWrite
                 return JobLeaseRenewalResult.Active;
             }
 
-            return reader.GetBoolean(0) ? JobLeaseRenewalResult.Cancelled : JobLeaseRenewalResult.Active;
+            var cancellationRequested = reader.GetBoolean(0);
+            var deadlineState = readDeadline ? reader.GetInt32(1) : 0;
+            return new JobLeaseRenewalResult(
+                Renewed: true,
+                CancellationRequested: cancellationRequested,
+                DeadlineExpired: deadlineState == 2,
+                HasWorkflowDeadline: deadlineState > 0
+            );
         }
         finally
         {

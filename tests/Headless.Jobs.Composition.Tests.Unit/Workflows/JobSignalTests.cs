@@ -290,6 +290,7 @@ public sealed class JobSignalTests : TestBase
                         Status = JobStatus.Idle,
                     },
                     [],
+                    deadlineDuration: null,
                     seeder: null,
                     AbortToken
                 );
@@ -340,6 +341,7 @@ public sealed class JobSignalTests : TestBase
                         Status = JobStatus.Idle,
                     },
                     [],
+                    deadlineDuration: null,
                     seeder: null,
                     AbortToken
                 );
@@ -640,6 +642,7 @@ public sealed class JobSignalTests : TestBase
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );
@@ -701,6 +704,7 @@ public sealed class JobSignalTests : TestBase
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );
@@ -862,6 +866,7 @@ public sealed class JobSignalTests : TestBase
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );
@@ -897,6 +902,7 @@ public sealed class JobSignalTests : TestBase
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );

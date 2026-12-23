@@ -45,4 +45,10 @@ public readonly record struct TimeJobDueTimeSeedResult
     /// expiry telemetry after commit.
     /// </summary>
     public IReadOnlyList<ExpiredUnmatchedSignalReply>? ReplacedExpiredSignalReplies { get; init; }
+
+    /// <summary>
+    /// The persisted UTC deadline instant of an enqueued workflow (resolved from the store clock when authored as a
+    /// relative duration, or the authored absolute UTC instant), or <see langword="null"/> when unbounded.
+    /// </summary>
+    public DateTimeOffset? WorkflowDeadlineAt { get; init; }
 }

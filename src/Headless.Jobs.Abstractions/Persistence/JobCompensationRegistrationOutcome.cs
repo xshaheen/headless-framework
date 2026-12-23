@@ -25,6 +25,9 @@ public enum JobCompensationRegistrationOutcome
 
     /// <summary>Registering the descriptor would exceed configured per-step or per-workflow descriptor count or byte limits.</summary>
     LimitExceeded = 4,
+
+    /// <summary>The owning workflow's deadline elapsed on the store clock before the registration committed.</summary>
+    DeadlineExpired = 5,
 }
 
 /// <summary>
@@ -118,6 +121,9 @@ public enum JobCompensationArmOutcome
 
     /// <summary>The attempt lost its lease fence, left <c>InProgress</c>, or cancellation was requested; handler must not run.</summary>
     FenceLost = 2,
+
+    /// <summary>The owning workflow's deadline elapsed on the store clock; handler must not run and the step should settle cancelled.</summary>
+    DeadlineExpired = 3,
 }
 
 /// <summary>Result of an operator workflow repair command (<c>Resume</c>, <c>Skip</c>, or <c>Resolve</c>).</summary>
@@ -207,6 +213,9 @@ public sealed record JobWorkflowListItem
 
     /// <summary>Stored abnormal end reason, if any.</summary>
     public JobWorkflowEndReason? EndReason { get; init; }
+
+    /// <summary>Optional UTC deadline instant for this workflow, or <see langword="null"/>.</summary>
+    public DateTimeOffset? DeadlineAt { get; init; }
 
     /// <summary>Current monotonic workflow revision.</summary>
     public required long Revision { get; init; }

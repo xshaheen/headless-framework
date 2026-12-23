@@ -554,6 +554,7 @@ public sealed class JobDecisionTests : TestBase
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );
@@ -679,7 +680,8 @@ public sealed class JobDecisionTests : TestBase
             IncompatibleBackoffUntil: "\"incompatible_backoff_until\"",
             AttemptStartedAt: "\"attempt_started_at\"",
             CompensationForStepId: "\"compensation_for_step_id\"",
-            CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\""
+            CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\"",
+            RetryCount: "\"retry_count\""
         );
 
         var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping, "");

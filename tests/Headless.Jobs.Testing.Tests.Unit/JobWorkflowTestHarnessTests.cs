@@ -1304,4 +1304,144 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .Be(JobWorkflowStatus.Compensated);
         explicitHarness.GetCompensationOrder(wfExplicit).Should().Equal("orders.release-stock");
     }
+
+    [Fact]
+    public async Task workflow_deadlines_drive_deterministically_with_advance_clock()
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        // 1. Deadline expires while waiting for a delayed step with an armed undo -> Compensated (Cause: Deadline).
+        var compWf = JobWorkflow
+            .Named("harness-dl-comp")
+            .Deadline(TimeSpan.FromMinutes(5))
+            .Start(new ReserveArgs("ord-dl-1"), new JobOptions { Retries = 0 });
+        compWf
+            .Root.Named("reserve")
+            .CompensateWith(new UndoReserveArgs("ord-dl-1"), new JobCompensationOptions { Retries = 0 })
+            .Then(new CaptureArgs("ord-dl-1"), harness.Clock.GetUtcNow().AddMinutes(10), new JobOptions { Retries = 0 })
+            .Named("capture");
+
+        var compId = await harness.Scheduler.EnqueueAsync(compWf.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        var mid = await harness.GetWorkflowAsync(compId, AbortToken);
+        mid!.Status.Should().Be(JobWorkflowStatus.Running);
+        mid.DeadlineAt.Should().Be(harness.Clock.GetUtcNow().AddMinutes(5));
+
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: AbortToken);
+        var doneComp = await harness.GetWorkflowAsync(compId, AbortToken);
+        doneComp!.Status.Should().Be(JobWorkflowStatus.Compensated);
+        doneComp.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+        harness.GetCompensationOrder(compId).Should().Equal("orders.release-stock");
+        harness.InvocationCount("capture").Should().Be(0);
+
+        // 2. Deadline expires before a delayed root is due with no armed undo -> Failed (Cause: Deadline).
+        var failWf = JobWorkflow
+            .Named("harness-dl-fail")
+            .Deadline(TimeSpan.FromMinutes(2))
+            .Start(
+                new ReserveArgs("ord-dl-2"),
+                harness.Clock.GetUtcNow().AddMinutes(10),
+                new JobOptions { Retries = 0 }
+            );
+        failWf.Root.Named("delayed-reserve");
+
+        var failId = await harness.Scheduler.EnqueueAsync(failWf.Build(), AbortToken);
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(3), cancellationToken: AbortToken);
+        var doneFail = await harness.GetWorkflowAsync(failId, AbortToken);
+        doneFail!.Status.Should().Be(JobWorkflowStatus.Failed);
+        doneFail.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+        harness.InvocationCount("delayed-reserve").Should().Be(0);
+
+        // 3. Workflow finishing before its deadline succeeds with EndReason = null.
+        var okWf = JobWorkflow
+            .Named("harness-dl-ok")
+            .Deadline(TimeSpan.FromMinutes(5))
+            .Start(new ReserveArgs("ord-dl-3"), new JobOptions { Retries = 0 });
+        var okId = await harness.Scheduler.EnqueueAsync(okWf.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        var doneOk = await harness.GetWorkflowAsync(okId, AbortToken);
+        doneOk!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        doneOk.EndReason.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task executor_settles_deadline_expired_steps_before_child_execution_and_during_retry_backoff()
+    {
+        // 1. Pre-execution deadline settlement: step 1 advances the clock past the 30-second DeadlineAt (staying well
+        // inside the 2-minute lease duration) before returning, so pre-leased untimed child step 2 hits
+        // leaseVerification.DeadlineExpired and settles Cancelled without running.
+        JobWorkflowTestHarness? chainHarness = null;
+        chainHarness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                chainHarness!.Clock.Advance(TimeSpan.FromSeconds(45));
+                return ValueTask.CompletedTask;
+            })
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        await using (chainHarness)
+        {
+            var chainWf = JobWorkflow
+                .Named("harness-dl-pre-exec")
+                .Deadline(TimeSpan.FromSeconds(30))
+                .Start(new ReserveArgs("ord-pre"), new JobOptions { Retries = 0 });
+            chainWf
+                .Root.Named("reserve")
+                .CompensateWith(new UndoReserveArgs("ord-pre"), new JobCompensationOptions { Retries = 0 })
+                .Then(new CaptureArgs("ord-pre"), new JobOptions { Retries = 0 })
+                .Named("capture");
+
+            var chainId = await chainHarness.Scheduler.EnqueueAsync(chainWf.Build(), AbortToken);
+            await chainHarness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+            chainHarness.InvocationCount("reserve").Should().Be(1);
+            chainHarness.InvocationCount("capture").Should().Be(0);
+            var chainRun = await chainHarness.GetWorkflowAsync(chainId, AbortToken);
+            chainRun!.Status.Should().Be(JobWorkflowStatus.Compensated);
+            chainRun.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+            chainHarness.GetCompensationOrder(chainId).Should().Equal("orders.release-stock");
+        }
+
+        // 2. Retry-backoff deadline settlement: attempt 1 fails and schedules an in-process retry; advancing the clock
+        // past DeadlineAt during retry backoff settles the step Cancelled without invoking attempt 2.
+        var attempts = 0;
+        JobWorkflowTestHarness? retryHarness = null;
+        retryHarness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                attempts++;
+                // Advance past the 2-second deadline right before throwing so the retry-backoff renewal sees
+                // DeadlineExpired immediately after the 1-second retry delay without invoking attempt 2.
+                retryHarness!.Clock.Advance(TimeSpan.FromSeconds(3));
+                throw new InvalidOperationException("transient-failure");
+            })
+            .Build();
+
+        await using (retryHarness)
+        {
+            var retryWf = JobWorkflow
+                .Named("harness-dl-retry-backoff")
+                .Deadline(TimeSpan.FromSeconds(2))
+                .Start(new ReserveArgs("ord-retry"), new JobOptions { Retries = 2, RetryIntervals = [1] });
+            retryWf.Root.Named("retry-step");
+
+            var retryId = await retryHarness.Scheduler.EnqueueAsync(retryWf.Build(), AbortToken);
+            await retryHarness.RunUntilIdleAsync(cancellationToken: AbortToken);
+            await retryHarness.AdvanceClockAsync(TimeSpan.FromSeconds(2), cancellationToken: AbortToken);
+
+            attempts.Should().Be(1);
+            var retryRun = await retryHarness.GetWorkflowAsync(retryId, AbortToken);
+            retryRun!.Status.Should().Be(JobWorkflowStatus.Failed);
+            retryRun.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+        }
+    }
 }

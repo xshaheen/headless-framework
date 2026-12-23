@@ -173,7 +173,8 @@ internal sealed record TimeJobRelationalMapping(
     string IncompatibleBackoffUntil,
     string AttemptStartedAt,
     string CompensationForStepId,
-    string CompensationAttemptTimeoutTicks
+    string CompensationAttemptTimeoutTicks,
+    string RetryCount
 )
 {
     public static TimeJobRelationalMapping Create<TDbContext, TTimeJob>(TDbContext dbContext)
@@ -226,7 +227,8 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.IncompatibleBackoffUntil)),
             Column(nameof(TimeJobEntity.AttemptStartedAt)),
             Column(nameof(TimeJobEntity.CompensationForStepId)),
-            Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks))
+            Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks)),
+            Column(nameof(TimeJobEntity.RetryCount))
         );
     }
 }
@@ -305,14 +307,21 @@ internal sealed record WorkflowInstanceRelationalMapping(
     string CorrelationId,
     string Revision,
     string EndReason,
+    string DeadlineAt,
     string CurrentCompensationRound,
     string RetentionSeconds,
     string PurgeAfter,
     string CreatedAt,
     string CompletedAt,
-    string ChangedAt
+    string ChangedAt,
+    string? DeadlineAtIndex
 )
 {
+    public static WorkflowInstanceRelationalMapping? TryCreate(DbContext dbContext)
+    {
+        return dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity)) is null ? null : Create(dbContext);
+    }
+
     public static WorkflowInstanceRelationalMapping Create(DbContext dbContext)
     {
         var entity = dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity))
@@ -339,6 +348,29 @@ internal sealed record WorkflowInstanceRelationalMapping(
             return sql.DelimitIdentifier(column);
         }
 
+        string? deadlineAtIndex = null;
+        foreach (var index in entity.GetIndexes())
+        {
+            if (
+                index.Properties.Count == 2
+                && string.Equals(
+                    index.Properties[0].Name,
+                    nameof(JobWorkflowInstanceEntity.DeadlineAt),
+                    StringComparison.Ordinal
+                )
+                && string.Equals(
+                    index.Properties[1].Name,
+                    nameof(JobWorkflowInstanceEntity.Id),
+                    StringComparison.Ordinal
+                )
+                && index.GetDatabaseName(store) is { } indexName
+            )
+            {
+                deadlineAtIndex = sql.DelimitIdentifier(indexName);
+                break;
+            }
+        }
+
         return new WorkflowInstanceRelationalMapping(
             sql.DelimitIdentifier(tableName, entity.GetSchema()),
             Column(nameof(JobWorkflowInstanceEntity.Id)),
@@ -349,12 +381,14 @@ internal sealed record WorkflowInstanceRelationalMapping(
             Column(nameof(JobWorkflowInstanceEntity.CorrelationId)),
             Column(nameof(JobWorkflowInstanceEntity.Revision)),
             Column(nameof(JobWorkflowInstanceEntity.EndReason)),
+            Column(nameof(JobWorkflowInstanceEntity.DeadlineAt)),
             Column(nameof(JobWorkflowInstanceEntity.CurrentCompensationRound)),
             Column(nameof(JobWorkflowInstanceEntity.RetentionSeconds)),
             Column(nameof(JobWorkflowInstanceEntity.PurgeAfter)),
             Column(nameof(JobWorkflowInstanceEntity.CreatedAt)),
             Column(nameof(JobWorkflowInstanceEntity.CompletedAt)),
-            Column(nameof(JobWorkflowInstanceEntity.ChangedAt))
+            Column(nameof(JobWorkflowInstanceEntity.ChangedAt)),
+            deadlineAtIndex
         );
     }
 }

@@ -236,10 +236,11 @@ var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
 - **Start and naming.** `JobWorkflow.Start(payload, options?)` or `JobWorkflow.Start<TJob>(options?)` starts an immediate root and returns a `JobWorkflowBuilder`. `builder.Root` is the root's handle. Prefix with `JobWorkflow.Named("order-checkout").Start(...)` to give the instance an explicit display name (validated by `JobContract.ValidateName`); without it, the name defaults to the root step's function. A timed root uses `Start(payload, executionTime, options?)` or `Start<TJob>(executionTime, options?)` with a `DateTimeOffset`. Timed `Then` and `Catch` take the same arguments.
 - **Edges.** `Then(...)` attaches the one on-success child and `Catch(...)` the one on-failure child. Each returns the child's handle. A second `Then` or `Catch` on one node throws `InvalidOperationException`. `FanOut(...)` takes the success edge instead of `Then`, so a node has one or the other. A root-only workflow is valid.
 - **Workflow instance and outcome.** Every `EnqueueAsync(JobWorkflow, ct)` creates a workflow instance whose `Id` equals the root step's `Guid`, together with every step row (stamped with `WorkflowId`) and a hidden completion row, in one transaction. Plain single-job enqueues and trees written directly through `ITimeJobManager` create no instance. Once every step ends, the instance settles to a final `JobWorkflowStatus`:
-  1. `Cancelled` when `CancelWorkflowAsync` recorded `CancelRequested` on the instance.
-  2. `Failed` when any step ended `Failed` and went unhandled. A failed step is handled when its `Catch` child ended `Succeeded` or `DueDone` (or failed and was itself handled by a downstream `Catch`).
-  3. `Cancelled` when any step ended `Cancelled` and went unhandled.
-  4. `Succeeded` otherwise. `Skipped` steps do not fail or cancel a workflow.
+  1. `Cancelled` (or `Compensated` when armed undos run) when `CancelWorkflowAsync` recorded `JobWorkflowEndReason.Cancellation` on the instance.
+  2. `Failed` (or `Compensated` when armed undos run) when a workflow deadline recorded `JobWorkflowEndReason.Deadline`, or when all work finished before adjudication with any forward step terminal stamp (`ExecutedAt`) at or after `DeadlineAt` (unless cancellation was recorded first).
+  3. `Failed` (or `Compensated` when armed undos run) when any step ended `Failed` and went unhandled. A failed step is handled when its `Catch` child ended `Succeeded` or `DueDone` (or failed and was itself handled by a downstream `Catch`).
+  4. `Cancelled` when any step ended `Cancelled` and went unhandled.
+  5. `Succeeded` otherwise. `Skipped` steps do not fail or cancel a workflow. Work that finished strictly before `DeadlineAt` stands as `Succeeded` even if completion runs late.
   For a fan-out group, the join's outcome speaks for its branches: an `AllCompleted` join that ran covers failed or cancelled branches, an `AllSucceeded` join that failed counts as a failure its `Catch` may handle, and a cancelled join makes the group cancelled. Only when the join itself ended `Skipped` (for example after reclaim under `NodeDeathPolicy.Skip`) do its branches' own failures and cancellations count directly.
 - **Read and cancel a workflow.** `IJobScheduler.GetWorkflowAsync(workflowId, ct)` returns a `JobWorkflowRun?` with the instance's metadata, status, timestamps, and step counts per `JobStatus`. `IJobScheduler.CancelWorkflowAsync(workflowId, ct)` locks the running instance and every unfinished step in `Id` order, ends `Idle` steps as `Cancelled`, flags `Queued` and `InProgress` steps with `CancelRequested` (so any release, reclaim, retry reschedule, or exhaustion path settles them `Cancelled` instead of retrying or failing), and returns `true` only when at least one unfinished step was cancelled; `OnCancelled` continuations do not start. `CancelAsync(rootId)` keeps its single-row meaning. Both `GetWorkflowAsync` and `CancelWorkflowAsync` validate tenant access against the instance's `TenantId` (`null` or `false` on refusal).
 - **Retention.** Configure `options.SetWorkflowRetention(TimeSpan)` in `AddHeadlessJobs` to stamp `RetentionSeconds` on each enqueued workflow instance and compute `PurgeAfter = CompletedAt + RetentionSeconds` on the store clock when it reaches a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`). The fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; `Running`, `Compensating`, and `CompensationFailed` workflows are never deleted). Retention defaults to off (`null`), so without it nothing is stamped and nothing is deleted. Standalone time jobs and cron occurrences use `ConfigureRetention` instead ([Finished-run retention](operations.md#finished-run-retention)).
@@ -525,6 +526,50 @@ public static class SagaWorkflowExample
   - `ResolveWorkflowAsync`: accepts outstanding rollback risk (requiring no active rollback leases) and ends the workflow in `Resolved`.
   - `GetWorkflowEventsAsync`: reads the append-only transition log (`JobWorkflowEvent`) committed in the same transaction as each workflow revision.
 - **Immutability, deletion, and retention.** Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted individually. Workflows can be deleted only in a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, `Resolved`); deletion cascades to members, undo jobs, attempts, values, descriptors, and events, and detaches signal keys into tombstones. When `SetWorkflowRetention` is configured, `CompletedAt` and `PurgeAfter` are stamped on final statuses and the fallback retention sweep deletes expired final workflows automatically in bounded batches (up to 500 per pass; see [Finished-run retention](operations.md#finished-run-retention)). `Compensating` and `CompensationFailed` workflows are never deleted regardless of age. `IJobPersistenceProvider.PurgeExpiredWorkflowsAsync(maxBatchSize, ct)` also remains available for direct calls.
+
+#### Workflow deadlines
+
+Attach an end-to-end deadline to a workflow with `Deadline(TimeSpan)` (counted from the enqueue store write on the store clock) or `Deadline(DateTimeOffset)` (an absolute UTC instant). Call `Deadline(...)` on `JobWorkflow.Named(...).Deadline(...).Start(...)` or on the returned `JobWorkflowBuilder` before `Build()`. Non-positive durations, duplicate deadline calls, `DateTime` overloads, and overflowing timestamps are rejected at build or enqueue time.
+
+```csharp
+using Headless.Jobs;
+
+public static class WorkflowDeadlineExample
+{
+    public static async Task<Guid> EnqueueWithDeadlineAsync(
+        IJobScheduler scheduler,
+        string orderId,
+        CancellationToken ct
+    )
+    {
+        var workflow = JobWorkflow
+            .Named("order-fulfillment")
+            .Deadline(TimeSpan.FromMinutes(15))
+            .Start(new ReserveStock(orderId));
+
+        workflow
+            .Root.Named("reserve-stock")
+            .CompensateWith(new CancelOrder(orderId), new JobCompensationOptions { Retries = 2 })
+            .Then(new ShipOrder(orderId))
+            .Named("ship-order");
+
+        var workflowId = await scheduler.EnqueueAsync(workflow.Build(), ct);
+        var run = await scheduler.GetWorkflowAsync(workflowId, ct);
+        // run?.DeadlineAt holds the store-computed UTC deadline; run?.EndReason becomes JobWorkflowEndReason.Deadline on expiry.
+        return workflowId;
+    }
+}
+```
+
+- **What a deadline does not do.** A deadline stops forward work in the Jobs store, refuses new claims and pre-execution starts, closes pending waits and signals, and signals cooperative cancellation to running steps, but it cannot recall an outbound call a running step already sent to another service. A step that already called another service may still take effect there, so follow the same idempotent effect-owner and cancellation-record rules as saga compensation.
+- **Store clock authority.** `DeadlineAt` is stored once on `JobWorkflowInstanceEntity` (for both direct and coordinated `unit.Jobs` enqueues) and judged strictly on the store clock across peeks, claims, pre-execution lease renewals, wait arming/timeouts/signal sends, arming/registration writes, and completion adjudication. A worker whose local clock is ahead of or behind the store clock cannot expire a workflow early or start a step past its deadline.
+- **What happens when the deadline passes.**
+  - **Idle steps (including delayed roots and deferred retries):** never claimed once `storeNow >= DeadlineAt`, cancelled when the workflow drains, and never trigger `Catch` or `OnCancelled` continuations.
+  - **Claimed steps before handler entry (and between in-process retries):** the existing pre-execution lease renewal checks `DeadlineAt` in the same database statement (zero extra round trip for workflows without a deadline), skips handler execution, settles the step and any pre-leased untimed descendants `Cancelled`, and wakes completion.
+  - **Running steps:** signalled cooperatively through `CancellationToken` on renewal and drain; a step that ignores cancellation past `WorkflowCancellationGrace` loses its lease and is force-terminated on reclaim so rollback can start.
+  - **Waits and external signals:** `SignalAsync` past `DeadlineAt` cancels the wait, closes its signal key, and returns `JobSignalOutcome.Closed`. A wait timeout firing past `DeadlineAt` settles `Cancelled` without triggering `Catch`.
+  - **Compensation and final outcome:** adjudication records `JobWorkflowEndReason.Deadline` (and appends `JobWorkflowEventKind.DeadlineExceeded` when active work is still draining). If any undo is armed, rollback runs (`Compensating` -> `Compensated`); otherwise the workflow ends `Failed` with `EndReason = JobWorkflowEndReason.Deadline` (and emits `headless.jobs.workflow.completions`). A failure handled by `Catch` before the deadline stays handled; once the deadline passes, `Catch` does not suppress the deadline.
+  - **Race with completion or cancel:** if all forward steps finished with `ExecutedAt < DeadlineAt`, that outcome stands even if completion runs after `DeadlineAt`. If any forward step finished at or after `DeadlineAt` and no cancellation was recorded first, completion stamps `JobWorkflowEndReason.Deadline`. `CancelWorkflowAsync` past `DeadlineAt` returns `false` and changes nothing.
 
 #### Fan out and join
 

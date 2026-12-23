@@ -429,7 +429,7 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
             CreatedAt = now,
             UpdatedAt = now,
         };
-        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
+        await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
 
         var claimed = (await store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
         var done = new JobExecutionState

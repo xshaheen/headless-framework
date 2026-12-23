@@ -417,10 +417,24 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 // The ordinary scheduler claims due rows the fast path leaves alone, including on custom stores.
                 _jobsHostScheduler.Restart();
             }
+
+            if (written.WorkflowDeadlineUtc is { } deadlineUtc)
+            {
+                _jobsHostScheduler.RestartIfNeeded(deadlineUtc);
+            }
         }
         else
         {
-            _jobsHostScheduler.RestartIfNeeded(written.ExecutionTimeUtc);
+            var earliestWake = written.ExecutionTimeUtc;
+            if (
+                written.WorkflowDeadlineUtc is { } deadlineUtc
+                && (earliestWake is null || deadlineUtc < earliestWake.Value)
+            )
+            {
+                earliestWake = deadlineUtc;
+            }
+
+            _jobsHostScheduler.RestartIfNeeded(earliestWake);
         }
 
         await notificationHubSender.AddTimeJobNotifyAsync(written.Id).ConfigureAwait(false);
@@ -463,9 +477,15 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         }
     }
 
-    private TimeJobDue _CaptureDue(TTimeJob root, RelativeDueTimes dueTimes)
+    private TimeJobDue _CaptureDue(TTimeJob root, RelativeDueTimes dueTimes, DateTimeOffset? workflowDeadlineAt = null)
     {
-        return new TimeJobDue(root.Id, root.ExecutionTime, dueTimes.DelayOf(root.Id), timeProvider.GetTimestamp());
+        return new TimeJobDue(
+            root.Id,
+            root.ExecutionTime,
+            dueTimes.DelayOf(root.Id),
+            timeProvider.GetTimestamp(),
+            workflowDeadlineAt?.UtcDateTime
+        );
     }
 
     /// <summary>
@@ -495,7 +515,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
         Guid Id,
         DateTime? ExecutionTimeUtc,
         TimeSpan? RelativeDelay,
-        long WrittenAtTimestamp
+        long WrittenAtTimestamp,
+        DateTime? WorkflowDeadlineUtc = null
     );
 
     // The roots of one write whose due time the store resolves, each with its delay after the store's instant. One

@@ -439,10 +439,19 @@ internal static class MappingExtensions
     /// Renders the columns <paramref name="functionContext"/> updates on a time job, for the lease transition that
     /// writes them. Releasing the lock is the transition's job, not an assignment.
     /// </summary>
-    internal static JobsRowSet TimeJobWrite<TTimeJob>(DbContext context, JobExecutionState functionContext)
+    internal static JobsRowSet TimeJobWrite<TTimeJob>(
+        DbContext context,
+        JobExecutionState functionContext,
+        DateTimeOffset? sqliteStoreNow = null
+    )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
         var set = JobsRowSet.For<TTimeJob>(context);
+        var boundSqliteNow =
+            sqliteStoreNow is { } now
+            && string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
+                ? now
+                : (DateTimeOffset?)null;
 
         if (functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status)))
         {
@@ -478,25 +487,49 @@ internal static class MappingExtensions
             set.DatabaseNow(nameof(TimeJobEntity.AttemptStartedAt));
         }
 
-        _RenderCommon(set, functionContext);
+        _RenderCommon(set, functionContext, boundSqliteNow);
 
         // UpdatedAt comes from the database clock, not a bound app-clock value, so the column stays monotonic per row
-        // whichever node writes it.
-        set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+        // whichever node writes it. On SQLite, stay on TimeProvider so all workflow timestamps share one clock domain.
+        if (boundSqliteNow is { } sqliteUpdatedAt)
+        {
+            set.Value(nameof(TimeJobEntity.UpdatedAt), sqliteUpdatedAt);
+        }
+        else
+        {
+            set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+        }
 
         return set;
     }
 
     // The columns a time job and a cron occurrence share, under the same property names on both entities.
-    private static void _RenderCommon(JobsRowSet set, JobExecutionState functionContext)
+    private static void _RenderCommon(
+        JobsRowSet set,
+        JobExecutionState functionContext,
+        DateTimeOffset? boundSqliteNow = null
+    )
     {
         var propsToUpdate = functionContext.PropertiesToUpdate;
 
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(functionContext.Status)
+            )
+        )
         {
-            // Always stamp terminal completion with the database clock so worker clock skew cannot shift workflow
+            // Always stamp terminal completion with the store clock so worker clock skew cannot shift workflow
             // wait deadlines (WaitArmedAt + WaitTimeoutTicks) or terminal timestamps.
-            set.DatabaseNow(nameof(TimeJobEntity.ExecutedAt));
+            if (boundSqliteNow is { } sqliteExecutedAt)
+            {
+                set.Value(nameof(TimeJobEntity.ExecutedAt), sqliteExecutedAt);
+            }
+            else
+            {
+                set.DatabaseNow(nameof(TimeJobEntity.ExecutedAt));
+            }
         }
 
         if (

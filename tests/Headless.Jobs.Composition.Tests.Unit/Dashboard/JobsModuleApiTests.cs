@@ -818,6 +818,7 @@ public sealed class JobsModuleApiTests : TestBase
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             AbortToken
         );

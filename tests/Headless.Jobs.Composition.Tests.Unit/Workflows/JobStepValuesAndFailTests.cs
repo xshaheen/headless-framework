@@ -414,7 +414,15 @@ public sealed class JobStepValuesAndFailTests : TestBase
                 CreatedAt = clock.GetUtcNow(),
                 UpdatedAt = clock.GetUtcNow(),
             };
-            await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, AbortToken);
+            await store.AddWorkflowAsync(
+                instance,
+                root,
+                completion,
+                [],
+                deadlineDuration: null,
+                seeder: null,
+                AbortToken
+            );
 
             var crossTenantRejected = await store.ReadWorkflowStepResultAsync(
                 wfId,

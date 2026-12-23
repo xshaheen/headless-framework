@@ -73,6 +73,20 @@ internal sealed class JobsRowSet
     }
 
     /// <summary>
+    /// Binds <paramref name="value"/> as a parameter typed like <paramref name="propertyName"/> on
+    /// <typeparamref name="TOtherEntity"/>, and returns its placeholder.
+    /// </summary>
+    public string Parameter<TOtherEntity>(DbContext context, string propertyName, object? value)
+        where TOtherEntity : class
+    {
+        var other = new JobsRowSet(context, typeof(TOtherEntity));
+        var name = _ParameterPrefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
+        _parameters.Add((other._Property(propertyName).Mapping, name, value));
+
+        return "@" + name;
+    }
+
+    /// <summary>
     /// A predicate that <paramref name="propertyName"/> equals one of <paramref name="ids"/>, bound as a single list
     /// parameter.
     /// </summary>
@@ -141,7 +155,11 @@ internal sealed class JobsRowSet
                         + (milliseconds / 1000m).ToString("+0.###;-0.###", CultureInfo.InvariantCulture)
                         + " seconds'";
 
-            if (isDateTimeOffset && mapping.Converter?.ProviderClrType == typeof(long))
+            var providerClrType = mapping.Converter is { } converter
+                ? Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType
+                : null;
+
+            if (isDateTimeOffset && providerClrType == typeof(long))
             {
                 return $"((CAST((julianday('now'{modifier}) - 2440587.5) * 86400000 AS INTEGER) * 10000) + 621355968000000000)";
             }

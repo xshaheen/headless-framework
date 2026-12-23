@@ -573,4 +573,113 @@ describe('jobs workflows view and repair panel', () => {
 
     releaseEvents?.({ items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() })
   })
+
+  it('shows deadline, Deadline cause, DeadlineExceeded timeline label, and refreshes live on SSE expiry', async () => {
+    const actor = user()
+    const workflowId = '22222222-3333-4444-5555-666666666666'
+    const deadlineAt = '2026-11-05T10:05:00Z'
+    let currentItem = makeWorkflow({
+      id: workflowId,
+      name: 'order-deadline-watch',
+      status: 'Running',
+      endReason: undefined,
+      deadlineAt,
+      revision: 1,
+      failedCompensationCount: 0,
+      waivedCompensationCount: 0,
+    })
+    let currentDetail = makeDetail({
+      id: workflowId,
+      name: 'order-deadline-watch',
+      status: 'Running',
+      endReason: undefined,
+      deadlineAt,
+      revision: 1,
+      availableActions: ['cancel'],
+      failedCompensationJobIds: [],
+      totalFailedCompensationCount: 0,
+      waivedCompensations: [],
+    })
+    let currentEvents: WorkflowEventItem[] = [makeEvent(1, { kind: 'Enqueued', status: 'Running' })]
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return { items: [currentItem], count: 1, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}`) {
+            return currentDetail
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}/compensations`) {
+            return { items: [], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}/events`) {
+            return {
+              items: currentEvents,
+              hasMore: false,
+              nextAfterRevision: currentEvents[currentEvents.length - 1]?.revision,
+              snapshotAt: now.toISOString(),
+            }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows' },
+    )
+
+    // List renders the Deadline column header and the running row.
+    expect(await screen.findByRole('columnheader', { name: 'Deadline' })).toBeTruthy()
+    const row = await screen.findByRole('row', { name: /order-deadline-watch/ })
+    expect(within(row).getByText('Running')).toBeTruthy()
+
+    // Open detail panel and verify Deadline is rendered on Overview.
+    await actor.click(row)
+    const panel = await screen.findByRole('region', { name: `Workflow ${workflowId}` })
+    expect(within(panel).getByText('Deadline')).toBeTruthy()
+
+    // Push live SSE transition when deadline expires: both list row and open detail panel update without manual reload.
+    currentItem = {
+      ...currentItem,
+      status: 'Failed',
+      endReason: 'Deadline',
+      revision: 3,
+      completedAt: '2026-11-05T10:05:01Z',
+    }
+    currentDetail = {
+      ...currentDetail,
+      status: 'Failed',
+      endReason: 'Deadline',
+      revision: 3,
+      completedAt: '2026-11-05T10:05:01Z',
+      availableActions: [],
+    }
+    currentEvents = [
+      makeEvent(1, { kind: 'Enqueued', status: 'Running' }),
+      makeEvent(2, { kind: 'DeadlineExceeded', status: 'Running', endReason: 'Deadline' }),
+      makeEvent(3, { kind: 'Completed', status: 'Failed', endReason: 'Deadline' }),
+    ]
+
+    view.stream.push('change', {
+      module: 'jobs',
+      kind: 'updated',
+      topic: 'jobs.workflow',
+      id: workflowId,
+      version: '3',
+      projection: { ...currentItem },
+    })
+
+    await waitFor(() => {
+      expect(within(row).getByText('Failed')).toBeTruthy()
+      expect(within(row).getByText('Deadline')).toBeTruthy()
+    })
+
+    await waitFor(() => {
+      expect(within(panel).getByText('Failed')).toBeTruthy()
+    })
+
+    await actor.click(within(panel).getByRole('tab', { name: /Timeline/ }))
+    expect(await within(panel).findByText('Deadline exceeded')).toBeTruthy()
+    expect(within(panel).getAllByText('Cause: Deadline').length).toBeGreaterThanOrEqual(2)
+  })
 })

@@ -41,4 +41,14 @@ public readonly record struct WorkflowCompletionResult
 
     /// <summary>Gets a value indicating whether the scheduler should wake to claim newly published undo rows or re-armed completion.</summary>
     public bool WakeScheduler { get; init; }
+
+    /// <summary>Gets a value indicating whether the workflow instance row transitioned (for example recording a deadline drain).</summary>
+    public bool WorkflowChanged { get; init; }
+
+    /// <summary>Gets the idle member job IDs cancelled immediately during a deadline drain.</summary>
+    public IReadOnlyList<Guid> CancelledMemberIds
+    {
+        get => field ?? [];
+        init;
+    }
 }

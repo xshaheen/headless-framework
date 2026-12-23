@@ -113,6 +113,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
 
         entity.GetTableName().Should().Be("WorkflowInstances");
         entity.ColumnName(nameof(JobWorkflowInstanceEntity.RootFunction)).Should().Be("RootFunction");
+        entity.ColumnName(nameof(JobWorkflowInstanceEntity.DeadlineAt)).Should().Be("DeadlineAt");
         entity.ColumnName(nameof(JobWorkflowInstanceEntity.PurgeAfter)).Should().Be("PurgeAfter");
         entity.FindPrimaryKey()!.GetName().Should().Be("PK_WorkflowInstances");
         entity
@@ -120,9 +121,18 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
             .Should()
             .Contain([
                 "IX_WorkflowInstances_Status_CreatedAt",
+                "IX_WorkflowInstances_DeadlineAt_Id",
                 "IX_WorkflowInstances_PurgeAfter",
                 "IX_WorkflowInstances_ChangedAt_Id",
             ]);
+        entity
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "IX_WorkflowInstances_DeadlineAt_Id", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("\"Status\" = 'Running' AND \"EndReason\" IS NULL AND \"DeadlineAt\" IS NOT NULL");
     }
 
     [Fact]

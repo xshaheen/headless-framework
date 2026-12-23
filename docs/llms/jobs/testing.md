@@ -61,7 +61,7 @@ public static class WorkflowHarnessExample
 - **Decisions and pruning.** Drive a decider with `harness.StubDecision(label, path)` (or `StubDecisionById` / `StubDecisionForFunction`, including dynamic selectors), then inspect `harness.GetSelectedDecisionAsync(workflowId, label, ct)`, `harness.GetSkippedWorkflowStepsAsync(workflowId, ct)`, and each invocation's `DecisionPath` and `SelectedDecisionPath`.
 - **External waits and signals.** Deliver signals through the real `harness.Scheduler.SignalAsync(key, occurrence, payload, ct)` (there is no wrapper on the harness) and drive wait timeouts deterministically with `harness.AdvanceClockAsync(delta)`.
 - **Saga compensation and operator repair.** Fail a step with `harness.StubFail(...)`, script crashes around arming and effects with `CrashBeforeArming`, `CrashAfterArming`, and `CrashAfterEffect`, assert reverse rollback sequence with `harness.GetCompensationOrder(workflowId)` / `harness.CompensationInvocations`, drive dispatch-grace expiry with `AdvanceClockAsync` or `SweepExpiredDispatchGraceAsync`, and invoke `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `GetWorkflowCompensationsAsync`, and `GetWorkflowEventsAsync`.
-- **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries, fire armed wait timeouts, expire workflow dispatch grace, or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
+- **Clock and crash recovery.** Use `harness.AdvanceClockAsync(delta)` to wake delayed retries, fire armed wait timeouts, expire workflow deadlines (`JobWorkflowBuilder.Deadline(...)`), expire workflow dispatch grace, or trigger stalled-lease reclamation after `harness.SimulateCrash(context)`.
 
 ```csharp
 using Headless.Jobs;
@@ -93,6 +93,41 @@ public static class CompensationHarnessExample
         var run = await harness.GetWorkflowAsync(workflowId, ct);
         var order = harness.GetCompensationOrder(workflowId);
         // Assert run.Status == JobWorkflowStatus.Compensated and order equals ["orders.release-stock"].
+    }
+}
+```
+
+```csharp
+using Headless.Jobs;
+using Headless.Jobs.Testing;
+
+public static class DeadlineHarnessExample
+{
+    public static async Task VerifyDeadlineAsync(CancellationToken ct)
+    {
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveStock>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CancelOrder>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .AddJob<ShipOrder>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        var builder = JobWorkflow
+            .Named("checkout-deadline")
+            .Deadline(TimeSpan.FromMinutes(5))
+            .Start(new ReserveStock("ord-1"), new JobOptions { Retries = 0 });
+        builder
+            .Root.Named("reserve")
+            .CompensateWith(new CancelOrder("ord-1"), new JobCompensationOptions { Retries = 0 })
+            .Then(new ShipOrder("ord-1"), harness.Clock.GetUtcNow().AddMinutes(10), new JobOptions { Retries = 0 })
+            .Named("ship");
+
+        var workflowId = await harness.Scheduler.EnqueueAsync(builder.Build(), ct);
+        await harness.RunUntilIdleAsync(cancellationToken: ct);
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: ct);
+
+        var run = await harness.GetWorkflowAsync(workflowId, ct);
+        // Assert run.Status == JobWorkflowStatus.Compensated and run.EndReason == JobWorkflowEndReason.Deadline.
     }
 }
 ```

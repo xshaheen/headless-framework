@@ -25,4 +25,10 @@ public sealed record WorkflowMemberProjection
 
     /// <summary>Gets the member job's current lifecycle status.</summary>
     public required JobStatus Status { get; init; }
+
+    /// <summary>Gets the store-stamped UTC terminal completion instant of this member, or <see langword="null"/> if not terminal.</summary>
+    public DateTimeOffset? ExecutedAt { get; init; }
+
+    /// <summary>Gets the persisted skip reason when <see cref="Status"/> is <see cref="JobStatus.Skipped"/>, if any.</summary>
+    public string? SkippedReason { get; init; }
 }

@@ -125,6 +125,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
 
         entity.GetTableName().Should().Be("workflow_instances");
         entity.ColumnName(nameof(JobWorkflowInstanceEntity.RootFunction)).Should().Be("root_function");
+        entity.ColumnName(nameof(JobWorkflowInstanceEntity.DeadlineAt)).Should().Be("deadline_at");
         entity.ColumnName(nameof(JobWorkflowInstanceEntity.PurgeAfter)).Should().Be("purge_after");
         entity.FindPrimaryKey()!.GetName().Should().Be("pk_workflow_instances");
         entity
@@ -132,9 +133,18 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
             .Should()
             .Contain([
                 "ix_workflow_instances_status_created_at",
+                "ix_workflow_instances_deadline_at_id",
                 "ix_workflow_instances_purge_after",
                 "ix_workflow_instances_changed_at_id",
             ]);
+        entity
+            .GetIndexes()
+            .Single(index =>
+                string.Equals(index.GetDatabaseName(), "ix_workflow_instances_deadline_at_id", StringComparison.Ordinal)
+            )
+            .GetFilter()
+            .Should()
+            .Be("\"status\" = 'Running' AND \"end_reason\" IS NULL AND \"deadline_at\" IS NOT NULL");
     }
 
     [Fact]

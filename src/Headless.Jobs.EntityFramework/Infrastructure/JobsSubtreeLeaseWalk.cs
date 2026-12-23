@@ -42,6 +42,7 @@ internal static class JobsSubtreeLeaseWalk
         TimeSpan leaseDuration,
         int maxChainDepth,
         Func<Task>? onBeforeFirstLease = null,
+        DateTimeOffset? sqliteStoreNow = null,
         CancellationToken cancellationToken = default
     )
         where TTimeJob : TimeJobEntity<TTimeJob>, new()
@@ -141,6 +142,10 @@ internal static class JobsSubtreeLeaseWalk
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {set.InIds(nameof(TimeJobEntity.ParentId), parentIdsByRoot[rootId])}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_root", rootParameter, generationParameter)}";
+                if (WorkflowDeadlineGateSql.BuildForRowSet(set, context, sqliteStoreNow) is { } deadlineGate)
+                {
+                    condition += $" AND {deadlineGate}";
+                }
                 set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
                 var granted = await JobsLeaseGrant

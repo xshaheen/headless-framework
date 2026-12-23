@@ -12,6 +12,9 @@ namespace Headless.Jobs;
 public sealed class JobWorkflowBuilder
 {
     private readonly string? _name;
+    private bool _hasDeadline;
+    private TimeSpan? _deadlineDuration;
+    private DateTimeOffset? _deadlineAt;
 
     internal JobWorkflowBuilder(
         Type? jobType,
@@ -19,10 +22,15 @@ public sealed class JobWorkflowBuilder
         Type? payloadType,
         JobOptions? options,
         DateTimeOffset? executionTime,
-        string? name = null
+        string? name = null,
+        TimeSpan? deadlineDuration = null,
+        DateTimeOffset? deadlineAt = null
     )
     {
         _name = name;
+        _deadlineDuration = deadlineDuration;
+        _deadlineAt = deadlineAt;
+        _hasDeadline = deadlineDuration is not null || deadlineAt is not null;
         Root = new JobWorkflowNodeBuilder(this, jobType, payload, payloadType, options, executionTime);
     }
 
@@ -30,6 +38,60 @@ public sealed class JobWorkflowBuilder
     public JobWorkflowNodeBuilder Root { get; }
 
     internal bool IsBuilt { get; private set; }
+
+    /// <summary>
+    /// Sets a relative workflow deadline counted from the enqueue store write. Rejects non-positive durations,
+    /// overflows, and duplicate deadline declarations.
+    /// </summary>
+    /// <param name="duration">Positive duration from the enqueue store write until the workflow expires.</param>
+    /// <returns>This builder for fluent chaining.</returns>
+    public JobWorkflowBuilder Deadline(TimeSpan duration)
+    {
+        EnsureNotBuilt();
+
+        if (_hasDeadline)
+        {
+            throw new InvalidOperationException(
+                "A workflow deadline has already been declared on this builder; declare at most one deadline per workflow."
+            );
+        }
+
+        _deadlineDuration = JobContract.ValidateWorkflowDeadline(duration, nameof(duration));
+        _hasDeadline = true;
+        return this;
+    }
+
+    /// <summary>
+    /// Sets an absolute workflow deadline instant (normalized to UTC). Rejects duplicate deadline declarations.
+    /// </summary>
+    /// <param name="deadlineAt">Absolute UTC instant at which the workflow expires.</param>
+    /// <returns>This builder for fluent chaining.</returns>
+    public JobWorkflowBuilder Deadline(DateTimeOffset deadlineAt)
+    {
+        EnsureNotBuilt();
+
+        if (_hasDeadline)
+        {
+            throw new InvalidOperationException(
+                "A workflow deadline has already been declared on this builder; declare at most one deadline per workflow."
+            );
+        }
+
+        _deadlineAt = deadlineAt.ToUniversalTime();
+        _hasDeadline = true;
+        return this;
+    }
+
+    /// <summary>Rejects implicit DateTime conversion; supply an explicit DateTimeOffset instant.</summary>
+    [Obsolete(
+        "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset.",
+        error: true
+    )]
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public JobWorkflowBuilder Deadline(DateTime deadlineAt) =>
+        throw new NotSupportedException(
+            "Pass an explicit DateTimeOffset instant. Convert wall-clock times with an explicit time zone or offset."
+        );
 
     /// <summary>
     /// Validates the authored tree and freezes it into an immutable <see cref="JobWorkflow"/>. Each builder produces a
@@ -71,7 +133,7 @@ public sealed class JobWorkflowBuilder
 
         IsBuilt = true;
 
-        return new JobWorkflow(_Freeze(Root), depth, _name);
+        return new JobWorkflow(_Freeze(Root), depth, _name, _deadlineDuration, _deadlineAt);
     }
 
     internal void EnsureNotBuilt()

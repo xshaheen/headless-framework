@@ -132,6 +132,70 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
         }
     }
 
+    [Fact]
+    public virtual async Task a_workflow_without_a_deadline_pays_no_extra_round_trip_on_renewal()
+    {
+        var ct = AbortToken;
+        await fixture.ResetDatabaseAsync(ct);
+        using var meter = CreateMeter();
+        using var host = fixture.BuildHost(
+            "renewal-cost-wf",
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            interceptor: meter
+        );
+        await JobsCoordinationFixtureExtensions.CreateJobsSchemaAsync(host, ct);
+        await host.StartAsync(ct);
+
+        try
+        {
+            var scheduler = host.Services.GetRequiredService<IJobScheduler>();
+            var store = _Store(host);
+
+            var noDeadlineWf = JobWorkflow
+                .Named("wf-no-deadline-cost")
+                .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+            var noDeadlineId = await scheduler.EnqueueAsync(noDeadlineWf.Build(), ct);
+
+            var withDeadlineWf = JobWorkflow
+                .Named("wf-with-deadline-cost")
+                .Deadline(TimeSpan.FromMinutes(10))
+                .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+            var withDeadlineId = await scheduler.EnqueueAsync(withDeadlineWf.Build(), ct);
+
+            var claimed = await store.AcquireImmediateTimeJobsAsync([noDeadlineId, withDeadlineId], ct);
+            var claimedNoDl = claimed.Single(j => j.Id == noDeadlineId);
+            var claimedWithDl = claimed.Single(j => j.Id == withDeadlineId);
+
+            var noDlToken = JobsLeaseTables.TimeJob(claimedNoDl.Id, claimedNoDl.Lease.Generation);
+            var withDlToken = JobsLeaseTables.TimeJob(claimedWithDl.Id, claimedWithDl.Lease.Generation);
+
+            // Warm pools and statement plans.
+            (await store.RenewTimeJobLeaseAsync(noDlToken, claimedNoDl.Lease.Holder!, slideDescendants: false, ct))
+                .Should()
+                .Be(JobLeaseRenewalResult.Active);
+
+            var noDeadlineCost = await meter.MeasureAsync(() =>
+                store.RenewTimeJobLeaseAsync(noDlToken, claimedNoDl.Lease.Holder!, slideDescendants: false, ct)
+            );
+            var withDeadlineCost = await meter.MeasureAsync(() =>
+                store.RenewTimeJobLeaseAsync(withDlToken, claimedWithDl.Lease.Holder!, slideDescendants: false, ct)
+            );
+
+            _Report("workflow step without deadline", noDeadlineCost);
+            _Report("workflow step with deadline", withDeadlineCost);
+            noDeadlineCost.Result.Should().Be(JobLeaseRenewalResult.Active);
+            noDeadlineCost.Commands.Should().Be(1);
+            (noDeadlineCost.RoundTrips ?? noDeadlineCost.Commands).Should().Be(1);
+            withDeadlineCost.Result.Should().Be(JobLeaseRenewalResult.Active with { HasWorkflowDeadline = true });
+            withDeadlineCost.Commands.Should().Be(1);
+            (withDeadlineCost.RoundTrips ?? withDeadlineCost.Commands).Should().Be(1);
+        }
+        finally
+        {
+            await host.StopAsync(ct);
+        }
+    }
+
     private static void _Report(string kind, JobsStoreCost cost)
     {
         TestContext.Current.TestOutputHelper?.WriteLine(

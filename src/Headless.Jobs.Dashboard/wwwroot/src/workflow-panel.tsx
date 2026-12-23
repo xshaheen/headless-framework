@@ -684,6 +684,9 @@ function WorkflowOverviewTab({
         </GridField>
         <GridField label="Revision">{formatNumber(workflow.revision)}</GridField>
         <GridField label="Cause">{workflow.endReason ?? 'None'}</GridField>
+        <GridField label="Deadline">
+          {workflow.deadlineAt ? <Timestamp value={workflow.deadlineAt} /> : 'None'}
+        </GridField>
         <GridField label="Tenant">{workflow.tenantId ? <Mono>{workflow.tenantId}</Mono> : 'System'}</GridField>
         <GridField label="Created">
           <Timestamp value={workflow.createdAt} />
