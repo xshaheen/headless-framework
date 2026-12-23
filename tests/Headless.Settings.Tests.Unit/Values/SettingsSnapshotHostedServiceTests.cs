@@ -2,6 +2,7 @@
 
 using System.Threading.Channels;
 using Headless.Settings;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -114,6 +115,78 @@ public sealed class SettingsSnapshotHostedServiceTests : TestBase
         beforeInterval.Should().Be(0);
         entry.Backstops.Should().Be(1);
         entry.Reasons.Should().OnlyContain(reason => reason == SettingsSnapshotReloadReason.Backstop);
+        await sut.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(-25 * 365)] // longer than Task.Delay accepts
+    [InlineData(-1.0 / 24)]
+    [InlineData(1.0 / 24)]
+    public async Task should_keep_the_backstop_interval_when_the_wall_clock_changes(double shiftInDays)
+    {
+        // given
+        var entry = new FakeEntry(TimeSpan.FromMinutes(1));
+        using var sut = new SettingsSnapshotHostedService(
+            [entry],
+            _timeProvider,
+            NullLogger<SettingsSnapshotHostedService>.Instance
+        );
+        _timeProvider.SetUtcNow(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        await sut.StartAsync(AbortToken);
+        await _timeProvider.WaitForTimersAsync(1, AbortToken);
+        _timeProvider.ShiftWallClock(TimeSpan.FromDays(shiftInDays));
+
+        // when - the first interval ends after the change, then one more interval passes
+        _timeProvider.Advance(TimeSpan.FromSeconds(50));
+        var beforeInterval = entry.Backstops;
+        _timeProvider.Advance(TimeSpan.FromSeconds(20));
+        await TimerCountingTimeProvider.WaitUntilAsync(
+            () => _timeProvider.TimersCreated >= 2 || sut.ExecuteTask!.IsCompleted,
+            AbortToken
+        );
+        var afterFirstInterval = entry.Backstops;
+        _timeProvider.Advance(TimeSpan.FromSeconds(70));
+        await TimerCountingTimeProvider.WaitUntilAsync(
+            () => _timeProvider.TimersCreated >= 3 || sut.ExecuteTask!.IsCompleted,
+            AbortToken
+        );
+
+        // then
+        sut.ExecuteTask!.IsCompleted.Should().BeFalse();
+        beforeInterval.Should().Be(0);
+        afterFirstInterval.Should().Be(1);
+        entry.Backstops.Should().Be(2);
+        await sut.StopAsync(AbortToken);
+    }
+
+    [Theory]
+    [InlineData(-25 * 365)] // longer than Task.Delay accepts
+    [InlineData(-1.0 / 24)]
+    public async Task should_re_read_within_the_interval_when_the_provider_timestamp_moves_back(double shiftInDays)
+    {
+        // given - FakeTimeProvider derives its timestamp from the wall clock, so AdjustTime moves both back
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var entry = new FakeEntry(TimeSpan.FromMinutes(1));
+        using var sut = new SettingsSnapshotHostedService(
+            [entry],
+            clock,
+            NullLogger<SettingsSnapshotHostedService>.Instance
+        );
+        await sut.StartAsync(AbortToken);
+        await clock.WaitForTimerAsync(AbortToken);
+        clock.AdjustTime(clock.GetUtcNow().AddDays(shiftInDays));
+
+        // when
+        clock.Advance(TimeSpan.FromSeconds(70));
+        await Task.WhenAny(clock.WhenTimersCreated(2), sut.ExecuteTask!).Bounded();
+        var afterFirstInterval = entry.Backstops;
+        clock.Advance(TimeSpan.FromSeconds(70));
+        await Task.WhenAny(clock.WhenTimersCreated(3), sut.ExecuteTask!).Bounded();
+
+        // then - the first interval re-reads on time, and the next one is measured from the moved timestamp
+        sut.ExecuteTask!.IsCompleted.Should().BeFalse();
+        afterFirstInterval.Should().Be(1);
+        entry.Backstops.Should().Be(2);
         await sut.StopAsync(AbortToken);
     }
 
