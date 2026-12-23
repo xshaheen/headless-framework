@@ -477,7 +477,7 @@ help: ## Show available commands.
 	@printf "  make build-affected             # compile the change; the proof names each compiler error\n"
 	@printf "  make test-affected              # before the gate: every affected unit-test project\n"
 	@printf "  make verify-affected            # the pre-PR proof: format, lock files, build, analyzers, unit tests, changed dashboards\n"
-	@printf "  make test-affected-integration  # agent-only, needs Docker: integration suites; gates changed lines of packages with an integration project\n"
+	@printf "  make test-affected-integration  # needs Docker; the pull request runs it: integration suites, with changed lines of packages that have an integration project\n"
 	@printf "  make mutation PROJECT=Headless.Checks   # Stryker.NET mutation score; reported, never gated\n"
 	@printf "  make test-failed                # after a narrow fix: only the modules the last proof failed; then verify-affected once\n"
 	@printf "  make prove TEST='*CultureHelperTests'   # a fix's tests fail on origin/main, pass here\n"
@@ -1554,7 +1554,7 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 # references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
 # holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
 # integration suites without coverage, which costs less.
-test-affected-integration: ## Build the affected set, run its integration tests, and gate the changed lines of edited packages that own an integration project on merged unit + integration coverage (needs Docker; local only).
+test-affected-integration: ## Build the affected set, run its integration tests, and gate the changed lines of edited packages that own an integration project on merged unit + integration coverage (needs Docker; the pull request runs it for coverage).
 	@$(AFFECTED_PREPARE) "$(PROOF_RUN)-integration"; \
 	run="$(PROOF_RUN)-integration"; status=0; units=integration-unit; coverage="$(INTEGRATION_COVERAGE)"; \
 	$(PROOF_REUSE_STAGE) \

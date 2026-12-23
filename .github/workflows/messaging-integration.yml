@@ -2,9 +2,9 @@ name: "Messaging integration"
 
 # The messaging fast tier proves delivery guarantees against an in-process simulator; this workflow keeps that honest
 # against real containers, and reports two things the required checks never see: a simulator cell that every real
-# broker backing it now fails (simulator drift), and a quarantined cell whose linked issue is already closed. Nothing
-# gates on it and it stays outside the required "CI status", so a red run never blocks a pull request; on a pull
-# request it is evidence from real brokers that the author did not produce on their own machine.
+# broker backing it now fails (simulator drift), and a quarantined cell whose linked issue is already closed. On a pull
+# request it is the messaging integration proof, so the author does not repeat it locally. "Messaging integration status"
+# is its one result; it stays outside "CI status", whose jobs must not wait for containers.
 #
 # scripts/messaging-integration-scope.py decides each run:
 # - pull request and push to main: every leg when the change reaches any messaging integration suite through the
@@ -312,3 +312,23 @@ jobs:
           path: artifacts/test-results/messaging-integration-all/summary.md
           if-no-files-found: warn
           retention-days: 30
+
+  # The one check to require: it reports on every pull request, also when no suite was selected and the matrix was
+  # skipped, which a required matrix job could not do.
+  status:
+    name: "Messaging integration status"
+    if: always()
+    needs: [scope, integration, chaos, quarantine, report]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: "Check job results"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "- \(.key): \(.value.result)"' <<<"$NEEDS" >> "$GITHUB_STEP_SUMMARY"
+          if jq -e 'any(.[]; .result == "failure" or .result == "cancelled")' <<<"$NEEDS" >/dev/null; then
+            echo "::error::An integration job failed or was cancelled."
+            exit 1
+          fi
