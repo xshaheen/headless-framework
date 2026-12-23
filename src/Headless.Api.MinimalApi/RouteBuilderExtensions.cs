@@ -70,11 +70,47 @@ public static class RouteBuilderExtensions
     /// Emits an <c>ETag</c> response field when a successful endpoint result exposes
     /// <see cref="IHasEntityTag"/>.
     /// </summary>
-    /// <param name="builder">The route handler builder to configure.</param>
+    /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
+    /// <param name="builder">The builder to configure.</param>
     /// <returns><paramref name="builder"/> for chaining.</returns>
-    public static RouteHandlerBuilder WithEntityTag(this RouteHandlerBuilder builder)
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder WithEntityTag<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
     {
+        Argument.IsNotNull(builder);
+
         return builder.AddEndpointFilter(new EntityTagResponseEndpointFilter());
+    }
+
+    /// <summary>
+    /// Lets the handler finish after the client disconnects, on every endpoint the builder configures. Use it for a
+    /// write that must not stop halfway.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The handler's <see cref="CancellationToken"/> and <see cref="HttpContext.RequestAborted"/> are never cancelled
+    /// once the handler's arguments are bound. Reading the request body still stops when the client disconnects, and
+    /// the handler does not run then. A request timeout does not cancel the handler either, so give a call that can
+    /// hang its own timeout.
+    /// </para>
+    /// <para>
+    /// Take the token as a parameter of the handler. One held inside an <c>[AsParameters]</c> type is copied before it
+    /// can be replaced, so building such an endpoint throws an <see cref="InvalidOperationException"/> naming the member.
+    /// </para>
+    /// </remarks>
+    /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
+    /// <param name="builder">The builder to configure.</param>
+    /// <returns><paramref name="builder"/> for chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="builder"/> is <see langword="null"/>.</exception>
+    public static TBuilder RunToCompletion<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder
+    {
+        Argument.IsNotNull(builder);
+
+        // The filter must be in place before the request delegate is built, so it is a regular convention.
+        builder.Add(static endpoint => RunToCompletionEndpointFilter.Apply(endpoint));
+
+        return builder;
     }
 
     /// <summary>

@@ -83,7 +83,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
 
         if (metadata.OfType<AsParametersAttribute>().Any())
         {
-            foreach (var (member, memberType, memberName) in _ParameterMembers(type))
+            foreach (var (member, memberType, memberName) in AsParametersMembers.Of(type))
             {
                 _CollectParameter(member, memberType, memberName, routeNames, infersArrayFromBody, values, formLoops);
             }
@@ -249,37 +249,6 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
             .FirstOrDefault(x => x.IsGenericType && x.GetGenericTypeDefinition() == definition)
             ?.GetGenericArguments();
 
-    // The members ASP.NET Core binds for [AsParameters]: the parameters of the only constructor, or the settable
-    // properties when a parameterless one exists. A constructor parameter's attributes are read from the property it
-    // initializes too, where a record declares them.
-    private static IEnumerable<(ICustomAttributeProvider Attributes, Type Type, string Name)> _ParameterMembers(
-        Type type
-    )
-    {
-        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
-
-        if (type.GetConstructors() is [var constructor] && constructor.GetParameters() is { Length: > 0 } parameters)
-        {
-            foreach (var parameter in parameters)
-            {
-                var property = _Initialized(properties, parameter);
-
-                yield return (
-                    property is null ? parameter : new CombinedAttributes(parameter, property),
-                    parameter.ParameterType,
-                    property?.Name ?? parameter.Name!
-                );
-            }
-
-            yield break;
-        }
-
-        foreach (var property in properties.Where(_IsSettable))
-        {
-            yield return (property, property.PropertyType, property.Name);
-        }
-    }
-
     // The members ASP.NET Core's form mapper binds: the constructor's parameters and every settable property none of
     // them initializes. It supports no type with several constructors.
     private static IEnumerable<(Type Type, string Name)> _FormMembers(Type type)
@@ -296,7 +265,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
 
         foreach (var parameter in constructors is [var constructor] ? constructor.GetParameters() : [])
         {
-            var property = _Initialized(properties, parameter);
+            var property = AsParametersMembers.Initialized(properties, parameter);
 
             if (property is not null)
             {
@@ -309,7 +278,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
             );
         }
 
-        foreach (var property in properties.Where(x => _IsSettable(x) && !initialized.Contains(x)))
+        foreach (var property in properties.Where(x => AsParametersMembers.IsSettable(x) && !initialized.Contains(x)))
         {
             if (!property.IsDefined(typeof(IgnoreDataMemberAttribute), inherit: true))
             {
@@ -319,27 +288,5 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
                 );
             }
         }
-    }
-
-    private static PropertyInfo? _Initialized(PropertyInfo[] properties, ParameterInfo parameter) =>
-        Array.Find(properties, x => string.Equals(x.Name, parameter.Name, StringComparison.OrdinalIgnoreCase));
-
-    private static bool _IsSettable(PropertyInfo property) =>
-        property.GetSetMethod() is not null && property.GetIndexParameters().Length == 0;
-
-    private sealed class CombinedAttributes(ICustomAttributeProvider first, ICustomAttributeProvider second)
-        : ICustomAttributeProvider
-    {
-        public object[] GetCustomAttributes(bool inherit) =>
-            [.. first.GetCustomAttributes(inherit), .. second.GetCustomAttributes(inherit)];
-
-        public object[] GetCustomAttributes(Type attributeType, bool inherit) =>
-            [
-                .. first.GetCustomAttributes(attributeType, inherit),
-                .. second.GetCustomAttributes(attributeType, inherit),
-            ];
-
-        public bool IsDefined(Type attributeType, bool inherit) =>
-            first.IsDefined(attributeType, inherit) || second.IsDefined(attributeType, inherit);
     }
 }

@@ -469,6 +469,23 @@ public sealed class EntityTagConcurrencyTests : TestBase
         return body.RootElement.GetProperty("errors")[0].GetProperty("code").GetString();
     }
 
+    [Theory]
+    [InlineData("/tagged-group/orders/42", "\"version-42\"")]
+    [InlineData("/tagged-group/orders/42/twice", "\"version-42\"")]
+    [InlineData("/tagged-group/names", null)]
+    public async Task should_write_the_entity_tag_once_for_every_tagged_result_of_a_group(string path, string? expected)
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var response = await client.GetAsync(path, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (response.Headers.TryGetValues("ETag", out var values) ? values : [])
+            .Should()
+            .Equal(expected is null ? [] : [expected]);
+    }
+
     private async Task<WebApplication> _CreateAppAsync(
         bool blanketConvention = false,
         Action<EntityTagConcurrencyOptions>? configure = null
@@ -513,6 +530,16 @@ public sealed class EntityTagConcurrencyTests : TestBase
             )
             .WithEntityTag();
         app.MapGet("/envelopes/untagged", () => TypedResults.Ok(new DataEnvelope<string>("untagged"))).WithEntityTag();
+        var tagged = app.MapGroup("/tagged-group").WithEntityTag();
+        tagged.MapGet("/orders/{id}", (string id) =>
+            TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
+        );
+        tagged
+            .MapGet("/orders/{id}/twice", (string id) =>
+                TypedResults.Ok(new EntityTaggedOrder(id, EntityTag.CreateStrong($"version-{id}")))
+            )
+            .WithEntityTag();
+        tagged.MapGet("/names", () => TypedResults.Ok("untagged"));
         app.MapPut("/versioned/{id}", (string id, IIfMatchContext ifMatch) =>
             ifMatch.GetRequiredEntityTag().OpaqueValue
         );
