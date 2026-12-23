@@ -24,7 +24,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public Task<WorkflowDeadlinePeek> GetNextWorkflowDeadlineAsync(CancellationToken cancellationToken = default)
     {
-        return _ExecuteReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 if (!_IsWorkflowInstanceMapped(dbContext))
