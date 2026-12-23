@@ -4,6 +4,7 @@ using System.ComponentModel;
 using FluentValidation;
 using FluentValidation.Results;
 using Headless.Dashboard;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Headless.Jobs;
 
@@ -90,23 +91,39 @@ internal sealed class JobsCronJobBodyValidator : AbstractValidator<JobsCronJobBo
 /// The query of <c>GET runs</c>, as the Runs list sends it. It takes no correlation id: a list filtered by one is read
 /// through <see cref="JobsRunSearchBody"/>, so the id never sits in a URL.
 /// </summary>
-/// <param name="After">The cursor of the page before; without one the list reads its first page and counts.</param>
-internal sealed record JobsRunListQuery(
-    string? Kind,
-    string[]? Function,
-    string[]? Status,
-    Guid? CronJobId,
-    string? Fingerprint,
-    DateTime? From,
-    DateTime? Before,
-    bool? Actionable,
-    string? Search,
-    string? Sort,
-    string? Direction,
-    int? Limit,
-    string? After
-)
+internal sealed record JobsRunListQuery
 {
+    public string? Kind { get; init; }
+
+    // Without the attribute the generated endpoint reads an array from the body or the query and accepts only JSON, so a
+    // GET with no content type falls through to the catch-all 404.
+    [FromQuery]
+    public string[]? Function { get; init; }
+
+    [FromQuery]
+    public string[]? Status { get; init; }
+
+    public Guid? CronJobId { get; init; }
+
+    public string? Fingerprint { get; init; }
+
+    public DateTime? From { get; init; }
+
+    public DateTime? Before { get; init; }
+
+    public bool? Actionable { get; init; }
+
+    public string? Search { get; init; }
+
+    public string? Sort { get; init; }
+
+    public string? Direction { get; init; }
+
+    public int? Limit { get; init; }
+
+    /// <summary>The cursor of the page before; without one the list reads its first page and counts.</summary>
+    public string? After { get; init; }
+
     /// <summary>The run kind asked for, or <see langword="null"/> for every kind. Read after validation.</summary>
     public JobRunKind? ReadKind() => DashboardValidation.ParseEnum<JobRunKind>(Kind);
 
@@ -209,21 +226,22 @@ internal sealed record JobsRunSearchBody
 
     /// <summary>The list query the search narrows, without its correlation id.</summary>
     public JobsRunListQuery ToListQuery() =>
-        new(
-            Kind,
-            Function,
-            Status,
-            CronJobId,
-            Fingerprint,
-            From,
-            Before,
-            Actionable,
-            Search,
-            Sort,
-            Direction,
-            Limit,
-            After
-        );
+        new()
+        {
+            Kind = Kind,
+            Function = Function,
+            Status = Status,
+            CronJobId = CronJobId,
+            Fingerprint = Fingerprint,
+            From = From,
+            Before = Before,
+            Actionable = Actionable,
+            Search = Search,
+            Sort = Sort,
+            Direction = Direction,
+            Limit = Limit,
+            After = After,
+        };
 }
 
 /// <summary>Refuses a correlation search with no id, or one longer than any id a run stores.</summary>

@@ -55,22 +55,19 @@ internal static class CommandEndpoints
             .RequireDashboardRequestIntegrity();
         commands.ExcludeFromDescription();
 
-        commands.MapGet(string.Empty, Handler(module, _ListAsync));
-        commands.MapGet("/allowed", Handler(module, _GetAllowedAsync));
+        commands.MapGet(string.Empty, (HttpContext context, CancellationToken cancellationToken) =>
+            _ListAsync(context, module, cancellationToken)
+        );
+        commands.MapGet("/allowed", (HttpContext context, CancellationToken cancellationToken) =>
+            _GetAllowedAsync(context, module, cancellationToken)
+        );
 #pragma warning disable ASP0018 // False positive: the handler reads commandId from the route values, not a bound parameter.
-        commands.MapPost("/{commandId}", Handler(module, _RunAsync));
+        commands.MapPost("/{commandId}", (HttpContext context, CancellationToken cancellationToken) =>
+            _RunAsync(context, module, cancellationToken)
+        );
 #pragma warning restore ASP0018
 
         OperationEndpoints.Map(commands, module);
-    }
-
-    // A lambda returning Task<IResult> binds to the RequestDelegate overload, which discards the result.
-    internal static Func<HttpContext, Task<IResult>> Handler(
-        MergedModule module,
-        Func<HttpContext, MergedModule, CancellationToken, Task<IResult>> handler
-    )
-    {
-        return context => handler(context, module, context.RequestAborted);
     }
 
     /// <summary>

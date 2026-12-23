@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Dev inbox module of the Headless dashboard: the emails, SMS, and push notifications a Development host captured instead of sending.</Description>
     <PackageTags>headless;dashboard;development;emails;sms;push-notifications;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
