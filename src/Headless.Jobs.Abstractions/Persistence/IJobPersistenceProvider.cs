@@ -1818,6 +1818,33 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
+    /// Deletes finished time jobs and cron occurrences whose retention window has passed on the store clock, together
+    /// with their attempts and stored values, oldest first and in bounded batches.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A time-job chain is deleted whole or not at all, by its root: every member must be finished and past the window
+    /// of its own status. A chain with a keyed member or a member of a workflow is never deleted.
+    /// </para>
+    /// <para>
+    /// A cron occurrence is deleted only when its instant is at or before its definition's
+    /// <see cref="CronJobEntity.ReconciledThroughUtc"/>, so the scheduler cannot materialize that instant again, and
+    /// only while a later occurrence of the definition has started or finished, so its last run stays readable.
+    /// </para>
+    /// <para>
+    /// A row that a requeue moves back to <see cref="JobStatus.Idle"/> while the pass runs must survive. Chains that
+    /// cannot be deleted yet must not keep the pass from reaching later ones, and one pass should read them only once.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The retention windows and the bounds of the pass.</param>
+    /// <param name="cancellationToken">Token that aborts the pass; batches already deleted stay deleted.</param>
+    /// <returns>The deleted row counts.</returns>
+    Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+        FinishedJobPurgeRequest request,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Overwrites the schedulable fields of existing time jobs and their child chains, refusing any job a node has
     /// started.
     /// </summary>

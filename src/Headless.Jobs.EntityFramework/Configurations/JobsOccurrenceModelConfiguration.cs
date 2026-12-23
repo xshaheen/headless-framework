@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Headless.Jobs;
 
-/// <summary>The cron-occurrence indexes whose filters name the <c>Status</c> column.</summary>
+/// <summary>The cron-occurrence indexes whose filters name a column.</summary>
 /// <remarks>
 /// A filter is SQL text, so it does not follow a column a consumer renames after the Jobs configuration ran. The entity
 /// configuration declares these indexes with the default column name, and every model-finalizing path restates them
@@ -30,15 +30,29 @@ internal static class JobsOccurrenceModelConfiguration
         var table = StoreObjectIdentifier.Table(entity.Metadata.GetTableName()!, entity.Metadata.GetSchema());
         var status = entity.Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.Status))!.GetColumnName(table)!;
 
+        var executedAt = entity
+            .Metadata.FindProperty(nameof(CronJobOccurrenceEntity<>.ExecutedAt))!
+            .GetColumnName(table)!;
+        var sql = context.GetService<ISqlGenerationHelper>();
+
         ConfigureStatusIndexes(
             entity,
             JobsStorageNaming.StyleOf(context),
-            context.GetService<ISqlGenerationHelper>().DelimitIdentifier(status)
+            sql.DelimitIdentifier(status),
+            sql.DelimitIdentifier(executedAt)
         );
     }
 
-    /// <summary>Declares the filtered indexes over the delimited status column <paramref name="status"/>.</summary>
-    internal static void ConfigureStatusIndexes(EntityTypeBuilder builder, StorageNamingStyle style, string status)
+    /// <summary>
+    /// Declares the filtered indexes over the delimited columns <paramref name="status"/> and
+    /// <paramref name="executedAt"/>.
+    /// </summary>
+    internal static void ConfigureStatusIndexes(
+        EntityTypeBuilder builder,
+        StorageNamingStyle style,
+        string status,
+        string executedAt
+    )
     {
         // Named after the default table rather than its final mapping, so the names stay the same whichever path
         // declared the index last.
@@ -58,5 +72,16 @@ internal static class JobsOccurrenceModelConfiguration
             .IsUnique()
             .HasFilter($"{status} IN ('Idle', 'Queued', 'InProgress')")
             .HasDatabaseName(JobsStorageNaming.Name(style, "UQ", table, "CronJobId", "ExecutionTime"));
+
+        // The retention sweep reads one finished status at a time, oldest finish first. Unfinished rows carry no finish
+        // instant, so they stay out of it.
+        builder
+            .HasIndex(
+                nameof(CronJobOccurrenceEntity<>.Status),
+                nameof(CronJobOccurrenceEntity<>.ExecutedAt),
+                nameof(CronJobOccurrenceEntity<>.Id)
+            )
+            .HasFilter($"{executedAt} IS NOT NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Retention"));
     }
 }

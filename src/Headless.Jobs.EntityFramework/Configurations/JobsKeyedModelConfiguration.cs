@@ -245,6 +245,16 @@ internal static class JobsKeyedModelConfiguration
                 $"{workflow} IS NOT NULL AND {eligibleAt} IS NOT NULL AND {column(nameof(TimeJobEntity.Status))} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')"
             )
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "DispatchGrace"));
+        // The retention sweep reads one finished status at a time, oldest finish first, and deletes a chain by its root.
+        // Filtered to the rows it may delete, so keyed and workflow history, which it must keep, adds nothing to the scan.
+        var executedAt = column(nameof(TimeJobEntity.ExecutedAt));
+        builder
+            .HasIndex(
+                [nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ExecutedAt), nameof(TimeJobEntity.Id)],
+                "IX_TimeJobs_Retention"
+            )
+            .HasFilter($"{executedAt} IS NOT NULL AND {parent} IS NULL AND {workflow} IS NULL AND {key} IS NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Retention"));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

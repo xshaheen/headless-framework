@@ -203,28 +203,40 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
         else
         {
             var rootIds = claim.Roots.Keys.ToArray();
-            await using var dbContext = await dbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
+            // The claim is durable from here on, so a reload that fails strands its rows under this node's lease until
+            // the lease lapses. The reload only reads, so a transient fault runs it again.
+            var roots = await _ExecuteWithRetryAsync(
+                    JobsClaimRetry.ClaimTimedOutTimeJobs,
+                    async (_, ct) =>
+                    {
+                        await using var dbContext = await dbContextFactory
+                            .CreateDbContextAsync(ct)
+                            .ConfigureAwait(false);
 
-            // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory (a
-            // recursive .Select is not EF-translatable), then prune to the claim's leased set so deep leased nodes are
-            // returned and non-idle tails are dropped. Runs AFTER the claim transaction commits (E2) so this
-            // multi-round-trip hydration no longer holds the claim's exclusive row locks; a fresh dbContext reads the
-            // now-committed rows, mirroring the SqlServer sibling.
-            var roots = await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
-                .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
+                        // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory
+                        // (a recursive .Select is not EF-translatable), then prune to the claim's leased set so deep
+                        // leased nodes are returned and non-idle tails are dropped. Runs AFTER the claim transaction
+                        // commits, so this multi-round-trip hydration does not hold the claim's exclusive row locks; a
+                        // fresh dbContext reads the committed rows, mirroring the SqlServer sibling.
+                        var loaded = await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
+                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
 
-            await MappingExtensions
-                .AttachNonTimedDescendantsAsync(
-                    dbContext.Set<TTimeJob>().AsNoTracking(),
-                    roots,
-                    _maxChainDepth,
+                        await MappingExtensions
+                            .AttachNonTimedDescendantsAsync(
+                                dbContext.Set<TTimeJob>().AsNoTracking(),
+                                loaded,
+                                _maxChainDepth,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        return loaded;
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);

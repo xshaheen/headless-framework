@@ -78,6 +78,170 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             AbortToken
         );
 
+    [Fact]
+    public virtual async Task reading_a_job_by_id_retries_a_deadlock()
+    {
+        var ct = AbortToken;
+        var fault = new _FirstReadFaultInterceptor(CreateTransientClaimFailure);
+        await using var host = await fixture.StartHostAsync(
+            "read-deadlock-retry",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var job = new TimeJobEntity { Id = Guid.NewGuid(), Function = "read-deadlock-retry" };
+        await host.Persistence.AddTimeJobsAsync([job], ct);
+        fault.Arm();
+
+        var read = await host.Persistence.GetTimeJobByIdAsync(job.Id, ct);
+
+        fault.HasFired.Should().BeTrue();
+        read.Should().NotBeNull();
+        read!.Id.Should().Be(job.Id);
+    }
+
+    /// <summary>
+    /// A claim is durable before it loads the rows it took. A deadlock on that load must not lose the claim: the rows
+    /// would stay leased to a node that never runs them.
+    /// </summary>
+    [Fact]
+    public virtual Task loading_the_jobs_a_fallback_claim_took_retries_a_deadlock() =>
+        _AssertClaimSurvivesLoadDeadlockAsync(
+            "fallback-load-deadlock",
+            _SeedTimeJobAsync,
+            async (store, _, ct) => (await store.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct)).Select(x => x.Id),
+            AbortToken
+        );
+
+    [Fact]
+    public virtual Task loading_immediately_acquired_jobs_retries_a_deadlock() =>
+        _AssertClaimSurvivesLoadDeadlockAsync(
+            "immediate-load-deadlock",
+            _SeedTimeJobAsync,
+            async (store, id, ct) => (await store.AcquireImmediateTimeJobsAsync([id], ct)).Select(x => x.Id),
+            AbortToken
+        );
+
+    [Fact]
+    public virtual Task loading_the_occurrences_a_fallback_claim_took_retries_a_deadlock() =>
+        _AssertClaimSurvivesLoadDeadlockAsync(
+            "fallback-cron-load-deadlock",
+            _SeedOccurrenceAsync,
+            async (store, _, ct) =>
+                (await store.QueueTimedOutCronJobOccurrencesAsync(ct).ToArrayAsync(ct)).Select(x => x.Id),
+            AbortToken
+        );
+
+    [Fact]
+    public virtual Task loading_immediately_acquired_occurrences_retries_a_deadlock() =>
+        _AssertClaimSurvivesLoadDeadlockAsync(
+            "immediate-cron-load-deadlock",
+            _SeedOccurrenceAsync,
+            async (store, id, ct) => (await store.AcquireImmediateCronOccurrencesAsync([id], ct)).Select(x => x.Id),
+            AbortToken
+        );
+
+    // A fixed past time is due on any database clock.
+    private static readonly DateTime _PastDue = new(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private static async Task<Guid> _SeedTimeJobAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        CancellationToken ct
+    )
+    {
+        var job = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "load-deadlock",
+            ExecutionTime = _PastDue,
+        };
+        await store.AddTimeJobsAsync([job], ct);
+
+        return job.Id;
+    }
+
+    private static async Task<Guid> _SeedOccurrenceAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        CancellationToken ct
+    )
+    {
+        var definition = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "load-deadlock",
+            Expression = "* * * * *",
+        };
+        await store.InsertCronJobsAsync([definition], ct);
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = definition.Id,
+            ExecutionTime = _PastDue,
+        };
+        await store.InsertCronJobOccurrencesAsync([occurrence], ct);
+
+        return occurrence.Id;
+    }
+
+    private async Task _AssertClaimSurvivesLoadDeadlockAsync(
+        string nodeId,
+        Func<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>, CancellationToken, Task<Guid>> seed,
+        Func<
+            IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
+            Guid,
+            CancellationToken,
+            Task<IEnumerable<Guid>>
+        > claim,
+        CancellationToken ct
+    )
+    {
+        var fault = new _FirstReadFaultInterceptor(CreateTransientClaimFailure);
+        await using var host = await fixture.StartHostAsync(
+            nodeId,
+            waitForStampOwner: true,
+            stopBackgroundRecovery: true,
+            useNativeClaims: true,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var id = await seed(host.Persistence, ct);
+        fault.Arm();
+
+        var claimed = await claim(host.Persistence, id, ct);
+
+        fault.HasFired.Should().BeTrue();
+        claimed.Should().Equal(id);
+    }
+
+    /// <summary>
+    /// Fails the first load after <see cref="Arm" />. Only a load selects the culture, so the reads that pick or grant a
+    /// claim pass through; the engines map the column in different casings.
+    /// </summary>
+    private sealed class _FirstReadFaultInterceptor(Func<Exception> createFailure) : DbCommandInterceptor
+    {
+        private const int _Armed = 1;
+        private const int _Fired = 2;
+        private int _state;
+
+        public bool HasFired => Volatile.Read(ref _state) == _Fired;
+
+        public void Arm() => Volatile.Write(ref _state, _Armed);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            return
+                command.CommandText.Contains(nameof(TimeJobEntity.Culture), StringComparison.OrdinalIgnoreCase)
+                && Interlocked.CompareExchange(ref _state, _Fired, _Armed) == _Armed
+                ? throw createFailure()
+                : base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
     private Task _AssertFailedClaimRolledBackAsync(
         string nodeId,
         string function,

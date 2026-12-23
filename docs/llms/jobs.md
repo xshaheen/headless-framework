@@ -172,6 +172,11 @@ builder.Services.AddHeadlessJobs(options =>
     options.SetWorkflowDispatchGrace(TimeSpan.FromMinutes(10)); // default: 10 min before unclaimed workflow members expire Failed
 
     options.ConfigureStorage(storage => storage.Schema = "background"); // default: "headless"
+    options.ConfigureRetention(retention =>
+    {
+        retention.Succeeded = TimeSpan.FromDays(1); // default: null (kept forever); also DueDone, Cancelled, Skipped
+        retention.Failed = TimeSpan.FromDays(15); // default: null (kept forever)
+    });
     options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
     options.SetExceptionHandler<MyJobExceptionHandler>();
     options.UseGZipCompression(); // compress stored arguments; decompression capped at 64 MiB
@@ -195,6 +200,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `Tune`, `RunOnly`, `Headless:Jobs:Jobs:{identity}` | [declaring.md](jobs/declaring.md#tune-jobs-and-filter-what-a-host-runs) |
 | `SeedRecurringJob`, `SeedOwner`, `IgnoreSeedDefinedCronJobs`, `UseJobsSeeder` | [recurring.md](jobs/recurring.md#seeded-recurring-jobs) |
 | `ConfigureStorage`, `UseEntityFramework` | [storage.md](jobs/storage.md) |
+| `ConfigureRetention` | [operations.md](jobs/operations.md#finished-run-retention) |
 | `DisableBackgroundServices`, `DisableStartupInitialization` | [testing.md](jobs/testing.md) |
 
 - `UseGZipCompression()` caps decompression at 64 MiB. Use `UseGZipCompression(maxDecompressedBytes)` only when the app deliberately supports a different bounded size.
@@ -251,6 +257,6 @@ Read this file on every Jobs task. Read a topic file when its row matches the ta
 | Configuring retries and failure policies, handling exceptions, alerting on failed runs, choosing what a node crash does, or requeueing a failed run | [failures.md](jobs/failures.md) |
 | Limiting concurrency per node or across the cluster, reporting progress, sizing leases, draining on shutdown, or diagnosing node identity and dead-node recovery | [execution.md](jobs/execution.md) |
 | Choosing or wiring the durable store, the PostgreSQL or SQL Server claim package, the schema, or a model you manage yourself | [storage.md](jobs/storage.md) |
-| Wiring readiness checks, reading the `describe` manifest, adding OpenTelemetry, reading attempt history or failure fingerprints, or adding the Jobs dashboard | [operations.md](jobs/operations.md) |
+| Wiring readiness checks, reading the `describe` manifest, adding OpenTelemetry, deleting finished runs after a retention window, reading attempt history or failure fingerprints, or adding the Jobs dashboard | [operations.md](jobs/operations.md) |
 | Unit-testing a job handler or configuring a test host that uses Jobs | [testing.md](jobs/testing.md) |
 | Implementing your own `IJobPersistenceProvider` | [custom-persistence.md](jobs/custom-persistence.md) |

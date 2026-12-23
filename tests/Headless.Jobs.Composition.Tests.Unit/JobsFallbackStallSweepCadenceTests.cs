@@ -9,6 +9,7 @@ using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -116,6 +117,93 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         }
     }
 
+    [Fact]
+    public async Task should_not_purge_finished_jobs_unless_a_retention_window_is_set()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager
+                .DidNotReceiveWithAnyArgs()
+                .PurgeFinishedJobsAsync(succeededRetention: null, failedRetention: null, AbortToken);
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_purge_finished_jobs_once_per_period()
+    {
+        var manager = _Manager(drainingPasses: 1);
+        manager
+            .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, Arg.Any<CancellationToken>())
+            .Returns(new FinishedJobPurgeResult { PurgedTimeJobs = 500, PurgedCronJobOccurrences = 3 });
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock, _retention);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // The first pass sweeps; the drain spin after it does not sweep again.
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_drainSpin);
+            clock.Advance(_drainSpin);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager
+                .Received(1)
+                .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, Arg.Any<CancellationToken>());
+
+            clock.Advance(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            await manager
+                .Received(2)
+                .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_still_run_timed_out_work_when_the_purge_fails()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<FinishedJobPurgeResult>(new TimeoutException("store is busy")));
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock, _retention);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager
+                .Received(1)
+                .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static readonly JobsRetentionOptions _retention = new()
+    {
+        Succeeded = TimeSpan.FromHours(24),
+        Failed = TimeSpan.FromDays(15),
+    };
+
     // Returns one timed-out job for the first drainingPasses passes, then nothing. The admission claim reports the
     // job as taken by another node, so the queued work item ends without executing anything.
     private static IInternalJobManager _Manager(int drainingPasses)
@@ -141,7 +229,11 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
         return manager;
     }
 
-    private static FallbackServiceHarness _Service(IInternalJobManager manager, TimeProvider clock)
+    private static FallbackServiceHarness _Service(
+        IInternalJobManager manager,
+        TimeProvider clock,
+        JobsRetentionOptions? retention = null
+    )
     {
         var services = new ServiceCollection();
         services.AddSingleton(manager);
@@ -173,7 +265,8 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 clock,
                 ownerIdentity,
                 TestActivationBarrier.Opened(),
-                NullLogger<JobsFallbackBackgroundService>.Instance
+                NullLogger<JobsFallbackBackgroundService>.Instance,
+                retentionOptions: retention is null ? null : Options.Create(retention)
             ),
             taskScheduler,
             serviceProvider

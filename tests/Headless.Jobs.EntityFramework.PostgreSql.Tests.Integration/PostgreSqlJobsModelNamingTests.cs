@@ -39,6 +39,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
                 "ix_time_jobs_workflow_id",
                 "ix_time_jobs_workflow_id_result_name",
                 "ix_time_jobs_active_lease",
+                "ix_time_jobs_retention",
                 "ix_time_jobs_status_execution_time",
                 "ix_time_jobs_tenant_id_status_execution_time",
                 "ux_time_jobs_key_generation_tenant",

@@ -364,6 +364,38 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
         return this;
     }
 
+    /// <summary>
+    /// Turns on deletion of finished time jobs and cron occurrences by applying <paramref name="configure"/> to
+    /// <see cref="JobsRetentionOptions"/>. Off by default: a run whose window is not set is kept forever.
+    /// </summary>
+    /// <remarks>Composes with the configuration overload as last call wins.</remarks>
+    /// <param name="configure">A delegate that mutates the retention options.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configure"/> is null.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetention(Action<JobsRetentionOptions> configure)
+    {
+        Argument.IsNotNull(configure);
+        Services.Configure(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Binds <paramref name="configuration"/> to <see cref="JobsRetentionOptions"/>. Pass the
+    /// <c>Headless:Jobs:Retention</c> section itself — the section is bound directly, so its keys are the option's
+    /// property names (<c>Succeeded</c>, <c>Failed</c>), not a further nested path.
+    /// </summary>
+    /// <remarks>Composes with the callback overload as last call wins.</remarks>
+    /// <param name="configuration">The <c>Headless:Jobs:Retention</c> configuration section.</param>
+    /// <returns>This builder for method chaining.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is null.</exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> ConfigureRetention(IConfiguration configuration)
+    {
+        Argument.IsNotNull(configuration);
+        Services.Configure<JobsRetentionOptions>(configuration);
+        Services.TrackOptionsConfigurationSection<JobsRetentionOptions>(configuration);
+        return this;
+    }
+
     internal JobsOptionsBuilder(
         JobsExecutionContext tickerExecutionContext,
         SchedulerOptionsBuilder schedulerOptions,

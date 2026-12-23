@@ -67,6 +67,12 @@ internal static class JobValueLimits
     /// <summary>Default batch size for the workflow dispatch-grace expiry sweep.</summary>
     internal const int DefaultDispatchGraceSweepBatchSize = 100;
 
+    /// <summary>Default maximum time-job chains, or cron occurrences, deleted per finished-run purge transaction.</summary>
+    internal const int DefaultFinishedJobPurgeBatchSize = 500;
+
+    /// <summary>Default maximum full batches of each kind per finished-run purge pass.</summary>
+    internal const int DefaultFinishedJobPurgeMaxBatches = 20;
+
     /// <summary>Fixed backoff applied when an incompatible host releases a workflow member without touching <c>EligibleAt</c>.</summary>
     internal static readonly TimeSpan DefaultIncompatibleHostBackoff = TimeSpan.FromSeconds(5);
 
