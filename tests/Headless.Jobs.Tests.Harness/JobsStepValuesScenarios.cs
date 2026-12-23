@@ -1136,12 +1136,11 @@ public static class JobsStepValuesScenarios
         if (afterCancelRun?.Status == JobWorkflowStatus.Running)
         {
             await store.ReleaseWorkflowCompletionAsync(wfId, ct);
-            var peeked = await store.GetEarliestTimeJobsAsync(ct);
-            var completionCandidate = peeked.Jobs.Single(x =>
-                x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function)
+            var completionRow = await JobsScenarioClaims.ClaimDueAsync(
+                store,
+                x => x.WorkflowId == wfId && JobContract.IsWorkflowCompletionFunction(x.Function),
+                ct
             );
-            var claimedCompletion = await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct);
-            var completionRow = claimedCompletion.Single();
             var completed = await store.CompleteWorkflowAsync(
                 JobsLeaseTables.TimeJob(completionRow.Id, completionRow.Lease.Generation),
                 wfId,

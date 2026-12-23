@@ -17,9 +17,9 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
 {
     private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMinutes(1);
 
-    /// <summary>A failed standalone time job returns to Idle due now and the main peek claims it.</summary>
+    /// <summary>A failed standalone time job returns to Idle due now and can be claimed.</summary>
     [Fact]
-    public virtual async Task failed_time_job_returns_to_idle_due_now_and_is_claimed_by_the_main_peek()
+    public virtual async Task failed_time_job_returns_to_idle_due_now_and_is_claimed()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("requeue-time", ct);
@@ -42,10 +42,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
         requeued.RetryIntervals.Should().Equal(5, 10, 20);
 
-        var peek = await persistence.GetEarliestTimeJobsAsync(ct);
-        peek.Jobs.Select(x => x.Id).Should().Equal(job.Id);
-        var claimed = await persistence.QueueTimeJobsAsync(peek.Jobs, ct).ToArrayAsync(ct);
-        claimed.Select(x => x.Id).Should().Equal(job.Id);
+        await JobsScenarioClaims.ClaimDueAsync(persistence, x => x.Id == job.Id, ct);
     }
 
     /// <summary>The due time comes from the database clock, so a node whose clock runs ahead does not delay the run.</summary>

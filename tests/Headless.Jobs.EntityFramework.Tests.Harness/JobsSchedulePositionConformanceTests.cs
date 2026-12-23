@@ -914,9 +914,9 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
             "seed-old-transaction",
             cancellationToken: ct
         );
-        var transactionAge = TimeSpan.FromSeconds(2);
         var definition = _Definition("0 0 * * * *");
-        DateTime transactionStartClock = default;
+        DateTime transactionStart = default;
+        DateTime beforeInsert = default;
 
         await fixture.RunCoordinatedTransactionAsync(
             host.Services,
@@ -927,9 +927,10 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
                 // The value an EF-translated DateTime.UtcNow resolves to inside this transaction. On PostgreSQL it
                 // is pinned here for the transaction's whole life; reading it first is what makes the assertion
                 // below a real measurement rather than a race.
-                transactionStartClock = await _ReadEnlistedClockAsync(connection, transaction, innerCt);
+                transactionStart = await _ReadEnlistedClockAsync(connection, transaction, innerCt);
                 // real-wait: the transaction's age on the database's clock is the quantity under test (the seed must be the statement's instant, not the transaction start); a host fake cannot age a database transaction
-                await Task.Delay(transactionAge, innerCt);
+                await Task.Delay(TimeSpan.FromSeconds(2), innerCt);
+                beforeInsert = await fixture.ReadStoreUtcNowAsync(innerCt);
                 await manager.AddAsync(definition, innerCt);
             },
             ct
@@ -937,21 +938,18 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
 
         var position = await fixture.ReadCronSchedulePositionAsync(definition.Id, ct);
 
-        // Tolerance, because the two sides of this comparison are measured by DIFFERENT clocks: the boundary is
-        // a database instant plus a delay the HOST timed, while the seed is a database instant. Timer granularity
-        // and host/DB skew make the pair land a few milliseconds apart in either direction, which an exact
-        // BeOnOrAfter reports as a failure (observed: 4.5ms short of a 2,000ms boundary).
-        //
-        // It does not blunt the guard. The defect this test exists to catch — seeding from the transaction-start
-        // clock instead of the statement clock — puts the seed at transactionStartClock itself, a full
-        // transactionAge early. That is 2,000ms of signal against 100ms of tolerance: still caught by 20x. Raising
-        // transactionAge widens that ratio further if this ever proves too tight; loosening the tolerance toward
-        // transactionAge is what would make the assertion meaningless.
-        var clockComparisonTolerance = TimeSpan.FromMilliseconds(100);
+        // Both sides are read from the store. A busy SQL Server's clock can fall 200 ms behind a delay the host timed,
+        // so an instant computed as "transaction start plus that delay" can lie after the real insertion.
+        beforeInsert
+            .Should()
+            .BeAfter(
+                transactionStart.AddSeconds(1),
+                "the transaction has to be old for the seed to tell the clocks apart"
+            );
         position
             .ReconciledThroughUtc.Should()
             .BeOnOrAfter(
-                transactionStartClock.Add(transactionAge).Subtract(clockComparisonTolerance),
+                beforeInsert,
                 "the seed reads the statement clock, so an ambient transaction's age cannot make a definition "
                     + "look as though it existed before it was created"
             );

@@ -428,12 +428,11 @@ public static class JobsWorkflowInstanceScenarios
 
         // Now release + claim + run completion row -> real outcome (Succeeded) stands.
         await store.ReleaseWorkflowCompletionAsync(workflowId, ct);
-        var peeked = await store.GetEarliestTimeJobsAsync(ct);
-        var completionCandidate = peeked.Jobs.Single(x =>
-            x.WorkflowId == workflowId && JobContract.IsWorkflowCompletionFunction(x.Function)
+        var completionRow = await JobsScenarioClaims.ClaimDueAsync(
+            store,
+            x => x.WorkflowId == workflowId && JobContract.IsWorkflowCompletionFunction(x.Function),
+            ct
         );
-        var claimed = await store.QueueTimeJobsAsync([completionCandidate], ct).ToArrayAsync(ct);
-        var completionRow = claimed.Single();
         var completed = await store.CompleteWorkflowAsync(
             JobsLeaseTables.TimeJob(completionRow.Id, completionRow.Lease.Generation),
             workflowId,
@@ -457,8 +456,7 @@ public static class JobsWorkflowInstanceScenarios
 
         // 1. ReleaseAcquiredTimeJobsAsync (Queued -> Cancelled)
         var wf1 = await scheduler.EnqueueAsync(JobWorkflow.Start(new WorkflowStepArgs("rel-acq", "r")).Build(), ct);
-        var peek1 = (await store.GetEarliestTimeJobsAsync(ct)).Jobs.Single(x => x.Id == wf1);
-        var queued1 = (await store.QueueTimeJobsAsync([peek1], ct).ToArrayAsync(ct)).Single();
+        var queued1 = await JobsScenarioClaims.ClaimDueAsync(store, x => x.Id == wf1, ct);
         (await scheduler.CancelWorkflowAsync(wf1, ct)).Should().BeTrue();
         var cancelledReleased = await store.ReleaseAcquiredTimeJobsAsync(
             [JobsLeaseTables.TimeJob(queued1.Id, queued1.Lease.Generation)],

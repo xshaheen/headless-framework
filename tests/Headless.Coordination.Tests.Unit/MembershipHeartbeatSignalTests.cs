@@ -1,9 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Coordination;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
@@ -156,8 +156,9 @@ public sealed class MembershipHeartbeatSignalTests : TestBase
         // First cycle runs immediately after registration.
         var firstCycle = await sut.WaitForCycleAsync(1, AbortToken).WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
-        // Advance fake clock to trigger the second cycle.
+        // The loop reports a cycle before it creates the timer for the next one, and an advance made in between is lost.
         var secondWait = sut.WaitForNextCycleAsync(AbortToken);
+        await timeProvider.WhenTimerCreated(options.HeartbeatInterval).Bounded();
         timeProvider.Advance(options.HeartbeatInterval);
         var secondCycle = await secondWait.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
 
@@ -173,13 +174,13 @@ public sealed class MembershipHeartbeatSignalTests : TestBase
 
     private static (
         MembershipHeartbeatBackgroundService Service,
-        FakeTimeProvider TimeProvider,
+        TimerSignalingFakeTimeProvider TimeProvider,
         MembershipService Membership,
         MembershipEventSource EventSource
     ) _CreateSut(FakeMembershipStore store, CoordinationOptions? options = null)
     {
         options ??= new CoordinationOptions();
-        var timeProvider = new FakeTimeProvider(new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero));
+        var timeProvider = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero));
         var eventSource = new MembershipEventSource(NullLogger<MembershipEventSource>.Instance, timeProvider);
         var membership = new MembershipService(
             store,
