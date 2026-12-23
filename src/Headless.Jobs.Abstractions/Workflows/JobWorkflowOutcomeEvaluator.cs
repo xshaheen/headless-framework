@@ -188,6 +188,11 @@ public static class JobWorkflowOutcomeEvaluator
             skippedReason,
             Internal.ChainRunConditionRules.WaitBranchNotTakenReason,
             StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.InterruptedCascadeSkippedReason,
+            StringComparison.Ordinal
         );
 
     /// <summary>
@@ -275,7 +280,7 @@ public static class JobWorkflowOutcomeEvaluator
 
                 var runCondition = getRunCondition(m);
                 if (
-                    runCondition is not null
+                    Internal.ChainRunConditionRules.IsParentTerminalGated(runCondition)
                     && !Internal.ChainRunConditionRules.ParentTerminalMatches(
                         runCondition,
                         parentStatus,

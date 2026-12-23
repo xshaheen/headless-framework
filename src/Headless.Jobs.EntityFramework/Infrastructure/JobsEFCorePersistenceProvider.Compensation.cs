@@ -63,6 +63,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 workflowId,
                                 stepRow.Generation,
                                 claimOwner: null,
+                                allowCancelRequested: instance.EndReason == JobWorkflowEndReason.Deadline,
                                 now,
                                 ct
                             )
@@ -173,6 +174,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 request.WorkflowId,
                                 request.ClaimGeneration,
                                 request.ClaimOwner,
+                                allowCancelRequested: instance.EndReason == JobWorkflowEndReason.Deadline,
                                 now,
                                 ct
                             )
@@ -951,6 +953,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Guid workflowId,
         long claimGeneration,
         string? claimOwner,
+        bool allowCancelRequested,
         DateTimeOffset now,
         CancellationToken cancellationToken
     )
@@ -973,7 +976,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         return step is not null
             && step.Status == JobStatus.InProgress
-            && !step.CancelRequested
+            && (allowCancelRequested || !step.CancelRequested)
             && step.LeaseState == RowLeaseState.Active
             && step.LeaseGeneration == claimGeneration
             && step.LeaseExpiresAt is { } expiresAt

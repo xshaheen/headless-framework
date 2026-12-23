@@ -395,9 +395,32 @@ public static class JobsWorkflowDeadlineScenarios
                 .Outcome.Should()
                 .Be(JobCompensationRegistrationOutcome.DeadlineExpired);
 
+            // Even AFTER deadline drain records EndReason = Deadline and CancelRequested = true on the still-running
+            // step, ArmStaticCompensationAsync and RegisterWorkflowCompensationAsync still report DeadlineExpired
+            // rather than false lease loss.
+            var armComp = (await store.ClaimExpiredWorkflowCompletionsAsync(10, ct).ToArrayAsync(ct)).Single(j =>
+                j.WorkflowId == idArm
+            );
+            (
+                await store.CompleteWorkflowAsync(
+                    JobsLeaseTables.TimeJob(armComp.Id, armComp.Lease.Generation),
+                    idArm,
+                    ct
+                )
+            )
+                .ReleasedWaiting.Should()
+                .BeTrue();
+
+            (await store.ArmStaticCompensationAsync(token, idArm, ct))
+                .Should()
+                .Be(JobCompensationArmOutcome.DeadlineExpired);
+            (await store.RegisterWorkflowCompensationAsync(regReq, ct))
+                .Outcome.Should()
+                .Be(JobCompensationRegistrationOutcome.DeadlineExpired);
+
             // Settle step Cancelled and finalize workflow cleanly.
             await _SetStatusAsync(store, claimedStep, JobStatus.Cancelled, ct);
-            await _ClaimAndCompleteExpiredAsync(store, idArm, ct);
+            await _RunReadyCompletionAsync(store, idArm, ct);
         }
 
         // 2e. Work finished before deadline stands even if completion runs after deadline;

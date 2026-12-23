@@ -560,6 +560,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 prunedAll = false;
                                 break;
                             }
+                            else
+                            {
+                                forwardProjections.Add(
+                                    new WorkflowMemberProjection
+                                    {
+                                        Id = deadMember.Id,
+                                        ParentId = deadMember.ParentId,
+                                        RunCondition = deadMember.RunCondition,
+                                        JoinId = deadMember.JoinId,
+                                        JoinPolicy = deadMember.JoinPolicy,
+                                        Status = deadMember.Status,
+                                        SkippedReason = deadMember.SkippedReason,
+                                        ExecutedAt = deadMember.ExecutedAt,
+                                    }
+                                );
+                            }
                         }
 
                         if (prunedAll)
@@ -1032,13 +1048,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         DateTimeOffset now
     )
     {
+        _ = _TryWriteSettledCompletionRowLocked(completionJob, settledLease, now);
+    }
+
+    private bool _TryWriteSettledCompletionRowLocked(
+        TTimeJob completionJob,
+        RowLeaseSnapshot settledLease,
+        DateTimeOffset now
+    )
+    {
         var settledRow = _CloneTicker(completionJob);
         settledRow.Lease = settledLease;
         settledRow.Status = JobStatus.Succeeded;
         settledRow.ExecutedAt = now;
         settledRow.UpdatedAt = now;
         settledRow.ChangedAt = _NextChangeMarker();
-        _timeJobs[completionJob.Id] = settledRow;
+        if (!_TryUpdateTimeJob(completionJob.Id, settledRow, completionJob))
+        {
+            return false;
+        }
 
         _CloseAttempt(
             _timeJobAttempts,
@@ -1048,6 +1076,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             insertWhenMissing: true
         );
         _SyncReconcileCandidate(settledRow);
+        return true;
     }
 
     public Task<DateTime?> ReleaseWorkflowCompletionAsync(
@@ -1203,7 +1232,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         lock (_keyedOperations)
         {
-            const int maxScanEntries = 256;
+            const int maxFutureScanEntries = 256;
             var now = _timeProvider.GetUtcNow();
             if (_deadlineByDeadlineAt.Count == 0)
             {
@@ -1211,11 +1240,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             DateTime? earliestWakeUtc = null;
-            var scanned = 0;
+            var futureScanned = 0;
 
+            // Scan all past-due entries (deadlineAt <= now) so backed-off or active-leased past-due peers never
+            // starve a ready expired workflow; bound only future entries beyond now.
             foreach (var (deadlineAt, workflowId) in _deadlineByDeadlineAt)
             {
-                if (++scanned > maxScanEntries)
+                if (deadlineAt > now && ++futureScanned > maxFutureScanEntries)
                 {
                     break;
                 }
@@ -1281,64 +1312,6 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 }
             }
 
-            // If the bounded prefix scan stopped behind backed-off or active-leased past-due entries, probe the first
-            // future deadline directly via SortedSet.GetViewBetween so backed-off peers cannot hide a nearer wake.
-            if (scanned > maxScanEntries && now < DateTimeOffset.MaxValue)
-            {
-                const int maxFutureProbe = 64;
-                var futureScanned = 0;
-                foreach (
-                    var (futureDeadline, futureWorkflowId) in _deadlineByDeadlineAt.GetViewBetween(
-                        (now.AddTicks(1), Guid.Empty),
-                        (DateTimeOffset.MaxValue, Guid.AllBitsSet)
-                    )
-                )
-                {
-                    if (++futureScanned > maxFutureProbe)
-                    {
-                        break;
-                    }
-
-                    if (earliestWakeUtc is { } currentBest && futureDeadline.UtcDateTime >= currentBest)
-                    {
-                        break;
-                    }
-
-                    if (
-                        !_workflowInstances.TryGetValue(futureWorkflowId, out var futureInstance)
-                        || futureInstance.Status != JobWorkflowStatus.Running
-                        || futureInstance.EndReason is not null
-                        || futureInstance.DeadlineAt != futureDeadline
-                    )
-                    {
-                        continue;
-                    }
-
-                    var futureComp = _FindWorkflowCompletionLocked(futureWorkflowId);
-                    if (futureComp is null || !_CanClaimExpiredCompletion(futureComp, now))
-                    {
-                        continue;
-                    }
-
-                    var futureEffective =
-                        futureComp.RetryCount > 0
-                        && futureComp.ExecutionTime is { } futureRetryDue
-                        && futureRetryDue > futureDeadline.UtcDateTime
-                            ? futureRetryDue
-                            : futureDeadline.UtcDateTime;
-
-                    if (earliestWakeUtc is null || futureEffective < earliestWakeUtc.Value)
-                    {
-                        earliestWakeUtc = futureEffective;
-                    }
-
-                    if (futureEffective == futureDeadline.UtcDateTime)
-                    {
-                        break;
-                    }
-                }
-            }
-
             return Task.FromResult(
                 new WorkflowDeadlinePeek
                 {
@@ -1365,12 +1338,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (_deadlineByDeadlineAt.Count > 0)
             {
                 var now = _timeProvider.GetUtcNow();
-                var maxScanEntries = Math.Max(maxBatchSize * 8, 256);
-                var scanned = 0;
 
                 foreach (var (deadlineAt, workflowId) in _deadlineByDeadlineAt)
                 {
-                    if (claimed.Count >= maxBatchSize || deadlineAt > now || ++scanned > maxScanEntries)
+                    if (claimed.Count >= maxBatchSize || deadlineAt > now)
                     {
                         break;
                     }

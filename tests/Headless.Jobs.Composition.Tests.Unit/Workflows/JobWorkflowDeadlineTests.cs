@@ -257,6 +257,33 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         );
         prunedStatus.Should().Be(JobWorkflowStatus.Succeeded);
         prunedReason.Should().BeNull();
+
+        // 9. Deeper dead-branch descendant skipped by FinishInterruptedSkipCascadesAsync after DeadlineAt -> Succeeded.
+        var interruptedCascadeMembers = new[]
+        {
+            new WorkflowMemberProjection
+            {
+                Id = rootId,
+                Status = JobStatus.Succeeded,
+                ExecutedAt = deadline.AddSeconds(-1),
+            },
+            new WorkflowMemberProjection
+            {
+                Id = catchId,
+                ParentId = rootId,
+                RunCondition = RunCondition.OnFailure,
+                Status = JobStatus.Skipped,
+                SkippedReason = ChainRunConditionRules.InterruptedCascadeSkippedReason,
+                ExecutedAt = deadline.AddSeconds(3),
+            },
+        };
+        var (cascadeStatus, cascadeReason) = JobWorkflowOutcomeEvaluator.EvaluateOutcome(
+            recordedEndReason: null,
+            deadlineAt: deadline,
+            interruptedCascadeMembers
+        );
+        cascadeStatus.Should().Be(JobWorkflowStatus.Succeeded);
+        cascadeReason.Should().BeNull();
     }
 
     [Fact]
@@ -392,6 +419,19 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         var settled = await store.SettleDeadlineExpiredMemberAsync(stepToken, [], renewId, AbortToken);
         settled.Should().Equal(claimedStep.Id);
         (await store.GetTimeJobByIdAsync(claimedStep.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
+
+        // Complete renewId on SQLite and verify ExecutedAt was stamped with TimeProvider (not wall-clock 'now'),
+        // so EvaluateOutcome adjudicates Failed / Deadline rather than Cancelled / Cancellation.
+        var renewComp = (
+            await store.ClaimExpiredWorkflowCompletionsAsync(10, AbortToken).ToArrayAsync(AbortToken)
+        ).Single(j => j.WorkflowId == renewId);
+        var renewDone = await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(renewComp.Id, renewComp.Lease.Generation),
+            renewId,
+            AbortToken
+        );
+        renewDone.FinalStatus.Should().Be(JobWorkflowStatus.Failed);
+        (await scheduler.GetWorkflowAsync(renewId, AbortToken))!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
 
         // Even though SQLite's julianday('now') is still 6 minutes behind FakeTimeProvider, a newly enqueued workflow
         // whose DeadlineAt is between julianday('now') and FakeTimeProvider is already refused by the claim gate.

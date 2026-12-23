@@ -1036,7 +1036,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     break;
             }
 
-            if (_TryUpdateTimeJob(row.Key, updated, current))
+            bool swapped;
+            if (JobContract.IsWorkflowCompletionFunction(current.Function))
+            {
+                // Serialize workflow completion-row transitions with _DrainWorkflowForTerminationLocked and
+                // CompleteWorkflowAsync so a completion CAS never races an active workflow drain.
+                lock (_keyedOperations)
+                {
+                    swapped = _TryUpdateTimeJob(row.Key, updated, current);
+                }
+            }
+            else
+            {
+                swapped = _TryUpdateTimeJob(row.Key, updated, current);
+            }
+
+            if (swapped)
             {
                 if (failedAttempt is not null)
                 {

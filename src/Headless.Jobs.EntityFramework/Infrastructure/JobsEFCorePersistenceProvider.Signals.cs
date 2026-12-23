@@ -1773,14 +1773,28 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
         if (waitJob.CancelRequested || waitWorkflowExpired)
         {
+            var isSqlite = string.Equals(
+                dbContext.Database.ProviderName,
+                JobsSqlDialects.Sqlite,
+                StringComparison.Ordinal
+            );
             var cancelSet = JobsRowSet
                 .For<TTimeJob>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Cancelled)
-                .Value(nameof(TimeJobEntity.CancelRequested), value: true)
-                .DatabaseNow(nameof(TimeJobEntity.ExecutedAt))
-                .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+                .Value(nameof(TimeJobEntity.CancelRequested), value: true);
+            if (isSqlite)
+            {
+                cancelSet.Value(nameof(TimeJobEntity.ExecutedAt), now).Value(nameof(TimeJobEntity.UpdatedAt), now);
+            }
+            else
+            {
+                cancelSet.DatabaseNow(nameof(TimeJobEntity.ExecutedAt)).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+            }
+
             var cancelAtCol = cancelSet.Column(nameof(TimeJobEntity.CancelRequestedAt));
-            var cancelAtNow = cancelSet.DatabaseNowSql(nameof(TimeJobEntity.CancelRequestedAt));
+            var cancelAtNow = isSqlite
+                ? cancelSet.Parameter(nameof(TimeJobEntity.CancelRequestedAt), now)
+                : cancelSet.DatabaseNowSql(nameof(TimeJobEntity.CancelRequestedAt));
             cancelSet.Expression(nameof(TimeJobEntity.CancelRequestedAt), $"COALESCE({cancelAtCol}, {cancelAtNow})");
             var settledCancel = await FencedRows
                 .SettleAsync(table, connection, transaction, addressed, cancelSet.ToWrite(), cancellationToken)
@@ -2022,7 +2036,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             dbContext,
                             row,
                             functionContexts,
-                            MappingExtensions.TimeJobWrite<TTimeJob>(dbContext, functionContexts),
+                            MappingExtensions.TimeJobWrite<TTimeJob>(
+                                dbContext,
+                                functionContexts,
+                                TimeProvider.GetUtcNow()
+                            ),
                             ct
                         )
                         .ConfigureAwait(false);

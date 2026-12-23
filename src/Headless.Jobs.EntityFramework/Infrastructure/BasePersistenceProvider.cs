@@ -505,7 +505,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 dbContext,
                 row,
                 functionContexts,
-                MappingExtensions.TimeJobWrite<TTimeJob>(dbContext, functionContexts),
+                MappingExtensions.TimeJobWrite<TTimeJob>(dbContext, functionContexts, TimeProvider.GetUtcNow()),
                 ct
             );
 
@@ -612,7 +612,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 rows,
                 functionContext,
                 static context => JobsLeaseRows.TimeJobs<TTimeJob>(context),
-                static (context, state) => MappingExtensions.TimeJobWrite<TTimeJob>(context, state),
+                (context, state) => MappingExtensions.TimeJobWrite<TTimeJob>(context, state, TimeProvider.GetUtcNow()),
                 cancellationToken,
                 onApplied: functionContext.Status == JobStatus.Skipped ? OnPrunedRowsSkippedAsync : null
             )
