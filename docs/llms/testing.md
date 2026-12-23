@@ -395,6 +395,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
+| `EndpointBindingAssertions.ShouldBindAsDeclared(services)` | Fails with every Minimal API request type that does not bind as declared. See [Request binding](#request-binding). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -531,6 +532,29 @@ var invoices = await App.ExecuteScopeAsync(
 - A `TestCurrentTenant` is one mutable value for the whole host. Do not run tenant scopes in parallel against it; the application's tenancy keeps each async flow's tenant apart.
 
 **Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
+
+### Request binding
+
+`EndpointBindingAssertions.ShouldBindAsDeclared(services)` reads every Minimal API endpoint of a started host and fails once with every request type that does not bind as it is declared. ASP.NET Core ignores these declarations without an error, so one test per application replaces a check of each endpoint by hand. MVC actions are skipped.
+
+```csharp
+[Fact]
+public void should_bind_every_endpoint_as_declared()
+{
+    EndpointBindingAssertions.ShouldBindAsDeclared(App.Services);
+}
+```
+
+| Declaration | What a request gets | Declare instead |
+| --- | --- | --- |
+| A settable member of an `[AsParameters]` type with a default: `int Size { get; init; } = 10` | 400 when the value is missing, or `null` for a nullable member. The default never applies | A nullable member without a default, or a positional record parameter: `record Page(int Size = 10)` |
+| `IEnumerable<T>` without a source attribute | An empty sequence, resolved from the services | `T[]` |
+| An array of simple values without a source attribute on POST, PUT, or PATCH | The JSON body, and never the query string | `[FromQuery] T[]`, or `[FromBody]` when the body is the array |
+| A `required` nullable member of a form type | 400 when the field is missing | The nullable member without `required` |
+
+A member of an `[AsParameters]` type of type `List<T>`, `IReadOnlyList<T>`, or `IReadOnlyCollection<T>` makes ASP.NET Core refuse to build its endpoints, so the assertion fails with ASP.NET Core's own exception, one member at a time. An `[AsParameters]` type whose constructor throws is reported as unchecked.
+
+**Verify:** give one request type `int Size { get; init; } = 10`, and expect the test to fail naming the type, the member, and the endpoints that use it.
 
 ### Client IP
 

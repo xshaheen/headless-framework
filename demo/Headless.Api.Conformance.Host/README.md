@@ -30,6 +30,14 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 | `POST /notes` `{ text }` | 201 with the note and its `ETag`. Needs a bearer token, as every route below except `/problems`. |
 | `GET /notes/{id}` | 200 with the note and its `ETag`. |
 | `PUT /notes/{id}` `{ text }` + `If-Match` | 200 with a new `ETag`; no `If-Match`: 428 `g:if_match_required`; a stale tag: 412 `g:precondition_failed`. |
+| `GET /customers?page=&size=&search=&tags=` | 200 `{ items, page, size, total }`. Every value is optional, `page` defaults to 1, and `tags` repeats. A value of the wrong type: 400. |
+| `POST /customers` `{ name, tags }` | 201 with the customer, its `ETag`, and `Location`. |
+| `GET /customers/{id}` | 200 with the customer and its `ETag`; an unknown id: 404. |
+| `PUT /customers/{id}` `{ name, tags }` + `If-Match` | 200 with a new `ETag`. The id comes from the route and the rest from the body. 428 and 412 as for notes. |
+| `POST /customers/{id}/archive` | 204. Reads no body and finishes even when the client disconnects. |
+| `POST /customers/{id}/documents` (multipart `Title`, `Note`, `File`) | 200 `{ customerId, title, note, fileName, length }`. A blank `Note` is `null`; a blank `Title`: 400. |
+| `GET /customers/{id}/export` | 200 with a `text/csv` attachment. |
+| `GET /customers/statuses` | 200 `{ items: [{ value, displayName, ... }] }` in the request's language, with `Vary: Accept-Language`. |
 | `POST /orders` `{ item, delayMs? }` + `Idempotency-Key` | 201. A repeat with the same key replays the response with `Idempotent-Replayed: true`. A concurrent repeat while `delayMs` holds the first: 409 `g:idempotency_in_flight` with `Retry-After`. No key: 400 `g:idempotency_key_required`. |
 | `POST /uploads` (multipart) | 200 `{ contentType, boundary, fields, files[] }` echoing what the server parsed. |
 | `POST /problems/validation` `{ name }` | 422 with `errors.name[].code` (for example `g:must_be_not_empty`). |
