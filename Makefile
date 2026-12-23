@@ -143,7 +143,7 @@ DASHBOARD_BUILD_SCRIPT ?= build
 # Disable MSBuild node reuse and MSBuild Server by default so stopping or cleaning up a finished x-job
 # never SIGKILLs shared MSBuild worker nodes that another worktree's build attached to (MSB4166).
 export MSBUILDDISABLENODEREUSE ?= 1
-export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER ?= 1
+export DOTNET_CLI_USE_MSBUILD_SERVER ?= false
 # Compilers and test processes end before the runtime's profile-guided recompilation pays back: it instruments each
 # hot method and compiles it twice. The setting changes no build output and no test. Benchmarks measure the runtime's
 # own defaults, so they drop it.
