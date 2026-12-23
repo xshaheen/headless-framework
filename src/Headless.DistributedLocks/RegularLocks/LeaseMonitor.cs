@@ -246,9 +246,11 @@ internal sealed class LeaseMonitor : IAsyncDisposable
             return;
         }
 
+        // Decided once, before the first await: a continuation can resume on another thread, where Task.CurrentId no
+        // longer names the callback's task, and waiting for that task from inside its own callback never ends.
         var handleLostCancellationTask = Volatile.Read(ref _handleLostCancellationTask);
-        var disposeHandleLostSource =
-            handleLostCancellationTask is null || Task.CurrentId != handleLostCancellationTask.Id;
+        var isCalledFromLossCallback =
+            handleLostCancellationTask is not null && Task.CurrentId == handleLostCancellationTask.Id;
 
         try
         {
@@ -288,7 +290,7 @@ internal sealed class LeaseMonitor : IAsyncDisposable
 
             handleLostCancellationTask = Volatile.Read(ref _handleLostCancellationTask);
 
-            if (handleLostCancellationTask is not null && Task.CurrentId != handleLostCancellationTask.Id)
+            if (handleLostCancellationTask is not null && !isCalledFromLossCallback)
             {
                 await handleLostCancellationTask.ConfigureAwait(false);
             }
@@ -297,7 +299,7 @@ internal sealed class LeaseMonitor : IAsyncDisposable
         {
             _disposalSource.Dispose();
 
-            if (disposeHandleLostSource)
+            if (!isCalledFromLossCallback)
             {
                 _handleLostSource.Dispose();
             }
