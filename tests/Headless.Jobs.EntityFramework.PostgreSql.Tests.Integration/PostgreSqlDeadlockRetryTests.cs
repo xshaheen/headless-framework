@@ -9,8 +9,9 @@ using Npgsql;
 namespace Tests;
 
 /// <summary>
-/// Forces a real PostgreSQL <c>40P01</c> deadlock cycle against the waiting-descendant lease slide in
-/// <c>RenewTimeJobLeaseAsync</c>, verifying both parent and children renew cleanly.
+/// Forces a real PostgreSQL <c>40P01</c> deadlock where the waiting-descendant lease slide in
+/// <c>RenewTimeJobLeaseAsync</c> is deterministically chosen as the victim (via <c>SET LOCAL deadlock_timeout</c> on
+/// the competitor), proving PostgreSQL renewals retry <c>40P01</c> and extend both parent and children.
 /// </summary>
 [Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixture fixture) : TestBase
@@ -18,7 +19,7 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(15);
 
     [Fact]
-    public async Task child_lease_slide_survives_real_postgresql_deadlock_and_extends_parent_and_children()
+    public async Task child_lease_slide_retries_real_postgresql_deadlock_and_extends_parent_and_children()
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("pg-deadlock-child-slide", ct);
@@ -61,16 +62,32 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
             ("@b", childB)
         );
 
+        // Read the two children in PostgreSQL's own scan order so the slide locks firstChild before secondChild.
+        var orderedChildren = await _ReadChildrenInScanOrderAsync(parentId, ct);
+        orderedChildren.Should().HaveCount(2);
+        var firstChild = orderedChildren[0];
+        var secondChild = orderedChildren[1];
+
+        var deadlocksBefore = await _ReadDeadlockCountAsync(ct);
+
         await using var competitor = (NpgsqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
         await using var tx = await competitor.BeginTransactionAsync(ct);
+
+        // Delay the competitor's deadlock detector so the renewal backend (default 1s deadlock_timeout) detects the
+        // cycle first and is deterministically aborted with 40P01 while the competitor commits cleanly.
+        await using (var timeoutCmd = competitor.CreateCommand())
+        {
+            timeoutCmd.Transaction = tx;
+            timeoutCmd.CommandText = "SET LOCAL deadlock_timeout = '30s';";
+            await timeoutCmd.ExecuteNonQueryAsync(ct);
+        }
 
         await using var pidCmd = competitor.CreateCommand();
         pidCmd.Transaction = tx;
         pidCmd.CommandText = "SELECT pg_backend_pid();";
         var competitorPid = (int)(await pidCmd.ExecuteScalarAsync(ct))!;
 
-        // Lock childB first so the slide locks childA then blocks on childB; then competitor requests childA -> 40P01.
         await using (var lockSecond = competitor.CreateCommand())
         {
             lockSecond.Transaction = tx;
@@ -78,7 +95,7 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
             lockSecond.CommandText =
                 $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"description\" = 'competitor-hold' WHERE \"id\" = @id;";
 #pragma warning restore CA2100
-            lockSecond.Parameters.AddWithValue("id", childB);
+            lockSecond.Parameters.AddWithValue("id", secondChild);
             await lockSecond.ExecuteNonQueryAsync(ct);
         }
 
@@ -105,34 +122,69 @@ public sealed class PostgreSqlDeadlockRetryTests(PostgreSqlJobsCoordinationFixtu
             conditionExpression: "the child lease slide to block on the competitor transaction"
         );
 
-        try
+        // Request firstChild without catching 40P01: the renewal must be the victim, so this update and commit must succeed.
+        await using (var lockFirst = competitor.CreateCommand())
         {
-            await using var lockFirst = competitor.CreateCommand();
             lockFirst.Transaction = tx;
 #pragma warning disable CA2100 // Test SQL built from fixture-qualified table name with parameterized id.
             lockFirst.CommandText =
                 $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"description\" = 'competitor-deadlock' WHERE \"id\" = @id;";
 #pragma warning restore CA2100
-            lockFirst.Parameters.AddWithValue("id", childA);
+            lockFirst.Parameters.AddWithValue("id", firstChild);
             await lockFirst.ExecuteNonQueryAsync(ct);
-            await tx.CommitAsync(ct);
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.DeadlockDetected)
-        {
-            // PostgreSQL has no DEADLOCK_PRIORITY knob, so either the competitor or the renewal may be picked as 40P01
-            // victim; either way the renewal completes with parent and both children extended.
-            await tx.RollbackAsync(ct);
-        }
+
+        await tx.CommitAsync(ct);
 
         var result = await renewTask;
         result.Should().Be(JobLeaseRenewalResult.Active);
 
+        // PostgreSQL updates pg_stat_database asynchronously at transaction end; wait for the counter to flush.
+        await Eventually.UntilAsync(
+            async token => await _ReadDeadlockCountAsync(token) > deadlocksBefore,
+            _WaitBudget,
+            TimeSpan.FromMilliseconds(20),
+            cancellationToken: ct,
+            conditionExpression: "PostgreSQL to record the real 40P01 deadlock in pg_stat_database"
+        );
+
         var (_, parentLease, _, _) = await fixture.ReadTimeJobDetailAsync(parentId, ct);
-        var (_, firstLease, _, _) = await fixture.ReadTimeJobDetailAsync(childA, ct);
-        var (_, secondLease, _, _) = await fixture.ReadTimeJobDetailAsync(childB, ct);
+        var (_, firstLease, _, _) = await fixture.ReadTimeJobDetailAsync(firstChild, ct);
+        var (_, secondLease, _, _) = await fixture.ReadTimeJobDetailAsync(secondChild, ct);
 
         parentLease.ExpiresAt.Should().BeAfter(new DateTimeOffset(initialExpiry, TimeSpan.Zero));
         firstLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
         secondLease.ExpiresAt.Should().Be(parentLease.ExpiresAt);
+    }
+
+    private async Task<List<Guid>> _ReadChildrenInScanOrderAsync(Guid parentId, CancellationToken ct)
+    {
+        var ids = new List<Guid>();
+        await using var conn = (NpgsqlConnection)fixture.CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+#pragma warning disable CA2100 // Test SQL built from fixture-qualified table name with parameterized parentId.
+        cmd.CommandText = $"SELECT \"id\" FROM {fixture.QualifiedTimeJobsTable} WHERE \"parent_id\" = @parentId;";
+#pragma warning restore CA2100
+        cmd.Parameters.AddWithValue("parentId", parentId);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            ids.Add(reader.GetGuid(0));
+        }
+
+        return ids;
+    }
+
+    private async Task<long> _ReadDeadlockCountAsync(CancellationToken ct)
+    {
+        await using var conn = (NpgsqlConnection)fixture.CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            "SELECT pg_stat_clear_snapshot(), deadlocks FROM pg_stat_database WHERE datname = current_database();";
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return reader.GetInt64(1);
     }
 }

@@ -7,7 +7,9 @@ using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -149,6 +151,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
             interceptor: fault,
             cancellationToken: ct
         );
+        var isRetryingStrategy = await _UsesRetryingExecutionStrategyAsync(host.Services, ct);
         var joinId = Guid.NewGuid();
         fault.Arm();
 
@@ -160,8 +163,62 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         var act = () => host.Persistence.GetJoinBranchesAsync(joinId, ct);
         var ex = (await act.Should().ThrowAsync<Exception>()).Which;
 
-        _ContainsInjectedFailure(ex).Should().BeTrue();
-        fault.AttemptCount.Should().Be(1, "a deadlock inside a caller's transaction must not retry on its own");
+        if (isRetryingStrategy)
+        {
+            // EF Core's retrying execution strategies reject ambient TransactionScope before executing any command.
+            ex.Should().BeOfType<InvalidOperationException>();
+            fault.AttemptCount.Should().Be(0);
+        }
+        else
+        {
+            _ContainsInjectedFailure(ex).Should().BeTrue();
+            fault.AttemptCount.Should().Be(1, "a deadlock inside a caller's transaction must not retry on its own");
+        }
+    }
+
+    [Fact]
+    public virtual async Task reading_does_not_multiply_retries_beyond_configured_limit()
+    {
+        var ct = AbortToken;
+        var fault = new _CountingReadFaultInterceptor(
+            command => command.CommandText.Contains("join", StringComparison.OrdinalIgnoreCase),
+            failuresToInject: int.MaxValue,
+            CreateTransientClaimFailure
+        );
+        await using var host = await fixture.StartHostAsync(
+            "read-retry-bounded",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var isRetryingStrategy = await _UsesRetryingExecutionStrategyAsync(host.Services, ct);
+        var joinId = Guid.NewGuid();
+        fault.Arm();
+
+        var act = () => host.Persistence.GetJoinBranchesAsync(joinId, ct);
+        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
+
+        if (isRetryingStrategy)
+        {
+            // EnableRetryOnFailure(1) executes 1 initial attempt + 1 retry; the store must not multiply that by 5.
+            ex.Should().BeOfType<RetryLimitExceededException>();
+            fault.AttemptCount.Should().Be(2);
+        }
+        else
+        {
+            _ContainsInjectedFailure(ex).Should().BeTrue();
+            fault.AttemptCount.Should().Be(5);
+        }
+    }
+
+    private static async Task<bool> _UsesRetryingExecutionStrategyAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    )
+    {
+        var factory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var context = await factory.CreateDbContextAsync(cancellationToken);
+        return context.Database.CreateExecutionStrategy().RetriesOnFailure;
     }
 
     private bool _ContainsInjectedFailure(Exception exception)

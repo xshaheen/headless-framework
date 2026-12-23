@@ -16,6 +16,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
@@ -210,6 +211,74 @@ public sealed class JobsDeadlockRetryTests : TestBase
         attempts.Should().Be(1, "once LeaseRenewalInterval has elapsed on attempt 0, no further retry should start");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_surface_original_deadlock_when_retry_attempt_hits_renewal_interval_deadline(
+        bool throwProviderExceptionOnCancel
+    )
+    {
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromMilliseconds(240),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(80),
+        };
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        var firstDeadlock = new _FakeDeadlockException();
+        harness.OnConnectionOpeningAsync = async ct =>
+        {
+            var attempt = Interlocked.Increment(ref attempts);
+            if (attempt == 1)
+            {
+                throw firstDeadlock;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException) when (throwProviderExceptionOnCancel)
+            {
+                // Simulates drivers (e.g., SqlClient) that wrap statement cancellation in a provider DbException.
+                throw new _FakeCancelledCommandException();
+            }
+        };
+
+        var act = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        var thrown = (await act.Should().ThrowAsync<_FakeDeadlockException>()).Which;
+        thrown.Should().BeSameAs(firstDeadlock);
+        attempts.Should().Be(2, "attempt 0 deadlocked immediately and attempt 1 was cut off by the renewal deadline");
+    }
+
+    [Fact]
+    public async Task should_not_retry_read_after_execution_strategy_exhausts_its_retry_limit()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var attempts = 0;
+        harness.OnReaderExecuting = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RetryLimitExceededException("strategy exhausted", new _FakeDeadlockException());
+        };
+
+        var act = () => harness.Store.GetJoinBranchesAsync(Guid.NewGuid(), AbortToken);
+
+        await act.Should().ThrowAsync<RetryLimitExceededException>();
+        attempts.Should().Be(1, "the store must not multiply retries after EF's execution strategy already exhausted");
+    }
+
     [Fact]
     public void should_classify_sql_server_1205_and_postgresql_40P01_as_deadlock()
     {
@@ -266,6 +335,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
     }
 
     private sealed class _FakeDeadlockException() : DbException("simulated deadlock");
+
+    private sealed class _FakeCancelledCommandException() : DbException("Operation cancelled by user.");
 
     private sealed class _MutableOwnerIdentity : IJobsOwnerIdentity
     {

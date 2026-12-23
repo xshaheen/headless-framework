@@ -132,19 +132,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // The empty form releases every row this owner claimed but has not started, never a foreign claimable row.
         if (rows.Length == 0)
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
+            rows = await ExecuteReadWithDeadlockRetryAsync(
+                    async (dbContext, ct) =>
+                    {
+                        var releasable = await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .WhereReleasableBy(claimOwner)
+                            .Select(x => new { x.Id, x.Lease.Generation })
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
 
-            var releasable = await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .WhereReleasableBy(claimOwner)
-                .Select(x => new { x.Id, x.Lease.Generation })
-                .ToArrayAsync(cancellationToken)
+                        return releasable.Select(x => JobsLeaseRows.TimeJob(x.Id, x.Generation)).ToArray();
+                    },
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
-
-            rows = [.. releasable.Select(x => JobsLeaseRows.TimeJob(x.Id, x.Generation))];
         }
 
         if (rows.Length == 0)
@@ -2333,77 +2336,82 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // at all, so checking for an idle parent-terminal-gated timed child first (seeking IX_TimeJobs_ParentId when
         // parentId is known) avoids opening a transaction and running two correlated self-join SELECTs on every
         // standalone TimeJob completion. Matches SkipStrandedTimedChildrenAsync below.
-        await using (
-            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
-        )
-        {
-            var jobs = probeContext.Set<TTimeJob>();
-            if (parentId is { } target)
-            {
-                // Single indexed seek on IX_TimeJobs_ParentId: checks for any Idle reconcile candidate OR any
-                // Succeeded workflow wait child (whose held early reply auto-settled inside the parent's transaction),
-                // so a childless parent still executes strictly one non-transactional probe query.
-                var childStatuses = await jobs.AsNoTracking()
-                    .Where(x =>
-                        x.ParentId == target
-                        && (
-                            (
-                                x.Status == JobStatus.Idle
-                                && (x.ExecutionTime != null || x.Function == JobContract.WorkflowWaitFunction)
+        var (shouldReconcile, earlyWake) = await ExecuteReadWithDeadlockRetryAsync(
+                async (probeContext, ct) =>
+                {
+                    var jobs = probeContext.Set<TTimeJob>();
+                    if (parentId is { } target)
+                    {
+                        // Single indexed seek on IX_TimeJobs_ParentId: checks for any Idle reconcile candidate OR any
+                        // Succeeded workflow wait child (whose held early reply auto-settled inside the parent's
+                        // transaction), so a childless parent still executes strictly one non-transactional probe query.
+                        var childStatuses = await jobs.AsNoTracking()
+                            .Where(x =>
+                                x.ParentId == target
                                 && (
-                                    x.RunCondition == RunCondition.OnSuccess
-                                    || x.RunCondition == RunCondition.OnFailure
-                                    || x.RunCondition == RunCondition.OnCancelled
-                                    || x.RunCondition == RunCondition.OnFailureOrCancelled
-                                    || x.RunCondition == RunCondition.OnAnyCompletedStatus
-                                    || x.RunCondition == RunCondition.OnDecision
+                                    (
+                                        x.Status == JobStatus.Idle
+                                        && (x.ExecutionTime != null || x.Function == JobContract.WorkflowWaitFunction)
+                                        && (
+                                            x.RunCondition == RunCondition.OnSuccess
+                                            || x.RunCondition == RunCondition.OnFailure
+                                            || x.RunCondition == RunCondition.OnCancelled
+                                            || x.RunCondition == RunCondition.OnFailureOrCancelled
+                                            || x.RunCondition == RunCondition.OnAnyCompletedStatus
+                                            || x.RunCondition == RunCondition.OnDecision
+                                        )
+                                    )
+                                    || (
+                                        x.Status == JobStatus.Succeeded
+                                        && x.Function == JobContract.WorkflowWaitFunction
+                                    )
                                 )
-                            ) || (x.Status == JobStatus.Succeeded && x.Function == JobContract.WorkflowWaitFunction)
-                        )
-                    )
-                    .Select(x => x.Status)
-                    .ToArrayAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                            )
+                            .Select(x => x.Status)
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
 
-                if (childStatuses.Length == 0)
-                {
-                    return null;
-                }
+                        if (childStatuses.Length == 0)
+                        {
+                            return (ShouldReconcile: false, EarlyWake: (DateTime?)null);
+                        }
 
-                if (!Array.Exists(childStatuses, static s => s == JobStatus.Idle))
-                {
-                    return await _FindEarliestWakeUnderSucceededWaitChildrenAsync(
-                            probeContext,
-                            target,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                }
-            }
-            else
-            {
-                var hasAny = await _TimedChildReconcileCandidates(jobs)
-                    .AsNoTracking()
-                    .Where(x =>
-                        jobs.Any(parent =>
-                            parent.Id == x.ParentId
-                            && (
-                                parent.Status == JobStatus.Succeeded
-                                || parent.Status == JobStatus.DueDone
-                                || parent.Status == JobStatus.Failed
-                                || parent.Status == JobStatus.Cancelled
-                                || (x.WorkflowId == null && parent.Status == JobStatus.Skipped)
+                        if (!Array.Exists(childStatuses, static s => s == JobStatus.Idle))
+                        {
+                            var wake = await _FindEarliestWakeUnderSucceededWaitChildrenAsync(probeContext, target, ct)
+                                .ConfigureAwait(false);
+                            return (ShouldReconcile: false, EarlyWake: wake);
+                        }
+
+                        return (ShouldReconcile: true, EarlyWake: (DateTime?)null);
+                    }
+
+                    var hasAny = await _TimedChildReconcileCandidates(jobs)
+                        .AsNoTracking()
+                        .Where(x =>
+                            jobs.Any(parent =>
+                                parent.Id == x.ParentId
+                                && (
+                                    parent.Status == JobStatus.Succeeded
+                                    || parent.Status == JobStatus.DueDone
+                                    || parent.Status == JobStatus.Failed
+                                    || parent.Status == JobStatus.Cancelled
+                                    || (x.WorkflowId == null && parent.Status == JobStatus.Skipped)
+                                )
                             )
                         )
-                    )
-                    .AnyAsync(cancellationToken)
-                    .ConfigureAwait(false);
+                        .AnyAsync(ct)
+                        .ConfigureAwait(false);
 
-                if (!hasAny)
-                {
-                    return null;
-                }
-            }
+                    return (ShouldReconcile: hasAny, EarlyWake: (DateTime?)null);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!shouldReconcile)
+        {
+            return earlyWake;
         }
 
         return await ExecuteTransactionWithDeadlockRetryAsync(
@@ -2485,25 +2493,26 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // not open (and hold) a transaction. Probing the MISMATCHED set (not merely "parent is terminal") is what
         // makes the sweep bounded and starvation-free: this path only ever skips, never releases, so a page full of
         // matching (release-side) children — which it never mutates — must not keep re-triggering the reconcile.
-        await using (
-            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
-        )
-        {
-            var jobs = probeContext.Set<TTimeJob>();
-            var hasMismatchedCandidate = await _TimedChildReconcileCandidates(jobs)
-                .AsNoTracking()
-                .Where(x =>
-                    x.WorkflowId == null
-                    || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
-                )
-                .WhereParentTerminalRunConditionMismatched(jobs)
-                .AnyAsync(cancellationToken)
-                .ConfigureAwait(false);
+        var hasMismatchedCandidate = await ExecuteReadWithDeadlockRetryAsync(
+                (probeContext, ct) =>
+                {
+                    var jobs = probeContext.Set<TTimeJob>();
+                    return _TimedChildReconcileCandidates(jobs)
+                        .AsNoTracking()
+                        .Where(x =>
+                            x.WorkflowId == null
+                            || !jobs.Any(parent => parent.Id == x.ParentId && parent.Status == JobStatus.Skipped)
+                        )
+                        .WhereParentTerminalRunConditionMismatched(jobs)
+                        .AnyAsync(ct);
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-            if (!hasMismatchedCandidate)
-            {
-                return 0;
-            }
+        if (!hasMismatchedCandidate)
+        {
+            return 0;
         }
 
         return await JobsStoreTransaction
@@ -2537,39 +2546,41 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return 0;
         }
 
-        await using (
-            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
-        )
-        {
-            var hasIdleChildren = false;
-            foreach (var parentChunk in skippedParentIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
-            {
-                if (
-                    await probeContext
-                        .Set<TTimeJob>()
-                        .AsNoTracking()
-                        .Where(x =>
-                            x.ParentId != null
-                            && ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId.Value)
-                            && x.Status == JobStatus.Idle
-                            && (
-                                x.ExecutionTime == null
-                                || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
-                            )
-                        )
-                        .AnyAsync(cancellationToken)
-                        .ConfigureAwait(false)
-                )
+        var hasIdleChildren = await ExecuteReadWithDeadlockRetryAsync(
+                async (probeContext, ct) =>
                 {
-                    hasIdleChildren = true;
-                    break;
-                }
-            }
+                    foreach (var parentChunk in skippedParentIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement))
+                    {
+                        if (
+                            await probeContext
+                                .Set<TTimeJob>()
+                                .AsNoTracking()
+                                .Where(x =>
+                                    x.ParentId != null
+                                    && ((IEnumerable<Guid>)parentChunk).Contains(x.ParentId.Value)
+                                    && x.Status == JobStatus.Idle
+                                    && (
+                                        x.ExecutionTime == null
+                                        || (x.RunCondition != null && x.RunCondition != RunCondition.InProgress)
+                                    )
+                                )
+                                .AnyAsync(ct)
+                                .ConfigureAwait(false)
+                        )
+                        {
+                            return true;
+                        }
+                    }
 
-            if (!hasIdleChildren)
-            {
-                return 0;
-            }
+                    return false;
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (!hasIdleChildren)
+        {
+            return 0;
         }
 
         return await _ExecuteSkipCascadeWithDeadlockRetryAsync(
@@ -2627,19 +2638,16 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     {
         Argument.IsPositive(maxBatchSize);
 
-        await using (
-            var probeContext = await DbContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false)
-        )
-        {
-            var hasOrphanedCascade = await _InterruptedSkipCascadeCandidates(probeContext.Set<TTimeJob>())
-                .AsNoTracking()
-                .AnyAsync(cancellationToken)
-                .ConfigureAwait(false);
+        var hasOrphanedCascade = await ExecuteReadWithDeadlockRetryAsync(
+                (probeContext, ct) =>
+                    _InterruptedSkipCascadeCandidates(probeContext.Set<TTimeJob>()).AsNoTracking().AnyAsync(ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
-            if (!hasOrphanedCascade)
-            {
-                return 0;
-            }
+        if (!hasOrphanedCascade)
+        {
+            return 0;
         }
 
         return await _ExecuteSkipCascadeWithDeadlockRetryAsync(
@@ -2861,6 +2869,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 }
                 catch (Exception ex)
                     when (!inCallerTransaction
+                        && ex is not RetryLimitExceededException
                         && retry + 1 < MaxDeadlockRetryAttempts
                         && !cancellationToken.IsCancellationRequested
                         && dialect is not null
@@ -5659,26 +5668,26 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             nameof(materialization)
         );
 
-        await using var eligibilityContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
         // Authorize due-ness in autocommit before opening the atomic write transaction. PostgreSQL translates
         // DateTime.UtcNow to now(), whose value is frozen at transaction start; evaluating it here gives the current
         // statement clock and avoids a row-lock wait making a newly due projection look future. Time is monotonic, and
         // the transaction below repeats every position/revision/projection fence, so an authorized projection cannot
         // become "not due" while a competitor can only turn the later write into LostFence.
-        var eligibility = await eligibilityContext
-            .Set<TCronJob>()
-            .AsNoTracking()
-            .WhereScheduleAdvanceFenceHolds(
-                advance.CronJobId,
-                advance.ObservedReconciledThroughUtc,
-                advance.ObservedNextDueUtc,
-                advance.ExpectedScheduleRevision
+        var eligibility = await ExecuteReadWithDeadlockRetryAsync(
+                (eligibilityContext, ct) =>
+                    eligibilityContext
+                        .Set<TCronJob>()
+                        .AsNoTracking()
+                        .WhereScheduleAdvanceFenceHolds(
+                            advance.CronJobId,
+                            advance.ObservedReconciledThroughUtc,
+                            advance.ObservedNextDueUtc,
+                            advance.ExpectedScheduleRevision
+                        )
+                        .Select(x => new { IsDue = x.NextDueUtc <= DateTime.UtcNow, StoreUtcNow = DateTime.UtcNow })
+                        .SingleOrDefaultAsync(ct),
+                cancellationToken
             )
-            .Select(x => new { IsDue = x.NextDueUtc <= DateTime.UtcNow, StoreUtcNow = DateTime.UtcNow })
-            .SingleOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
         if (eligibility is null)
@@ -6270,18 +6279,19 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // See ReleaseAcquiredTimeJobsAsync: the empty form releases this owner's claimed, unstarted rows only.
         if (rows.Length == 0)
         {
-            await using var dbContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            rows = await dbContext
-                .Set<CronJobOccurrenceEntity<TCronJob>>()
-                .AsNoTracking()
-                .WhereReleasableBy(claimOwner)
-                .Select(x => new { x.Id, x.Lease.Generation })
-                .AsAsyncEnumerable()
-                .Select(x => JobsLeaseRows.CronOccurrence(x.Id, x.Generation))
-                .ToArrayAsync(cancellationToken)
+            rows = await ExecuteReadWithDeadlockRetryAsync(
+                    async (dbContext, ct) =>
+                        await dbContext
+                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .AsNoTracking()
+                            .WhereReleasableBy(claimOwner)
+                            .Select(x => new { x.Id, x.Lease.Generation })
+                            .AsAsyncEnumerable()
+                            .Select(x => JobsLeaseRows.CronOccurrence(x.Id, x.Generation))
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
