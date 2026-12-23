@@ -15,6 +15,10 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
 {
     private const string _Channel = "headless_distributed_locks_release";
 
+    // Names this test's own sessions. Other tests return connections to the shared pool with LISTEN as their last query,
+    // and terminating those would hand a dead connection to whichever test draws it next.
+    private readonly string _applicationName = $"reconnect-{Guid.NewGuid():N}";
+
     [Fact]
     public async Task should_reestablish_listen_and_wake_a_waiter_after_the_listener_backend_is_terminated()
     {
@@ -127,10 +131,12 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         command.CommandText = """
             SELECT COUNT(*)
             FROM pg_catalog.pg_stat_activity
-            WHERE query = @query
+            WHERE application_name = @applicationName
+              AND query = @query
               AND datname = current_database()
               AND pid <> pg_backend_pid()
             """;
+        command.Parameters.AddWithValue("applicationName", _applicationName);
         command.Parameters.AddWithValue("query", $"LISTEN {_Channel}");
 
         return (int)(long)(await command.ExecuteScalarAsync(AbortToken) ?? 0L);
@@ -144,12 +150,14 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         command.CommandText = """
             SELECT pid
             FROM pg_catalog.pg_stat_activity
-            WHERE query = @query
+            WHERE application_name = @applicationName
+              AND query = @query
               AND datname = current_database()
               AND pid <> pg_backend_pid()
             ORDER BY pid
             LIMIT 1
             """;
+        command.Parameters.AddWithValue("applicationName", _applicationName);
         command.Parameters.AddWithValue("query", $"LISTEN {_Channel}");
 
         return (int?)await command.ExecuteScalarAsync(AbortToken);
@@ -163,10 +171,12 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         command.CommandText = """
             SELECT pg_terminate_backend(pid)
             FROM pg_catalog.pg_stat_activity
-            WHERE query = @query
+            WHERE application_name = @applicationName
+              AND query = @query
               AND datname = current_database()
               AND pid <> pg_backend_pid()
             """;
+        command.Parameters.AddWithValue("applicationName", _applicationName);
         command.Parameters.AddWithValue("query", $"LISTEN {_Channel}");
         await command.ExecuteNonQueryAsync(AbortToken);
     }
@@ -215,7 +225,10 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         services.AddHeadlessDistributedLocks(setup =>
             setup.UsePostgreSql(options =>
             {
-                options.ConnectionString = fixture.ConnectionString;
+                options.ConnectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+                {
+                    ApplicationName = _applicationName,
+                }.ConnectionString;
                 options.KeyPrefix = keyPrefix;
                 options.EnablePushWakeup = true;
                 options.PollingFallback = pollingFallback;
