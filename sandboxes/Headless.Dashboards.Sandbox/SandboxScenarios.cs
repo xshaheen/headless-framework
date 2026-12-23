@@ -438,7 +438,7 @@ public static class SandboxScenarios
             .Deadline(TimeSpan.FromMinutes(30))
             .Start(new WorkflowQuoteStepArgs(OrderId: 9903), _NoRetries);
         upcoming
-            .Root.Named("quote-order")
+            .Root.Named(SandboxWorkflowKeys.Quote)
             .WaitFor(SandboxWorkflowKeys.PaymentCaptured, upcomingOccurrence, TimeSpan.FromMinutes(60))
             .Named("await-payment")
             .Then(new WorkflowPostPaymentStepArgs(OrderId: 9903), _NoRetries);
