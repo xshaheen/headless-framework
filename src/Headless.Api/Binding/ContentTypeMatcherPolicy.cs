@@ -26,6 +26,11 @@ namespace Headless.Api;
 /// are, because routing has to choose between them. An MVC action and an endpoint marked with
 /// <see cref="IDynamicEndpointMetadata"/> do too.
 /// </para>
+/// <para>
+/// ASP.NET Core also lets a request that a specific route refuses for its content type fall through to a less specific
+/// one, such as from <c>/items/archive</c> to <c>/items/{id}</c>. This policy does not: the specific route answers 415.
+/// Keeping that would mean refusing before authorization wherever a parameter route sits beside a literal one.
+/// </para>
 /// </remarks>
 internal sealed class ContentTypeMatcherPolicy : MatcherPolicy, INodeBuilderPolicy
 {
@@ -108,6 +113,7 @@ internal sealed class ContentTypeMatcherPolicy : MatcherPolicy, INodeBuilderPoli
                 && route.Order == endpoint.Order
                 && route.RoutePattern.InboundPrecedence == endpoint.RoutePattern.InboundPrecedence
                 && _MethodsMeet(route, endpoint)
+                && _HostsMeet(route, endpoint)
                 && !_AcceptSame(route, endpoint)
             )
             {
@@ -127,6 +133,47 @@ internal sealed class ContentTypeMatcherPolicy : MatcherPolicy, INodeBuilderPoli
         return leftMethods is not { Count: > 0 }
             || rightMethods is not { Count: > 0 }
             || leftMethods.Intersect(rightMethods, StringComparer.OrdinalIgnoreCase).Any();
+    }
+
+    // Routing splits a node by host only after this policy ran, one branch per declared host. Two endpoints share a branch
+    // when one names no host, when both name the same one, or when one's "*.suffix" covers the other's.
+    private static bool _HostsMeet(Endpoint left, Endpoint right)
+    {
+        var leftHosts = left.Metadata.GetMetadata<IHostMetadata>()?.Hosts;
+        var rightHosts = right.Metadata.GetMetadata<IHostMetadata>()?.Hosts;
+
+        return leftHosts is not { Count: > 0 }
+            || rightHosts is not { Count: > 0 }
+            || leftHosts.Any(x => rightHosts.Any(y => _HostMeets(x, y)));
+    }
+
+    private static bool _HostMeets(string left, string right)
+    {
+        var (leftName, leftPort) = _SplitHost(left);
+        var (rightName, rightPort) = _SplitHost(right);
+
+        return string.Equals(leftPort, rightPort, StringComparison.Ordinal)
+            && (
+                string.Equals(leftName, rightName, StringComparison.Ordinal)
+                || (
+                    _IsSuffix(leftName)
+                    && _IsSuffix(rightName)
+                    && (covers(leftName, rightName) || covers(rightName, leftName))
+                )
+            );
+
+        static bool covers(string suffix, string name) =>
+            name.EndsWith(suffix[1..], StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool _IsSuffix(string name) => name.StartsWith("*.", StringComparison.Ordinal);
+
+    // "name" and "name:*" both take any port.
+    private static (string Name, string Port) _SplitHost(string host)
+    {
+        var colon = host.IndexOf(':', StringComparison.Ordinal);
+
+        return colon < 0 ? (host, "*") : (host[..colon], host[(colon + 1)..]);
     }
 
     private static bool _AcceptSame(Endpoint left, Endpoint right)

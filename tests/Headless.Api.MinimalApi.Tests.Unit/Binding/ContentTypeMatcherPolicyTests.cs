@@ -127,6 +127,77 @@ public sealed class ContentTypeMatcherPolicyTests : TestBase
         neither.StatusCode.Should().Be(HttpStatusCode.UnsupportedMediaType);
     }
 
+    [Theory]
+    [InlineData("/hosts/names", "admin.example", "shop.example")]
+    [InlineData("/hosts/ports", "any.example:5001", "any.example:5002")]
+    [InlineData("/hosts/suffix", "eu.admin.example", "shop.example")]
+    public async Task should_refuse_an_anonymous_caller_first_when_another_host_serves_the_same_url(
+        string url,
+        string jsonHost,
+        string formHost
+    )
+    {
+        await using var app = await _StartAsync();
+
+        using var anonymous = await _PostAsync(app, url, "text/plain", "x", host: jsonHost);
+        using var known = await _PostAsync(app, url, "text/plain", "x", user: "alice", host: jsonHost);
+        using var other = await _PostAsync(
+            app,
+            url,
+            "application/x-www-form-urlencoded",
+            "name=lamp",
+            user: "alice",
+            host: formHost
+        );
+
+        anonymous.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        known.StatusCode.Should().Be(HttpStatusCode.UnsupportedMediaType);
+        (await other.Content.ReadAsStringAsync(AbortToken)).Should().Be("\"form lamp\"");
+    }
+
+    [Theory]
+    [InlineData("/hosts/shared", "shop.example:5001")]
+    [InlineData("/hosts/open", "shop.example")]
+    [InlineData("/hosts/nested", "eu.example")]
+    public async Task should_still_choose_by_content_type_between_endpoints_whose_hosts_overlap(string url, string host)
+    {
+        await using var app = await _StartAsync();
+
+        using var json = await _PostAsync(
+            app,
+            url,
+            "application/json",
+            """{"name":"lamp"}""",
+            user: "alice",
+            host: host
+        );
+        using var form = await _PostAsync(
+            app,
+            url,
+            "application/x-www-form-urlencoded",
+            "name=lamp",
+            user: "alice",
+            host: host
+        );
+
+        (await json.Content.ReadAsStringAsync(AbortToken)).Should().Be("\"json lamp\"");
+        (await form.Content.ReadAsStringAsync(AbortToken)).Should().Be("\"form lamp\"");
+    }
+
+    [Fact]
+    public async Task should_answer_for_the_most_specific_route_instead_of_falling_through_to_another()
+    {
+        await using var app = await _StartAsync();
+
+        using var anonymous = await _PostAsync(app, "/items/archive", "text/plain", "x");
+        using var known = await _PostAsync(app, "/items/archive", "text/plain", "x", user: "alice");
+        using var parameter = await _PostAsync(app, "/items/7", "text/plain", "x");
+
+        anonymous.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        known.StatusCode.Should().Be(HttpStatusCode.UnsupportedMediaType);
+        (await parameter.Content.ReadAsStringAsync(AbortToken)).Should().Be("\"item 7\"");
+    }
+
     [Fact]
     public async Task should_keep_methods_of_one_url_apart()
     {
@@ -180,7 +251,8 @@ public sealed class ContentTypeMatcherPolicyTests : TestBase
         string contentType,
         string body,
         string? user = null,
-        string? origin = null
+        string? origin = null,
+        string? host = null
     )
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new StringContent(body) };
@@ -196,6 +268,8 @@ public sealed class ContentTypeMatcherPolicyTests : TestBase
         {
             request.Headers.Add("Origin", origin);
         }
+
+        request.Headers.Host = host;
 
         return await app.GetTestClient().SendAsync(request, AbortToken);
     }
@@ -283,12 +357,33 @@ public sealed class ContentTypeMatcherPolicyTests : TestBase
         app.MapPost("/renamed/{key}", (string key, [FromForm] string name) => TypedResults.Ok($"form {key} {name}"))
             .DisableAntiforgery();
 
+        mapHosts("/hosts/names", ["admin.example"], ["shop.example"]);
+        mapHosts("/hosts/ports", ["*:5001"], ["*:5002"]);
+        mapHosts("/hosts/suffix", ["*.admin.example"], ["shop.example", "*.store.example"]);
+        mapHosts("/hosts/shared", ["admin.example", "shop.example:5001"], ["shop.example:5001"]);
+        mapHosts("/hosts/open", ["shop.example"], []);
+        mapHosts("/hosts/nested", ["*.example"], ["*.shop.example"]);
+
+        app.MapPost("/items/archive", (NamedBody body) => TypedResults.Ok(body.Name)).RequireAuthorization();
+        app.MapPost("/items/{id}", (string id) => TypedResults.Ok($"item {id}"));
+
         app.MapPost("/methods", (NamedBody body) => TypedResults.Ok($"json {body.Name}")).RequireAuthorization();
         app.MapPut("/methods", ([FromForm] string name) => TypedResults.Ok($"form {name}"))
             .RequireAuthorization()
             .DisableAntiforgery();
 
         app.MapControllers();
+
+        void mapHosts(string url, string[] jsonHosts, string[] formHosts)
+        {
+            app.MapPost(url, (NamedBody body) => TypedResults.Ok($"json {body.Name}"))
+                .RequireHost(jsonHosts)
+                .RequireAuthorization();
+            app.MapPost(url, ([FromForm] string name) => TypedResults.Ok($"form {name}"))
+                .RequireHost(formHosts)
+                .RequireAuthorization()
+                .DisableAntiforgery();
+        }
     }
 
     private static async Task<string> _EchoAsync(HttpRequest request)
