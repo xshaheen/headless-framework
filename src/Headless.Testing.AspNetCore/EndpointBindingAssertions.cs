@@ -1,0 +1,394 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Collections;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using AwesomeAssertions;
+using Headless.Api;
+using Headless.Checks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Metadata;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
+
+namespace Headless.Testing.AspNetCore;
+
+/// <summary>
+/// Asserts that every Minimal API endpoint a host maps binds its request types the way they are declared, because
+/// ASP.NET Core ignores some declarations without an error.
+/// </summary>
+/// <remarks>
+/// <para>The assertion reports:</para>
+/// <list type="bullet">
+///   <item><description>
+///     a settable member of an <c>[AsParameters]</c> type with a default, such as <c>int Size { get; init; } = 10</c>.
+///     ASP.NET Core never applies it: a request without the value answers 400 for a non-nullable member and binds
+///     <see langword="null"/> for a nullable one. An array whose default is empty passes, because a missing array binds
+///     empty anyway;
+///   </description></item>
+///   <item><description>
+///     an <c>[AsParameters]</c> type the assertion cannot create to read its defaults;
+///   </description></item>
+///   <item><description>
+///     an <c>IEnumerable&lt;T&gt;</c> without a source attribute, which binds from the registered services instead of the
+///     request and is therefore always empty;
+///   </description></item>
+///   <item><description>
+///     an array of simple values without a source attribute on an endpoint that takes a body, which binds from the JSON
+///     body and ignores the query string;
+///   </description></item>
+///   <item><description>
+///     a <see langword="required"/> nullable member of a form type, which answers 400 when the field is not sent.
+///   </description></item>
+/// </list>
+/// <para>
+/// MVC actions bind by other rules and are skipped. ASP.NET Core itself refuses to build an endpoint with a
+/// <c>List&lt;T&gt;</c>, <c>IReadOnlyList&lt;T&gt;</c>, or <c>IReadOnlyCollection&lt;T&gt;</c> query value, so such an
+/// endpoint fails the assertion with ASP.NET Core's own exception, one endpoint at a time.
+/// </para>
+/// </remarks>
+[PublicAPI]
+public static class EndpointBindingAssertions
+{
+    /// <summary>
+    /// Reads every endpoint from the host's <see cref="EndpointDataSource"/> and fails once, listing each member or
+    /// parameter that does not bind as declared, its fix, and the endpoints that use it.
+    /// </summary>
+    /// <param name="services">
+    /// The services of a started host, such as <c>WebApplicationFactory.Services</c> or <c>WebApplication.Services</c>.
+    /// A host maps its endpoints when it starts, so an unstarted host lists none.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is <see langword="null"/>.</exception>
+    public static void ShouldBindAsDeclared(IServiceProvider services)
+    {
+        Argument.IsNotNull(services);
+
+        var endpoints = services.GetService<EndpointDataSource>()?.Endpoints ?? [];
+
+        // An empty inventory would pass for the wrong reason, typically because the host has not started yet.
+        if (endpoints.Count == 0)
+        {
+            _Fail(
+                "Expected the host to map endpoints, but its EndpointDataSource lists none. Start the host before "
+                    + "the assertion, for example by creating a client from the WebApplicationFactory, so its "
+                    + "endpoints are mapped."
+            );
+        }
+
+        var isService = services.GetService<IServiceProviderIsService>();
+        var findings = new SortedDictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+
+        foreach (var endpoint in endpoints)
+        {
+            if (
+                endpoint.Metadata.GetMetadata<ActionDescriptor>() is not null
+                || endpoint.Metadata.GetMetadata<MethodInfo>() is not { } method
+            )
+            {
+                continue;
+            }
+
+            foreach (var finding in _Inspect(method, _TakesBody(endpoint), isService))
+            {
+                if (!findings.TryGetValue(finding, out var users))
+                {
+                    findings.Add(finding, users = new SortedSet<string>(StringComparer.Ordinal));
+                }
+
+                users.Add(_Describe(endpoint));
+            }
+        }
+
+        if (findings.Count == 0)
+        {
+            return;
+        }
+
+        _Fail(
+            $"Expected every endpoint to bind its request as declared, but {findings.Count} declaration(s) do not:"
+                + Environment.NewLine
+                + string.Join(
+                    Environment.NewLine,
+                    findings.Select(finding => $"  {finding.Key} Used by {string.Join("; ", finding.Value)}.")
+                )
+        );
+    }
+
+    private static IEnumerable<string> _Inspect(MethodInfo method, bool takesBody, IServiceProviderIsService? isService)
+    {
+        foreach (var parameter in method.GetParameters())
+        {
+            var type = parameter.ParameterType;
+
+            if (!parameter.IsDefined(typeof(AsParametersAttribute), inherit: true))
+            {
+                foreach (
+                    var finding in _InspectValue(parameter, type, $"Parameter '{parameter.Name}'", takesBody, isService)
+                )
+                {
+                    yield return finding;
+                }
+
+                continue;
+            }
+
+            foreach (var finding in _InspectDefaults(type, isService))
+            {
+                yield return finding;
+            }
+
+            foreach (var (attributes, memberType, name) in AsParametersMembers.Of(type))
+            {
+                var member = $"'{_NameOf(type)}.{name}'";
+
+                foreach (var finding in _InspectValue(attributes, memberType, member, takesBody, isService))
+                {
+                    yield return finding;
+                }
+            }
+        }
+    }
+
+    // ASP.NET Core assigns every settable property of a type it creates through a parameterless constructor, with null
+    // or an error for a missing value, so an initializer's value is always overwritten.
+    private static IEnumerable<string> _InspectDefaults(Type type, IServiceProviderIsService? isService)
+    {
+        if (AsParametersMembers.IsConstructed(type))
+        {
+            yield break;
+        }
+
+        object? instance = null;
+        string? failure = null;
+
+        try
+        {
+            instance = Activator.CreateInstance(type);
+        }
+#pragma warning disable CA1031 // The type's own constructor or initializers ran, so any exception means "not checked".
+        catch (Exception exception)
+#pragma warning restore CA1031
+        {
+            failure = (exception.InnerException ?? exception).Message;
+        }
+
+        if (failure is not null)
+        {
+            yield return $"'{_NameOf(type)}' could not be created, so its defaults are unchecked: {failure}";
+            yield break;
+        }
+
+        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (
+                !AsParametersMembers.IsSettable(property)
+                || property.GetGetMethod() is null
+                || _IsFromServices(property, property.PropertyType, isService)
+                || !_HasDefault(property.GetValue(instance), property.PropertyType)
+            )
+            {
+                continue;
+            }
+
+            var outcome = _IsNullable(property) ? "binds null" : "answers 400";
+
+            yield return $"'{_NameOf(type)}.{property.Name}' has a default that never applies: a request without the value "
+                + $"{outcome}. Declare it nullable without a default and apply the default where the value is read, or "
+                + "declare a positional record parameter with a default.";
+        }
+    }
+
+    private static IEnumerable<string> _InspectValue(
+        ICustomAttributeProvider attributes,
+        Type type,
+        string subject,
+        bool takesBody,
+        IServiceProviderIsService? isService
+    )
+    {
+        var metadata = attributes.GetCustomAttributes(inherit: true);
+
+        if (metadata.Any(static x => x is IFromFormMetadata))
+        {
+            foreach (var finding in _InspectForm(type, []))
+            {
+                yield return finding;
+            }
+
+            yield break;
+        }
+
+        if (metadata.Any(_IsSource))
+        {
+            yield break;
+        }
+
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+        {
+            var item = type.GetGenericArguments()[0];
+
+            if (isService?.IsService(item) is not true)
+            {
+                yield return $"{subject} is an IEnumerable<{_NameOf(item)}>, which binds from the registered services, so it "
+                    + $"is always empty. Declare it as {_NameOf(item)}[].";
+            }
+
+            yield break;
+        }
+
+        if (takesBody && type.IsArray && _IsSimple(type.GetElementType()!))
+        {
+            yield return $"{subject} is an array without a source, which binds from the JSON body on an endpoint that takes "
+                + "one and ignores the query string. Mark it [FromQuery], or [FromBody] when the body is the array.";
+        }
+    }
+
+    private static IEnumerable<string> _InspectForm(Type type, HashSet<Type> visited)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+
+        if (type.IsArray)
+        {
+            type = type.GetElementType()!;
+        }
+        else if (type.IsGenericType && typeof(IEnumerable).IsAssignableFrom(type))
+        {
+            type = type.GetGenericArguments()[^1];
+        }
+
+        if (_IsSimple(type) || typeof(IEnumerable).IsAssignableFrom(type) || !visited.Add(type))
+        {
+            yield break;
+        }
+
+        foreach (var property in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!AsParametersMembers.IsSettable(property))
+            {
+                continue;
+            }
+
+            if (property.IsDefined(typeof(RequiredMemberAttribute), inherit: true) && _IsNullable(property))
+            {
+                yield return $"'{_NameOf(type)}.{property.Name}' is required and nullable, so a form without the field answers "
+                    + "400 instead of binding null. Remove 'required'.";
+            }
+
+            foreach (var finding in _InspectForm(property.PropertyType, visited))
+            {
+                yield return finding;
+            }
+        }
+    }
+
+    private static bool _HasDefault(object? value, Type type)
+    {
+        return value switch
+        {
+            null => false,
+            Array { Length: 0 } => false,
+            _ when type.IsValueType => !value.Equals(RuntimeHelpers.GetUninitializedObject(value.GetType()))
+                || Nullable.GetUnderlyingType(type) is not null,
+            _ => true,
+        };
+    }
+
+    private static bool _IsNullable(PropertyInfo property)
+    {
+        return property.PropertyType.IsValueType
+            ? Nullable.GetUnderlyingType(property.PropertyType) is not null
+            : new NullabilityInfoContext().Create(property).WriteState is NullabilityState.Nullable;
+    }
+
+    private static bool _IsFromServices(PropertyInfo property, Type type, IServiceProviderIsService? isService)
+    {
+        var metadata = property.GetCustomAttributes(inherit: true);
+
+        return metadata.Any(static x => x is IFromServiceMetadata or FromKeyedServicesAttribute)
+            || (!metadata.Any(_IsSource) && isService?.IsService(type) is true);
+    }
+
+    private static bool _IsSource(object attribute)
+    {
+        return attribute
+            is IFromRouteMetadata
+                or IFromQueryMetadata
+                or IFromHeaderMetadata
+                or IFromBodyMetadata
+                or IFromFormMetadata
+                or IFromServiceMetadata
+                or FromKeyedServicesAttribute;
+    }
+
+    // A type ASP.NET Core reads from one text value.
+    private static bool _IsSimple(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+
+        return type == typeof(string)
+            || type == typeof(StringValues)
+            || type == typeof(Uri)
+            || type.IsEnum
+            || type.GetMethods(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
+                .Any(static x =>
+                    x.Name is "TryParse"
+                    && x.GetParameters() is [{ ParameterType: var text }, ..]
+                    && text == typeof(string)
+                );
+    }
+
+    // ASP.NET Core infers the body for a complex value or an array only when no method of the endpoint lacks one.
+    private static bool _TakesBody(Endpoint endpoint)
+    {
+        var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods ?? [];
+
+        return !methods.Any(static method =>
+            HttpMethods.IsGet(method)
+            || HttpMethods.IsDelete(method)
+            || HttpMethods.IsHead(method)
+            || HttpMethods.IsOptions(method)
+            || HttpMethods.IsTrace(method)
+            || HttpMethods.IsConnect(method)
+        );
+    }
+
+    private static string _NameOf(Type type)
+    {
+        if (Nullable.GetUnderlyingType(type) is { } underlying)
+        {
+            return _NameOf(underlying) + "?";
+        }
+
+        if (!type.IsGenericType)
+        {
+            return type.Name;
+        }
+
+        var name = type.Name.AsSpan(0, type.Name.IndexOf('`', StringComparison.Ordinal));
+
+        return $"{name}<{string.Join(", ", type.GetGenericArguments().Select(_NameOf))}>";
+    }
+
+    private static string _Describe(Endpoint endpoint)
+    {
+        if (endpoint is not RouteEndpoint route)
+        {
+            return endpoint.DisplayName ?? endpoint.GetType().Name;
+        }
+
+        var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;
+        var verb = methods is null || methods.Count == 0 ? "ANY" : string.Join(',', methods);
+
+        return $"{verb} /{(route.RoutePattern.RawText ?? string.Empty).TrimStart('/')}";
+    }
+
+    [DoesNotReturn]
+    private static void _Fail(string message)
+    {
+        AssertionEngine.TestFramework.Throw(message);
+        throw new InvalidOperationException(message);
+    }
+}
