@@ -9,6 +9,7 @@ using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Matching;
@@ -46,12 +47,16 @@ public sealed class EnumNamingBindingTests : TestBase
         "/view?st%61tus=in%5Factive&q=a+b%26c&other=on%2Dhold",
         "InActive|OnHold|status=InActive,q=a b&c,other=OnHold"
     )]
-    // ASP.NET Core keeps the casing of the last of two names and the order of their values.
+    // ASP.NET Core keeps the casing of the second of several names and the order of their values.
     [InlineData(
         "/view?status=active&other=on-hold&Q=1&q=2&flag&&q=3",
         "Active|OnHold|status=Active,other=OnHold,q=1,2,3,flag="
     )]
+    [InlineData("/view?status=active&other=on-hold&Q=1&q=2&Q=3", "Active|OnHold|status=Active,other=OnHold,q=1,2,3")]
     [InlineData("/two-enums?value=in_active", "InActive,InActive")]
+    // The second enum does not read the C# name the first one's value is rewritten to.
+    [InlineData("/two-enums-route/in_active", "InActive,InActive")]
+    [InlineData("/access?access=can_read,&access=can_write", "CanRead, CanWrite")]
     public async Task should_bind_the_spelling_of_the_naming(string url, string expected)
     {
         await using var app = await _StartAsync();
@@ -99,6 +104,8 @@ public sealed class EnumNamingBindingTests : TestBase
     [InlineData("/query?status=active,on-hold", "status")]
     [InlineData("/list?status=active&status=2", "status")]
     [InlineData("/access?access=can_read,2", "access")]
+    [InlineData("/access?access=can_read&access=%20", "access")]
+    [InlineData("/access?access=&access=can_read", "access")]
     [InlineData("/route/2", "status")]
     [InlineData("/route/OnHold", "status")]
     [InlineData("/filter?status=2", "Status")]
@@ -176,6 +183,85 @@ public sealed class EnumNamingBindingTests : TestBase
         (await app.GetTestClient().GetStringAsync("/replaced-query?status=on-hold", AbortToken))
             .Should()
             .Be("OnHold then 404 then 500");
+    }
+
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    // Too many values for the framework's own parse.
+    [InlineData(
+        false,
+        "&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1&a=1"
+    )]
+    public async Task should_bind_the_same_query_and_header_again_on_a_re_executed_error_page(
+        bool readsQueryFirst,
+        string others
+    )
+    {
+        await using var app = await _StartAsync(readsQueryFirst: readsQueryFirst, errorPage: "/failed");
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/fail?status=on-hold{others}");
+        request.Headers.Add("X-Status", "on-hold");
+
+        using var response = await app.GetTestClient().SendAsync(request, AbortToken);
+
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("OnHold,OnHold");
+    }
+
+    [Fact]
+    public async Task should_bind_the_same_form_again_on_a_re_executed_error_page()
+    {
+        await using var app = await _StartAsync(errorPage: "/failed-form");
+        using var form = new FormUrlEncodedContent([new("status", "on-hold")]);
+
+        using var response = await app.GetTestClient().PostAsync("/fail-form", form, AbortToken);
+
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("OnHold");
+    }
+
+    [Theory]
+    [InlineData("in_active", "InActive")]
+    [InlineData("2", null)]
+    public async Task should_check_a_query_feature_middleware_put_in_place_of_an_empty_query_string(
+        string value,
+        string? expected
+    )
+    {
+        await using var app = await _StartAsync(replacedStatus: value);
+
+        using var response = await app.GetTestClient().GetAsync("/query", AbortToken);
+
+        if (expected is null)
+        {
+            await _ShouldBeInvalidParameterAsync(response, "status");
+        }
+        else
+        {
+            (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be(expected);
+        }
+    }
+
+    [Fact]
+    public async Task should_bind_two_enums_that_read_the_same_header()
+    {
+        await using var app = await _StartAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/two-enums-header");
+        request.Headers.Add("X-Status", "in_active");
+
+        using var response = await app.GetTestClient().SendAsync(request, AbortToken);
+
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("InActive,InActive,InActive");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_refuse_a_null_query_key_as_asp_net_core_does(bool readsQueryFirst)
+    {
+        await using var app = await _StartAsync(readsQueryFirst: readsQueryFirst);
+
+        (await app.GetTestClient().GetStringAsync("/null-key?status=active&=secret", AbortToken))
+            .Should()
+            .Be(nameof(ArgumentNullException));
     }
 
     [Theory]
@@ -456,10 +542,18 @@ public sealed class EnumNamingBindingTests : TestBase
         error.GetProperty("params").GetProperty("parameter").GetString().Should().Be(parameter);
     }
 
-    private static Task<WebApplication> _StartAsync(bool readsQueryFirst = false) =>
-        _StartAsync(JsonNamingPolicy.SnakeCaseLower, readsQueryFirst);
+    private static Task<WebApplication> _StartAsync(
+        bool readsQueryFirst = false,
+        string? errorPage = null,
+        string? replacedStatus = null
+    ) => _StartAsync(JsonNamingPolicy.SnakeCaseLower, readsQueryFirst, errorPage, replacedStatus);
 
-    private static async Task<WebApplication> _StartAsync(JsonNamingPolicy? naming, bool readsQueryFirst = false)
+    private static async Task<WebApplication> _StartAsync(
+        JsonNamingPolicy? naming,
+        bool readsQueryFirst = false,
+        string? errorPage = null,
+        string? replacedStatus = null
+    )
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -479,6 +573,32 @@ public sealed class EnumNamingBindingTests : TestBase
         builder.Services.AddSingleton<MatcherPolicy, ReplacingPolicy>();
 
         var app = builder.Build();
+
+        if (errorPage is not null)
+        {
+            app.UseExceptionHandler(errorPage);
+        }
+
+        if (replacedStatus is not null)
+        {
+            app.Use(
+                (context, next) =>
+                {
+                    context.Features.Set<IQueryFeature>(
+                        new QueryFeature(
+                            new QueryCollection(
+                                new Dictionary<string, StringValues>(StringComparer.OrdinalIgnoreCase)
+                                {
+                                    ["status"] = replacedStatus,
+                                }
+                            )
+                        )
+                    );
+
+                    return next(context);
+                }
+            );
+        }
 
         if (readsQueryFirst)
         {
@@ -582,6 +702,39 @@ public sealed class EnumNamingBindingTests : TestBase
         app.MapGet("/two-enums", (NamedStatus value, [FromQuery(Name = "value")] NamedPhase phase) =>
             $"{value},{phase}"
         );
+        app.MapGet("/two-enums-route/{value}", (NamedStatus value, [FromRoute(Name = "value")] NamedAlias alias) =>
+            $"{value},{alias}"
+        );
+        app.MapGet(
+            "/two-enums-header",
+            (
+                [FromHeader(Name = "X-Status")] NamedStatus status,
+                [FromHeader(Name = "X-Status")] NamedAlias alias,
+                [FromHeader(Name = "X-Status")] NamedPhase[] phases
+            ) => $"{status},{alias},{string.Join('|', phases)}"
+        );
+        app.MapGet("/fail", string (NamedStatus status, [FromHeader(Name = "X-Status")] NamedStatus header) =>
+            throw new InvalidOperationException($"{status},{header}")
+        );
+        app.MapGet("/failed", (NamedStatus status, [FromHeader(Name = "X-Status")] NamedStatus header) =>
+            $"{status},{header}"
+        );
+        app.MapPost("/fail-form", string ([FromForm] NamedStatus status) =>
+                throw new InvalidOperationException($"{status}")
+            )
+            .DisableAntiforgery();
+        app.MapPost("/failed-form", ([FromForm] NamedStatus status) => status.ToString()).DisableAntiforgery();
+        app.MapGet("/null-key", (NamedStatus status, HttpRequest request) =>
+        {
+            try
+            {
+                return $"{status}:{request.Query[null!]}";
+            }
+            catch (ArgumentNullException)
+            {
+                return nameof(ArgumentNullException);
+            }
+        });
         app.MapGet("/link", (NamedStatus status, HttpRequest request) => $"{status} {request.QueryString}");
         app.MapGet("/view", (NamedStatus status, NamedStatus other, HttpRequest request) =>
             $"{status}|{other}|{string.Join(',', request.Query.Select(x => $"{x.Key}={x.Value}"))}"
@@ -635,6 +788,13 @@ public enum NamedStatus
     OnHold = 3,
 }
 #pragma warning restore CA1008
+
+public enum NamedAlias
+{
+    [System.Text.Json.Serialization.JsonStringEnumMemberName("in_active")]
+    InActive = 0,
+    Active = 1,
+}
 
 public enum NamedPhase
 {

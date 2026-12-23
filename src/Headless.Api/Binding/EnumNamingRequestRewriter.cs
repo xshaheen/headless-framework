@@ -53,14 +53,22 @@ internal sealed class EnumNamingRequestRewriter
             _query.Select(x => x.Value.Name).ToHashSet(StringComparer.OrdinalIgnoreCase).Count == _query.Length;
         _hasPlainFormNames = formLoops.Count == 0 && !_form.Any(x => x.Value.IsNested);
 
+        // The enums that read one name are neighbors, so each reads what the client sent and not what the one before it
+        // wrote. A list comes first, because it splits the header.
         BoundEnum[] _From(RequestEnumSource source) =>
-            [.. values.Where(x => x.Source == source).Select(x => new BoundEnum(x, naming))];
+            [
+                .. values
+                    .Where(x => x.Source == source)
+                    .GroupBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+                    .SelectMany(x => x.OrderByDescending(value => value.IsCollection))
+                    .Select(x => new BoundEnum(x, naming)),
+            ];
     }
 
     public Task InvokeAsync(HttpContext context)
     {
         var request = context.Request;
-        var refused = _RewriteRoute(request) ?? _RewriteQuery(context) ?? _RewriteHeaders(request);
+        var refused = _RewriteRoute(request) ?? _RewriteQuery(context) ?? _RewriteHeaders(context);
 
         if (refused is not null)
         {
@@ -89,7 +97,8 @@ internal sealed class EnumNamingRequestRewriter
             return;
         }
 
-        if (_RewriteForm(context.Request, form) is { } refused)
+        // A re-executed request, such as an error page's, still carries the form the first endpoint rewrote.
+        if (_RewriteForm(context.Request, (form as RewrittenFormCollection)?.Source ?? form) is { } refused)
         {
             await RequestEnumText.RefuseAsync(context, refused).ConfigureAwait(false);
 
@@ -107,10 +116,18 @@ internal sealed class EnumNamingRequestRewriter
         }
 
         var values = request.RouteValues;
+        string? name = null;
+        string? text = null;
 
         foreach (var bound in _route)
         {
-            if (values.TryGetValue(bound.Value.Name, out var raw) && raw is string text)
+            if (!string.Equals(bound.Value.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                name = bound.Value.Name;
+                text = values.TryGetValue(name, out var raw) ? raw as string : null;
+            }
+
+            if (text is not null)
             {
                 if (!_TryRewrite(bound, text, out var rewritten))
                 {
@@ -126,20 +143,36 @@ internal sealed class EnumNamingRequestRewriter
 
     private string? _RewriteQuery(HttpContext context)
     {
+        if (_query.Length == 0)
+        {
+            return null;
+        }
+
+        var parsed = context.Features.Get<IQueryFeature>();
+
+        // A re-executed request, such as an error page's, still carries the query the first endpoint rewrote.
+        if (parsed is IRewrittenQueryFeature rewritten)
+        {
+            parsed = rewritten.Original;
+            context.Features.Set(parsed);
+        }
+
+        // Middleware that read the query left it parsed, and one that replaced it may have left the query string empty.
+        if (parsed is not null)
+        {
+            return _RewriteParsedQuery(context);
+        }
+
         // Read from the feature: HttpRequest would fetch it for its own cache, which binding then discards.
-        if (
-            _query.Length == 0
-            || context.Features.Get<IHttpRequestFeature>()?.QueryString is not { Length: > 0 } queryString
-        )
+        if (context.Features.Get<IHttpRequestFeature>()?.QueryString is not { Length: > 0 } queryString)
         {
             return null;
         }
 
         var pairs = queryString.AsSpan().Count('&') + 1;
 
-        // Middleware that read the query left it parsed. Finding repeated names is quadratic here, so a long query is
-        // left to ASP.NET Core's dictionary too.
-        return pairs <= _MaxParsedPairs && _hasDistinctQueryNames && context.Features.Get<IQueryFeature>() is null
+        // Finding repeated names is quadratic here, so a long query is left to ASP.NET Core's dictionary.
+        return pairs <= _MaxParsedPairs && _hasDistinctQueryNames
             ? _ParseQuery(context, queryString, pairs)
             : _RewriteParsedQuery(context);
     }
@@ -176,7 +209,7 @@ internal sealed class EnumNamingRequestRewriter
             {
                 rewritten.Add(key, value);
             }
-            else if (bound is null || bound.CanRepeat)
+            else if (bound is null || bound.CanRepeatWith(text.IsWhiteSpace() || rewritten.EndsBlank(index)))
             {
                 rewritten.Append(index, key, value);
             }
@@ -233,39 +266,64 @@ internal sealed class EnumNamingRequestRewriter
         return null;
     }
 
-    private string? _RewriteHeaders(HttpRequest request)
+    private string? _RewriteHeaders(HttpContext context)
     {
         if (_headers.Length == 0)
         {
             return null;
         }
 
-        var headers = request.Headers;
+        var headers = context.Request.Headers;
+        var sentHeaders = context.Features.Get<SentHeaders>();
+        var name = "";
+        StringValues sent = default;
+        StringValues items = default;
 
         foreach (var bound in _headers)
         {
-            if (headers.TryGetValue(bound.Value.Name, out var raw))
+            if (!string.Equals(bound.Value.Name, name, StringComparison.OrdinalIgnoreCase))
             {
+                name = bound.Value.Name;
+                sent = headers[name];
+
+                if (sentHeaders is not null && sentHeaders.TryGet(name, sent, out var original))
+                {
+                    headers[name] = sent = original;
+                }
+
                 // ASP.NET Core splits a header's list only for an array.
-                if (bound.Value.IsCollection)
+                items = bound.Value.IsCollection ? headers.GetCommaSeparatedValues(name) : default;
+            }
+
+            if (sent.Count == 0)
+            {
+                continue;
+            }
+
+            if (!_TryRewrite(bound, bound.Value.IsCollection ? items : sent, out var rewritten))
+            {
+                return name;
+            }
+
+            if (bound.Value.IsCollection)
+            {
+                // Quotes a [Flags] combination, so ASP.NET Core does not split it into two items.
+                headers.SetCommaSeparatedValues(name, rewritten.ToArray()!);
+            }
+            else
+            {
+                headers[name] = rewritten;
+            }
+
+            if (sentHeaders is not null || !bound.Names.ReadsEveryMemberName)
+            {
+                if (sentHeaders is null)
                 {
-                    raw = headers.GetCommaSeparatedValues(bound.Value.Name);
+                    sentHeaders = new();
+                    context.Features.Set(sentHeaders);
                 }
 
-                if (!_TryRewrite(bound, raw, out var rewritten))
-                {
-                    return bound.Value.Name;
-                }
-
-                if (bound.Value.IsCollection)
-                {
-                    // Quotes a [Flags] combination, so ASP.NET Core does not split it into two items.
-                    headers.SetCommaSeparatedValues(bound.Value.Name, rewritten.ToArray()!);
-                }
-                else
-                {
-                    headers[bound.Value.Name] = rewritten;
-                }
+                sentHeaders.Set(name, sent, headers[name]);
             }
         }
 
@@ -371,7 +429,7 @@ internal sealed class EnumNamingRequestRewriter
 
         for (var i = 0; i < raw.Count; i++)
         {
-            if (string.IsNullOrWhiteSpace(raw[i]))
+            if (bound.Value.IsCollection && string.IsNullOrWhiteSpace(raw[i]))
             {
                 texts[i] = raw[i];
             }
@@ -425,6 +483,12 @@ internal sealed class EnumNamingRequestRewriter
         /// <summary>Whether several values under the name are allowed: for a list, or flags to combine.</summary>
         public bool CanRepeat { get; } =
             value.IsCollection || value.EnumType.IsDefined(typeof(FlagsAttribute), inherit: false);
+
+        /// <summary>
+        /// Whether a value may join the ones before it. A blank one means "absent" only alone or as an item of a list; one
+        /// among flags would make ASP.NET Core refuse the whole combination without naming the parameter.
+        /// </summary>
+        public bool CanRepeatWith(bool blank) => CanRepeat && (value.IsCollection || !blank);
 
         // Built on the first request, so an enum whose names collide fails its own endpoint and not the routing graph.
         public EnumNames Names => field ??= naming.For(value.EnumType);

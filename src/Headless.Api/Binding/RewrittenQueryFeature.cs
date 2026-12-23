@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections;
+using Headless.Checks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Primitives;
@@ -16,11 +17,13 @@ namespace Headless.Api;
 /// error page re-execution does, is read by ASP.NET Core's feature again.
 /// </remarks>
 internal sealed class RewrittenQueryFeature(HttpContext context, string queryString, int capacity)
-    : IQueryFeature,
+    : IRewrittenQueryFeature,
         IQueryCollection
 {
     private readonly KeyValuePair<string, StringValues>[] _entries = new KeyValuePair<string, StringValues>[capacity];
     private bool _assigned;
+
+    public IQueryFeature? Original => _assigned ? Inner : null;
 
     public int Count { get; private set; }
 
@@ -59,15 +62,21 @@ internal sealed class RewrittenQueryFeature(HttpContext context, string queryStr
 
     public void Add(string key, StringValues value) => _entries[Count++] = new(key, value);
 
-    /// <summary>Adds a repeated value under the key the client wrote last, as ASP.NET Core does.</summary>
-    public void Append(int index, string key, StringValues value) =>
-        _entries[index] = new(key, StringValues.Concat(_entries[index].Value, value));
+    /// <summary>Adds a repeated value under the casing the client wrote second, as ASP.NET Core does.</summary>
+    public void Append(int index, string key, StringValues value)
+    {
+        var (current, values) = _entries[index];
+        _entries[index] = new(values.Count == 1 ? key : current, StringValues.Concat(values, value));
+    }
 
-    public bool ContainsKey(string key) => IndexOf(key) >= 0;
+    /// <summary>Whether the last value added at <paramref name="index"/> is empty or white space.</summary>
+    public bool EndsBlank(int index) => string.IsNullOrWhiteSpace(_entries[index].Value[^1]);
+
+    public bool ContainsKey(string key) => IndexOf(Argument.IsNotNull(key)) >= 0;
 
     public bool TryGetValue(string key, out StringValues value)
     {
-        var index = IndexOf(key);
+        var index = IndexOf(Argument.IsNotNull(key));
         value = index < 0 ? default : _entries[index].Value;
 
         return index >= 0;

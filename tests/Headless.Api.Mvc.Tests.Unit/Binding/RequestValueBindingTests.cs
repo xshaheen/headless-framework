@@ -176,11 +176,13 @@ public sealed class RequestValueBindingTests : TestBase
     [InlineData("query?status=", "none")]
     [InlineData("access?access=read,WRITE", "Read, Write")]
     [InlineData("access?access=read&access=WRITE", "Read, Write")]
+    [InlineData("access?access=read,&access=WRITE", "Read, Write")]
     [InlineData("list?status=ACTIVE&status=on-hold", "Active|OnHold")]
     [InlineData("route/on-hold", "OnHold")]
     [InlineData("map?map[on-hold]=a&map[ACTIVE]=b", "Active=b|OnHold=a")]
     [InlineData("map?map[0].Key=on-hold&map[0].Value=a", "OnHold=a")]
     [InlineData("map", "")]
+    [InlineData("service", "OnHold=registered")]
     // An explicit [ModelBinder] wins over the naming too.
     [InlineData("custom?status=anything", "OnHold")]
     public async Task should_bind_the_spelling_of_the_host_naming(string url, string expected)
@@ -195,6 +197,8 @@ public sealed class RequestValueBindingTests : TestBase
     [InlineData("query?status=bogus", "status")]
     [InlineData("query?status=ACTIVE&status=2", "status")]
     [InlineData("access?access=read&access=2", "access")]
+    [InlineData("access?access=read&access=%20", "access")]
+    [InlineData("access?access=&access=read", "access")]
     // The naming spells this member on-hold.
     [InlineData("query?status=OnHold", "status")]
     [InlineData("access?access=read,2", "access")]
@@ -257,6 +261,9 @@ public sealed class RequestValueBindingTests : TestBase
                 manager.FeatureProviders.Add(new BindingsControllerFeature());
             });
         builder.Services.ConfigureHeadlessMvc();
+        builder.Services.AddSingleton<IDictionary<MemberStatus, string>>(
+            new Dictionary<MemberStatus, string> { [MemberStatus.OnHold] = "registered" }
+        );
 
         if (enumNaming is not null)
         {
@@ -320,6 +327,10 @@ public sealed class BindingsController : ControllerBase
     [HttpGet("map")]
     public string Map([FromQuery] Dictionary<MemberStatus, string> map) =>
         string.Join('|', map.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}"));
+
+    [HttpGet("service")]
+    public string Service([FromServices] IDictionary<MemberStatus, string> names) =>
+        string.Join('|', names.Select(x => $"{x.Key}={x.Value}"));
 
     [HttpGet("page")]
     public string Page([FromQuery] int index) => index.ToString(CultureInfo.InvariantCulture);

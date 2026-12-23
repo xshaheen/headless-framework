@@ -12,10 +12,12 @@ namespace Headless.Api;
 /// <see cref="RewrittenQueryFeature"/> serves a query nothing has read yet.
 /// </summary>
 internal sealed class ReplacedQueryFeature(IQueryFeature inner, IQueryCollection source)
-    : IQueryFeature,
+    : IRewrittenQueryFeature,
         IQueryCollection
 {
     private ReplacedValues _replaced;
+
+    public IQueryFeature Original => inner;
 
     public int Count => source.Count;
 

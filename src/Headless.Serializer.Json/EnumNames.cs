@@ -40,6 +40,7 @@ internal sealed class EnumNames
         _isFlags = enumType.IsDefined(typeof(FlagsAttribute), inherit: false);
         // In the order of Enum.GetNames, which decides the name of a value two members share in System.Text.Json too.
         var members = Array.ConvertAll(Enum.GetNames(enumType), _Create);
+        ReadsEveryMemberName = Array.TrueForAll(members, x => x.ReadsMemberName);
         _members = _isFlags ? [.. members.OrderByDescending(x => ulong.PopCount(x.Bits))] : [];
         _names = names.GetAlternateLookup<ReadOnlySpan<char>>();
         _memberNames = memberNames.GetAlternateLookup<ReadOnlySpan<char>>();
@@ -107,6 +108,12 @@ internal sealed class EnumNames
 
     /// <summary>The name written for each declared value, once for a value two members share.</summary>
     public IEnumerable<string> CanonicalNames => _byValue.Values.Select(x => x.Name);
+
+    /// <summary>
+    /// Whether every C# member name is read back. An attribute replaces the C# name of its member, so a value rewritten
+    /// to that name cannot be read a second time.
+    /// </summary>
+    public bool ReadsEveryMemberName { get; }
 
     private static bool _IsInteger(ReadOnlySpan<char> name)
     {

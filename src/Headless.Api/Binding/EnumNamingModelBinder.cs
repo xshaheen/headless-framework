@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.ModelBinding.Binders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 
 namespace Headless.Api;
 
@@ -31,7 +32,7 @@ internal sealed class EnumNamingModelBinder(EnumNaming naming, Type enumType, IM
 
         bindingContext.ModelState.SetModelValue(bindingContext.ModelName, result);
 
-        if ((result.Length == 1 || _flags) && _names.TryBind(enumType, result.Values.ToString(), out var value))
+        if ((result.Length == 1 || _flags) && _TryBind(result.Values, out var value))
         {
             bindingContext.Result = ModelBindingResult.Success(value);
         }
@@ -44,6 +45,30 @@ internal sealed class EnumNamingModelBinder(EnumNaming naming, Type enumType, IM
         }
 
         return Task.CompletedTask;
+    }
+
+    // Each repeated value has to be a name, or a list of names, by itself, as a Minimal API parameter requires.
+    private bool _TryBind(StringValues texts, out object? value)
+    {
+        if (texts.Count == 1)
+        {
+            return _names.TryBind(enumType, texts[0], out value);
+        }
+
+        var memberNames = new string[texts.Count];
+        value = null;
+
+        for (var i = 0; i < texts.Count; i++)
+        {
+            if (!_names.TryGetMemberNames(texts[i], out var names))
+            {
+                return false;
+            }
+
+            memberNames[i] = names;
+        }
+
+        return Enum.TryParse(enumType, string.Join(',', memberNames), ignoreCase: false, out value);
     }
 }
 
@@ -123,15 +148,10 @@ internal sealed class EnumNamingModelBinderProvider(EnumNaming naming) : IModelB
 
     public IModelBinder? GetBinder(ModelBinderProviderContext context)
     {
-        var source = context.BindingInfo.BindingSource;
-
-        // The input formatter reads a body. HeaderModelBinder supplies the header's value provider and then asks again
-        // with the source cleared, so claiming the header here would read an empty one. An explicit [ModelBinder] wins.
-        if (
-            source == BindingSource.Body
-            || source == BindingSource.Header
-            || context.BindingInfo.BinderType is not null
-        )
+        // A greedy source has its own binder: the input formatter reads a body, and the container supplies a service.
+        // HeaderModelBinder supplies the header's value provider and then asks again with the source cleared, so claiming
+        // the header here would read an empty one. An explicit [ModelBinder] wins.
+        if (context.BindingInfo.BindingSource is { IsGreedy: true } || context.BindingInfo.BinderType is not null)
         {
             return null;
         }

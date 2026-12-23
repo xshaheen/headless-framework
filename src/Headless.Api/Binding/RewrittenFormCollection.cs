@@ -11,6 +11,9 @@ internal sealed class RewrittenFormCollection(IFormCollection source) : IFormCol
 {
     private ReplacedValues _replaced;
 
+    /// <summary>The form as the client sent it.</summary>
+    public IFormCollection Source => source;
+
     public int Count => source.Count;
 
     public ICollection<string> Keys => source.Keys;
