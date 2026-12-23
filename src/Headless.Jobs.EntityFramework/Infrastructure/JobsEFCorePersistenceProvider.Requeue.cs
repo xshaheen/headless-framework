@@ -44,22 +44,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var marker = expectedChangedAt is { } expected ? DateTime.SpecifyKind(expected, DateTimeKind.Utc) : default;
         var compareMarker = expectedChangedAt is not null;
 
-        await using var readContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        var observed = await readContext
-            .Set<CronJobOccurrenceEntity<TCronJob>>()
-            .AsNoTracking()
-            .Where(x => x.Id == occurrenceId)
-            .Select(x => new
-            {
-                x.Status,
-                x.CronJobId,
-                x.ExecutionTime,
-                x.ChangedAt,
-            })
-            .SingleOrDefaultAsync(cancellationToken)
+        var observed = await ExecuteReadWithDeadlockRetryAsync(
+                (readContext, ct) =>
+                    readContext
+                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .AsNoTracking()
+                        .Where(x => x.Id == occurrenceId)
+                        .Select(x => new
+                        {
+                            x.Status,
+                            x.CronJobId,
+                            x.ExecutionTime,
+                            x.ChangedAt,
+                        })
+                        .SingleOrDefaultAsync(ct),
+                cancellationToken
+            )
             .ConfigureAwait(false);
 
         if (observed is null)
