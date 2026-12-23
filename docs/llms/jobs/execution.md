@@ -121,13 +121,15 @@ The durable (EF) store uses `Headless.Coordination` for node identity and dead-n
 
 ## Maintenance sweeps
 
-On the durable store, three sweeps of the fallback loop run on one host of the coordination cluster per interval, elected through [cluster duties](../coordination.md#cluster-duties):
+On the durable store, five sweeps of the fallback loop run on one host of the coordination cluster per interval, elected through [cluster duties](../coordination.md#cluster-duties) (`jobs.retention` is declared only on hosts that configure `ConfigureRetention`):
 
 | Duty | Sweep | Interval |
 | --- | --- | --- |
 | `jobs.stall-reclaim` | Reclaims runs whose lease lapsed, and settles the children of parents that already finished. | `FallbackIntervalChecker` |
 | `jobs.orphan-reclaim` | Reclaims rows stamped by an owner that is neither `Alive` nor `Suspected`. | The resolved `DeadNodeReconcileInterval` |
-| `jobs.reservations` | Deletes expired idempotency reservations. | `FallbackIntervalChecker` |
+| `jobs.reservations` | Deletes expired idempotency reservations and expired workflow signal keys and tombstones. | `FallbackIntervalChecker` |
+| `jobs.retention` | Deletes finished standalone time jobs, plain chains, and cron occurrences past their configured `ConfigureRetention` window (declared only when `ConfigureRetention` sets a window). | `FallbackIntervalChecker` |
+| `jobs.workflow-retention` | Deletes expired finished workflows past their stored `PurgeAfter` instant, in bounded batches. | `FallbackIntervalChecker` |
 
 - Every host keeps its own timer for each sweep and asks the duty when the timer fires. Re-dispatching timed-out work is not a duty: every host still does it.
 - A host whose sweep hangs or keeps throwing while it still heartbeats is replaced within `2 × interval + DeadThreshold + HeartbeatInterval + interval`: 125 seconds for the stall sweep at the defaults. A host that stops heartbeating is replaced within `SuspicionThreshold + HeartbeatInterval + interval`: 50 seconds.
@@ -137,7 +139,7 @@ On the durable store, three sweeps of the fallback loop run on one host of the c
 - The in-memory store keeps its rows in the process, so every host runs every sweep. So does a host with no coordination heartbeat, or whose latest liveness read is older than `DeadThreshold`.
 - Hosts that share a coordination `ClusterName` must share the Jobs store. Give each Jobs store its own cluster name.
 
-**Verify:** with three hosts on one store, `INodeMembership.GetLivenessSnapshotAsync()` lists `jobs.stall-reclaim`, `jobs.orphan-reclaim`, and `jobs.reservations` in every running host's `DutyAges`. For each duty, the age stays below twice its interval on exactly one host.
+**Verify:** with three hosts on one store, `INodeMembership.GetLivenessSnapshotAsync()` lists `jobs.stall-reclaim`, `jobs.orphan-reclaim`, `jobs.reservations`, and `jobs.workflow-retention` (plus `jobs.retention` when `ConfigureRetention` is set) in every running host's `DutyAges`. For each duty, the age stays below twice its interval on exactly one host.
 
 ## Stop and start the scheduler
 

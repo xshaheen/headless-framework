@@ -235,7 +235,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         cancellationToken.ThrowIfCancellationRequested();
 
         // The keyed-operations lock is the one every time-job delete and requeue holds, so the check below stays true
-        // until the delete, which takes the same reentrant lock, removes the row.
+        // until the delete removes the row; attempts are cleaned up outside _keyedOperations.
+        bool removed;
+        List<Guid>? removedIds;
+
         lock (_keyedOperations)
         {
             if (!_timeJobs.TryGetValue(jobId, out var job) || JobContract.IsWorkflowCompletionFunction(job.Function))
@@ -261,8 +264,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(false);
             }
 
-            return Task.FromResult(_RemoveTimeJobs([jobId]) > 0);
+            removed = _RemoveTimeJobsLocked([jobId], out removedIds) > 0;
         }
+
+        if (removedIds is not null)
+        {
+            for (var i = 0; i < removedIds.Count; i++)
+            {
+                _RemoveAttempts(_timeJobAttempts, removedIds[i]);
+            }
+        }
+
+        return Task.FromResult(removed);
     }
 
     public Task<bool> RemoveCronJobOccurrenceIfUnchangedAsync(
@@ -292,6 +305,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        List<Guid>? removedChildIds = null;
+
         lock (_keyedOperations)
         {
             if (
@@ -313,18 +328,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // relational store's tree walk removes it.
             var children = _GetChildrenIds(jobId);
 
-            if (!_TryRemoveTimeJob(new KeyValuePair<Guid, TTimeJob>(jobId, job)))
+            if (!_TryRemoveTimeJobLocked(new KeyValuePair<Guid, TTimeJob>(jobId, job)))
             {
                 return Task.FromResult(false);
             }
 
             if (children.Length != 0)
             {
-                _RemoveTimeJobs(children);
+                _RemoveTimeJobsLocked(children, out removedChildIds);
             }
-
-            return Task.FromResult(true);
         }
+
+        // Outside _keyedOperations: _attemptsLock is never taken while holding _keyedOperations.
+        _RemoveAttempts(_timeJobAttempts, jobId);
+        if (removedChildIds is not null)
+        {
+            for (var i = 0; i < removedChildIds.Count; i++)
+            {
+                _RemoveAttempts(_timeJobAttempts, removedChildIds[i]);
+            }
+        }
+
+        return Task.FromResult(true);
     }
 
     public Task<int?> RemoveIdleCronJobAsync(Guid cronJobId, CancellationToken cancellationToken = default)

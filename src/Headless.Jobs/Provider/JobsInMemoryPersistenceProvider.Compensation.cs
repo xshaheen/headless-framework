@@ -1412,21 +1412,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     break;
                 }
 
-                var maxGuid = new Guid(
-                    unchecked((int)0xffffffff),
-                    unchecked((short)0xffff),
-                    unchecked((short)0xffff),
-                    0xff,
-                    0xff,
-                    0xff,
-                    0xff,
-                    0xff,
-                    0xff,
-                    0xff,
-                    0xff
-                );
                 var view = cursor is { } after
-                    ? _purgeByPurgeAfter.GetViewBetween(after, (now, maxGuid))
+                    ? _purgeByPurgeAfter.GetViewBetween(after, (now, Guid.AllBitsSet))
                     : _purgeByPurgeAfter;
 
                 (DateTimeOffset PurgeAfter, Guid WorkflowId)? nextEntry = null;

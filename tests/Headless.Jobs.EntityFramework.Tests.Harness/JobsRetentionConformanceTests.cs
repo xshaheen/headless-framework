@@ -84,6 +84,97 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         _RunWorkflowAsync(JobsWorkflowRetentionScenarios.SurvivesConcurrentPurgeNodesManualDeleteAndRepairAsync);
 
     [Fact]
+    public virtual async Task a_workflow_that_fails_to_delete_does_not_block_later_expired_workflows()
+    {
+        var faultInterceptor = new FailFirstWorkflowInstanceDelete();
+        await using var host = await fixture.StartHostAsync(
+            "wf-retention-fault",
+            start: false,
+            interceptor: faultInterceptor,
+            cancellationToken: AbortToken
+        );
+        var dbFactory = host.Services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        // wall-clock: the database server's clock decides what expired, and seeded ages are hours away from every window.
+        var now = DateTimeOffset.UtcNow;
+        var wf1Id = Guid.NewGuid();
+        var wf2Id = Guid.NewGuid();
+
+        await using (var db = await dbFactory.CreateDbContextAsync(AbortToken))
+        {
+            db.Set<JobWorkflowInstanceEntity>()
+                .AddRange(
+                    new JobWorkflowInstanceEntity
+                    {
+                        Id = wf1Id,
+                        Name = "wf-fault-1",
+                        RootFunction = "orders.start",
+                        Status = JobWorkflowStatus.Succeeded,
+                        RetentionSeconds = 3600,
+                        CreatedAt = now.AddHours(-3),
+                        CompletedAt = now.AddHours(-3),
+                        PurgeAfter = now.AddHours(-2),
+                        ChangedAt = now.UtcDateTime,
+                    },
+                    new JobWorkflowInstanceEntity
+                    {
+                        Id = wf2Id,
+                        Name = "wf-fault-2",
+                        RootFunction = "orders.start",
+                        Status = JobWorkflowStatus.Succeeded,
+                        RetentionSeconds = 3600,
+                        CreatedAt = now.AddHours(-2),
+                        CompletedAt = now.AddHours(-2),
+                        PurgeAfter = now.AddHours(-1),
+                        ChangedAt = now.UtcDateTime,
+                    }
+                );
+            await db.SaveChangesAsync(AbortToken);
+        }
+
+        faultInterceptor.FailWorkflowId = wf1Id;
+
+        var result = await host.Persistence.PurgeExpiredWorkflowsAsync(maxBatchSize: 1, AbortToken);
+
+        faultInterceptor.Faulted.Should().BeTrue("the first expired workflow must have thrown a non-transient fault");
+        result.PurgedCount.Should().Be(1);
+        result.PurgedWorkflowIds.Should().Equal(wf2Id);
+        (await host.Persistence.GetWorkflowAsync(wf1Id, AbortToken)).Should().NotBeNull();
+        (await host.Persistence.GetWorkflowAsync(wf2Id, AbortToken)).Should().BeNull();
+    }
+
+    /// <summary>Throws a non-transient error when deleting the targeted workflow instance row.</summary>
+    private sealed class FailFirstWorkflowInstanceDelete : DbCommandInterceptor
+    {
+        public Guid? FailWorkflowId { get; set; }
+
+        public bool Faulted { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                FailWorkflowId is { } target
+                && command.CommandText.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+                && (
+                    command.CommandText.Contains("workflow_instances", StringComparison.OrdinalIgnoreCase)
+                    || command.CommandText.Contains("WorkflowInstances", StringComparison.OrdinalIgnoreCase)
+                )
+                && command.Parameters.Cast<DbParameter>().Any(p => Equals(p.Value, target))
+            )
+            {
+                Faulted = true;
+                throw new InvalidOperationException("Simulated non-transient FK constraint violation.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Fact]
     public virtual async Task a_job_requeued_while_the_purge_runs_is_kept()
     {
         await using var host = await fixture.StartHostAsync("retention", start: false, cancellationToken: AbortToken);

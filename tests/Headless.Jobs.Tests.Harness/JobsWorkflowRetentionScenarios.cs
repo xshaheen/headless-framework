@@ -620,8 +620,9 @@ public static class JobsWorkflowRetentionScenarios
     }
 
     /// <summary>
-    /// Survives two nodes purging the same expired workflows concurrently alongside a manual workflow delete and an
-    /// operator repair (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ResolveWorkflowAsync"/>).
+    /// Survives two nodes purging the same expired workflows concurrently alongside a manual workflow delete, a
+    /// signal redelivery racing a purge, and an operator repair
+    /// (<see cref="IJobPersistenceProvider{TTimeJob,TCronJob}.ResolveWorkflowAsync"/>).
     /// </summary>
     public static async Task SurvivesConcurrentPurgeNodesManualDeleteAndRepairAsync(
         IJobsWorkflowRetentionBackend backend,
@@ -651,23 +652,101 @@ public static class JobsWorkflowRetentionScenarios
         var repairWf = await _CreateCompensationFailedWorkflowAsync(backend, retentionSeconds: 3600, cancellationToken);
         var repairRun = (await backend.Store.GetWorkflowAsync(repairWf.WorkflowId, cancellationToken))!;
 
-        var purgeNode1 = backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 20, cancellationToken);
-        var purgeNode2 = backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 20, cancellationToken);
-        var manualDelete = backend.Store.RemoveTimeJobsAsync([manualDeleteWf.WorkflowId], cancellationToken);
-        var repair = backend.Store.ResolveWorkflowAsync(
-            repairWf.WorkflowId,
-            new JobWorkflowRepair
+        // Optionally seed an expired workflow with a consumed signal key to race signal redelivery against purge.
+        string? raceSignalOccurrence = null;
+        byte[]? raceSignalPayload = null;
+        string? raceSignalDigest = null;
+        Guid? signalRaceWorkflowId = null;
+        if (backend.SupportsSignals)
+        {
+            var (wfId, occ, payload, digest) = await _CreateExpiredWorkflowWithConsumedSignalAsync(
+                backend,
+                backend.Now.AddHours(-14),
+                cancellationToken
+            );
+            signalRaceWorkflowId = wfId;
+            raceSignalOccurrence = occ;
+            raceSignalPayload = payload;
+            raceSignalDigest = digest;
+        }
+
+        // Launch every operation on its own thread-pool task behind a shared start gate so even synchronous in-memory
+        // store methods race concurrently across threads.
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var purgeNode1 = Task.Run(
+            async () =>
             {
-                ExpectedRevision = repairRun.Revision,
-                Actor = "ops@example.com",
-                Reason = "concurrent repair check",
+                await go.Task;
+                return await backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 20, cancellationToken);
             },
-            callerTenantId: null,
-            rejectCrossTenant: false,
             cancellationToken
         );
+        var purgeNode2 = Task.Run(
+            async () =>
+            {
+                await go.Task;
+                return await backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 20, cancellationToken);
+            },
+            cancellationToken
+        );
+        var manualDelete = Task.Run(
+            async () =>
+            {
+                await go.Task;
+                return await backend.Store.RemoveTimeJobsAsync([manualDeleteWf.WorkflowId], cancellationToken);
+            },
+            cancellationToken
+        );
+        var repair = Task.Run(
+            async () =>
+            {
+                await go.Task;
+                return await backend.Store.ResolveWorkflowAsync(
+                    repairWf.WorkflowId,
+                    new JobWorkflowRepair
+                    {
+                        ExpectedRevision = repairRun.Revision,
+                        Actor = "ops@example.com",
+                        Reason = "concurrent repair check",
+                    },
+                    callerTenantId: null,
+                    rejectCrossTenant: false,
+                    cancellationToken
+                );
+            },
+            cancellationToken
+        );
+        Task<JobSignalSendResult>? signalRace = backend.SupportsSignals
+            ? Task.Run(
+                async () =>
+                {
+                    await go.Task;
+                    return await backend.Store.SendWorkflowSignalAsync(
+                        new JobSignalSendRequest
+                        {
+                            TenantId = null,
+                            SignalName = _SignalName,
+                            Occurrence = raceSignalOccurrence!,
+                            Version = _SignalVersion,
+                            Payload = raceSignalPayload!,
+                            PayloadDigest = raceSignalDigest!,
+                            EarlyReplyLifetime = TimeSpan.FromHours(24),
+                            MaxUnmatchedReplies = 100,
+                        },
+                        cancellationToken
+                    );
+                },
+                cancellationToken
+            )
+            : null;
 
-        await Task.WhenAll(purgeNode1, purgeNode2, manualDelete, repair);
+        go.SetResult();
+
+        await Task.WhenAll(
+            signalRace is null
+                ? [purgeNode1, purgeNode2, manualDelete, repair]
+                : [purgeNode1, purgeNode2, manualDelete, repair, signalRace]
+        );
 
         var r1 = await purgeNode1;
         var r2 = await purgeNode2;
@@ -681,6 +760,12 @@ public static class JobsWorkflowRetentionScenarios
             (await backend.Store.GetWorkflowAsync(id, cancellationToken)).Should().BeNull();
         }
 
+        if (signalRaceWorkflowId is { } sigWfId)
+        {
+            (await backend.Store.GetWorkflowAsync(sigWfId, cancellationToken)).Should().BeNull();
+            (await signalRace!).Outcome.Should().Be(JobSignalOutcome.AlreadyDelivered);
+        }
+
         (await backend.Store.GetWorkflowAsync(manualDeleteWf.WorkflowId, cancellationToken)).Should().BeNull();
 
         repairResult.Accepted.Should().BeTrue();
@@ -688,6 +773,103 @@ public static class JobsWorkflowRetentionScenarios
         resolved.Should().NotBeNull();
         resolved!.Status.Should().Be(JobWorkflowStatus.Resolved);
         resolved.PurgeAfter.Should().NotBeNull();
+    }
+
+    private static async Task<(
+        Guid WorkflowId,
+        string Occurrence,
+        byte[] Payload,
+        string Digest
+    )> _CreateExpiredWorkflowWithConsumedSignalAsync(
+        IJobsWorkflowRetentionBackend backend,
+        DateTimeOffset purgeAfter,
+        CancellationToken ct
+    )
+    {
+        var workflowId = Guid.NewGuid();
+        var waitId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var occurrence = $"race-{workflowId:N}";
+        var payload = Encoding.UTF8.GetBytes("{\"race\":1}");
+        var digest = Convert.ToHexStringLower(SHA256.HashData(payload));
+
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = workflowId,
+            Name = "wf-signal-race",
+            RootFunction = _RootFunction,
+            Status = JobWorkflowStatus.Running,
+            RetentionSeconds = 3600,
+            CreatedAt = backend.Now,
+        };
+        var wait = new TimeJobEntity
+        {
+            Id = waitId,
+            WorkflowId = workflowId,
+            ParentId = workflowId,
+            RunCondition = RunCondition.OnSuccess,
+            Function = JobContract.WorkflowWaitFunction,
+            Status = JobStatus.Idle,
+            SignalName = _SignalName,
+            SignalVersion = _SignalVersion,
+            SignalOccurrence = occurrence,
+            WaitTimeoutTicks = TimeSpan.FromMinutes(30).Ticks,
+            CreatedAt = backend.Now,
+            UpdatedAt = backend.Now,
+        };
+        var root = new TimeJobEntity
+        {
+            Id = workflowId,
+            WorkflowId = workflowId,
+            Function = _RootFunction,
+            Status = JobStatus.Idle,
+            ExecutionTime = backend.Now.UtcDateTime,
+            HasDirectWaitChild = true,
+            Children = [wait],
+            CreatedAt = backend.Now,
+            UpdatedAt = backend.Now,
+        };
+        var completion = _CompletionRow(workflowId, completionId, backend.Now);
+        await backend.Store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
+
+        var claimedRoot = (await backend.Store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
+        var rootDone = new JobExecutionState
+        {
+            JobId = claimedRoot.Id,
+            FunctionName = claimedRoot.Function,
+            WorkflowId = workflowId,
+            HasDirectWaitChild = true,
+            ClaimOwner = claimedRoot.Lease.Holder!,
+            ClaimGeneration = claimedRoot.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Succeeded);
+        (await backend.Store.UpdateTimeJobAsync(rootDone, ct)).Should().Be(1);
+
+        var send = await backend.Store.SendWorkflowSignalAsync(
+            new JobSignalSendRequest
+            {
+                TenantId = null,
+                SignalName = _SignalName,
+                Occurrence = occurrence,
+                Version = _SignalVersion,
+                Payload = payload,
+                PayloadDigest = digest,
+                EarlyReplyLifetime = TimeSpan.FromHours(24),
+                MaxUnmatchedReplies = 100,
+            },
+            ct
+        );
+        send.Outcome.Should().Be(JobSignalOutcome.Delivered);
+
+        await backend.Store.ReleaseWorkflowCompletionAsync(workflowId, ct);
+        var comp = (await backend.Store.AcquireImmediateTimeJobsAsync([completionId], ct)).Single();
+        await backend.Store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(comp.Id, comp.Lease.Generation),
+            workflowId,
+            ct
+        );
+        await backend.SetWorkflowPurgeAfterAsync(workflowId, purgeAfter, ct);
+        return (workflowId, occurrence, payload, digest);
     }
 
     [StructLayout(LayoutKind.Auto)]

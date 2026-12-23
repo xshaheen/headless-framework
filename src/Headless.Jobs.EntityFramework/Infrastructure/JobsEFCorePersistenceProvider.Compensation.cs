@@ -7,6 +7,7 @@ using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
 using Headless.Sql;
+using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -2039,10 +2040,25 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             for (var i = 0; i < candidates.Count && purgedIds.Count < maxBatchSize; i++)
             {
                 var candidate = candidates[i];
-                var purged = await _PurgeSingleExpiredWorkflowAsync(candidate, cancellationToken).ConfigureAwait(false);
-                if (purged)
+                try
                 {
-                    purgedIds.Add(candidate.Id);
+                    var purged = await _PurgeSingleExpiredWorkflowAsync(candidate, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (purged)
+                    {
+                        purgedIds.Add(candidate.Id);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Store outages and transient faults abort the pass immediately so we do not hammer a down store.
+                    // A per-workflow constraint or data fault is logged and skipped so later expired workflows still drain.
+                    if (RelationalTransientFaults.IsTransient(ex, cancellationToken))
+                    {
+                        throw;
+                    }
+
+                    Logger.LogWorkflowPurgeRowFailed(ex, candidate.Id);
                 }
             }
 
@@ -2180,6 +2196,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         || member.HasBusinessKey
                     )
                     {
+                        Logger.LogWorkflowPurgeSkippedActiveMember(candidate.Id);
                         return false;
                     }
                 }
@@ -2195,6 +2212,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         || (row.LeaseState == RowLeaseState.Active && row.LeaseExpiresAt > txNow)
                     )
                     {
+                        Logger.LogWorkflowPurgeSkippedActiveMember(candidate.Id);
                         return false;
                     }
                 }

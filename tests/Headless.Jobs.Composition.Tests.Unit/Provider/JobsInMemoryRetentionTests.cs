@@ -227,13 +227,39 @@ public sealed class JobsInMemoryRetentionTests : TestBase
                 }
 
                 remainingAttempts += (await Store.GetTimeJobAttemptsAsync(id, cancellationToken)).Count;
-                var cp = await Store.GetJobCheckpointAsync(
-                    JobValueOwnerKind.TimeJob,
+                foreach (var cpName in new[] { "cursor", "failed-cp" })
+                {
+                    if (
+                        await Store.GetJobCheckpointAsync(JobValueOwnerKind.TimeJob, id, cpName, cancellationToken)
+                        is not null
+                    )
+                    {
+                        remainingValues++;
+                    }
+                }
+
+                var stepResult = await Store.ReadWorkflowStepResultAsync(
+                    workflowId,
                     id,
-                    "failed-cp",
+                    callerTenantId: null,
+                    rejectCrossTenant: false,
+                    "start-out",
                     cancellationToken
                 );
-                if (cp is not null)
+                if (stepResult.Authorized && stepResult.Payload is not null)
+                {
+                    remainingValues++;
+                }
+
+                var signalValue = await Store.ReadWorkflowSignalAsync(
+                    workflowId,
+                    id,
+                    callerTenantId: null,
+                    rejectCrossTenant: false,
+                    "payments.captured",
+                    cancellationToken
+                );
+                if (signalValue.Authorized && signalValue.Payload is not null)
                 {
                     remainingValues++;
                 }

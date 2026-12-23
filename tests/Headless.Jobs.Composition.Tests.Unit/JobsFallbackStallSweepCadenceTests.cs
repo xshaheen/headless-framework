@@ -273,6 +273,35 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_workflow_purge_pass_when_time_budget_elapses()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        var clock = new TimerSignalingFakeTimeProvider();
+        manager
+            .PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                // Simulate a slow batch consuming the 5-second pass budget; a second batch must not run in this pass.
+                clock.Advance(TimeSpan.FromSeconds(6));
+                return Task.FromResult(new WorkflowPurgeResult { PurgedCount = 100 });
+            });
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task should_purge_expired_workflows_once_per_period_on_fake_clock_and_drain_batches_across_passes()
     {
         // given a real in-memory store with 505 expired final workflows (> 500 per pass), one unexpired workflow, one

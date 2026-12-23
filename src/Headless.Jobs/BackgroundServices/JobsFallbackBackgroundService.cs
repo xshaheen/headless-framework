@@ -467,9 +467,9 @@ internal sealed class JobsFallbackBackgroundService(
         }
     }
 
-    // Deletes expired finished workflows past their stored PurgeAfter instant, in bounded batches per pass. Gated and
-    // isolated from finished-run retention so a failure in either purge neither blocks the other nor delays the
-    // timed-out work behind them.
+    // Deletes expired finished workflows past their stored PurgeAfter instant, in small bounded batches under a soft
+    // pass time budget so a slow store never delays the timed-out work behind it. Isolated from finished-run retention
+    // so a failure in either purge never blocks the other or timed-out re-dispatch.
     private async Task _PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken)
     {
         if (
@@ -487,19 +487,38 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
+        var passStarted = timeProvider.GetTimestamp();
+        var totalPurged = 0;
+
         try
         {
-            var purged = await internalJobsManager.PurgeExpiredWorkflowsAsync(cancellationToken).ConfigureAwait(false);
-            _workflowRetentionDuty?.RecordProgress();
-
-            if (purged.PurgedCount > 0)
+            for (var batch = 0; batch < JobValueLimits.DefaultWorkflowPurgeMaxBatches; batch++)
             {
-                logger.LogJobsWorkflowRetentionSwept(purged.PurgedCount);
+                var purged = await internalJobsManager
+                    .PurgeExpiredWorkflowsAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                _workflowRetentionDuty?.RecordProgress();
+                totalPurged += purged.PurgedCount;
+
+                if (
+                    purged.PurgedCount < JobValueLimits.DefaultWorkflowPurgeBatchSize
+                    || timeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultWorkflowPurgePassTimeBudget
+                )
+                {
+                    break;
+                }
             }
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogJobsWorkflowRetentionSweepFailed(exception, _fallbackJobPeriod);
+        }
+        finally
+        {
+            if (totalPurged > 0)
+            {
+                logger.LogJobsWorkflowRetentionSwept(totalPurged);
+            }
         }
     }
 

@@ -786,12 +786,12 @@ public sealed class InternalJobsManagerTests : TestBase
     {
         var sut = _CreateSut();
         var purged = new WorkflowPurgeResult { PurgedCount = 4, PurgedWorkflowIds = [Guid.NewGuid()] };
-        sut.Provider.PurgeExpiredWorkflowsAsync(500, Arg.Any<CancellationToken>()).Returns(Task.FromResult(purged));
+        sut.Provider.PurgeExpiredWorkflowsAsync(100, Arg.Any<CancellationToken>()).Returns(Task.FromResult(purged));
 
         var result = await sut.Manager.PurgeExpiredWorkflowsAsync(AbortToken);
 
         result.Should().Be(purged);
-        await sut.Provider.Received(1).PurgeExpiredWorkflowsAsync(500, AbortToken);
+        await sut.Provider.Received(1).PurgeExpiredWorkflowsAsync(100, AbortToken);
     }
 
     private sealed record Sut(

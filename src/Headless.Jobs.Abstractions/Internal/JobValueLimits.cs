@@ -73,8 +73,14 @@ internal static class JobValueLimits
     /// <summary>Default maximum full batches of each kind per finished-run purge pass.</summary>
     internal const int DefaultFinishedJobPurgeMaxBatches = 20;
 
-    /// <summary>Default maximum expired finished workflows deleted per retention sweep pass.</summary>
-    internal const int DefaultWorkflowPurgeBatchSize = 500;
+    /// <summary>Default maximum expired finished workflows deleted per single workflow-purge call.</summary>
+    internal const int DefaultWorkflowPurgeBatchSize = 100;
+
+    /// <summary>Default maximum workflow-purge batches executed per fallback pass (500 workflows max per pass).</summary>
+    internal const int DefaultWorkflowPurgeMaxBatches = 5;
+
+    /// <summary>Soft wall-time budget per fallback pass for workflow retention so a slow store never delays timed-out work.</summary>
+    internal static readonly TimeSpan DefaultWorkflowPurgePassTimeBudget = TimeSpan.FromSeconds(5);
 
     /// <summary>Fixed backoff applied when an incompatible host releases a workflow member without touching <c>EligibleAt</c>.</summary>
     internal static readonly TimeSpan DefaultIncompatibleHostBackoff = TimeSpan.FromSeconds(5);
