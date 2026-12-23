@@ -351,11 +351,13 @@ internal interface IInternalJobManager
 
     /// <summary>
     /// Runs one bounded pass deleting finished runs older than their retention window. A <see langword="null"/> window
-    /// keeps the runs it covers.
+    /// keeps the runs it covers, except that a <see langword="null"/> cron occurrence window applies the general one.
     /// </summary>
     Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
         TimeSpan? succeededRetention,
         TimeSpan? failedRetention,
+        TimeSpan? cronOccurrenceSucceededRetention,
+        TimeSpan? cronOccurrenceFailedRetention,
         CancellationToken cancellationToken = default
     );
 }

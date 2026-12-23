@@ -43,6 +43,14 @@ public sealed class JobsSqliteRetentionTests : TestBase
         _RunAsync(JobsRetentionScenarios.DeletesOccurrencesButKeepsTheLastRunAndTheUnreconciledOnesAsync);
 
     [Fact]
+    public Task an_occurrence_is_held_to_its_own_window_when_one_is_set() =>
+        _RunAsync(JobsRetentionScenarios.HoldsOccurrencesToTheirOwnWindowsAsync);
+
+    [Fact]
+    public Task an_occurrence_without_its_own_window_follows_the_general_one() =>
+        _RunAsync(JobsRetentionScenarios.AppliesTheGeneralWindowToOccurrencesWithoutTheirOwnAsync);
+
+    [Fact]
     public Task an_occurrence_purge_is_bounded() =>
         _RunAsync(JobsRetentionScenarios.DeletesOccurrencesInBoundedBatchesAsync);
 

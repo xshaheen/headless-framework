@@ -87,7 +87,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     }
 
     private static bool _IsPurgeable(TTimeJob job, FinishedJobRetentionRules rules) =>
-        job.WorkflowId is null && job.BusinessKey is null && rules.IsExpired(job.Status, job.ExecutedAt);
+        job.WorkflowId is null && job.BusinessKey is null && rules.IsTimeJobExpired(job.Status, job.ExecutedAt);
 
     private int _PurgeFinishedOccurrences(FinishedJobRetentionRules rules)
     {
@@ -106,7 +106,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         var expired = rows.Where(row =>
-                rules.IsExpired(row.Value.Status, row.Value.ExecutedAt)
+                rules.IsOccurrenceExpired(row.Value.Status, row.Value.ExecutedAt)
                 && row.Value.ExecutionTime < lastRuns[row.Value.CronJobId]
                 && _cronJobs.TryGetValue(row.Value.CronJobId, out var cronJob)
                 && row.Value.ExecutionTime <= cronJob.ReconciledThroughUtc

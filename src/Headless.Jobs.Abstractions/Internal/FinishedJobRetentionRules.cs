@@ -15,8 +15,6 @@ internal sealed class FinishedJobRetentionRules
         JobStatus.Skipped,
     ];
 
-    private readonly Dictionary<JobStatus, DateTimeOffset> _cutoffs = [];
-
     public FinishedJobRetentionRules(FinishedJobPurgeRequest request, DateTimeOffset storeNow)
     {
         Argument.IsNotNull(request);
@@ -25,23 +23,12 @@ internal sealed class FinishedJobRetentionRules
 
         MaxBatchSize = request.MaxBatchSize;
         MaxPerPass = (int)Math.Min(int.MaxValue, (long)request.MaxBatchSize * request.MaxBatches);
-
-        if (request.SucceededRetention is { } succeeded)
-        {
-            Argument.IsPositive(succeeded);
-            var cutoff = _Cutoff(storeNow, succeeded);
-
-            foreach (var status in _NonFailedStatuses)
-            {
-                _cutoffs[status] = cutoff;
-            }
-        }
-
-        if (request.FailedRetention is { } failed)
-        {
-            Argument.IsPositive(failed);
-            _cutoffs[JobStatus.Failed] = _Cutoff(storeNow, failed);
-        }
+        TimeJobCutoffs = _Cutoffs(request.SucceededRetention, request.FailedRetention, storeNow);
+        OccurrenceCutoffs = _Cutoffs(
+            request.CronOccurrenceSucceededRetention ?? request.SucceededRetention,
+            request.CronOccurrenceFailedRetention ?? request.FailedRetention,
+            storeNow
+        );
     }
 
     /// <summary>The most chains, or occurrences, one transaction deletes.</summary>
@@ -50,12 +37,53 @@ internal sealed class FinishedJobRetentionRules
     /// <summary>The most chains, and separately the most occurrences, the whole pass deletes.</summary>
     public int MaxPerPass { get; }
 
-    /// <summary>Each status this pass deletes, with the latest finish instant it deletes.</summary>
-    public IReadOnlyDictionary<JobStatus, DateTimeOffset> Cutoffs => _cutoffs;
+    /// <summary>Each time-job status this pass deletes, with the latest finish instant it deletes.</summary>
+    public IReadOnlyDictionary<JobStatus, DateTimeOffset> TimeJobCutoffs { get; }
 
-    /// <summary>Whether a run finished in a status this pass deletes, long enough ago.</summary>
-    public bool IsExpired(JobStatus status, DateTimeOffset? executedAt) =>
-        executedAt is { } finishedAt && _cutoffs.TryGetValue(status, out var cutoff) && finishedAt <= cutoff;
+    /// <summary>Each cron occurrence status this pass deletes, with the latest finish instant it deletes.</summary>
+    public IReadOnlyDictionary<JobStatus, DateTimeOffset> OccurrenceCutoffs { get; }
+
+    /// <summary>Whether a time job finished in a status this pass deletes, long enough ago.</summary>
+    public bool IsTimeJobExpired(JobStatus status, DateTimeOffset? executedAt) =>
+        _IsExpired(TimeJobCutoffs, status, executedAt);
+
+    /// <summary>Whether a cron occurrence finished in a status this pass deletes, long enough ago.</summary>
+    public bool IsOccurrenceExpired(JobStatus status, DateTimeOffset? executedAt) =>
+        _IsExpired(OccurrenceCutoffs, status, executedAt);
+
+    private static bool _IsExpired(
+        IReadOnlyDictionary<JobStatus, DateTimeOffset> cutoffs,
+        JobStatus status,
+        DateTimeOffset? executedAt
+    ) => executedAt is { } finishedAt && cutoffs.TryGetValue(status, out var cutoff) && finishedAt <= cutoff;
+
+    private static Dictionary<JobStatus, DateTimeOffset> _Cutoffs(
+        TimeSpan? succeededRetention,
+        TimeSpan? failedRetention,
+        DateTimeOffset storeNow
+    )
+    {
+        var cutoffs = new Dictionary<JobStatus, DateTimeOffset>();
+
+        if (succeededRetention is { } succeeded)
+        {
+            Argument.IsPositive(succeeded);
+            var cutoff = _Cutoff(storeNow, succeeded);
+
+            foreach (var status in _NonFailedStatuses)
+            {
+                cutoffs[status] = cutoff;
+            }
+        }
+
+        if (failedRetention is { } failed)
+        {
+            Argument.IsPositive(failed);
+            cutoffs[JobStatus.Failed] = _Cutoff(storeNow, failed);
+        }
+
+        return cutoffs;
+    }
 
     // A window longer than the calendar keeps everything instead of leaving the range of DateTimeOffset.
     private static DateTimeOffset _Cutoff(DateTimeOffset now, TimeSpan retention) =>

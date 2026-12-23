@@ -42,6 +42,14 @@ public sealed class JobsInMemoryRetentionTests : TestBase
         );
 
     [Fact]
+    public Task an_occurrence_is_held_to_its_own_window_when_one_is_set() =>
+        JobsRetentionScenarios.HoldsOccurrencesToTheirOwnWindowsAsync(new Backend(), AbortToken);
+
+    [Fact]
+    public Task an_occurrence_without_its_own_window_follows_the_general_one() =>
+        JobsRetentionScenarios.AppliesTheGeneralWindowToOccurrencesWithoutTheirOwnAsync(new Backend(), AbortToken);
+
+    [Fact]
     public Task an_occurrence_purge_is_bounded() =>
         JobsRetentionScenarios.DeletesOccurrencesInBoundedBatchesAsync(new Backend(), AbortToken);
 

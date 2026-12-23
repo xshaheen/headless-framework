@@ -435,7 +435,13 @@ internal sealed class JobsFallbackBackgroundService(
         try
         {
             var purged = await internalJobsManager
-                .PurgeFinishedJobsAsync(_retention.Succeeded, _retention.Failed, cancellationToken)
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             _retentionDuty?.RecordProgress();
 

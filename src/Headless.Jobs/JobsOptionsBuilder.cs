@@ -382,7 +382,8 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     /// <summary>
     /// Binds <paramref name="configuration"/> to <see cref="JobsRetentionOptions"/>. Pass the
     /// <c>Headless:Jobs:Retention</c> section itself — the section is bound directly, so its keys are the option's
-    /// property names (<c>Succeeded</c>, <c>Failed</c>), not a further nested path.
+    /// property names (<c>Succeeded</c>, <c>Failed</c>, <c>CronOccurrenceSucceeded</c>, <c>CronOccurrenceFailed</c>),
+    /// not a further nested path.
     /// </summary>
     /// <remarks>Composes with the callback overload as last call wins.</remarks>
     /// <param name="configuration">The <c>Headless:Jobs:Retention</c> configuration section.</param>

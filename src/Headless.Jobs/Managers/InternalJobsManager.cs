@@ -3051,6 +3051,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
         TimeSpan? succeededRetention,
         TimeSpan? failedRetention,
+        TimeSpan? cronOccurrenceSucceededRetention,
+        TimeSpan? cronOccurrenceFailedRetention,
         CancellationToken cancellationToken = default
     )
     {
@@ -3059,6 +3061,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             {
                 SucceededRetention = succeededRetention,
                 FailedRetention = failedRetention,
+                CronOccurrenceSucceededRetention = cronOccurrenceSucceededRetention,
+                CronOccurrenceFailedRetention = cronOccurrenceFailedRetention,
                 MaxBatchSize = JobValueLimits.DefaultFinishedJobPurgeBatchSize,
                 MaxBatches = JobValueLimits.DefaultFinishedJobPurgeMaxBatches,
             },

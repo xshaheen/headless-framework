@@ -32,7 +32,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var chains = 0;
         var occurrences = 0;
 
-        foreach (var (status, cutoff) in rules.Cutoffs)
+        foreach (var (status, cutoff) in rules.TimeJobCutoffs)
         {
             var (purgedRows, purgedChains) = await _PurgeFinishedChainsAsync(
                     status,
@@ -44,6 +44,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
             timeJobs += purgedRows;
             chains += purgedChains;
+        }
+
+        foreach (var (status, cutoff) in rules.OccurrenceCutoffs)
+        {
             occurrences += await _PurgeFinishedOccurrencesAsync(
                     status,
                     cutoff,
@@ -304,7 +308,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             })
             .ToArrayAsync(cancellationToken)
             .ConfigureAwait(false);
-        var expired = rows.Where(x => rules.IsExpired(x.Status, x.ExecutedAt)).Select(static x => x.Id).ToHashSet();
+        var expired = rows.Where(x => rules.IsTimeJobExpired(x.Status, x.ExecutedAt))
+            .Select(static x => x.Id)
+            .ToHashSet();
 
         return [.. ids.Where(expired.Contains)];
     }
@@ -348,7 +354,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 {
                     var rootId = rootOf[child.ParentId];
 
-                    if (child.IsRetained || !rules.IsExpired(child.Status, child.ExecutedAt))
+                    if (child.IsRetained || !rules.IsTimeJobExpired(child.Status, child.ExecutedAt))
                     {
                         blockedRoots.Add(rootId);
                     }
@@ -384,7 +390,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var jobs = dbContext.Set<TTimeJob>().Where(x => ((IEnumerable<Guid>)ids).Contains(x.Id));
         var deleted = 0;
 
-        foreach (var (status, cutoff) in rules.Cutoffs)
+        foreach (var (status, cutoff) in rules.TimeJobCutoffs)
         {
             if (deleted == ids.Length)
             {

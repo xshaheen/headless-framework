@@ -11,13 +11,27 @@ public sealed record FinishedJobPurgeRequest
     /// <summary>
     /// How long to keep a run that ended <see cref="JobStatus.Succeeded"/>, <see cref="JobStatus.DueDone"/>,
     /// <see cref="JobStatus.Cancelled"/>, or <see cref="JobStatus.Skipped"/>. <see langword="null"/> keeps them all.
+    /// Cron occurrences follow <see cref="CronOccurrenceSucceededRetention"/> instead when it is set.
     /// </summary>
     public TimeSpan? SucceededRetention { get; init; }
 
     /// <summary>
-    /// How long to keep a run that ended <see cref="JobStatus.Failed"/>. <see langword="null"/> keeps them all.
+    /// How long to keep a run that ended <see cref="JobStatus.Failed"/>. <see langword="null"/> keeps them all. Cron
+    /// occurrences follow <see cref="CronOccurrenceFailedRetention"/> instead when it is set.
     /// </summary>
     public TimeSpan? FailedRetention { get; init; }
+
+    /// <summary>
+    /// How long to keep a cron occurrence that ended in a status <see cref="SucceededRetention"/> covers.
+    /// <see langword="null"/> applies <see cref="SucceededRetention"/>.
+    /// </summary>
+    public TimeSpan? CronOccurrenceSucceededRetention { get; init; }
+
+    /// <summary>
+    /// How long to keep a cron occurrence that ended <see cref="JobStatus.Failed"/>. <see langword="null"/> applies
+    /// <see cref="FailedRetention"/>.
+    /// </summary>
+    public TimeSpan? CronOccurrenceFailedRetention { get; init; }
 
     /// <summary>
     /// The most time-job chains, or the most cron occurrences, one transaction deletes. A time job without children

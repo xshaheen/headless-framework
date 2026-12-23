@@ -1829,7 +1829,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <para>
     /// A cron occurrence is deleted only when its instant is at or before its definition's
     /// <see cref="CronJobEntity.ReconciledThroughUtc"/>, so the scheduler cannot materialize that instant again, and
-    /// only while a later occurrence of the definition has started or finished, so its last run stays readable.
+    /// only while a later occurrence of the definition has started or finished, so its last run stays readable. Its
+    /// window is the request's cron occurrence window for its status, or the general one when that is unset.
     /// </para>
     /// <para>
     /// A row that a requeue moves back to <see cref="JobStatus.Idle"/> while the pass runs must survive. Chains that
