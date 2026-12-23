@@ -78,14 +78,11 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     var batch = timeJobs.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize).ToArray();
                     // Order candidates to match SQL Server's ORDER BY (ExecutionTime, Id) so chunked PK-pinned claims
                     // preserve due-time priority while locking at most the remaining batch size per round trip.
-                    Array.Sort(
-                        batch,
-                        static (a, b) =>
-                        {
-                            var timeOrder = Nullable.Compare(a.ExecutionTime, b.ExecutionTime);
-                            return timeOrder != 0 ? timeOrder : new SqlGuid(a.Id).CompareTo(new SqlGuid(b.Id));
-                        }
-                    );
+                    Array.Sort(batch, static (a, b) =>
+                    {
+                        var timeOrder = Nullable.Compare(a.ExecutionTime, b.ExecutionTime);
+                        return timeOrder != 0 ? timeOrder : new SqlGuid(a.Id).CompareTo(new SqlGuid(b.Id));
+                    });
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
                             claimTransaction.Transaction,
