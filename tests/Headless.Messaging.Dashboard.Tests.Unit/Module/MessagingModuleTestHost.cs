@@ -40,6 +40,7 @@ internal static class MessagingModuleTestHost
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(time);
+        builder.Services.AddSingleton<StopOnDispose>();
 
         if (addMessaging)
         {
@@ -81,6 +82,7 @@ internal static class MessagingModuleTestHost
         {
             app.MapHeadlessDashboard();
             await app.StartAsync(cancellationToken);
+            StopOnDispose.Attach(app);
         }
         catch
         {
