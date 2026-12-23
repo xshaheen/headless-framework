@@ -69,6 +69,9 @@ internal sealed class FakeMembership : INodeMembership, IMembershipEventLog
     public ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
+    public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
     public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 

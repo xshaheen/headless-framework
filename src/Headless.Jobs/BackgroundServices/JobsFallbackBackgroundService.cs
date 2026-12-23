@@ -72,13 +72,36 @@ internal sealed class JobsFallbackBackgroundService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // One pass per incarnation, mirroring the main scheduler loop.
+        while (await _RunUntilMembershipLostAsync(stoppingToken).ConfigureAwait(false))
+        {
+            try
+            {
+                if (!await ownerIdentity.WaitForMembershipAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+
+            logger.LogJobsFallbackResumedOnRejoin(ownerIdentity.DisplayOwner);
+        }
+    }
+
+    /// <summary>Runs the sweeps under the current incarnation; returns whether its loss is what ended them.</summary>
+    private async Task<bool> _RunUntilMembershipLostAsync(CancellationToken stoppingToken)
+    {
         // Fail-stop, mirroring the main scheduler loop: the reclaim sweep applies cluster-wide terminal
         // transitions (MarkFailed/Skip), so a node that lost coordination membership must stop sweeping other
         // live nodes' rows — under StopMembershipOnly nothing else would stop this loop. On the in-memory path
-        // the token is None and never fires.
+        // the token is None and never fires. Read once: after a rejoin the property returns the next incarnation's token.
+        var membershipLostToken = ownerIdentity.MembershipLostToken;
         using var membershipLinkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             stoppingToken,
-            ownerIdentity.MembershipLostToken
+            membershipLostToken
         );
         var loopToken = membershipLinkedCts.Token;
 
@@ -94,16 +117,14 @@ internal sealed class JobsFallbackBackgroundService(
         {
             // Same diagnostic the tail below emits: under StopMembershipOnly the process keeps running with no
             // reclaim sweeps, and losing membership while still parked here must not be the one silent path.
-            _LogMembershipLossIfLost(stoppingToken);
-
-            return;
+            return _LogMembershipLossIfLost(membershipLostToken, stoppingToken);
         }
 
         if (activationFailure is not null)
         {
             logger.LogJobsFallbackStoppedOnActivationFailure(activationFailure);
 
-            return;
+            return false;
         }
 
         try
@@ -115,7 +136,7 @@ internal sealed class JobsFallbackBackgroundService(
             _WithdrawDuties();
         }
 
-        _LogMembershipLossIfLost(stoppingToken);
+        return _LogMembershipLossIfLost(membershipLostToken, stoppingToken);
     }
 
     private async Task _RunPassesAsync(CancellationToken loopToken)
@@ -301,13 +322,18 @@ internal sealed class JobsFallbackBackgroundService(
     }
 
     // Shared by the loop tail and the activation wait so neither path can exit membership-lost without a diagnostic.
-    // Host shutdown stays quiet here; only the membership-loss exit is permanent while the process keeps running.
-    private void _LogMembershipLossIfLost(CancellationToken stoppingToken)
+    // Host shutdown stays quiet here; only a membership-loss exit leaves the process running without sweeps. Returns
+    // whether it was one.
+    private bool _LogMembershipLossIfLost(CancellationToken membershipLostToken, CancellationToken stoppingToken)
     {
-        if (ownerIdentity.MembershipLostToken.IsCancellationRequested && !stoppingToken.IsCancellationRequested)
+        if (!membershipLostToken.IsCancellationRequested || stoppingToken.IsCancellationRequested)
         {
-            logger.LogJobsFallbackStoppedOnMembershipLoss();
+            return false;
         }
+
+        logger.LogJobsFallbackStoppedOnMembershipLoss();
+
+        return true;
     }
 
     // While timed-out work drains, the loop spins every 10 ms, and an ungated sweep would pay two stall scans and a
@@ -505,7 +531,8 @@ internal sealed class JobsFallbackBackgroundService(
             return;
         }
 
-        if (ownerIdentity.MembershipLostToken.IsCancellationRequested)
+        // The loop token, not the identity's current one: this pass read its snapshot under the incarnation it began in.
+        if (cancellationToken.IsCancellationRequested)
         {
             return;
         }
@@ -603,4 +630,11 @@ internal static partial class JobsFallbackBackgroundServiceLog
             + "cron occurrences."
     )]
     internal static partial void LogJobsRetentionSwept(this ILogger logger, int timeJobCount, int occurrenceCount);
+
+    [LoggerMessage(
+        EventId = 3207,
+        Level = LogLevel.Information,
+        Message = "Jobs fallback service resumed because the node rejoined coordination membership as {Owner}."
+    )]
+    internal static partial void LogJobsFallbackResumedOnRejoin(this ILogger logger, string owner);
 }

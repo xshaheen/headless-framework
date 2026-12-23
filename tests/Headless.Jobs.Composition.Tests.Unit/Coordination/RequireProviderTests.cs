@@ -89,6 +89,11 @@ public sealed class RequireProviderTests
             return ValueTask.FromResult(Identity!.Value);
         }
 
+        public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
+        {
+            return RegisterAsync(cancellationToken);
+        }
+
         public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default)
         {
             return ValueTask.FromResult(true);

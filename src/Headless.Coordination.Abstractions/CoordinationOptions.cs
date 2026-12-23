@@ -112,7 +112,8 @@ public sealed class CoordinationOptions
 
     /// <summary>
     /// Gets or sets the action taken when the local process detects that its own membership identity is lost,
-    /// such as when another node supersedes the incarnation or the store evicts the heartbeat.
+    /// such as when another node supersedes the incarnation, the store evicts the heartbeat, or the store stays
+    /// unreachable until the process fences itself.
     /// </summary>
     public MembershipLostBehavior MembershipLostBehavior { get; set; } = MembershipLostBehavior.StopApplication;
 }

@@ -55,6 +55,33 @@ public sealed class JobRunOwnershipTests : TestBase
         stored.RetryCount.Should().Be(1);
     }
 
+    [Fact]
+    public async Task should_hand_the_row_back_without_running_when_the_node_rejoined_since_the_claim()
+    {
+        // given: the claim belongs to an incarnation this node has since replaced
+        await using var harness = await Harness.CreateAsync(retries: 3, retryCount: 1);
+        var context = await harness.ClaimAsync();
+        harness.Identity.Owner = "node-a@2";
+        var invoked = false;
+
+        // when
+        await harness.ExecuteAsync(
+            context,
+            (_, _) =>
+            {
+                invoked = true;
+                return Task.CompletedTask;
+            },
+            runToken: AbortToken
+        );
+
+        // then
+        invoked.Should().BeFalse();
+        var stored = await harness.StoredAsync();
+        stored.Status.Should().Be(JobStatus.Idle);
+        stored.RetryCount.Should().Be(1);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -90,6 +117,24 @@ public sealed class JobRunOwnershipTests : TestBase
         stored.Lease.Holder.Should().Be(claimed.Lease.Holder);
         stored.RetryCount.Should().Be(claimed.RetryCount);
         stored.ExecutedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_stop_the_run_when_the_node_rejoins_between_the_claim_and_the_start()
+    {
+        // given: the node loses the claiming incarnation and rejoins right after the run confirmed its owner
+        await using var harness = await Harness.CreateAsync(retries: 3);
+        var context = await harness.ClaimAsync();
+        harness.Identity.OnClaimTokenRead = () => harness.Identity.Rejoin("node-a@2");
+
+        // when
+        await harness
+            .ExecuteAsync(context, (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token), runToken: AbortToken)
+            .WaitAsync(_RunBound, AbortToken);
+
+        // then: the run follows its own incarnation, not the live one, and leaves the row for reclaim
+        context.LeaseLost.Should().BeTrue();
+        (await harness.StoredAsync()).Status.Should().Be(JobStatus.InProgress);
     }
 
     [Fact]
@@ -567,15 +612,35 @@ public sealed class JobRunOwnershipTests : TestBase
     // fires the loss token). Forgetting without the token models membership not yet re-established.
     private sealed class FakeOwnerIdentity : IJobsOwnerIdentity, IDisposable
     {
-        private readonly CancellationTokenSource _lost = new();
+        private readonly CancellationTokenSource _claimLost = new();
+        private readonly CancellationTokenSource _rejoinedLost = new();
+        private volatile string? _replacedOwner;
+        private volatile CancellationTokenSource _lost;
         private volatile bool _known = true;
         private int _stamps;
 
+        public FakeOwnerIdentity() => _lost = _claimLost;
+
         public string Owner { get; set; } = "node-a@1";
+
+        // Runs once, just before a run reads the loss token of its own claim.
+        public Action? OnClaimTokenRead { get; set; }
 
         public string DisplayOwner => Owner;
 
         public CancellationToken MembershipLostToken => _lost.Token;
+
+        public CancellationToken GetMembershipLostToken(string? claimOwner)
+        {
+            var onRead = OnClaimTokenRead;
+            OnClaimTokenRead = null;
+            onRead?.Invoke();
+
+            return string.Equals(claimOwner, _replacedOwner, StringComparison.Ordinal) ? _claimLost.Token : _lost.Token;
+        }
+
+        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
 
         // Runs with each stamp's ordinal before it is answered, so a test can change the node's state at the moment a
         // given run confirms its owner: a root confirms first, and its children only once it has committed to run.
@@ -598,7 +663,19 @@ public sealed class JobRunOwnershipTests : TestBase
             return _lost.CancelAsync();
         }
 
-        public void Dispose() => _lost.Dispose();
+        public void Rejoin(string owner)
+        {
+            _claimLost.Cancel();
+            _lost = _rejoinedLost;
+            _replacedOwner = Owner;
+            Owner = owner;
+        }
+
+        public void Dispose()
+        {
+            _claimLost.Dispose();
+            _rejoinedLost.Dispose();
+        }
     }
 
     private sealed class DelegatingExceptionHandler(

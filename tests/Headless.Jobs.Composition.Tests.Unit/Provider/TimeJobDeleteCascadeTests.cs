@@ -415,6 +415,11 @@ public sealed class TimeJobDeleteCascadeTests : TestBase
 
         public CancellationToken MembershipLostToken => CancellationToken.None;
 
+        public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
+
+        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+
         public bool TryGetStampOwner([NotNullWhen(true)] out string? owner)
         {
             owner = DisplayOwner;
