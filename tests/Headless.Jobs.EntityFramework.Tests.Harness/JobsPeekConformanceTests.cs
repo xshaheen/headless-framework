@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Jobs;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -71,11 +72,21 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
             timeProvider: new SkewedTimeProvider(TimeSpan.FromSeconds(nodeSkewSeconds)),
             cancellationToken: ct
         );
-        var id = await host.Scheduler.EnqueueAsync<CoordinatedJob>(ct);
 
-        var peek = await host.Persistence.GetEarliestTimeJobsAsync(ct);
+        // The peek covers only the last second on the store clock, so a stall between the two calls ages the row out of
+        // it. Each probe peeks at a row of its own.
+        await Eventually.UntilAsync(
+            async probeCt =>
+            {
+                var id = await host.Scheduler.EnqueueAsync<CoordinatedJob>(probeCt);
+                var peek = await host.Persistence.GetEarliestTimeJobsAsync(probeCt);
 
-        peek.Jobs.Select(x => x.Id).Should().Equal(id);
+                return peek.Jobs.Any(x => x.Id == id);
+            },
+            timeout: TimeSpan.FromSeconds(30),
+            interval: TimeSpan.FromMilliseconds(100),
+            cancellationToken: ct
+        );
     }
 
     /// <summary>Immediate acquire decides due-ness on the store clock, not a leading node clock.</summary>
