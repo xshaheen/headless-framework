@@ -77,11 +77,13 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     );
                     var dbContext = claimTransaction.DbContext;
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
                             claimTransaction.Transaction,
                             mapping,
-                            _DirectCandidateFilter(mapping) + _TimeJobRunnableClause(_runFilter, mapping.Function),
+                            _DirectCandidateFilter(mapping, wfMapping)
+                                + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; PostgreSQL sorts NULL last by
                             // default.
                             [$"{mapping.ExecutionTime} NULLS FIRST", mapping.Id],
@@ -153,6 +155,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                     );
                     var dbContext = claimTransaction.DbContext;
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     // The fallback selects timed rows directly, so the parent gate is mirrored in its WHERE
                     // clause — a timed descendant is a candidate only once its parent reached its matching terminal
                     // state.
@@ -166,6 +169,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                             mapping.CancelRequested,
                             JobsSqlDialects.PostgreSql
                         )}
+                          {WorkflowDeadlineGateSql.Build(mapping, wfMapping, JobsSqlDialects.PostgreSql)}
                           {TimedChildGateSql.Build(mapping, "")}
                           {JoinGroupGateSql.Build(mapping, "")}
                           {WorkflowCompletionGateSql.Build(mapping, "")}
@@ -781,7 +785,10 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
     // The CAS pairs each id with its own expected UpdatedAt, so the pairs are matched as whole rows: two separate
     // lists would also match an id against another job's stamp. One list parameter carries every pair, so the
     // candidate page size no longer approaches the engine's parameter limit.
-    private static string _DirectCandidateFilter(TimeJobRelationalMapping mapping)
+    private static string _DirectCandidateFilter(
+        TimeJobRelationalMapping mapping,
+        WorkflowInstanceRelationalMapping? wfMapping
+    )
     {
         return PostgreSqlDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
@@ -795,6 +802,8 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 JobsSqlDialects.PostgreSql
             )
             + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')))"
+            + " "
+            + WorkflowDeadlineGateSql.Build(mapping, wfMapping, JobsSqlDialects.PostgreSql)
             + " "
             + TimedChildGateSql.Build(mapping, "")
             + " "
@@ -972,6 +981,14 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
 
         var dialect = PostgreSqlDialect.Instance;
         var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
+        var deadlineClause = WorkflowDeadlineGateSql.Build(
+            mapping,
+            wfMapping,
+            JobsSqlDialects.PostgreSql,
+            rowAlias: "job",
+            nowExpression: "clock_timestamp()"
+        );
         await using var command = _CreateCommand(dbContext, transaction);
         // Bounded WITH RECURSIVE walk that leases the non-timed idle subtree down to maxChainDepth (root =
         // depth 1, so direct children are depth 2). Mirrors the generic-EF frontier claim: descend only THROUGH idle
@@ -1011,6 +1028,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                 {mapping.ChangedAt} = {_NextChangedAt("job." + mapping.ChangedAt, "clock_timestamp()")}
             FROM descendants
             WHERE job.{mapping.Id} = descendants.node_id AND job.{mapping.Status} = @idle
+              {deadlineClause}
             RETURNING job.{mapping.Id}, job.{mapping.Lease.Generation};
             """;
 #pragma warning restore CA2100

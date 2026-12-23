@@ -141,6 +141,10 @@ internal static class JobsSubtreeLeaseWalk
                     + $" AND {set.Column(nameof(TimeJobEntity.Function))} <> {set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowWaitFunction)}"
                     + $" AND {set.InIds(nameof(TimeJobEntity.ParentId), parentIdsByRoot[rootId])}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_root", rootParameter, generationParameter)}";
+                if (WorkflowDeadlineGateSql.BuildForRowSet(set, context) is { } deadlineGate)
+                {
+                    condition += $" AND {deadlineGate}";
+                }
                 set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
                 var granted = await JobsLeaseGrant

@@ -259,7 +259,14 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         var root = _BuildChainEntity(chain.Root, runCondition: null, staticCompensations, ref totalCompensationBytes);
         var persisted = _workflowTimeJobManager is { } workflowManager
             ? await workflowManager
-                .AddWorkflowAsync(root, chain.Name, staticCompensations, cancellationToken)
+                .AddWorkflowAsync(
+                    root,
+                    chain.Name,
+                    staticCompensations,
+                    chain.DeadlineDuration,
+                    chain.DeadlineAt,
+                    cancellationToken
+                )
                 .ConfigureAwait(false)
             : await _timeJobManager.AddAsync(root, cancellationToken).ConfigureAwait(false);
 

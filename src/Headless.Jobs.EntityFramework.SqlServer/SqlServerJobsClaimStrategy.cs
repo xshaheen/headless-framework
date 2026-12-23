@@ -74,19 +74,24 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     );
                     var dbContext = claimTransaction.DbContext;
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     var batch = timeJobs.Take(JobsClaimStrategyDefaults.MaxCandidatePageSize).ToArray();
                     // Order candidates to match SQL Server's ORDER BY (ExecutionTime, Id) so chunked PK-pinned claims
                     // preserve due-time priority while locking at most the remaining batch size per round trip.
-                    Array.Sort(batch, static (a, b) =>
-                    {
-                        var timeOrder = Nullable.Compare(a.ExecutionTime, b.ExecutionTime);
-                        return timeOrder != 0 ? timeOrder : new SqlGuid(a.Id).CompareTo(new SqlGuid(b.Id));
-                    });
+                    Array.Sort(
+                        batch,
+                        static (a, b) =>
+                        {
+                            var timeOrder = Nullable.Compare(a.ExecutionTime, b.ExecutionTime);
+                            return timeOrder != 0 ? timeOrder : new SqlGuid(a.Id).CompareTo(new SqlGuid(b.Id));
+                        }
+                    );
                     var attemptClaim = await _ClaimTreesAsync(
                             dbContext,
                             claimTransaction.Transaction,
                             mapping,
-                            _DirectCandidateFilter(mapping) + _TimeJobRunnableClause(_runFilter, mapping.Function),
+                            _DirectCandidateFilter(mapping, wfMapping)
+                                + _TimeJobRunnableClause(_runFilter, mapping.Function),
                             // Unscheduled roots first, as the CAS path visits them; SQL Server sorts NULL first.
                             [mapping.ExecutionTime, mapping.Id],
                             owner,
@@ -158,6 +163,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                     );
                     var dbContext = claimTransaction.DbContext;
                     var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                    var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
                     // The fallback selects timed rows directly, so the parent gate is mirrored in its WHERE
                     // clause — a timed descendant is a candidate only once its parent reached its matching terminal
                     // state. Top-level Status IN ('Idle', 'Queued') lets SQL Server prove implication for the filtered
@@ -174,6 +180,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             mapping.CancelRequested,
                             "Microsoft.EntityFrameworkCore.SqlServer"
                         )}
+                          {WorkflowDeadlineGateSql.Build(mapping, wfMapping, "Microsoft.EntityFrameworkCore.SqlServer")}
                           {TimedChildGateSql.Build(mapping, JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex))}
                           {JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))}
                           {WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping))}
@@ -817,7 +824,10 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     // The CAS pairs each id with its own expected UpdatedAt, so the pairs are matched as whole rows: two separate
     // lists would also match an id against another job's stamp. One list parameter carries every pair, so the
     // candidate page size no longer approaches the engine's parameter limit.
-    private static string _DirectCandidateFilter(TimeJobRelationalMapping mapping)
+    private static string _DirectCandidateFilter(
+        TimeJobRelationalMapping mapping,
+        WorkflowInstanceRelationalMapping? wfMapping
+    )
     {
         return SqlServerDialect.Instance.InTuples([mapping.Id, mapping.UpdatedAt], "requested", _DirectCandidateTypes)
             + " AND "
@@ -831,6 +841,8 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 "Microsoft.EntityFrameworkCore.SqlServer"
             )
             + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
+            + " "
+            + WorkflowDeadlineGateSql.Build(mapping, wfMapping, "Microsoft.EntityFrameworkCore.SqlServer")
             + " "
             + TimedChildGateSql.Build(mapping, JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex))
             + " "
@@ -1082,6 +1094,14 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
 
         var dialect = SqlServerDialect.Instance;
         var scope = JobsLeaseGrant.Scope(JobsLeaseRows.TimeJobs<TTimeJob>(dbContext));
+        var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
+        var deadlineClause = WorkflowDeadlineGateSql.Build(
+            mapping,
+            wfMapping,
+            "Microsoft.EntityFrameworkCore.SqlServer",
+            rowAlias: "job",
+            nowExpression: "TODATETIMEOFFSET(SYSUTCDATETIME(), 0)"
+        );
         await using var command = _CreateCommand(dbContext, transaction);
         // Bounded recursive CTE that leases the non-timed idle subtree down to maxChainDepth (root = depth 1,
         // so direct children are depth 2). Mirrors the generic-EF frontier claim: descend only THROUGH idle non-timed
@@ -1130,6 +1150,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             FROM {mapping.Table} AS job {byId}
             INNER JOIN descendants ON job.{mapping.Id} = descendants.node_id
             WHERE job.{mapping.Status} = @idle
+              {deadlineClause}
             OPTION (MAXRECURSION {maxChainDepth.ToString(CultureInfo.InvariantCulture)});
             """;
 #pragma warning restore CA2100

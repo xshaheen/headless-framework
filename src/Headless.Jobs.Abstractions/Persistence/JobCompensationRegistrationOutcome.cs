@@ -208,6 +208,9 @@ public sealed record JobWorkflowListItem
     /// <summary>Stored abnormal end reason, if any.</summary>
     public JobWorkflowEndReason? EndReason { get; init; }
 
+    /// <summary>Optional UTC deadline instant for this workflow, or <see langword="null"/>.</summary>
+    public DateTimeOffset? DeadlineAt { get; init; }
+
     /// <summary>Current monotonic workflow revision.</summary>
     public required long Revision { get; init; }
 

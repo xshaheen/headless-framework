@@ -4,7 +4,7 @@ Core implementation of the Jobs scheduler: in-memory persistence provider, execu
 
 ## Why use this package
 
-Provides reliable background job scheduling with cron expressions, delayed execution, custom task scheduling, typed workflows with durable step results, exclusive decider branching with durable path pruning, and per-job checkpoints, intentional non-retryable failures (`JobContext.Fail`), retry logic, and bounded in-process execution without any external job scheduler dependencies (Hangfire, Quartz, etc.). The in-memory path works standalone; the durable path composes with `Headless.Jobs.EntityFramework`.
+Provides reliable background job scheduling with cron expressions, delayed execution, custom task scheduling, typed workflows with deadlines, compensation, durable step results, exclusive decider branching with durable path pruning, and per-job checkpoints, intentional non-retryable failures (`JobContext.Fail`), retry logic, and bounded in-process execution without any external job scheduler dependencies (Hangfire, Quartz, etc.). The in-memory path works standalone; the durable path composes with `Headless.Jobs.EntityFramework`.
 
 Stored requests may use GZip compression through `UseGZipCompression()`. Decompression is capped at 64 MiB by default; use `UseGZipCompression(maxDecompressedBytes)` when an application deliberately supports a different bounded payload size.
 

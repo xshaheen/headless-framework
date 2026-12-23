@@ -382,6 +382,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _Consider(ref earliest, dispatchGraceDeadline, now);
         }
 
+        lock (_keyedOperations)
+        {
+            if (_GetEarliestWorkflowDeadlineLocked(now) is { } workflowDeadline)
+            {
+                _Consider(ref earliest, workflowDeadline, now);
+            }
+        }
+
         foreach (var occurrence in _cronOccurrences.Values)
         {
             if (occurrence.Status == JobStatus.Idle)

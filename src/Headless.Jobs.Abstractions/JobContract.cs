@@ -65,6 +65,41 @@ public static class JobContract
         return timeout;
     }
 
+    /// <summary>Validates a relative workflow deadline duration: positive, finite, and non-overflowing.</summary>
+    internal static TimeSpan ValidateWorkflowDeadline(TimeSpan duration, string parameterName = "duration")
+    {
+        Argument.IsPositive(duration, parameterName);
+        Argument.IsLessThanOrEqualTo(
+            duration,
+            MaxSafeWaitTimeout,
+            "Workflow deadline duration must be positive, finite, and must not overflow.",
+            parameterName
+        );
+
+        return duration;
+    }
+
+    /// <summary>
+    /// Computes <paramref name="anchor"/> plus <paramref name="duration"/>, throwing
+    /// <see cref="ArgumentOutOfRangeException"/> if the sum would overflow <see cref="DateTimeOffset.MaxValue"/>.
+    /// </summary>
+    internal static DateTimeOffset SafeAddOffsetStrict(
+        DateTimeOffset anchor,
+        TimeSpan duration,
+        string parameterName = "duration"
+    )
+    {
+        var maxRemaining = DateTimeOffset.MaxValue - anchor;
+        Argument.IsLessThanOrEqualTo(
+            duration,
+            maxRemaining,
+            "Duration overflows the maximum representable UTC instant.",
+            parameterName
+        );
+
+        return anchor + duration;
+    }
+
     /// <summary>
     /// Computes <paramref name="anchorUtc"/> plus <paramref name="timeout"/>, throwing
     /// <see cref="ArgumentOutOfRangeException"/> if the sum would overflow <see cref="DateTime.MaxValue"/>.

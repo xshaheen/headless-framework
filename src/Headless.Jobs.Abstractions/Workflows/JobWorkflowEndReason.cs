@@ -17,4 +17,7 @@ public enum JobWorkflowEndReason
 
     /// <summary>Explicit workflow cancellation ended forward execution.</summary>
     Cancellation = 1,
+
+    /// <summary>The workflow's deadline elapsed before forward work finished.</summary>
+    Deadline = 2,
 }

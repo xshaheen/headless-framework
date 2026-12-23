@@ -118,9 +118,38 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
         return [.. results];
     }
 
+    private const int _ExpiredWorkflowDeadlineBatchSize = 100;
+
+    private async Task<JobExecutionState[]> _ClaimExpiredWorkflowCompletionsAsync(
+        CancellationToken cancellationToken = default
+    )
+    {
+        var results = new List<JobExecutionState>();
+
+        try
+        {
+            await foreach (
+                var completionRow in persistenceProvider
+                    .ClaimExpiredWorkflowCompletionsAsync(_ExpiredWorkflowDeadlineBatchSize, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                results.Add(_BuildQueuedTimeJobContext(completionRow));
+            }
+        }
+        catch (Exception)
+        {
+            await _ReleaseAbandonedClaimsAsync(results).ConfigureAwait(false);
+            throw;
+        }
+
+        return [.. results];
+    }
+
     public async Task<JobExecutionState[]> RunTimedOutTickers(CancellationToken cancellationToken = default)
     {
         var results = new List<JobExecutionState>();
+        HashSet<Guid>? seenTimeJobIds = null;
 
         try
         {
@@ -130,6 +159,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                     .ConfigureAwait(false)
             )
             {
+                seenTimeJobIds ??= [];
+                if (!seenTimeJobIds.Add(timedOutTimeJob.Id))
+                {
+                    continue;
+                }
+
                 results.Add(_BuildQueuedTimeJobContext(timedOutTimeJob));
 
                 if (JobContract.IsWorkflowCompletionFunction(timedOutTimeJob.Function))
@@ -152,6 +187,29 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>
                         timedOutTimeJob.Id
                     )
                     .ConfigureAwait(false);
+            }
+
+            await foreach (
+                var expiredCompletion in persistenceProvider
+                    .ClaimExpiredWorkflowCompletionsAsync(_ExpiredWorkflowDeadlineBatchSize, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                seenTimeJobIds ??= [];
+                if (seenTimeJobIds.Add(expiredCompletion.Id))
+                {
+                    results.Add(_BuildQueuedTimeJobContext(expiredCompletion));
+                }
+            }
+
+            // Wake this node's sleeping scheduler if another process enqueued a workflow whose deadline falls
+            // before our next planned wake, without waiting for another full fallback interval after expiry.
+            var upcomingDeadline = await persistenceProvider
+                .GetNextWorkflowDeadlineAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (upcomingDeadline.NextWakeUtc is { } nextDeadlineWake)
+            {
+                _WakeSchedulerFor(nextDeadlineWake);
             }
 
             await foreach (

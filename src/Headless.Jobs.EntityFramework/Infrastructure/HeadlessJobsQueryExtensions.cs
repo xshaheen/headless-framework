@@ -351,6 +351,32 @@ public static class HeadlessJobsQueryExtensions
         );
     }
 
+    /// <summary>
+    /// Workflow deadline gate: excludes forward workflow members (excluding undo jobs and the internal completion row)
+    /// once their owning workflow's <c>DeadlineAt</c> has elapsed at or before <paramref name="storeNow"/>.
+    /// Translates on PostgreSQL, SQL Server, and SQLite.
+    /// </summary>
+    internal static IQueryable<TTimeJob> WhereWorkflowDeadlineNotExpired<TTimeJob>(
+        this IQueryable<TTimeJob> q,
+        DbContext dbContext,
+        DateTimeOffset storeNow
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        if (dbContext.Model.FindEntityType(typeof(JobWorkflowInstanceEntity)) is null)
+        {
+            return q;
+        }
+
+        var instances = dbContext.Set<JobWorkflowInstanceEntity>();
+        return q.Where(e =>
+            e.WorkflowId == null
+            || e.CompensationForStepId != null
+            || e.Function == JobContract.WorkflowCompletionFunction
+            || !instances.Any(wi => wi.Id == e.WorkflowId && wi.DeadlineAt != null && wi.DeadlineAt <= storeNow)
+        );
+    }
+
     /// <summary>Excludes internal workflow completion rows from public, dashboard, and change-feed reads.</summary>
     internal static IQueryable<TTimeJob> WhereVisibleTimeJob<TTimeJob>(this IQueryable<TTimeJob> q)
         where TTimeJob : TimeJobEntity<TTimeJob>

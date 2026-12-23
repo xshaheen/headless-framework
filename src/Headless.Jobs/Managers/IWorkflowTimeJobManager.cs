@@ -14,6 +14,8 @@ internal interface IWorkflowTimeJobManager<TTimeJob>
         TTimeJob root,
         string? workflowName,
         IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        TimeSpan? deadlineDuration,
+        DateTimeOffset? deadlineAt,
         CancellationToken cancellationToken
     );
 

@@ -453,25 +453,33 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            // Serialize workflow member and wait claims with signal/timeout/cancel/rollback transitions under
-            // _keyedOperations so claims never race multi-row workflow writes.
+            // Serialize workflow member and wait claims (including descendant pre-leasing) with signal/timeout/cancel/
+            // deadline/rollback transitions under _keyedOperations so claims never race multi-row workflow writes.
             bool claimed;
             RowLeaseSnapshot granted;
+            HashSet<Guid>? claimedIds = null;
             if (timeJob.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(timeJob.Function))
             {
                 lock (_keyedOperations)
                 {
                     claimed = _TryQueueSingleTimeJob(timeJob, now, out granted);
+                    if (claimed)
+                    {
+                        claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, now);
+                    }
                 }
             }
             else
             {
                 claimed = _TryQueueSingleTimeJob(timeJob, now, out granted);
+                if (claimed)
+                {
+                    claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, now);
+                }
             }
 
-            if (claimed)
+            if (claimed && claimedIds is not null)
             {
-                var claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, now);
                 timeJob.UpdatedAt = now;
                 timeJob.ChangedAt = _NextChangeMarker();
                 timeJob.Lease = granted;
@@ -505,6 +513,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             || !_IsDue(existingTicker, now)
             || !_CanAcquire(existingTicker)
             || _IsIncompatibleBackedOff(existingTicker, now)
+            || !_WorkflowDeadlineAllowsClaim(existingTicker, now)
             || !_ParentGateAllowsClaim(existingTicker)
             || !_WorkflowCompletionAllowsClaim(existingTicker)
             || !_TryGrantForJob(existingTicker, now, out granted)
@@ -591,6 +600,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         !_timeJobs.TryGetValue(childId, out var child)
                         || child.ExecutionTime is not null
                         || JobContract.IsWorkflowWaitFunction(child.Function)
+                        || !_WorkflowDeadlineAllowsClaim(child, now)
                     )
                     {
                         continue;
@@ -649,6 +659,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && !_IsIncompatibleBackedOff(x, now)
                 && !saturated.Contains(x.Function)
                 && x.ExecutionTime <= fallbackThreshold
+                && _WorkflowDeadlineAllowsClaim(x, now)
                 && _ParentGateAllowsClaim(x) // The fallback claims timed rows directly, so it is gated too
                 && _WorkflowCompletionAllowsClaim(x)
             ) // Only tasks older than 1 second
@@ -663,22 +674,29 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             TTimeJob? updatedTicker = null;
             RowLeaseSnapshot granted = default;
+            HashSet<Guid>? claimedIds = null;
             if (job.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(job.Function))
             {
                 lock (_keyedOperations)
                 {
                     updatedTicker = _TryQueueTimedOutSingleTimeJob(job, fallbackThreshold, now, out granted);
+                    if (updatedTicker is not null)
+                    {
+                        claimedIds = _ClaimIdleDescendants(job.Id, granted, now);
+                    }
                 }
             }
             else
             {
                 updatedTicker = _TryQueueTimedOutSingleTimeJob(job, fallbackThreshold, now, out granted);
+                if (updatedTicker is not null)
+                {
+                    claimedIds = _ClaimIdleDescendants(job.Id, granted, now);
+                }
             }
 
-            if (updatedTicker is not null)
+            if (updatedTicker is not null && claimedIds is not null)
             {
-                var claimedIds = _ClaimIdleDescendants(job.Id, granted, now);
-
                 // Only build the full hierarchy for successfully acquired jobs, pruned to the claimed set
                 // so a non-idle node the claim stopped at — and its tail — never executes unclaimed.
                 var hydrated = _ForQueueTimeJobs(updatedTicker);
@@ -709,6 +727,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             || !_CanFallbackClaim(existingTicker.Status, existingTicker.Lease, now)
             || !_runFilter.Allows(existingTicker.Function)
             || _IsIncompatibleBackedOff(existingTicker, now)
+            || !_WorkflowDeadlineAllowsClaim(existingTicker, now)
             || !_ParentGateAllowsClaim(existingTicker)
             || !_WorkflowCompletionAllowsClaim(existingTicker)
             || !_TryGrantForJob(existingTicker, now, out granted)
@@ -1076,6 +1095,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 && _CanPeek(x, now.UtcDateTime)
                 && x.ExecutionTime >= oneSecondAgo
                 && !saturated.Contains(x.Function)
+                && _WorkflowDeadlineAllowsClaim(x, now)
                 && _ParentGateAllowsClaim(x)
                 && _WorkflowCompletionAllowsClaim(x)
             )
@@ -2575,25 +2595,33 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             TTimeJob? updatedTicker;
             RowLeaseSnapshot granted;
+            HashSet<Guid>? claimedIds = null;
             if (probeJob.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(probeJob.Function))
             {
                 lock (_keyedOperations)
                 {
                     updatedTicker = _TryAcquireImmediateSingleTimeJob(id, status, now, out granted);
+                    if (updatedTicker is not null)
+                    {
+                        claimedIds = _ClaimIdleDescendants(id, granted, now);
+                    }
                 }
             }
             else
             {
                 updatedTicker = _TryAcquireImmediateSingleTimeJob(id, status, now, out granted);
+                if (updatedTicker is not null)
+                {
+                    claimedIds = _ClaimIdleDescendants(id, granted, now);
+                }
             }
 
-            if (updatedTicker is not null)
+            if (updatedTicker is not null && claimedIds is not null)
             {
                 // Lease the non-timed subtree before returning the root for execution. The executor runs a chain by
                 // in-process recursion and fences every node on lease renewal before invoking it, so a
                 // hydrated-but-unleased descendant fails that fence and is stranded Idle forever — the immediate
                 // path owes the same pre-lease as the scheduled tree claim.
-                var claimedIds = _ClaimIdleDescendants(id, granted, now);
                 var hydrated = _ForQueueTimeJobs(updatedTicker);
 
                 // The hydrated tree may include nodes the walk stopped at; execute strictly the claimed set.
@@ -2623,6 +2651,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             !_IsDue(job, now)
             || !_CanAcquire(job)
             || _IsIncompatibleBackedOff(job, now)
+            || !_WorkflowDeadlineAllowsClaim(job, now)
             || !_ParentGateAllowsClaim(job)
             || !_WorkflowCompletionAllowsClaim(job)
             || _clusterConcurrency.IsLimited(job.Function)
@@ -2731,7 +2760,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     _SlideClaimedDescendants(row.Key, claimOwner, clampedLease.ExpiresAt, now);
                 }
 
-                return updatedTicker.CancelRequested ? JobLeaseRenewalResult.Cancelled : JobLeaseRenewalResult.Active;
+                var deadlineExpired =
+                    updatedTicker.WorkflowId is { } wfId
+                    && !updatedTicker.IsCompensationJob
+                    && !JobContract.IsWorkflowCompletionFunction(updatedTicker.Function)
+                    && _IsWorkflowDeadlineExpiredLocked(wfId, now);
+
+                return new JobLeaseRenewalResult(
+                    Renewed: true,
+                    CancellationRequested: updatedTicker.CancelRequested,
+                    DeadlineExpired: deadlineExpired
+                );
             }
         }
 
@@ -3922,6 +3961,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 _workflowInstances.TryRemove(workflowId, out _);
                 _SyncPurgeIndex(instance: null, workflowId);
+                _SyncDeadlineIndex(instance: null, workflowId);
                 _workflowMembers.TryRemove(workflowId, out _);
                 _workflowCompensations.Remove(workflowId);
                 _workflowEvents.Remove(workflowId);
@@ -7182,10 +7222,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             job.SelectedDecisionPath = context.SelectedDecisionPath;
         }
 
-        // EXECUTED_AT
+        // EXECUTED_AT — always stamped from the store clock so skewed worker clocks cannot flip workflow
+        // deadline or wait timeout verdicts (parity with EF MappingExtensions.DatabaseNow).
+        var storeNow = _timeProvider.GetUtcNow();
         if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
         {
-            job.ExecutedAt = context.ExecutedAt;
+            job.ExecutedAt = storeNow;
         }
 
         // EXCEPTION DETAILS
@@ -7249,10 +7291,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             occurrence.Disposition = CronOccurrenceDisposition.Accounted;
         }
 
-        // EXECUTED_AT
+        // EXECUTED_AT — stamped from the store clock for parity with the relational provider.
         if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
         {
-            occurrence.ExecutedAt = context.ExecutedAt;
+            occurrence.ExecutedAt = _timeProvider.GetUtcNow();
         }
 
         // EXCEPTION DETAILS

@@ -22,8 +22,11 @@ public sealed record JobWorkflowRun
     /// <summary>Gets the monotonic workflow revision, incremented on every persisted instance transition.</summary>
     public long Revision { get; init; } = 1;
 
-    /// <summary>Gets the stored abnormal cause (<c>Failure</c> or <c>Cancellation</c>), or <see langword="null"/>.</summary>
+    /// <summary>Gets the stored abnormal cause (<c>Failure</c>, <c>Cancellation</c>, or <c>Deadline</c>), or <see langword="null"/>.</summary>
     public JobWorkflowEndReason? EndReason { get; init; }
+
+    /// <summary>Gets the optional UTC deadline instant for this workflow, or <see langword="null"/> when unbounded.</summary>
+    public DateTimeOffset? DeadlineAt { get; init; }
 
     /// <summary>Gets the tenant that owns this workflow, or <see langword="null"/> for system scope.</summary>
     public string? TenantId { get; init; }

@@ -1462,20 +1462,23 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
 
     /// <summary>
     /// Atomically inserts a workflow instance, its full time-job tree, and its hidden completion row in one
-    /// transaction, optionally resolving relative due times against the store's statement clock.
+    /// transaction, optionally resolving relative due times and a relative <paramref name="deadlineDuration"/> against
+    /// the store's statement clock.
     /// </summary>
     /// <param name="instance">The workflow instance row whose <see cref="JobWorkflowInstanceEntity.Id"/> matches <paramref name="root"/>.</param>
     /// <param name="root">The workflow's root time job with its child tree attached and <c>WorkflowId</c> stamped.</param>
     /// <param name="completionJob">The hidden completion time-job row for the workflow.</param>
     /// <param name="staticCompensations">Static unarmed compensation descriptors declared via <c>CompensateWith</c> on workflow steps.</param>
+    /// <param name="deadlineDuration">Optional relative deadline duration counted from the enqueue store write; mutually exclusive with <see cref="JobWorkflowInstanceEntity.DeadlineAt"/>.</param>
     /// <param name="seeder">Optional store-clock due-time seeder for run-now / delayed roots and completion rows.</param>
     /// <param name="cancellationToken">Token that aborts the write.</param>
-    /// <returns>The store anchor used and the number of time-job rows written (excluding the instance row).</returns>
+    /// <returns>The store anchor used, the persisted workflow deadline (if any), and the number of time-job rows written (excluding the instance row).</returns>
     Task<TimeJobDueTimeSeedResult> AddWorkflowAsync(
         JobWorkflowInstanceEntity instance,
         TTimeJob root,
         TTimeJob completionJob,
         IReadOnlyList<JobCompensationDescriptorEntity> staticCompensations,
+        TimeSpan? deadlineDuration,
         TimeJobDueTimeSeeder? seeder,
         CancellationToken cancellationToken = default
     );
@@ -1540,6 +1543,44 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// <param name="cancellationToken">Token that aborts the release.</param>
     /// <returns>The completion row's re-stamped execution time when ready, or <see langword="null"/> otherwise.</returns>
     Task<DateTime?> ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Peeks the indexed scan of running, undecided workflows with a deadline, returning the store's current UTC
+    /// instant, the next wake instant (respecting stored completion retry backoff so backed-off rows neither spin nor
+    /// starve peers), and whether any expired workflow's completion row is immediately claimable.
+    /// </summary>
+    /// <param name="cancellationToken">Token that aborts the read.</param>
+    Task<WorkflowDeadlinePeek> GetNextWorkflowDeadlineAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Claims up to <paramref name="maxBatchSize"/> completion rows of running, undecided workflows whose deadline has
+    /// elapsed on the store clock (zero slack, skipping the ordinary overdue window and regardless of unfinished
+    /// members or the completion row's initial due time, while still respecting any stored retry backoff
+    /// <c>RetryCount &gt; 0 &amp;&amp; ExecutionTime &gt; storeNow</c>), ordered by <c>(DeadlineAt, Id)</c>.
+    /// </summary>
+    /// <param name="maxBatchSize">Maximum number of completion rows to claim in this pass; must be positive.</param>
+    /// <param name="cancellationToken">Token that aborts the claim sweep.</param>
+    IAsyncEnumerable<TimeJobEntity> ClaimExpiredWorkflowCompletionsAsync(
+        int maxBatchSize,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Settles a claimed forward workflow member row and any leased untimed descendants as
+    /// <see cref="JobStatus.Cancelled"/> in <c>Id</c> order when the worker's pre-execution lease renewal observed that
+    /// the owning workflow's deadline has passed on the store clock.
+    /// </summary>
+    /// <param name="row">The claimed running member row fenced on its active generation.</param>
+    /// <param name="leasedDescendants">Any untimed idle descendants pre-leased under this run's claim, each fenced on its own generation.</param>
+    /// <param name="workflowId">Identifier of the owning workflow instance.</param>
+    /// <param name="cancellationToken">Token that aborts the settlement.</param>
+    /// <returns>The identifiers of rows actually settled to <see cref="JobStatus.Cancelled"/>.</returns>
+    Task<Guid[]> SettleDeadlineExpiredMemberAsync(
+        FencedRow<Guid> row,
+        FencedRow<Guid>[] leasedDescendants,
+        Guid workflowId,
+        CancellationToken cancellationToken = default
+    );
 
     /// <summary>
     /// Reads a workflow step's durable result for <paramref name="resultName"/> after verifying that

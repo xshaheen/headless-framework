@@ -16,16 +16,38 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         TTimeJob root,
         string? workflowName,
         IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        TimeSpan? deadlineDuration,
+        DateTimeOffset? deadlineAt,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
     {
         Argument.IsNotNull(root);
         Argument.IsNotNull(staticCompensations);
+        if (deadlineDuration is not null && deadlineAt is not null)
+        {
+            throw new InvalidOperationException(
+                "A workflow cannot specify both a relative deadline duration and an absolute deadline instant."
+            );
+        }
+
+        if (deadlineDuration is { } duration)
+        {
+            JobContract.ValidateWorkflowDeadline(duration, nameof(deadlineDuration));
+        }
+
         JobIntentFingerprint.RejectOrdinaryMutation(root);
         _RejectReservedWorkflowFieldsOnTree(root, allowStepMetadata: true);
 
-        return _AddWorkflowCoreAsync(root, workflowName, staticCompensations, unitOfWork, cancellationToken);
+        return _AddWorkflowCoreAsync(
+            root,
+            workflowName,
+            staticCompensations,
+            deadlineDuration,
+            deadlineAt,
+            unitOfWork,
+            cancellationToken
+        );
     }
 
     internal async Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken)
@@ -387,6 +409,8 @@ internal partial class JobsManager<TTimeJob, TCronJob>
         TTimeJob root,
         string? workflowName,
         IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        TimeSpan? deadlineDuration,
+        DateTimeOffset? deadlineAt,
         IUnitOfWork? unitOfWork,
         CancellationToken cancellationToken
     )
@@ -435,6 +459,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                 Status = JobWorkflowStatus.Running,
                 Revision = 1,
                 EndReason = null,
+                DeadlineAt = deadlineAt?.ToUniversalTime(),
                 CurrentCompensationRound = 0,
                 TenantId = root.TenantId,
                 CorrelationId = root.CorrelationId,
@@ -493,6 +518,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>
                         root,
                         completionJob,
                         descriptors,
+                        deadlineDuration,
                         seeder,
                         context.Relational,
                         cancellationToken
@@ -501,10 +527,11 @@ internal partial class JobsManager<TTimeJob, TCronJob>
 
                 persisted = true;
 
+                var persistedDeadlineAt = seedResult.WorkflowDeadlineAt ?? instance.DeadlineAt;
                 Guid[] timeJobIds = [.. _WrittenTimeJobIds([root]), completionJob.Id];
                 _SignalOnCommit(
                     context,
-                    new TimeJobCommittedSignal(this, _CaptureDue(root, dueTimes)),
+                    new TimeJobCommittedSignal(this, _CaptureDue(root, dueTimes, persistedDeadlineAt)),
                     JobChangeKind.TimeJob,
                     timeJobIds,
                     workflowInstanceId: instance.Id
@@ -522,14 +549,27 @@ internal partial class JobsManager<TTimeJob, TCronJob>
             }
 
             var directSeedResult = await persistenceProvider
-                .AddWorkflowAsync(instance, root, completionJob, descriptors, seeder, cancellationToken)
+                .AddWorkflowAsync(
+                    instance,
+                    root,
+                    completionJob,
+                    descriptors,
+                    deadlineDuration,
+                    seeder,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             persisted = true;
 
             _ReportExpiredUnmatchedReplies(directSeedResult.ReplacedExpiredSignalReplies);
 
-            await _RunTimeJobSideEffectsAsync(_CaptureDue(root, dueTimes), nodeUtcNow: null, cancellationToken)
+            var directDeadlineAt = directSeedResult.WorkflowDeadlineAt ?? instance.DeadlineAt;
+            await _RunTimeJobSideEffectsAsync(
+                    _CaptureDue(root, dueTimes, directDeadlineAt),
+                    nodeUtcNow: null,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
 
             return root;

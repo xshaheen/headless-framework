@@ -1181,10 +1181,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         // Level 1: lock the workflow instance BEFORE any member or key lock so concurrent workflow deletion
         // (which locks Level 1 before deleting deepest-level TimeJobs first) cannot deadlock with owned redelivery.
+        LockedWorkflowInstance? lockedInstance = null;
         if (workflowId is { } wfId && _IsWorkflowInstanceMapped(dbContext))
         {
-            var lockedInstance = await _LockWorkflowInstanceAsync(dbContext, wfId, cancellationToken)
-                .ConfigureAwait(false);
+            lockedInstance = await _LockWorkflowInstanceAsync(dbContext, wfId, cancellationToken).ConfigureAwait(false);
             if (lockedInstance is null)
             {
                 // Workflow deletion already committed and detached the key; classify from the tombstone alone.
@@ -1229,6 +1229,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             if (narrowKey.State == JobSignalKeyState.Reserved)
             {
                 var narrowNow = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+                if (lockedInstance?.DeadlineAt is { } narrowDeadline && narrowNow >= narrowDeadline)
+                {
+                    throw new SignalStateChangedRetryException();
+                }
+
                 var strandedDeadline = await _TryGetStrandedWaitDeadlineUtcAsync(
                         dbContext,
                         waitJobId,
@@ -1310,6 +1315,71 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         switch (keyRow.State)
         {
             case JobSignalKeyState.Reserved:
+                if (lockedInstance?.DeadlineAt is { } reservedDeadline && now >= reservedDeadline)
+                {
+                    var expiredChanged = new List<Guid>();
+                    if (
+                        lockedMembers.TryGetValue(waitJobId, out var expiredWait)
+                        && !ChainRunConditionRules.IsTerminal(expiredWait.Status)
+                    )
+                    {
+                        await dbContext
+                            .Set<TTimeJob>()
+                            .Where(x => x.Id == expiredWait.Id)
+                            .ExecuteUpdateAsync(
+                                setters =>
+                                    setters
+                                        .SetChangedAt()
+                                        .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .SetProperty(x => x.CancelRequested, valueExpression: true)
+                                        .SetProperty(x => x.CancelRequestedAt, now)
+                                        .SetProperty(x => x.ExecutedAt, now)
+                                        .EndLease(RowLeaseState.Revoked)
+                                        .SetProperty(x => x.UpdatedAt, now),
+                                cancellationToken
+                            )
+                            .ConfigureAwait(false);
+                        expiredWait.Status = JobStatus.Cancelled;
+                        expiredChanged.Add(expiredWait.Id);
+
+                        var expiredChildIds = lockedMembers
+                            .Values.Where(x => x.ParentId == expiredWait.Id && x.Status == JobStatus.Idle)
+                            .Select(static x => x.Id)
+                            .ToList();
+                        if (expiredChildIds.Count > 0)
+                        {
+                            await _SkipSubtreeFromLockedMembersAsync(
+                                    dbContext,
+                                    expiredChildIds,
+                                    lockedMembers,
+                                    lockedKeys,
+                                    ChainRunConditionRules.ParentCancelledSkipReason,
+                                    now,
+                                    expiredChanged,
+                                    cancellationToken
+                                )
+                                .ConfigureAwait(false);
+                        }
+                    }
+
+                    await _CloseSignalKeysInTxAsync(dbContext, [keyRow], now, cancellationToken).ConfigureAwait(false);
+
+                    if (workflowId is { } expiredWfId)
+                    {
+                        await BringFutureWorkflowCompletionForwardAsync(dbContext, expiredWfId, cancellationToken)
+                            .ConfigureAwait(false);
+                        await _ReleaseReadyWorkflowCompletionInTxAsync(dbContext, expiredWfId, now, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
+                    return new JobSignalSendResult
+                    {
+                        Outcome = JobSignalOutcome.Closed,
+                        EarliestWakeUtc = now.UtcDateTime,
+                        ChangedJobIds = expiredChanged,
+                    };
+                }
+
                 if (lockedMembers.TryGetValue(waitJobId, out var reservedWait) && reservedWait.Status == JobStatus.Idle)
                 {
                     var strandedInfo = await _TryGetStrandedWaitParentInfoAsync(
@@ -1366,7 +1436,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return new JobSignalSendResult { Outcome = JobSignalOutcome.Closed };
                 }
 
-                if (waitJob.CancelRequested)
+                var armedWorkflowExpired = lockedInstance?.DeadlineAt is { } armedDeadline && now >= armedDeadline;
+
+                if (waitJob.CancelRequested || armedWorkflowExpired)
                 {
                     var cancelChanged = new List<Guid>();
                     if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
@@ -1379,6 +1451,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     setters
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .SetProperty(x => x.CancelRequested, valueExpression: true)
                                         .SetProperty(x => x.ExecutedAt, now)
                                         .EndLease(RowLeaseState.Revoked)
                                         .SetProperty(x => x.UpdatedAt, now),
@@ -1678,11 +1751,28 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken
     )
     {
+        var preWorkflowId = await dbContext
+            .Set<TTimeJob>()
+            .AsNoTracking()
+            .Where(x => x.Id == waitRow.Key)
+            .Select(x => x.WorkflowId)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
         var memberIds = await _DiscoverWaitSettlementMemberIdsAsync(dbContext, waitRow.Key, cancellationToken)
             .ConfigureAwait(false);
         if (memberIds.Count == 0)
         {
             return WorkflowWaitTimeoutResult.Lost;
+        }
+
+        // Level 1: lock the workflow instance BEFORE Level 2 member locks so wait timeouts serialize cleanly with
+        // cancellation, deadline adjudication, and workflow deletion under global Level 1 -> Level 2 -> Level 3 -> Level 4.
+        LockedWorkflowInstance? lockedInstance = null;
+        if (preWorkflowId is { } preWfId && _IsWorkflowInstanceMapped(dbContext))
+        {
+            lockedInstance = await _LockWorkflowInstanceAsync(dbContext, preWfId, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         // Level 2: lock members in SQL ORDER BY Id.
@@ -1739,11 +1829,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return WorkflowWaitTimeoutResult.AlreadySettled;
         }
 
-        if (waitJob.CancelRequested)
+        var waitWorkflowExpired = lockedInstance?.DeadlineAt is { } waitWfDeadline && now >= waitWfDeadline;
+
+        if (waitJob.CancelRequested || waitWorkflowExpired)
         {
             var cancelSet = JobsRowSet
                 .For<TTimeJob>(dbContext)
                 .Value(nameof(TimeJobEntity.Status), JobStatus.Cancelled)
+                .Value(nameof(TimeJobEntity.CancelRequested), value: true)
                 .DatabaseNow(nameof(TimeJobEntity.ExecutedAt))
                 .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
             var settledCancel = await FencedRows
@@ -2476,6 +2569,59 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         if (keyRow is null || keyRow.State != JobSignalKeyState.Reserved)
         {
             return null;
+        }
+
+        if (waitJob.WorkflowId is { } armWfId)
+        {
+            var armDeadline = await _TryGetWorkflowDeadlineAtNoLockAsync(dbContext, armWfId, cancellationToken)
+                .ConfigureAwait(false);
+            if (armDeadline is { } wfDeadline && now >= wfDeadline)
+            {
+                await dbContext
+                    .Set<TTimeJob>()
+                    .Where(x => x.Id == waitJob.Id && x.Status == JobStatus.Idle)
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                .SetProperty(x => x.CancelRequested, valueExpression: true)
+                                .SetProperty(x => x.CancelRequestedAt, now)
+                                .SetProperty(x => x.ExecutedAt, now)
+                                .EndLease(RowLeaseState.Revoked)
+                                .SetProperty(x => x.UpdatedAt, now),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                waitJob.Status = JobStatus.Cancelled;
+                changedIds?.Add(waitJob.Id);
+
+                var childIds = lockedMembers
+                    .Values.Where(x => x.ParentId == waitJob.Id && x.Status == JobStatus.Idle)
+                    .Select(static x => x.Id)
+                    .ToList();
+                if (childIds.Count > 0)
+                {
+                    await _SkipSubtreeFromLockedMembersAsync(
+                            dbContext,
+                            childIds,
+                            lockedMembers,
+                            lockedKeys,
+                            ChainRunConditionRules.ParentCancelledSkipReason,
+                            now,
+                            changedIds,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+
+                await _CloseSignalKeysInTxAsync(dbContext, [keyRow], now, cancellationToken).ConfigureAwait(false);
+                await BringFutureWorkflowCompletionForwardAsync(dbContext, armWfId, cancellationToken)
+                    .ConfigureAwait(false);
+                await _ReleaseReadyWorkflowCompletionInTxAsync(dbContext, armWfId, now, cancellationToken)
+                    .ConfigureAwait(false);
+                return now.UtcDateTime;
+            }
         }
 
         var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));

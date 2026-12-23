@@ -38,4 +38,7 @@ public enum JobWorkflowEventKind
 
     /// <summary>The workflow reached a final status (<c>Succeeded</c>, <c>Failed</c>, <c>Cancelled</c>, or <c>Compensated</c>).</summary>
     Completed = 8,
+
+    /// <summary>The workflow deadline elapsed while forward work was still draining.</summary>
+    DeadlineExceeded = 9,
 }

@@ -59,12 +59,14 @@ internal static class WorkflowInstanceConfigurations
         entity.Ignore(x => x.CancelRequested);
         entity.Property(x => x.RetentionSeconds).IsRequired(false);
 
+        var deadlineAt = entity.Property(x => x.DeadlineAt).IsRequired(false);
         var purgeAfter = entity.Property(x => x.PurgeAfter).IsRequired(false);
         var createdAt = entity.Property(x => x.CreatedAt).IsRequired();
         var completedAt = entity.Property(x => x.CompletedAt).IsRequired(false);
 
         if (isSqlite)
         {
+            deadlineAt.HasConversion(_SqliteNullableUtcTicksConverter);
             purgeAfter.HasConversion(_SqliteNullableUtcTicksConverter);
             createdAt.HasConversion(_SqliteUtcTicksConverter);
             completedAt.HasConversion(_SqliteNullableUtcTicksConverter);
@@ -83,6 +85,16 @@ internal static class WorkflowInstanceConfigurations
         entity
             .HasIndex("Status", "CreatedAt")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "CreatedAt"));
+
+        var endReasonCol = JobsStorageNaming.QuotedColumn(style, nameof(JobWorkflowInstanceEntity.EndReason));
+        var deadlineCol = JobsStorageNaming.QuotedColumn(style, nameof(JobWorkflowInstanceEntity.DeadlineAt));
+
+        entity
+            .HasIndex("DeadlineAt", "Id")
+            .HasFilter(
+                $"{statusCol} = '{nameof(JobWorkflowStatus.Running)}' AND {endReasonCol} IS NULL AND {deadlineCol} IS NOT NULL"
+            )
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "DeadlineAt", "Id"));
 
         // Filtered to final workflows with retention configured, ordered by (PurgeAfter, Id), so the background
         // retention sweep serves candidate reads from the index with no sort and never scans live or unretained rows.

@@ -46,6 +46,11 @@ public static class JobWorkflowOutcomeEvaluator
             return JobWorkflowStatus.Cancelled;
         }
 
+        if (recordedEndReason == JobWorkflowEndReason.Deadline)
+        {
+            return JobWorkflowStatus.Failed;
+        }
+
         if (members.Count == 0)
         {
             return JobWorkflowStatus.Succeeded;
@@ -96,6 +101,56 @@ public static class JobWorkflowOutcomeEvaluator
         }
 
         return hasUnhandledCancellation ? JobWorkflowStatus.Cancelled : JobWorkflowStatus.Succeeded;
+    }
+
+    /// <summary>
+    /// Resolves both the forward outcome and its authoritative <see cref="JobWorkflowEndReason"/> once all forward
+    /// members are terminal, applying the deadline precedence rule: an earlier recorded
+    /// <see cref="JobWorkflowEndReason.Cancellation"/> wins; otherwise a recorded
+    /// <see cref="JobWorkflowEndReason.Deadline"/> or any forward terminal stamp at or after
+    /// <paramref name="deadlineAt"/> produces <see cref="JobWorkflowStatus.Failed"/> with
+    /// <see cref="JobWorkflowEndReason.Deadline"/>; work that finished strictly before <paramref name="deadlineAt"/>
+    /// keeps its ordinary outcome even if completion runs late.
+    /// </summary>
+    public static (JobWorkflowStatus Status, JobWorkflowEndReason? EndReason) EvaluateOutcome(
+        JobWorkflowEndReason? recordedEndReason,
+        DateTimeOffset? deadlineAt,
+        IReadOnlyList<WorkflowMemberProjection> members
+    )
+    {
+        Argument.IsNotNull(members);
+
+        if (recordedEndReason == JobWorkflowEndReason.Cancellation)
+        {
+            return (JobWorkflowStatus.Cancelled, JobWorkflowEndReason.Cancellation);
+        }
+
+        if (recordedEndReason == JobWorkflowEndReason.Deadline)
+        {
+            return (JobWorkflowStatus.Failed, JobWorkflowEndReason.Deadline);
+        }
+
+        if (deadlineAt is { } deadline)
+        {
+            for (var i = 0; i < members.Count; i++)
+            {
+                if (members[i].ExecutedAt is { } executedAt && executedAt >= deadline)
+                {
+                    return (JobWorkflowStatus.Failed, JobWorkflowEndReason.Deadline);
+                }
+            }
+        }
+
+        var outcome = Evaluate(recordedEndReason, members);
+        var reason = outcome switch
+        {
+            JobWorkflowStatus.Succeeded => (JobWorkflowEndReason?)null,
+            JobWorkflowStatus.Cancelled => recordedEndReason ?? JobWorkflowEndReason.Cancellation,
+            JobWorkflowStatus.Failed => recordedEndReason ?? JobWorkflowEndReason.Failure,
+            _ => recordedEndReason,
+        };
+
+        return (outcome, reason);
     }
 
     private static bool _IsBranchCoveredByJoin(

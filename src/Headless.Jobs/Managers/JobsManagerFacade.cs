@@ -117,8 +117,19 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
         TTimeJob root,
         string? workflowName,
         IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
+        TimeSpan? deadlineDuration,
+        DateTimeOffset? deadlineAt,
         CancellationToken cancellationToken
-    ) => _core.AddWorkflowAsync(root, workflowName, staticCompensations, unitOfWork, cancellationToken);
+    ) =>
+        _core.AddWorkflowAsync(
+            root,
+            workflowName,
+            staticCompensations,
+            deadlineDuration,
+            deadlineAt,
+            unitOfWork,
+            cancellationToken
+        );
 
     Task<JobWorkflowRun?> IWorkflowTimeJobManager<TTimeJob>.GetWorkflowAsync(
         Guid workflowId,

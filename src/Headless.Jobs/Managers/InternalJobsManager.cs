@@ -209,41 +209,44 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         var minCronGroupTask = _GetEarliestCronJobGroupAsync(cancellationToken);
         var minTimeJobsTask = persistenceProvider.GetEarliestTimeJobsAsync(cancellationToken);
+        var deadlinePeekTask = persistenceProvider.GetNextWorkflowDeadlineAsync(cancellationToken);
 
-        await Task.WhenAll(minCronGroupTask, minTimeJobsTask).ConfigureAwait(false);
+        await Task.WhenAll(minCronGroupTask, minTimeJobsTask, deadlinePeekTask).ConfigureAwait(false);
 
         var minCronGroup = await minCronGroupTask.ConfigureAwait(false);
         var minTimeJobs = await minTimeJobsTask.ConfigureAwait(false);
+        var deadlinePeek = await deadlinePeekTask.ConfigureAwait(false);
 
         // ONE CLOCK DOMAIN (JobsWakeSchedule). Both due instants below are the store's, so the instant they are
         // measured against must be the store's too. Either read can supply it — they hit the same store on the same
         // poll — and the remaining null case (no coordination membership, or a wake driven only by an already-stored
         // occurrence, whose read reports no anchor) leaves the offset the scheduler last observed in place instead of
         // asserting the clocks agree.
-        var storeUtcNow = minCronGroup?.StoreUtcNow ?? minTimeJobs.StoreUtcNow;
+        var storeUtcNow = minCronGroup?.StoreUtcNow ?? minTimeJobs.StoreUtcNow ?? deadlinePeek.StoreUtcNow;
         var cronTime = minCronGroup?.Key;
         var timeJobTime = minTimeJobs.Jobs.Length > 0 ? minTimeJobs.Jobs[0].ExecutionTime : null;
+        var deadlineTime = deadlinePeek.NextWakeUtc;
 
-        if (cronTime is null && timeJobTime is null)
+        if (cronTime is null && timeJobTime is null && deadlineTime is null && !deadlinePeek.HasDueExpired)
         {
             return (new JobsWakeSchedule(storeUtcNow, WakeAtStoreUtc: null), []);
         }
 
-        DateTime wakeAtStoreUtc;
+        DateTime? wakeAtStoreUtc = null;
         var includeCron = false;
         var includeTimeJobs = false;
 
-        if (cronTime is null)
+        if (cronTime is null && timeJobTime is not null)
         {
             includeTimeJobs = true;
-            wakeAtStoreUtc = _NotBefore(timeJobTime!.Value, storeUtcNow);
+            wakeAtStoreUtc = _NotBefore(timeJobTime.Value, storeUtcNow);
         }
-        else if (timeJobTime is null)
+        else if (timeJobTime is null && cronTime is not null)
         {
             includeCron = true;
             wakeAtStoreUtc = _NotBefore(cronTime.Value, storeUtcNow);
         }
-        else
+        else if (cronTime is not null && timeJobTime is not null)
         {
             // Both are clamped to the anchor first, so two already-overdue instants tie instead of ordering by how
             // far each fell behind — the same arbitration the previous clamped-duration comparison made, now with one
@@ -285,6 +288,17 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             }
         }
 
+        if (deadlinePeek.HasDueExpired)
+        {
+            var dueNow = storeUtcNow ?? deadlineTime ?? timeProvider.GetUtcNow().UtcDateTime;
+            wakeAtStoreUtc = wakeAtStoreUtc is { } current && current < dueNow ? current : dueNow;
+        }
+        else if (deadlineTime is { } nextDeadlineUtc)
+        {
+            var deadlineWake = _NotBefore(nextDeadlineUtc, storeUtcNow);
+            wakeAtStoreUtc = wakeAtStoreUtc is { } current && current < deadlineWake ? current : deadlineWake;
+        }
+
         // The group's watermarks were already advanced and committed inside _GetEarliestCronJobGroupAsync, so the
         // arbitration above may only pick the wake instant — it must never drop an advanced group. A discarded
         // group's occurrences are never materialized, and nothing re-derives an instant the watermark has passed.
@@ -298,7 +312,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             wakeAtStoreUtc = storeUtcNow ?? wakeAtStoreUtc;
         }
 
-        if (!includeCron && !includeTimeJobs)
+        var deadlinesDue =
+            deadlinePeek.HasDueExpired
+            || (deadlineTime is { } dt && (storeUtcNow is not { } dlAnchor || dt <= dlAnchor));
+
+        if (!includeCron && !includeTimeJobs && wakeAtStoreUtc is null && !deadlinesDue)
         {
             return (new JobsWakeSchedule(storeUtcNow, WakeAtStoreUtc: null), []);
         }
@@ -307,6 +325,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         JobExecutionState[] cronFunctions = [];
         JobExecutionState[] timeFunctions = [];
+        JobExecutionState[] deadlineFunctions = [];
 
         // A group with no items means the earliest projection is not due yet (or this node lost every advance race):
         // it still carries the wake instant, but there is nothing to claim, so skip the provider round trip.
@@ -331,26 +350,55 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             timeFunctions = await _QueueNextTimeJobsAsync(minTimeJobs.Jobs, cancellationToken).ConfigureAwait(false);
         }
 
-        if (cronFunctions.Length == 0 && timeFunctions.Length == 0)
+        if (deadlinesDue)
+        {
+            deadlineFunctions = await _ClaimExpiredWorkflowCompletionsAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (cronFunctions.Length == 0 && timeFunctions.Length == 0 && deadlineFunctions.Length == 0)
         {
             return (wake, []);
         }
 
-        if (cronFunctions.Length == 0)
+        if (cronFunctions.Length == 0 && deadlineFunctions.Length == 0)
         {
             return (wake, timeFunctions);
         }
 
-        if (timeFunctions.Length == 0)
+        if (timeFunctions.Length == 0 && deadlineFunctions.Length == 0)
         {
             return (wake, cronFunctions);
         }
 
-        var merged = new JobExecutionState[cronFunctions.Length + timeFunctions.Length];
-        cronFunctions.AsSpan().CopyTo(merged.AsSpan(0, cronFunctions.Length));
-        timeFunctions.AsSpan().CopyTo(merged.AsSpan(cronFunctions.Length, timeFunctions.Length));
+        if (cronFunctions.Length == 0 && timeFunctions.Length == 0)
+        {
+            return (wake, deadlineFunctions);
+        }
 
-        return (wake, merged);
+        var merged = new List<JobExecutionState>(
+            cronFunctions.Length + timeFunctions.Length + deadlineFunctions.Length
+        );
+        HashSet<Guid>? seenTimeJobIds = null;
+        merged.AddRange(cronFunctions);
+        foreach (var item in timeFunctions)
+        {
+            seenTimeJobIds ??= new HashSet<Guid>(timeFunctions.Length + deadlineFunctions.Length);
+            if (seenTimeJobIds.Add(item.JobId))
+            {
+                merged.Add(item);
+            }
+        }
+
+        foreach (var item in deadlineFunctions)
+        {
+            seenTimeJobIds ??= new HashSet<Guid>(deadlineFunctions.Length);
+            if (seenTimeJobIds.Add(item.JobId))
+            {
+                merged.Add(item);
+            }
+        }
+
+        return (wake, [.. merged]);
     }
 
     // Clamps a due instant forward to the store anchor, so an overdue instant becomes "wake now" rather than a
@@ -2586,7 +2634,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             .CompleteWorkflowAsync(row, workflowId, cancellationToken)
             .ConfigureAwait(false);
 
-        if (result.Settled || result.InstanceTransitioned || result.PublishedCompensationRound is > 0)
+        if (
+            result.WorkflowChanged
+            || result.Settled
+            || result.InstanceTransitioned
+            || result.PublishedCompensationRound is > 0
+        )
         {
             try
             {
@@ -2601,12 +2654,64 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             }
         }
 
+        foreach (var cancelledId in result.CancelledMemberIds)
+        {
+            await _NotifyBestEffortAsync(() => notificationHubSender.CanceledJobNotifyAsync(cancelledId), cancelledId)
+                .ConfigureAwait(false);
+        }
+
         if (result.WakeScheduler)
         {
             _WakeSchedulerFor(timeProvider.GetUtcNow().UtcDateTime);
         }
 
         return result;
+    }
+
+    public async Task<Guid[]> SettleDeadlineExpiredMemberAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
+        {
+            return [];
+        }
+
+        var descendants = new List<FencedRow<Guid>>();
+        _CollectLeasedDescendantRows(context, descendants);
+
+        var settledIds = await persistenceProvider
+            .SettleDeadlineExpiredMemberAsync(row, [.. descendants], workflowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var settledId in settledIds)
+        {
+            await _NotifyBestEffortAsync(() => notificationHubSender.CanceledJobNotifyAsync(settledId), settledId)
+                .ConfigureAwait(false);
+        }
+
+        WakeSchedulerForWorkflowDeadline();
+        return settledIds;
+    }
+
+    public void WakeSchedulerForWorkflowDeadline()
+    {
+        serviceProvider.GetService<IJobsHostScheduler>()?.Restart();
+    }
+
+    private static void _CollectLeasedDescendantRows(JobExecutionState parent, List<FencedRow<Guid>> rows)
+    {
+        for (var i = 0; i < parent.TimeJobChildren.Count; i++)
+        {
+            var child = parent.TimeJobChildren[i];
+            if (child.ClaimedRow is { } childRow)
+            {
+                rows.Add(childRow);
+            }
+
+            _CollectLeasedDescendantRows(child, rows);
+        }
     }
 
     public async Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(

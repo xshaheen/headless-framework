@@ -195,6 +195,59 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         return Task.FromResult(new JobSignalSendResult { Outcome = JobSignalOutcome.Closed });
 
                     case JobSignalKeyState.Reserved:
+                        // If the owning workflow's deadline has elapsed on the store clock, refuse to hold a signal
+                        // and close the key instead so a post-deadline signal cannot be stored or delivered.
+                        if (
+                            existing.WorkflowId is { } reservedWfId
+                            && _IsWorkflowDeadlineExpiredLocked(reservedWfId, now)
+                        )
+                        {
+                            var expiredChanged = new List<Guid>();
+                            if (
+                                existing.OwnerJobId is { } expiredWaitId
+                                && _timeJobs.TryGetValue(expiredWaitId, out var expiredWait)
+                                && !ChainRunConditionRules.IsTerminal(expiredWait.Status)
+                            )
+                            {
+                                var cancelled = _CloneTicker(expiredWait);
+                                cancelled.Status = JobStatus.Cancelled;
+                                cancelled.CancelRequested = true;
+                                cancelled.CancelRequestedAt = expiredWait.CancelRequestedAt ?? now;
+                                cancelled.ExecutedAt = now;
+                                cancelled.Lease = _Revoked(expiredWait.Lease);
+                                cancelled.UpdatedAt = now;
+                                cancelled.ChangedAt = _NextChangeMarker();
+                                if (_TryUpdateTimeJob(expiredWait.Id, cancelled, expiredWait))
+                                {
+                                    _SyncReconcileCandidate(cancelled);
+                                    expiredChanged.Add(expiredWait.Id);
+                                    foreach (var childId in _GetChildrenIds(expiredWait.Id))
+                                    {
+                                        _SkipRejectedBranch(
+                                            childId,
+                                            now,
+                                            ChainRunConditionRules.ParentCancelledSkipReason,
+                                            ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+                                            closeSignalKeys: true
+                                        );
+                                    }
+                                }
+                            }
+
+                            _CloseSignalKeyLocked(existing, now);
+                            _BringFutureWorkflowCompletionForward(reservedWfId, now);
+                            _ReleaseReadyWorkflowCompletion(reservedWfId, now);
+
+                            return Task.FromResult(
+                                new JobSignalSendResult
+                                {
+                                    Outcome = JobSignalOutcome.Closed,
+                                    EarliestWakeUtc = now.UtcDateTime,
+                                    ChangedJobIds = expiredChanged,
+                                }
+                            );
+                        }
+
                         // Stranded wait whose matching parent is already terminal: arbitrate against the immutable
                         // parent-derived deadline so a signal arriving past timeout cannot be held and later delivered.
                         if (
@@ -357,13 +410,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return new JobSignalSendResult { Outcome = JobSignalOutcome.Closed };
             }
 
-            if (waitJob.CancelRequested)
+            var workflowExpired =
+                waitJob.WorkflowId is { } armedWfId && _IsWorkflowDeadlineExpiredLocked(armedWfId, now);
+
+            if (waitJob.CancelRequested || workflowExpired)
             {
                 var cancelChanged = new List<Guid>();
                 if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
                 {
                     var cancelled = _CloneTicker(waitJob);
                     cancelled.Status = JobStatus.Cancelled;
+                    cancelled.CancelRequested = true;
+                    cancelled.CancelRequestedAt = waitJob.CancelRequestedAt ?? now;
                     cancelled.ExecutedAt = now;
                     cancelled.Lease = _Revoked(waitJob.Lease);
                     cancelled.UpdatedAt = now;
@@ -392,6 +450,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                 if (waitJob.WorkflowId is { } cancelWfId)
                 {
+                    _BringFutureWorkflowCompletionForward(cancelWfId, now);
                     _ReleaseReadyWorkflowCompletion(cancelWfId, now);
                 }
 
@@ -512,7 +571,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     return Task.FromResult(WorkflowWaitTimeoutResult.AlreadySettled);
                 }
 
-                if (waitJob.CancelRequested)
+                var waitWorkflowExpired =
+                    waitJob.WorkflowId is { } timeoutWfId && _IsWorkflowDeadlineExpiredLocked(timeoutWfId, now);
+
+                if (waitJob.CancelRequested || waitWorkflowExpired)
                 {
                     var settled = RowLeaseRules.Settle(waitJob.Lease, waitRow.Generation, now);
                     if (!settled.Wrote)
@@ -522,6 +584,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     var cancelled = _CloneTicker(waitJob);
                     cancelled.Status = JobStatus.Cancelled;
+                    cancelled.CancelRequested = true;
+                    cancelled.CancelRequestedAt = waitJob.CancelRequestedAt ?? now;
                     cancelled.ExecutedAt = now;
                     cancelled.Lease = settled.Next;
                     cancelled.UpdatedAt = now;
@@ -546,6 +610,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
                     if (waitJob.WorkflowId is { } cancelWorkflowId)
                     {
+                        _BringFutureWorkflowCompletionForward(cancelWorkflowId, now);
                         _ReleaseReadyWorkflowCompletion(cancelWorkflowId, now);
                     }
 
@@ -1105,6 +1170,40 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             )
             {
                 return null;
+            }
+
+            if (waitJob.WorkflowId is { } armWfId && _IsWorkflowDeadlineExpiredLocked(armWfId, now))
+            {
+                var cancelled = _CloneTicker(waitJob);
+                cancelled.Status = JobStatus.Cancelled;
+                cancelled.CancelRequested = true;
+                cancelled.CancelRequestedAt = waitJob.CancelRequestedAt ?? now;
+                cancelled.ExecutedAt = now;
+                cancelled.Lease = _Revoked(waitJob.Lease);
+                cancelled.UpdatedAt = now;
+                cancelled.ChangedAt = _NextChangeMarker();
+                if (!_TryUpdateTimeJob(waitJob.Id, cancelled, waitJob))
+                {
+                    continue;
+                }
+
+                _SyncReconcileCandidate(cancelled);
+                changedIds?.Add(waitJob.Id);
+                foreach (var childId in _GetChildrenIds(waitJob.Id))
+                {
+                    _SkipRejectedBranch(
+                        childId,
+                        now,
+                        ChainRunConditionRules.ParentCancelledSkipReason,
+                        ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+                        closeSignalKeys: true
+                    );
+                }
+
+                _CloseSignalKeyLocked(keyRow, now);
+                _BringFutureWorkflowCompletionForward(armWfId, now);
+                _ReleaseReadyWorkflowCompletion(armWfId, now);
+                return now.UtcDateTime;
             }
 
             var dueUtc = JobContract.SafeAddUtc(parentTerminalAt.UtcDateTime, TimeSpan.FromTicks(timeoutTicks));

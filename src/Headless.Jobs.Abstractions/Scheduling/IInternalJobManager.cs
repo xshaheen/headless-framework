@@ -285,6 +285,19 @@ internal interface IInternalJobManager
     /// </summary>
     Task ReleaseWorkflowCompletionAsync(Guid workflowId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Settles a forward workflow member row and its leased untimed descendants to <see cref="JobStatus.Cancelled"/>
+    /// when a worker's pre-execution lease renewal observed an elapsed workflow deadline, then wakes the scheduler so
+    /// the deadline scan adjudicates the workflow promptly.
+    /// </summary>
+    Task<Guid[]> SettleDeadlineExpiredMemberAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>Wakes the local host scheduler immediately so the deadline scan adjudicates an expired workflow.</summary>
+    void WakeSchedulerForWorkflowDeadline();
+
     Task UpdateSkipTimeJobsWithUnifiedContextAsync(
         JobExecutionState[] context,
         CancellationToken cancellationToken = default
