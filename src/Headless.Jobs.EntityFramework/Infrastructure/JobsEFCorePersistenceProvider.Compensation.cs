@@ -2076,88 +2076,86 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             : new WorkflowPurgeResult { PurgedCount = purgedIds.Count, PurgedWorkflowIds = purgedIds };
     }
 
-    private Task<List<WorkflowPurgeCandidate>> _SelectExpiredWorkflowCandidatesAsync(
+    private async Task<List<WorkflowPurgeCandidate>> _SelectExpiredWorkflowCandidatesAsync(
         (DateTimeOffset PurgeAfter, Guid Id)? after,
         int pageSize,
         CancellationToken cancellationToken
     )
     {
-        return _ExecuteReadWithDeadlockRetryAsync(
-            async (dbContext, ct) =>
-            {
-                if (!_IsWorkflowInstanceMapped(dbContext))
-                {
-                    return [];
-                }
+        await using var dbContext = await DbContextFactory
+            .CreateDbContextAsync(cancellationToken)
+            .ConfigureAwait(false);
 
-                var provider = dbContext.Database.ProviderName;
-                if (
-                    string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
-                    || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
-                )
-                {
-                    await dbContext.Database.OpenConnectionAsync(ct).ConfigureAwait(false);
-                    var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
-                    await using var command = dbContext.Database.GetDbConnection().CreateCommand();
+        if (!_IsWorkflowInstanceMapped(dbContext))
+        {
+            return [];
+        }
+
+        var provider = dbContext.Database.ProviderName;
+        if (
+            string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            || string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
+        )
+        {
+            await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
+            await using var command = dbContext.Database.GetDbConnection().CreateCommand();
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
-                    command.CommandText = sql;
+            command.CommandText = sql;
 #pragma warning restore CA2100
-                    if (after is { } cursorValue)
-                    {
-                        _AddParameter(command, "afterPurgeAfter", cursorValue.PurgeAfter, DbType.DateTimeOffset);
-                        _AddParameter(command, "afterId", cursorValue.Id, DbType.Guid);
-                    }
+            if (after is { } cursorValue)
+            {
+                _AddParameter(command, "afterPurgeAfter", cursorValue.PurgeAfter, DbType.DateTimeOffset);
+                _AddParameter(command, "afterId", cursorValue.Id, DbType.Guid);
+            }
 
-                    var results = new List<WorkflowPurgeCandidate>(Math.Min(pageSize, 64));
-                    await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-                    while (await reader.ReadAsync(ct).ConfigureAwait(false))
-                    {
-                        var id = reader.GetGuid(0);
-                        var revision = reader.GetInt64(1);
-                        var purgeAfter = await reader.GetFieldValueAsync<DateTimeOffset>(2, ct).ConfigureAwait(false);
-                        results.Add(new WorkflowPurgeCandidate(id, revision, purgeAfter));
-                    }
-
-                    return results;
-                }
-
-                var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
-                var query = dbContext
-                    .Set<JobWorkflowInstanceEntity>()
-                    .AsNoTracking()
-                    .Where(x =>
-                        x.PurgeAfter != null
-                        && x.PurgeAfter <= now
-                        && (
-                            x.Status == JobWorkflowStatus.Succeeded
-                            || x.Status == JobWorkflowStatus.Failed
-                            || x.Status == JobWorkflowStatus.Cancelled
-                            || x.Status == JobWorkflowStatus.Compensated
-                            || x.Status == JobWorkflowStatus.Resolved
-                        )
-                    );
-
-                if (after is { } portableCursor)
-                {
-                    var afterTime = portableCursor.PurgeAfter;
-                    var afterId = portableCursor.Id;
-                    query = query.Where(x =>
-                        x.PurgeAfter >= afterTime && (x.PurgeAfter > afterTime || x.Id.CompareTo(afterId) > 0)
-                    );
-                }
-
-                var rows = await query
-                    .OrderBy(x => x.PurgeAfter)
-                    .ThenBy(x => x.Id)
-                    .Take(pageSize)
-                    .Select(x => new WorkflowPurgeCandidate(x.Id, x.Revision, x.PurgeAfter!.Value))
-                    .ToListAsync(ct)
+            var results = new List<WorkflowPurgeCandidate>(Math.Min(pageSize, 64));
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var id = reader.GetGuid(0);
+                var revision = reader.GetInt64(1);
+                var purgeAfter = await reader
+                    .GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)
                     .ConfigureAwait(false);
+                results.Add(new WorkflowPurgeCandidate(id, revision, purgeAfter));
+            }
 
-                return rows;
-            },
-            cancellationToken
-        );
+            return results;
+        }
+
+        var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
+        var query = dbContext
+            .Set<JobWorkflowInstanceEntity>()
+            .AsNoTracking()
+            .Where(x =>
+                x.PurgeAfter != null
+                && x.PurgeAfter <= now
+                && (
+                    x.Status == JobWorkflowStatus.Succeeded
+                    || x.Status == JobWorkflowStatus.Failed
+                    || x.Status == JobWorkflowStatus.Cancelled
+                    || x.Status == JobWorkflowStatus.Compensated
+                    || x.Status == JobWorkflowStatus.Resolved
+                )
+            );
+
+        if (after is { } portableCursor)
+        {
+            var afterTime = portableCursor.PurgeAfter;
+            var afterId = portableCursor.Id;
+            query = query.Where(x =>
+                x.PurgeAfter >= afterTime && (x.PurgeAfter > afterTime || x.Id.CompareTo(afterId) > 0)
+            );
+        }
+
+        return await query
+            .OrderBy(x => x.PurgeAfter)
+            .ThenBy(x => x.Id)
+            .Take(pageSize)
+            .Select(x => new WorkflowPurgeCandidate(x.Id, x.Revision, x.PurgeAfter!.Value))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private Task<bool> _PurgeSingleExpiredWorkflowAsync(
