@@ -16,8 +16,23 @@ namespace Tests;
 
 public sealed class FluentValidationSchemaTransformerTests : TestBase
 {
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
+            builder =>
+            {
+                ValidatedApi.AddServices(builder);
+                builder.Services.AddHeadlessOpenApi();
+            },
+            ValidatedApi.Map,
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
+
     private static Task<JsonNode> _GetDocumentAsync(
-        CapturingLoggerProvider? logs = null,
+        CapturingLoggerProvider? logs,
         Action<HeadlessOpenApiOptions>? configure = null
     ) =>
         OpenApiTestHost.GetDocumentAsync(
@@ -209,7 +224,7 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
     [Fact]
     public async Task should_fail_generation_on_an_include_that_fails_when_configured_to_throw()
     {
-        var act = () => _GetDocumentAsync(configure: options => options.ThrowOnSchemaProcessingError = true);
+        var act = () => _GetDocumentAsync(logs: null, options => options.ThrowOnSchemaProcessingError = true);
 
         await act.Should().ThrowAsync<TargetInvocationException>();
     }

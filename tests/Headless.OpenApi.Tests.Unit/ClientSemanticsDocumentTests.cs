@@ -334,7 +334,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     [Fact]
     public async Task should_exclude_third_party_error_code_classes_and_stay_stable_across_assembly_loads()
     {
-        var beforeLoad = await _GetDocumentAsync();
+        // Both documents are built here, because the shared one would be compared with itself.
+        var beforeLoad = (await _Documents.BuildAsync(AbortToken))["v1"];
 
         var tempDir = Path.Combine(Path.GetTempPath(), $"headless-openapi-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -349,7 +350,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
 
             // Even after a third-party assembly with a public *ErrorCodes class loads into the AppDomain,
             // the document excludes it and produces the exact same error-code table as before it loaded.
-            var afterLoad = await _GetDocumentAsync();
+            var afterLoad = (await _Documents.BuildAsync(AbortToken))["v1"];
             var afterCodes = _ErrorCodeValues(afterLoad);
 
             afterCodes.Should().NotContain("99P01");
@@ -455,9 +456,8 @@ public sealed class ClientSemanticsDocumentTests : TestBase
         declared.Select(d => (d.StatusCode, d.Code)).Should().Equal((409, "notes:archived"), (423, "notes:archived"));
     }
 
-    private Task<JsonNode> _GetDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -524,10 +524,12 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                     .RequireIfMatch()
                     .ProducesErrorCode(StatusCodes.Status409Conflict, DraftFaults.Stale);
             },
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     private static IEnumerable<string> _IfMatchOperationsWithoutTagSource(JsonNode document)
     {

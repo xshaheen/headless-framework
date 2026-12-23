@@ -20,8 +20,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
     [Fact]
     public async Task should_publish_the_declared_get_instead_of_the_same_path_read_on_minimal_api_and_mvc_writes()
     {
-        var documents = await _GetDocumentsAsync();
-        var document = documents["v1"];
+        var document = await _GetDocumentAsync("v1");
         var read = document.Operation("/note-decisions/{id}", "get");
 
         ((string?)read["operationId"]).Should().Be(DecisionReadId);
@@ -39,8 +38,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
     [Fact]
     public async Task should_omit_the_source_when_the_document_excludes_the_declared_get()
     {
-        var documents = await _GetDocumentsAsync();
-        var document = documents["limited"];
+        var document = await _GetDocumentAsync("limited");
 
         document["paths"]!["/note-decisions/{id}"].Should().BeNull();
         var command = document.Operation("/notes/{id}", "put");
@@ -51,8 +49,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
     [Fact]
     public async Task should_omit_the_source_when_the_id_names_a_non_get_operation()
     {
-        var documents = await _GetDocumentsAsync();
-        var document = documents["v1"];
+        var document = await _GetDocumentAsync("v1");
 
         document.Operation("/notes/{id}", "delete")["x-headless-entity-tag-source"].Should().BeNull();
     }
@@ -60,8 +57,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
     [Fact]
     public async Task should_resolve_mvc_controller_and_action_references_to_the_published_get_operation_id()
     {
-        var documents = await _GetDocumentsAsync();
-        var document = documents["v1"];
+        var document = await _GetDocumentAsync("v1");
 
         // Same-path GET documents an ETag header, yet the cross-controller declaration wins over it.
         document.Operation("/mvc/order-approvals/{orderId}/decision", "get")["responses"]!["200"]!["headers"]!
@@ -141,9 +137,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
     [Fact]
     public async Task should_omit_the_source_when_the_referenced_mvc_get_is_excluded_or_not_a_get()
     {
-        var documents = await _GetDocumentsAsync();
-
-        var limited = documents["limited"];
+        var limited = await _GetDocumentAsync("limited");
         limited["paths"]!["/mvc/orders/{orderId}"].Should().BeNull();
         // Even though the write path has its own GET with an ETag header, the excluded declaration is not substituted.
         limited.Operation("/mvc/order-approvals/{orderId}/decision", "get")["responses"]!["200"]!["headers"]!
@@ -155,7 +149,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
         approval["x-headless-entity-tag-source"].Should().BeNull();
 
         // Referencing a POST action on another controller emits no source.
-        var full = documents["v1"];
+        var full = await _GetDocumentAsync("v1");
         full.Operation("/mvc/order-approvals/{orderId}/non-get", "post")["x-headless-entity-tag-source"]
             .Should()
             .BeNull();
@@ -222,7 +216,11 @@ public sealed class EntityTagSourceDocumentTests : TestBase
             .WithMessage("*MvcAmbiguousOrdersController.Get*MvcAmbiguousOrders_Get*MvcAmbiguousOrders_Get2*");
     }
 
-    private static Task<Dictionary<string, JsonNode>> _GetDocumentsAsync()
+    private static readonly SharedDocuments _Documents = new(_BuildDocumentsAsync);
+
+    private static Task<JsonNode> _GetDocumentAsync(string name) => _Documents.ReadAsync(name, AbortToken);
+
+    private static Task<Dictionary<string, JsonNode>> _BuildDocumentsAsync(CancellationToken cancellationToken)
     {
         const string samePathReadId = "Notes_Get";
         const string unguardedWriteId = "Notes_Create";
@@ -296,7 +294,7 @@ public sealed class EntityTagSourceDocumentTests : TestBase
                 holdBuilder.WithEntityTagSource<MvcOrdersController>(nameof(MvcOrdersController.GetPinned));
             },
             ["v1", "limited"],
-            AbortToken
+            cancellationToken
         );
     }
 }
