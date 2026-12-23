@@ -92,6 +92,7 @@ public sealed class KafkaConsumerClientBackpressureTests : TestBase
         // given: the core rejects record 5 once, and a copy of record 6 fetched before that reject's seek follows it
         var log = new FakePartitionLog(_Record(5));
         var attempts = 0;
+        var rejectedHandlerEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var client = _CreateClient(log, concurrency, release: null);
         client.OnMessageCallback = async (_, sender) =>
         {
@@ -110,6 +111,7 @@ public sealed class KafkaConsumerClientBackpressureTests : TestBase
                 });
                 await staleServed.Task.Bounded();
                 await log.PolledAsync(3).Bounded();
+                rejectedHandlerEnded.SetResult();
 
                 return;
             }
@@ -120,6 +122,10 @@ public sealed class KafkaConsumerClientBackpressureTests : TestBase
         // when
         await using var listening = new Listening(client);
         await log.StoredAsync(6).Bounded();
+
+        // The rejected handler still waits for polls, and at concurrency 2 the replay can finish first. Ending the test
+        // then stops the polls, and disposing the client would wait out its whole drain for that handler.
+        await rejectedHandlerEnded.Task.Bounded();
 
         // then: the replay handed record 5 out again, and nothing moved the position past it
         _handled.Should().Equal(5, 5);
