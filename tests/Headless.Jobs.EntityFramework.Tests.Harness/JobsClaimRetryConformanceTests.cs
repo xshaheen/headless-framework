@@ -2,11 +2,14 @@
 
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Transactions;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -98,6 +101,137 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         fault.HasFired.Should().BeTrue();
         read.Should().NotBeNull();
         read!.Id.Should().Be(job.Id);
+    }
+
+    [Fact]
+    public virtual async Task reading_join_branches_retries_a_deadlock()
+    {
+        var ct = AbortToken;
+        var fault = new _CountingReadFaultInterceptor(
+            command => command.CommandText.Contains("join", StringComparison.OrdinalIgnoreCase),
+            failuresToInject: 1,
+            CreateTransientClaimFailure
+        );
+        await using var host = await fixture.StartHostAsync(
+            "join-branches-deadlock-retry",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var joinId = Guid.NewGuid();
+        var branchId = Guid.NewGuid();
+        await fixture.SeedTimeJobAsync(branchId, "branch-fn", (int)JobStatus.Succeeded, ownerId: null, ct);
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"JoinId\" = @joinId WHERE \"Id\" = @id;",
+            ct,
+            ("@joinId", joinId),
+            ("@id", branchId)
+        );
+        fault.Arm();
+
+        var branches = await host.Persistence.GetJoinBranchesAsync(joinId, ct);
+
+        fault.AttemptCount.Should().Be(2);
+        fault.InjectedFailureCount.Should().Be(1);
+        branches.Should().ContainSingle().Which.Id.Should().Be(branchId);
+    }
+
+    [Fact]
+    public virtual async Task reading_inside_a_caller_transaction_does_not_retry_a_deadlock()
+    {
+        var ct = AbortToken;
+        var fault = new _CountingReadFaultInterceptor(
+            command => command.CommandText.Contains("join", StringComparison.OrdinalIgnoreCase),
+            failuresToInject: 1,
+            CreateTransientClaimFailure
+        );
+        await using var host = await fixture.StartHostAsync(
+            "read-caller-tx-no-retry",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var isRetryingStrategy = await _UsesRetryingExecutionStrategyAsync(host.Services, ct);
+        var joinId = Guid.NewGuid();
+        fault.Arm();
+
+        using var scope = new TransactionScope(
+            TransactionScopeOption.Required,
+            TransactionScopeAsyncFlowOption.Enabled
+        );
+
+        var act = () => host.Persistence.GetJoinBranchesAsync(joinId, ct);
+        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
+
+        if (isRetryingStrategy)
+        {
+            // EF Core's retrying execution strategies reject ambient TransactionScope before executing any command.
+            ex.Should().BeOfType<InvalidOperationException>();
+            fault.AttemptCount.Should().Be(0);
+        }
+        else
+        {
+            _ContainsInjectedFailure(ex).Should().BeTrue();
+            fault.AttemptCount.Should().Be(1, "a deadlock inside a caller's transaction must not retry on its own");
+        }
+    }
+
+    [Fact]
+    public virtual async Task reading_does_not_multiply_retries_beyond_configured_limit()
+    {
+        var ct = AbortToken;
+        var fault = new _CountingReadFaultInterceptor(
+            command => command.CommandText.Contains("join", StringComparison.OrdinalIgnoreCase),
+            failuresToInject: int.MaxValue,
+            CreateTransientClaimFailure
+        );
+        await using var host = await fixture.StartHostAsync(
+            "read-retry-bounded",
+            start: false,
+            interceptor: fault,
+            cancellationToken: ct
+        );
+        var isRetryingStrategy = await _UsesRetryingExecutionStrategyAsync(host.Services, ct);
+        var joinId = Guid.NewGuid();
+        fault.Arm();
+
+        var act = () => host.Persistence.GetJoinBranchesAsync(joinId, ct);
+        var ex = (await act.Should().ThrowAsync<Exception>()).Which;
+
+        if (isRetryingStrategy)
+        {
+            // EnableRetryOnFailure(1) executes 1 initial attempt + 1 retry; the store must not multiply that by 5.
+            ex.Should().BeOfType<RetryLimitExceededException>();
+            fault.AttemptCount.Should().Be(2);
+        }
+        else
+        {
+            _ContainsInjectedFailure(ex).Should().BeTrue();
+            fault.AttemptCount.Should().Be(5);
+        }
+    }
+
+    private static async Task<bool> _UsesRetryingExecutionStrategyAsync(
+        IServiceProvider services,
+        CancellationToken cancellationToken
+    )
+    {
+        var factory = services.GetRequiredService<IDbContextFactory<JobsDbContext>>();
+        await using var context = await factory.CreateDbContextAsync(cancellationToken);
+        return context.Database.CreateExecutionStrategy().RetriesOnFailure;
+    }
+
+    private bool _ContainsInjectedFailure(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (IsInjectedFailure(current))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -239,6 +373,42 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
                 && Interlocked.CompareExchange(ref _state, _Fired, _Armed) == _Armed
                 ? throw createFailure()
                 : base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class _CountingReadFaultInterceptor(
+        Func<DbCommand, bool> matches,
+        int failuresToInject,
+        Func<Exception> createFailure
+    ) : DbCommandInterceptor
+    {
+        private int _armed;
+        private int _attempts;
+        private int _injectedFailures;
+
+        public int AttemptCount => Volatile.Read(ref _attempts);
+
+        public int InjectedFailureCount => Volatile.Read(ref _injectedFailures);
+
+        public void Arm() => Volatile.Write(ref _armed, 1);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (Volatile.Read(ref _armed) == 1 && matches(command))
+            {
+                if (Interlocked.Increment(ref _attempts) <= failuresToInject)
+                {
+                    Interlocked.Increment(ref _injectedFailures);
+                    throw createFailure();
+                }
+            }
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
 

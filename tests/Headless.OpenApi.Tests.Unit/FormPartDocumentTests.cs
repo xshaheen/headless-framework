@@ -209,10 +209,11 @@ public sealed class FormPartDocumentTests : TestBase
         ((int)properties["Age"]!["maximum"]!).Should().Be(120);
     }
 
-    private static Task<JsonNode> _GetMvcDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(_ConfigureMvcServices, app => app.MapControllers(), "v1", AbortToken);
-    }
+    private static readonly SharedDocuments _MvcDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(_ConfigureMvcServices, app => app.MapControllers(), ["v1"], cancellationToken)
+    );
+
+    private static Task<JsonNode> _GetMvcDocumentAsync() => _MvcDocuments.ReadAsync("v1", AbortToken);
 
     private static void _ConfigureMvcServices(WebApplicationBuilder builder)
     {

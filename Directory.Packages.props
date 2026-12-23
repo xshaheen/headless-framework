@@ -180,6 +180,9 @@
     <PackageVersion Include="tusdotnet" Version="2.13.0" />
     <PackageVersion Include="Twilio" Version="8.3.0" />
     <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.4" />
+    <!-- Transitive-only pin: KubernetesClient and DeviceDetector.NET bring 18.1.0, which carries GHSA-r5w3-c3gf-w53h (NU1903,
+         stack exhaustion). 18.1.2 is the first patched release. Drop this pin once both request 18.1.2 or later. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <!--
     Versions only tests, demos, and benchmarks reference. Transitive pinning writes every pin a project can see into

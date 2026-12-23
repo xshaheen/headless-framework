@@ -208,6 +208,10 @@ public sealed class SqlServerJobsClaimsCollection : ICollectionFixture<SqlServer
 [CollectionDefinition]
 public sealed class SqlServerJobsSchedulingCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
 
+/// <summary>The signal and compensation suites, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerJobsSignalsCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;
+
 /// <summary>The keyed-scheduling, schedule-position, seed, and claim-index suites, on a database of their own.</summary>
 [CollectionDefinition]
 public sealed class SqlServerJobsKeyedCollection : ICollectionFixture<SqlServerJobsCoordinationFixture>;

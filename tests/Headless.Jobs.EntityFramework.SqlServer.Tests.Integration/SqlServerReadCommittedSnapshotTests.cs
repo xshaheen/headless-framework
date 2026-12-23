@@ -30,6 +30,11 @@ public sealed class SqlServerReadCommittedSnapshotFixture
     }
 }
 
+/// <summary>The decision, signal, and compensation suites under READ_COMMITTED_SNAPSHOT, on a database of their own.</summary>
+[CollectionDefinition]
+public sealed class SqlServerReadCommittedSnapshotSignalsCollection
+    : ICollectionFixture<SqlServerReadCommittedSnapshotFixture>;
+
 [Collection<SqlServerReadCommittedSnapshotFixture>]
 public sealed class SqlServerReadCommittedSnapshotChainConformanceTests(SqlServerReadCommittedSnapshotFixture fixture)
     : SqlServerChainConformanceTestsBase<SqlServerReadCommittedSnapshotFixture>(fixture);
@@ -44,16 +49,16 @@ public sealed class SqlServerReadCommittedSnapshotStepValuesConformanceTests(
     SqlServerReadCommittedSnapshotFixture fixture
 ) : JobsStepValuesConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
 
-[Collection<SqlServerReadCommittedSnapshotFixture>]
+[Collection<SqlServerReadCommittedSnapshotSignalsCollection>]
 public sealed class SqlServerReadCommittedSnapshotDecisionConformanceTests(
     SqlServerReadCommittedSnapshotFixture fixture
 ) : JobsDecisionConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
 
-[Collection<SqlServerReadCommittedSnapshotFixture>]
+[Collection<SqlServerReadCommittedSnapshotSignalsCollection>]
 public sealed class SqlServerReadCommittedSnapshotSignalConformanceTests(SqlServerReadCommittedSnapshotFixture fixture)
     : JobsSignalConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);
 
-[Collection<SqlServerReadCommittedSnapshotFixture>]
+[Collection<SqlServerReadCommittedSnapshotSignalsCollection>]
 public sealed class SqlServerReadCommittedSnapshotCompensationConformanceTests(
     SqlServerReadCommittedSnapshotFixture fixture
 ) : JobsCompensationConformanceTests<SqlServerReadCommittedSnapshotFixture>(fixture);

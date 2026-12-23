@@ -15,17 +15,7 @@ namespace Tests;
 
 public sealed class HeadlessOpenApiDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync() =>
-        OpenApiTestHost.GetDocumentAsync(
-            builder =>
-            {
-                SampleApi.AddServices(builder);
-                builder.Services.AddHeadlessOpenApi();
-            },
-            SampleApi.Map,
-            "v1",
-            AbortToken
-        );
+    private static Task<JsonNode> _GetDocumentAsync() => SampleApi.Documents.ReadAsync("v1", AbortToken);
 
     [Fact]
     public async Task should_emit_openapi_31_with_the_product_title_and_response_conventions()
@@ -609,8 +599,9 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     [Fact]
     public async Task should_skip_numbered_operation_ids_that_are_already_taken()
     {
-        var first = await _GetDocumentAsync();
-        var second = await _GetDocumentAsync();
+        // Two builds, because the numbers have to come out the same in each.
+        var first = (await SampleApi.Documents.BuildAsync(AbortToken))["v1"];
+        var second = (await SampleApi.Documents.BuildAsync(AbortToken))["v1"];
 
         foreach (var document in new[] { first, second })
         {

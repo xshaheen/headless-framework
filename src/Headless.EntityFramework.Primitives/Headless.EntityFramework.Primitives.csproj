@@ -20,5 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.EntityFramework" />
+    <InternalsVisibleTo Include="Headless.EntityFramework.PostgreSql" />
+    <InternalsVisibleTo Include="Headless.EntityFramework.SqlServer" />
   </ItemGroup>
 </Project>

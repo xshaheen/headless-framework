@@ -801,6 +801,15 @@
           "Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore": "[10.0.16, )"
         }
       },
+      "headless.entityframework.postgresql": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.EntityFramework.Primitives": "[1.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )",
+          "Npgsql.EntityFrameworkCore.PostgreSQL": "[10.0.4, )"
+        }
+      },
       "headless.entityframework.primitives": {
         "type": "Project",
         "dependencies": {
@@ -814,6 +823,15 @@
           "Microsoft.EntityFrameworkCore": "[10.0.16, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )"
+        }
+      },
+      "headless.entityframework.sqlserver": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.EntityFramework.Primitives": "[1.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )",
+          "Microsoft.EntityFrameworkCore.SqlServer": "[10.0.16, )"
         }
       },
       "headless.entityframework.testing": {
@@ -830,6 +848,8 @@
           "AwesomeAssertions.Json": "[9.0.0, )",
           "Bogus": "[35.6.5, )",
           "Headless.EntityFramework": "[1.0.0, )",
+          "Headless.EntityFramework.PostgreSql": "[1.0.0, )",
+          "Headless.EntityFramework.SqlServer": "[1.0.0, )",
           "Headless.EntityFramework.Testing": "[1.0.0, )",
           "Headless.MultiTenancy": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",

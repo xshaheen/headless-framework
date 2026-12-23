@@ -505,7 +505,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
     {
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync("chain-future", ct);
-        var future = DateTime.UtcNow.AddSeconds(3);
+        // An hour away, so a slow machine cannot reach it before the "still future" check below.
+        var future = DateTime.UtcNow.AddHours(1);
         var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
         builder.Root.Then(_Payload("future-child"), executionTime: new DateTimeOffset(future));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
@@ -531,7 +532,12 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             .Should()
             .NotContain(x => x.Id == childId);
 
-        // Once its own time passes, the open parent gate lets it be claimed (bounded poll, no fixed sleep).
+        // Once its own time passes, the open parent gate lets it be claimed.
+        _ = await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"ExecutionTime\" = {fixture.UtcNowOffsetSqlExpression(-60)} WHERE \"Id\" = @id;",
+            ct,
+            ("@id", childId)
+        );
         (await _PollTimedOutUntilClaimedAsync(host.Persistence, childId, ct))
             .Should()
             .NotBeNull("the future child must run once its own execution time arrives");

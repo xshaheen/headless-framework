@@ -1546,7 +1546,7 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 .PHONY: test-affected-integration
-# Agent-run and local only: CI runs no integration suite. verify-affected already gates the packages without an
+# Agent-run and local only: CI's integration workflows are advisory and collect no coverage. verify-affected already gates the packages without an
 # integration project, so this target judges only the edited packages that own one: it runs every unit suite that
 # references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
 # holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
@@ -1683,6 +1683,22 @@ test-messaging-integration: ## Run the messaging integration suites with no retr
 .PHONY: messaging-integration-scope
 messaging-integration-scope: ## Print the messaging integration run's selection for EVENT (pull_request|push|schedule|workflow_dispatch); a pull request or push diffs against BASE.
 	@$(PYTHON) -I scripts/messaging-integration-scope.py select --event "$(EVENT)" --base "$(BASE)" $(if $(CHAOS_PROFILE),--chaos-profile "$(CHAOS_PROFILE)",)
+
+# integration.yml: every integration suite the messaging workflow does not run. The scope job picks and shards them; each
+# shard builds its suites once through a solution filter and runs them with no retries and no coverage.
+.PHONY: integration-scope
+integration-scope: ## Print the integration workflow's suites, in shards, for EVENT (pull_request|schedule|workflow_dispatch); a pull request diffs against BASE.
+	@$(PYTHON) -I scripts/integration-scope.py --event "$(EVENT)" --base "$(BASE)"
+
+INTEGRATION_PROJECTS ?=
+CI_INTEGRATION_DIR ?= $(TEST_RESULTS_DIR)/integration
+.PHONY: ci-integration
+ci-integration: ## CI: build INTEGRATION_PROJECTS (paths, space separated) once and run them with TRX reports (needs Docker).
+	@test -n "$(strip $(INTEGRATION_PROJECTS))" || { echo "INTEGRATION_PROJECTS is required; make integration-scope prints the shards." >&2; exit 2; }
+	@mkdir -p "$(CI_INTEGRATION_DIR)"
+	@$(GRAPH) solution-filter --out "$(CI_INTEGRATION_DIR)/integration.slnf" --solution "$(SOLUTION)" $(foreach project,$(INTEGRATION_PROJECTS),--project "$(project)")
+	@$(MAKE) --no-print-directory rebuild SOLUTION="$(CI_INTEGRATION_DIR)/integration.slnf"
+	@$(MAKE) --no-print-directory ci-test CI_TEST_SOLUTION="$(CI_INTEGRATION_DIR)/integration.slnf" CI_COVERAGE=false TEST_RESULTS_DIR="$(CI_INTEGRATION_DIR)" CI_TEST_ARGS="--report-trx $(AFFECTED_TIMEOUT_ARGS)"
 
 .PHONY: messaging-drift-report
 messaging-drift-report: ## Label simulator drift apart from provider failures in a messaging integration run's TRX files and conformance export under MESSAGING_DRIFT_REPORT_ROOT; writes summary.md there and exits 3 on drift.

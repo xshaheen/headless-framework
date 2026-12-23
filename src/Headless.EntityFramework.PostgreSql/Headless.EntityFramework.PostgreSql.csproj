@@ -1,0 +1,15 @@
+<Project Sdk="Headless.NET.Sdk">
+  <PropertyGroup>
+    <Description>Row-lock queries for Entity Framework Core on PostgreSQL.</Description>
+    <PackageTags>headless;entity-framework;ef-core;postgresql;row-lock;dotnet</PackageTags>
+    <RootNamespace>Headless.EntityFramework.PostgreSql</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Headless.Checks\Headless.Checks.csproj" />
+    <ProjectReference Include="..\Headless.EntityFramework.Primitives\Headless.EntityFramework.Primitives.csproj" />
+  </ItemGroup>
+</Project>

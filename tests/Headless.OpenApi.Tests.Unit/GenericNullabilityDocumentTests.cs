@@ -395,9 +395,8 @@ public sealed class GenericNullabilityDocumentTests : TestBase
         }
     }
 
-    private static Task<JsonNode> _GetMvcDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _MvcDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -408,10 +407,12 @@ public sealed class GenericNullabilityDocumentTests : TestBase
                 builder.Services.AddHeadlessOpenApi();
             },
             app => app.MapControllers(),
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetMvcDocumentAsync() => _MvcDocuments.ReadAsync("v1", AbortToken);
 
     private static string? _ResponseReference(JsonNode document, string path)
     {

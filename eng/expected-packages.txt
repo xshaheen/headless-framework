@@ -91,7 +91,9 @@ Headless.Encryption.PostgreSql
 Headless.Encryption.SqlServer
 Headless.EntityFramework
 Headless.EntityFramework.Messaging
+Headless.EntityFramework.PostgreSql
 Headless.EntityFramework.Primitives
+Headless.EntityFramework.SqlServer
 Headless.EntityFramework.Testing
 Headless.Extensions
 Headless.Features

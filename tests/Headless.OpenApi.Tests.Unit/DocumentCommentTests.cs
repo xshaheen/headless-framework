@@ -20,9 +20,8 @@ namespace Tests;
 /// </summary>
 public sealed class DocumentCommentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -33,10 +32,12 @@ public sealed class DocumentCommentTests : TestBase
                 builder.Services.AddHeadlessOpenApi();
             },
             app => app.MapControllers(),
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Fact]
     public async Task should_describe_a_type_and_its_properties_from_their_xml_comments()
@@ -183,19 +184,20 @@ public sealed class DocumentCommentTests : TestBase
         }
     }
 
-    private static Task<JsonNode> _GetCommentTagsDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _CommentTagsDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder => builder.Services.AddHeadlessOpenApi(),
             app =>
             {
                 app.MapGet("/tags", () => "").Produces<CommentTags>();
                 app.MapGet("/errors", () => "").Produces<ErrorDescriptor>();
             },
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetCommentTagsDocumentAsync() => _CommentTagsDocuments.ReadAsync("v1", AbortToken);
 }
 
 /// <summary>Uses <c>code</c>, or <see langword="null"/> when unset.</summary>
