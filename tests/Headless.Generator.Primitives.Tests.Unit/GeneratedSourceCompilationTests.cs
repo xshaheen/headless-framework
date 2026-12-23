@@ -5,6 +5,7 @@ using System.Data;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text;
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Serialization;
 using Headless.Generator.Primitives;
@@ -391,6 +392,279 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         _XmlRoundTrip(priceType, price).Should().Be(price);
     }
 
+    [Fact]
+    public void should_validate_null_as_the_wrapped_primitive_when_a_nested_primitive_is_constructed()
+    {
+        // given: only the wrapped OrderId refuses null
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [IdPrefix("ord-")]
+            public sealed partial class OrderId : IPrimitive<string>;
+
+            public sealed partial class PriorityOrderId : IPrimitive<OrderId>
+            {
+                public static PrimitiveValidationResult Validate(OrderId value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.PriorityOrderId", throwOnError: true)!;
+
+        // then
+        foreach (var refused in new[] { null, "inv-1" })
+        {
+            FluentActions
+                .Invoking(() => Activator.CreateInstance(type, refused))
+                .Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<InvalidPrimitiveValueException>();
+        }
+    }
+
+    [Theory]
+    [InlineData("UserId id = \"usr-1\";", "CS0266")]
+    [InlineData("string text = account;", "CS0266")]
+    [InlineData("Lookup(account);", "CS1503")]
+    [InlineData("_ = account == user;", "CS0019")]
+    [InlineData("_ = user == \"usr-1\";", "CS0019")]
+    [InlineData("UserId id = account;", "CS0029")]
+    [InlineData("_ = (UserId)account;", "CS0030")]
+    [InlineData("Quantity quantity = 1;", "CS0266")]
+    [InlineData("int number = new Quantity(1);", "CS0266")]
+    public void should_not_compile_when_a_raw_value_or_another_primitive_stands_in_for_a_primitive(
+        string statement,
+        string expectedError
+    )
+    {
+        // when
+        var (diagnostics, _) = _Compile("Billing.Domain", _ConversionSource(statement));
+
+        // then
+        diagnostics
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .Select(d => d.Id)
+            .Should()
+            .Equal([expectedError]);
+    }
+
+    [Theory]
+    [InlineData("var id = (UserId)\"usr-1\"; Lookup((string)id);")]
+    [InlineData("Lookup(user.GetUnderlyingPrimitiveValue());")]
+    [InlineData("string? none = null; var id = (UserId?)none; string? text = (string?)id;")]
+    [InlineData("var quantity = (Quantity)1; int number = (int)quantity;")]
+    [InlineData("_ = user == new UserId(\"usr-1\");")]
+    public void should_compile_when_the_conversion_is_written_out(string statement)
+    {
+        // when
+        var (diagnostics, _) = _Compile("Billing.Domain", _ConversionSource(statement));
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_create_a_prefixed_id_from_a_guid_and_refuse_a_value_without_the_prefix()
+    {
+        // given
+        var assembly = _LoadPrefixedIds();
+        var orderId = assembly.GetType("Billing.OrderId", throwOnError: true)!;
+        var guid = new Guid("0f8fad5b-d9cb-469f-a165-70867728950e");
+
+        // when
+        var created = orderId.GetMethod("New", [typeof(Guid)])!.Invoke(null, [guid])!;
+
+        // then
+        orderId.GetField("Prefix")!.GetRawConstantValue().Should().Be("ord-");
+        created.ToString().Should().Be("ord-0f8fad5bd9cb469fa16570867728950e");
+        _TryCreate(orderId, "ord-1").Should().Be((true, null));
+
+        foreach (var refused in new[] { "inv-1", "ORD-1", "ord-", "", "1", null })
+        {
+            _TryCreate(orderId, refused).Should().Be((false, "Must start with 'ord-' followed by a value."));
+
+            FluentActions
+                .Invoking(() => Activator.CreateInstance(orderId, refused))
+                .Should()
+                .Throw<TargetInvocationException>()
+                .WithInnerExceptionExactly<InvalidPrimitiveValueException>();
+        }
+
+        FluentActions
+            .Invoking(() => JsonSerializer.Deserialize("\"inv-1\"", orderId))
+            .Should()
+            .Throw<JsonException>()
+            .WithMessage("*Must start with 'ord-'*");
+    }
+
+    [Fact]
+    public void should_check_the_prefix_and_the_declared_rules_when_a_prefixed_id_declares_validate()
+    {
+        // given
+        var assembly = _LoadPrefixedIds();
+        var invoiceId = assembly.GetType("Billing.InvoiceId", throwOnError: true)!;
+
+        // then
+        _TryCreate(invoiceId, "inv-1").Should().Be((true, null));
+        _TryCreate(invoiceId, "ord-1").Should().Be((false, "Must start with 'inv-' followed by a value."));
+        _TryCreate(invoiceId, "inv-0").Should().Be((false, "Zero is reserved"));
+    }
+
+    [Fact]
+    public void should_refuse_a_value_without_the_prefix_through_every_reader()
+    {
+        // given
+        var assembly = _LoadPrefixedIds();
+        var orderId = assembly.GetType("Billing.OrderId", throwOnError: true)!;
+        var dictionary = typeof(Dictionary<,>).MakeGenericType(orderId, typeof(int));
+        object create(string name) =>
+            Activator.CreateInstance(assembly.GetType($"Billing.Converters.OrderId{name}", throwOnError: true)!)!;
+        var typeConverter = (TypeConverter)create("TypeConverter");
+        var efConverter = (ValueConverter)create("ValueConverter");
+        var dapperHandler = create("DapperTypeHandler");
+        var dapperParse = dapperHandler.GetType().GetMethod("Parse", [typeof(object)])!;
+        var packed = MessagePackSerializer.Serialize("inv-1", cancellationToken: AbortToken);
+
+        var readers = new Dictionary<string, Action>(StringComparer.Ordinal)
+        {
+            ["parse"] = () => _Parse(orderId, "inv-1"),
+            ["json property name"] = () => JsonSerializer.Deserialize("{\"inv-1\":1}", dictionary),
+            ["type converter"] = () => typeConverter.ConvertFromInvariantString("inv-1"),
+            ["ef core"] = () => efConverter.ConvertFromProvider("inv-1"),
+            ["dapper"] = () => dapperParse.Invoke(dapperHandler, ["inv-1"]),
+            ["message pack"] = () => MessagePackSerializer.Deserialize(orderId, packed, cancellationToken: AbortToken),
+        };
+
+        // then
+        foreach (var (name, read) in readers)
+        {
+            var error = read.Should().Throw<Exception>(name).Which;
+
+            while (error.InnerException is { } inner)
+            {
+                error = inner;
+            }
+
+            error.Message.Should().Contain("Must start with 'ord-'", name);
+        }
+    }
+
+    [Fact]
+    public void should_not_compile_when_a_prefixed_id_implements_validate_explicitly()
+    {
+        // given: generating a second Validate would silently skip this one
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [IdPrefix("inv-")]
+            public sealed partial class InvoiceId : IPrimitive<string>
+            {
+                static PrimitiveValidationResult IPrimitive<string>.Validate(string value) => "Always refused";
+            }
+            """;
+
+        // when
+        var (diagnostics, _) = _Compile("Billing.Domain", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Select(d => d.Id).Should().Equal(["CS0103"]);
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    public void should_generate_the_json_converter_unless_the_project_turns_it_off(string? property, bool expected)
+    {
+        // given
+        var compilation = GeneratorCompilation.Create(
+            "Billing.Domain",
+            [("primitives.cs", _PrimitiveSource("Billing", "Amount", "int"))],
+            _References.Value
+        );
+
+        // when
+        CSharpGeneratorDriver
+            .Create(new PrimitiveGenerator())
+            .WithUpdatedAnalyzerConfigOptions(new TestHelpers.JsonPropertyOptionsProvider(property))
+            .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _, AbortToken);
+
+        // then
+        (output.GetTypeByMetadataName("Billing.Converters.AmountJsonConverter") is not null).Should().Be(expected);
+        (output.GetTypeByMetadataName("Billing.Converters.AmountTypeConverter") is not null).Should().BeFalse();
+    }
+
+    private static string _ConversionSource(string statement) => $$"""
+        #nullable enable
+        using Headless.Generator.Primitives;
+
+        namespace Billing;
+
+        public sealed partial class UserId : IPrimitive<string>
+        {
+            public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+        }
+
+        public sealed partial class AccountId : IPrimitive<string>
+        {
+            public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+        }
+
+        public readonly partial struct Quantity : IPrimitive<int>
+        {
+            public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+        }
+
+        public static class Caller
+        {
+            private static void Lookup(string text) { }
+
+            public static void Run(UserId user, AccountId account)
+            {
+                {{statement}}
+            }
+        }
+        """;
+
+    private static Assembly _LoadPrefixedIds()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Billing;
+
+            [IdPrefix("ord-")]
+            public sealed partial class OrderId : IPrimitive<string>;
+
+            [IdPrefix("inv-")]
+            public sealed partial class InvoiceId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) =>
+                    value == "inv-0" ? "Zero is reserved" : PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        return _Load(compilation);
+    }
+
+    private static (bool Created, string? Error) _TryCreate(Type primitiveType, string? value)
+    {
+        var method = primitiveType.GetMethods().Single(m => m.Name is "TryCreate" && m.GetParameters().Length == 3);
+        object?[] arguments = [value, null, null];
+        var created = (bool)method.Invoke(null, arguments)!;
+
+        return (created, (string?)arguments[2]);
+    }
+
     private static object _Parse(Type primitiveType, string text) =>
         primitiveType
             .GetMethod("Parse", BindingFlags.Public | BindingFlags.Static, [typeof(string), typeof(IFormatProvider)])!
@@ -406,7 +680,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         var conversion = primitiveType
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Single(m =>
-                string.Equals(m.Name, "op_Implicit", StringComparison.Ordinal)
+                string.Equals(m.Name, "op_Explicit", StringComparison.Ordinal)
                 && m.GetParameters()[0].ParameterType == nullableParent
             );
 

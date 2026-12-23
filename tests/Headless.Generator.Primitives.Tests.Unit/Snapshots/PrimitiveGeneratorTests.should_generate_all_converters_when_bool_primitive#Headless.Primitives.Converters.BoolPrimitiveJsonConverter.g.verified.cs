@@ -26,7 +26,7 @@ public sealed class BoolPrimitiveJsonConverter : JsonConverter<BoolPrimitive>
     {
         try
         {
-            return JsonInternalConverters.BooleanConverter.Read(ref reader, typeToConvert, options);
+            return (BoolPrimitive)JsonInternalConverters.BooleanConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class BoolPrimitiveJsonConverter : JsonConverter<BoolPrimitive>
     {
         try
         {
-            return JsonInternalConverters.BooleanConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (BoolPrimitive)JsonInternalConverters.BooleanConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

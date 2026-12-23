@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "LongPrimitive"/></summary>
 public sealed class LongPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<LongPrimitive, long>
 {
-    public LongPrimitiveValueConverter() : base(v => v, v => v) { }
+    public LongPrimitiveValueConverter() : base(v => (long)v, v => (LongPrimitive)v) { }
 
-    public LongPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public LongPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (long)v, v => (LongPrimitive)v, mappingHints) { }
 }

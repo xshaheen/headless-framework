@@ -44,7 +44,20 @@ public sealed class PrimitiveGeneratorTests
 
         ids.Should().OnlyHaveUniqueItems();
         ids.Should()
-            .BeEquivalentTo("HF1000", "HF1001", "HF1002", "HF1004", "HF1005", "HF1012", "HF1013", "HF1015", "HF1016");
+            .BeEquivalentTo(
+                "HF1000",
+                "HF1001",
+                "HF1002",
+                "HF1004",
+                "HF1005",
+                "HF1006",
+                "HF1007",
+                "HF1008",
+                "HF1012",
+                "HF1013",
+                "HF1015",
+                "HF1016"
+            );
     }
 
     [Fact]
@@ -217,7 +230,7 @@ public sealed class PrimitiveGeneratorTests
                 public readonly partial struct Price : IPrimitive<Amount>
                 {
                     public static PrimitiveValidationResult Validate(Amount value) =>
-                        value < 0m ? "Price must not be negative" : PrimitiveValidationResult.Ok;
+                        (decimal)value < 0m ? "Price must not be negative" : PrimitiveValidationResult.Ok;
                 }
             }
             """;

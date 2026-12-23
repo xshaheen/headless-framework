@@ -26,7 +26,7 @@ public sealed class TimeSpanPrimitiveJsonConverter : JsonConverter<TimeSpanPrimi
     {
         try
         {
-            return JsonInternalConverters.TimeSpanConverter.Read(ref reader, typeToConvert, options);
+            return (TimeSpanPrimitive)JsonInternalConverters.TimeSpanConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class TimeSpanPrimitiveJsonConverter : JsonConverter<TimeSpanPrimi
     {
         try
         {
-            return JsonInternalConverters.TimeSpanConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (TimeSpanPrimitive)JsonInternalConverters.TimeSpanConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

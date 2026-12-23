@@ -191,7 +191,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         };
 
         // when: grant to user
-        await permissionManager.GrantToUserAsync(somePermission.Name, userId, AbortToken);
+        await permissionManager.GrantToUserAsync(somePermission.Name, userId.ToString(), AbortToken);
 
         // then: user has permission
         var permission = await permissionManager.GetAsync(
@@ -243,7 +243,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         permission.Providers.Should().ContainSingle();
 
         // when: also grant to user
-        await permissionManager.GrantToUserAsync(somePermission.Name, userId, AbortToken);
+        await permissionManager.GrantToUserAsync(somePermission.Name, userId.ToString(), AbortToken);
 
         // then: permission still granted, multiple providers
         permission = await permissionManager.GetAsync(somePermission.Name, currentUser, cancellationToken: AbortToken);
@@ -341,7 +341,11 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         host2Permissions.Should().ContainSingle(x => x.Name == host2Permission);
 
         // when: change dynamic permission value in host1
-        await permissionManager1.GrantToUserAsync(host2Permission, currentUser.UserId, cancellationToken: AbortToken);
+        await permissionManager1.GrantToUserAsync(
+            host2Permission,
+            currentUser.UserId.ToString(),
+            cancellationToken: AbortToken
+        );
 
         // then: dynamic permission value should be available in both hosts
         (await permissionManager1.GetAsync(host2Permission, currentUser, cancellationToken: AbortToken))
@@ -354,7 +358,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         // when: change dynamic permission value in host2
         await permissionManager2.RevokeFromUserAsync(
             host2Permission,
-            currentUser.UserId,
+            currentUser.UserId.ToString(),
             cancellationToken: AbortToken
         );
 
@@ -523,7 +527,7 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         // when — grant parent and dependency to role, but explicitly prohibit the child on the user
         await permissionManager.GrantToRoleAsync("Orders.Manage", "RefundAgent", AbortToken);
         await permissionManager.GrantToRoleAsync("Payments.View", "RefundAgent", AbortToken);
-        await permissionManager.RevokeFromUserAsync("Orders.Refund", userId, AbortToken);
+        await permissionManager.RevokeFromUserAsync("Orders.Refund", userId.ToString(), AbortToken);
 
         // then — explicit prohibition wins regardless of granted parent and dependencies
         (await permissionManager.IsGrantedAsync(user, "Orders.Manage", AbortToken)).Should().BeTrue();

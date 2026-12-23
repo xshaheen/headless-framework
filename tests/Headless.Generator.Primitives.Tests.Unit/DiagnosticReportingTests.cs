@@ -152,6 +152,132 @@ public sealed class DiagnosticReportingTests : TestBase
         generated.Should().BeEmpty();
     }
 
+    [Fact]
+    public void should_report_an_id_prefix_on_a_primitive_that_does_not_wrap_string_at_the_attribute()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            [IdPrefix("cnt-")]
+            public sealed partial class Count : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, _, compilationErrors) = _Run(source);
+
+        var error = diagnostics.Should().ContainSingle(d => d.Severity == DiagnosticSeverity.Error).Which;
+        error.Id.Should().Be("HF1006");
+        _Text(source, error).Should().Be("IdPrefix(\"cnt-\")");
+        compilationErrors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_report_an_id_prefix_on_a_primitive_that_wraps_another_primitive()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            public sealed partial class OrderId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+
+            [IdPrefix("pri-")]
+            public sealed partial class PriorityOrderId : IPrimitive<OrderId>
+            {
+                public static PrimitiveValidationResult Validate(OrderId value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, _, compilationErrors) = _Run(source);
+
+        diagnostics.Should().ContainSingle(d => d.Severity == DiagnosticSeverity.Error).Which.Id.Should().Be("HF1006");
+        compilationErrors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_not_report_a_prefixed_id_as_overlapping_itself_when_each_part_has_a_base_list()
+    {
+        const string source = """
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            [IdPrefix("ord-")]
+            public sealed partial class OrderId : IPrimitive<string>;
+
+            public sealed partial class OrderId : IPrimitive;
+            """;
+
+        var (diagnostics, _, compilationErrors) = _Run(source);
+
+        diagnostics.Should().BeEmpty();
+        compilationErrors.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("\"ord -\"")]
+    [InlineData("null!")]
+    public void should_report_an_id_prefix_that_is_empty_or_has_whitespace_at_the_attribute(string prefix)
+    {
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            [IdPrefix({{prefix}})]
+            public sealed partial class OrderId : IPrimitive<string>
+            {
+                public static PrimitiveValidationResult Validate(string value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        var (diagnostics, _, compilationErrors) = _Run(source);
+
+        diagnostics.Should().ContainSingle().Which.Id.Should().Be("HF1007");
+        _Text(source, diagnostics[0]).Should().Be($"IdPrefix({prefix})");
+        compilationErrors.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("ord-", "ord-")]
+    [InlineData("ord-", "ord-item-")]
+    public void should_report_an_id_prefix_that_another_id_would_accept(string shorter, string longer)
+    {
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Demo;
+
+            [IdPrefix("{{longer}}")]
+            public sealed partial class OrderItemId : IPrimitive<string>;
+
+            [IdPrefix("{{shorter}}")]
+            public sealed partial class OrderId : IPrimitive<string>;
+
+            [IdPrefix("inv-")]
+            public sealed partial class InvoiceId : IPrimitive<string>;
+            """;
+
+        var (diagnostics, _, compilationErrors) = _Run(source);
+
+        diagnostics.Should().ContainSingle().Which.Id.Should().Be("HF1008");
+        _Text(source, diagnostics[0]).Should().Be($"IdPrefix(\"{longer}\")");
+        diagnostics[0]
+            .GetMessage(CultureInfo.InvariantCulture)
+            .Should()
+            .Contain("Demo.OrderId")
+            .And.Contain("Demo.OrderItemId");
+        compilationErrors.Should().BeEmpty();
+    }
+
     private static (ImmutableArray<Diagnostic> Diagnostics, string[] Generated, Diagnostic[] CompilationErrors) _Run(
         string source
     )

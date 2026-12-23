@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "CharPrimitive"/></summary>
 public sealed class CharPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<CharPrimitive, char>
 {
-    public CharPrimitiveValueConverter() : base(v => v, v => v) { }
+    public CharPrimitiveValueConverter() : base(v => (char)v, v => (CharPrimitive)v) { }
 
-    public CharPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public CharPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (char)v, v => (CharPrimitive)v, mappingHints) { }
 }

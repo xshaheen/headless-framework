@@ -5,6 +5,7 @@ using Headless.Generator.Primitives.Extensions;
 using Headless.Generator.Primitives.Models;
 using Headless.Generator.Primitives.Shared;
 using Headless.SourceGenerators;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Headless.Generator.Primitives.Helpers;
 
@@ -90,7 +91,7 @@ internal static class MethodGeneratorEmitter
         }
 
         builder
-            .AppendLine("var validationResult = Validate(value);")
+            .AppendLine($"var validationResult = {data.ValidationMethodName}(value);")
             .NewLine()
             .AppendLine("if (!validationResult.IsValid)")
             .OpenBracket()
@@ -99,7 +100,7 @@ internal static class MethodGeneratorEmitter
             .AppendLine("return false;")
             .CloseBracket()
             .NewLine()
-            .AppendLine("result = new (value, false);")
+            .AppendLine($"result = new ({data.UnwrapParent("value")}, false);")
             .AppendLine("errorMessage = null;")
             .AppendLine("return true;")
             .CloseBracket()
@@ -113,7 +114,7 @@ internal static class MethodGeneratorEmitter
         builder
             .AppendLine($"public void ValidateOrThrow({primitiveType} value)")
             .OpenBracket()
-            .AppendLine("var result = Validate(value);")
+            .AppendLine($"var result = {data.ValidationMethodName}(value);")
             .NewLine()
             .AppendLine("if (!result.IsValid)")
             .OpenBracket()
@@ -122,10 +123,60 @@ internal static class MethodGeneratorEmitter
             .CloseBracket();
     }
 
-    /// <summary>Generates implicit operators for a specified class.</summary>
+    /// <summary>Generates the prefix constant, the factory, and the prefix check of an ID with <c>[IdPrefix]</c>.</summary>
+    /// <param name="builder">The source code builder.</param>
+    /// <param name="data">The generator data containing type information.</param>
+    /// <param name="prefix">The declared prefix.</param>
+    internal static void GenerateIdPrefixMembers(this SourceCodeBuilder builder, GeneratorData data, string prefix)
+    {
+        builder
+            .AppendSummary("The prefix every value of this ID starts with.")
+            .AppendLine($"public const string Prefix = {SymbolDisplay.FormatLiteral(prefix, quote: true)};")
+            .NewLine();
+
+        builder
+            .AppendSummary("Creates an ID from the prefix followed by the 32 hexadecimal digits of the GUID.")
+            .AppendParamDescription("id", "The GUID that makes the ID unique.")
+            .AppendLine(
+                $"public static {data.ClassName} New({TypeNames.Guid} id) => new(string.Concat(Prefix, id.ToString(\"N\")));"
+            )
+            .NewLine();
+
+        if (data.DeclaresValidate)
+        {
+            builder.AppendSummary("Checks the prefix, then the rules the type declares.");
+        }
+        else
+        {
+            builder.AppendInheritDoc();
+        }
+
+        var error = SymbolDisplay.FormatLiteral($"Must start with '{prefix}' followed by a value.", quote: true);
+
+        builder
+            .AppendLine(
+                $"{(data.DeclaresValidate ? "private" : "public")} static PrimitiveValidationResult {data.ValidationMethodName}(string value) =>"
+            )
+            .AppendIndentation()
+            .AppendLine(
+                "value is not null && value.Length > Prefix.Length && value.StartsWith(Prefix, global::System.StringComparison.Ordinal)"
+            )
+            .AppendIndentation()
+            .AppendIndentation()
+            .AppendLine($"? {(data.DeclaresValidate ? "Validate(value)" : "PrimitiveValidationResult.Ok")}")
+            .AppendIndentation()
+            .AppendIndentation()
+            .AppendLine($": PrimitiveValidationResult.Error({error});")
+            .NewLine();
+    }
+
+    /// <summary>
+    /// Generates the conversions between a primitive and the types it wraps. Every one is explicit: an implicit pair would
+    /// let a raw value pass as any primitive, and let two unrelated primitives meet through their shared underlying type.
+    /// </summary>
     /// <param name="builder">The SourceCodeBuilder for generating source code.</param>
     /// <param name="data">The GeneratorData for the class.</param>
-    internal static void GenerateImplicitOperators(this SourceCodeBuilder builder, GeneratorData data)
+    internal static void GenerateConversionOperators(this SourceCodeBuilder builder, GeneratorData data)
     {
         var primitiveName = data.ClassName;
         var primitiveTypeIsValueType = data.IsValueType;
@@ -137,21 +188,21 @@ internal static class MethodGeneratorEmitter
         {
             builder
                 .AppendSummary(
-                    $"Implicit conversion from <see cref = \"{underlyingFriendlyName}\"/> to <see cref = \"{primitiveName}\"/>"
+                    $"Explicit conversion from <see cref = \"{underlyingFriendlyName}\"/> to <see cref = \"{primitiveName}\"/>"
                 )
                 .AppendMethodAggressiveInliningAttribute()
-                .Append($"public static implicit operator {primitiveName}({underlyingFriendlyName} value)")
+                .Append($"public static explicit operator {primitiveName}({underlyingFriendlyName} value)")
                 .AppendLine(" => new(value);")
                 .NewLine();
         }
 
         builder
             .AppendSummary(
-                $"Implicit conversion from <see cref = \"{underlyingFriendlyName}\"/> (nullable) to <see cref = \"{primitiveName}\"/> (nullable)"
+                $"Explicit conversion from <see cref = \"{underlyingFriendlyName}\"/> (nullable) to <see cref = \"{primitiveName}\"/> (nullable)"
             )
             .AppendMethodAggressiveInliningAttribute()
             .AppendLine("[return: NotNullIfNotNull(nameof(value))]")
-            .Append($"public static implicit operator {primitiveName}?({underlyingFriendlyName}? value)")
+            .Append($"public static explicit operator {primitiveName}?({underlyingFriendlyName}? value)")
             .AppendLine($" => value is null ? null : new(value{(underlyingTypeIsValueType ? ".Value" : "")});")
             .NewLine();
 
@@ -160,21 +211,21 @@ internal static class MethodGeneratorEmitter
         {
             builder
                 .AppendSummary(
-                    $"Implicit conversion from <see cref = \"{primitiveName}\"/> to <see cref = \"{underlyingFriendlyName}\"/>"
+                    $"Explicit conversion from <see cref = \"{primitiveName}\"/> to <see cref = \"{underlyingFriendlyName}\"/>"
                 )
                 .AppendMethodAggressiveInliningAttribute()
-                .Append($"public static implicit operator {underlyingFriendlyName}({primitiveName} value)")
+                .Append($"public static explicit operator {underlyingFriendlyName}({primitiveName} value)")
                 .AppendLine($" => ({underlyingFriendlyName})value.{data.FieldName};")
                 .NewLine();
         }
 
         builder
             .AppendSummary(
-                $"Implicit conversion from <see cref = \"{primitiveName}\"/> (nullable) to <see cref = \"{underlyingFriendlyName}\"/> (nullable)"
+                $"Explicit conversion from <see cref = \"{primitiveName}\"/> (nullable) to <see cref = \"{underlyingFriendlyName}\"/> (nullable)"
             )
             .AppendMethodAggressiveInliningAttribute()
             .AppendLine("[return: NotNullIfNotNull(nameof(value))]")
-            .Append($"public static implicit operator {underlyingFriendlyName}?({primitiveName}? value)")
+            .Append($"public static explicit operator {underlyingFriendlyName}?({primitiveName}? value)")
             .AppendLine(
                 $" => value is null ? null : ({underlyingFriendlyName}?)value{(primitiveTypeIsValueType ? ".Value" : "")}.{data.FieldName};"
             )
@@ -189,11 +240,11 @@ internal static class MethodGeneratorEmitter
             {
                 builder
                     .AppendSummary(
-                        $"Implicit conversion from <see cref = \"{parentClassName}\"/> to <see cref = \"{primitiveName}\"/>"
+                        $"Explicit conversion from <see cref = \"{parentClassName}\"/> to <see cref = \"{primitiveName}\"/>"
                     )
                     .AppendMethodAggressiveInliningAttribute()
-                    .Append($"public static implicit operator {primitiveName}({parentClassName} value)")
-                    .AppendLine(" => new(value);")
+                    .Append($"public static explicit operator {primitiveName}({parentClassName} value)")
+                    .AppendLine($" => new(({underlyingFriendlyName})value);")
                     .NewLine();
             }
 
@@ -201,11 +252,11 @@ internal static class MethodGeneratorEmitter
             // operator itself and recurse until the stack overflows.
             builder
                 .AppendSummary(
-                    $"Implicit conversion from <see cref = \"{parentClassName}\"/> (nullable) to <see cref = \"{primitiveName}\"/> (nullable)"
+                    $"Explicit conversion from <see cref = \"{parentClassName}\"/> (nullable) to <see cref = \"{primitiveName}\"/> (nullable)"
                 )
                 .AppendMethodAggressiveInliningAttribute()
                 .AppendLine("[return: NotNullIfNotNull(nameof(value))]")
-                .Append($"public static implicit operator {primitiveName}?({parentClassName}? value)")
+                .Append($"public static explicit operator {primitiveName}?({parentClassName}? value)")
                 .AppendLine(
                     $" => value is null ? null : new(({underlyingFriendlyName})value{(parent.IsValueType ? ".Value" : "")});"
                 )
@@ -216,20 +267,20 @@ internal static class MethodGeneratorEmitter
         {
             builder
                 .AppendSummary(
-                    $"Implicit conversion from <see cref = \"{primitiveName}\"/> to <see cref = \"DateTime\"/>"
+                    $"Explicit conversion from <see cref = \"{primitiveName}\"/> to <see cref = \"DateTime\"/>"
                 )
                 .AppendMethodAggressiveInliningAttribute()
-                .Append($"public static implicit operator DateTime({primitiveName} value)")
+                .Append($"public static explicit operator DateTime({primitiveName} value)")
                 .AppendLine($" => (({underlyingFriendlyName})value.{data.FieldName}).ToDateTime();")
                 .NewLine();
 
             builder
                 .AppendSummary(
-                    $"Implicit conversion from <see cref = \"DateTime\"/> to <see cref = \"{primitiveName}\"/>"
+                    $"Explicit conversion from <see cref = \"DateTime\"/> to <see cref = \"{primitiveName}\"/>"
                 )
                 .AppendMethodAggressiveInliningAttribute()
-                .Append($"public static implicit operator {primitiveName}(DateTime value)")
-                .AppendLine($" => {data.UnderlyingType}.FromDateTime(value);")
+                .Append($"public static explicit operator {primitiveName}(DateTime value)")
+                .AppendLine($" => new({data.UnderlyingType}.FromDateTime(value));")
                 .NewLine();
         }
     }
@@ -454,28 +505,26 @@ internal static class MethodGeneratorEmitter
 
         if (isString)
         {
-            builder.AppendLine("s.ToString();");
+            builder.AppendLine("new(s.ToString());");
         }
         else if (isChar)
         {
             // char has no span overload of Parse or TryParse; a char is exactly one UTF-16 code unit.
             builder.AppendLine(
-                "s.Length == 1 ? s[0] : throw new global::System.FormatException(\"String must be exactly one character long.\");"
+                "new(s.Length == 1 ? s[0] : throw new global::System.FormatException(\"String must be exactly one character long.\"));"
             );
         }
         else if (isBool)
         {
-            builder.AppendLine("bool.Parse(s);");
+            builder.AppendLine("new(bool.Parse(s));");
         }
         else
         {
-            builder
-                .Append($"{underlyingType}.")
-                .AppendLineIfElse(
-                    format is null,
-                    "Parse(s, provider);",
-                    $"ParseExact(s, \"{_EscapeFormatString(format)}\", provider);"
-                );
+            var parsed = format is null
+                ? $"{underlyingType}.Parse(s, provider)"
+                : $"{underlyingType}.ParseExact(s, \"{_EscapeFormatString(format)}\", provider)";
+
+            builder.AppendLine($"new({data.UnwrapParent(parsed)});");
         }
 
         #endregion
@@ -490,7 +539,7 @@ internal static class MethodGeneratorEmitter
             .AppendMethodAggressiveInliningAttribute()
             .AppendLine(
                 isString
-                    ? $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => s ?? string.Empty;"
+                    ? $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => new(s ?? string.Empty);"
                     : $"public static {dataClassName} Parse(string s, {TypeNames.IFormatProvider}? provider) => Parse(s.AsSpan(), provider);"
             );
 
@@ -733,7 +782,7 @@ internal static class MethodGeneratorEmitter
             .Append("var value = reader.")
             .Append(method)
             .AppendLine("();")
-            .AppendLine("ValidateOrThrow(value);")
+            .AppendLine($"ValidateOrThrow({data.WrapInParent("value")});")
             .AppendLine("System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;")
             .AppendLine("System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;")
             .CloseBracket()

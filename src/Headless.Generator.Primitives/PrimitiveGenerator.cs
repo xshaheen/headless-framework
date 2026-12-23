@@ -73,7 +73,13 @@ public sealed class PrimitiveGenerator : IIncrementalGenerator
         context.RegisterDiagnosticsOutput(
             parseResults
                 .Collect()
-                .Select(static (results, _) => results.SelectMany(x => x.Diagnostics).ToEquatableArray())
+                .Select(
+                    static (results, _) =>
+                        results
+                            .SelectMany(x => x.Diagnostics)
+                            .Concat(Parser.FindOverlappingIdPrefixes(results))
+                            .ToEquatableArray()
+                )
                 .WithTrackingName(TrackingNames.Diagnostics)
         );
     }

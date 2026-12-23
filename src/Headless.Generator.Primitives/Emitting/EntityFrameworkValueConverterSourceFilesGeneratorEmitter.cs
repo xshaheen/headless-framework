@@ -49,11 +49,13 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
             $"{TypeNames.ValueConverter}<{data.ClassName}, {data.PrimitiveTypeFriendlyName}>"
         );
 
-        builder.AppendLine($"public {converterName}() : base(v => v, v => v)" + " { }");
+        var conversions = $"v => ({data.PrimitiveTypeFriendlyName})v, v => ({data.ClassName})v";
+
+        builder.AppendLine($"public {converterName}() : base({conversions})" + " { }");
         builder.NewLine();
 
         builder.AppendLine(
-            $"public {converterName}({TypeNames.ConverterMappingHints}? mappingHints = null) : base(v => v, v => v, mappingHints) {{ }}"
+            $"public {converterName}({TypeNames.ConverterMappingHints}? mappingHints = null) : base({conversions}, mappingHints) {{ }}"
         );
 
         builder.CloseBracket();

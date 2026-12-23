@@ -42,7 +42,7 @@ public readonly partial struct DateTimePrimitive : global::System.IEquatable<Dat
     public Type GetUnderlyingPrimitiveType() => typeof(DateTime);
 
     /// <inheritdoc/>
-    public DateTime GetUnderlyingPrimitiveValue() => this;
+    public DateTime GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private DateTime _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -173,7 +173,7 @@ public readonly partial struct DateTimePrimitive : global::System.IEquatable<Dat
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static DateTimePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => DateTime.Parse(s, provider);
+    public static DateTimePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(DateTime.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -306,25 +306,25 @@ public readonly partial struct DateTimePrimitive : global::System.IEquatable<Dat
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "DateTime"/> to <see cref = "DateTimePrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "DateTime"/> to <see cref = "DateTimePrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateTimePrimitive(DateTime value) => new(value);
+    public static explicit operator DateTimePrimitive(DateTime value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "DateTime"/> (nullable) to <see cref = "DateTimePrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DateTimePrimitive?(DateTime? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "DateTimePrimitive"/> to <see cref = "DateTime"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DateTime(DateTimePrimitive value) => (DateTime)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "DateTimePrimitive"/> (nullable) to <see cref = "DateTime"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "DateTime"/> (nullable) to <see cref = "DateTimePrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DateTime?(DateTimePrimitive? value) => value is null ? null : (DateTime?)value.Value._valueOrThrow;
+    public static explicit operator DateTimePrimitive?(DateTime? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "DateTimePrimitive"/> to <see cref = "DateTime"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator DateTime(DateTimePrimitive value) => (DateTime)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "DateTimePrimitive"/> (nullable) to <see cref = "DateTime"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator DateTime?(DateTimePrimitive? value) => value is null ? null : (DateTime?)value.Value._valueOrThrow;
 
     #endregion
 

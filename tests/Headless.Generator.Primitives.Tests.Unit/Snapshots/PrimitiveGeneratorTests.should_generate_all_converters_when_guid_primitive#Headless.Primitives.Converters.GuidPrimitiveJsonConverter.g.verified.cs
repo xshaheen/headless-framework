@@ -26,7 +26,7 @@ public sealed class GuidPrimitiveJsonConverter : JsonConverter<GuidPrimitive>
     {
         try
         {
-            return JsonInternalConverters.GuidConverter.Read(ref reader, typeToConvert, options);
+            return (GuidPrimitive)JsonInternalConverters.GuidConverter.Read(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {
@@ -45,7 +45,7 @@ public sealed class GuidPrimitiveJsonConverter : JsonConverter<GuidPrimitive>
     {
         try
         {
-            return JsonInternalConverters.GuidConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
+            return (GuidPrimitive)JsonInternalConverters.GuidConverter.ReadAsPropertyName(ref reader, typeToConvert, options);
         }
         catch (InvalidPrimitiveValueException ex)
         {

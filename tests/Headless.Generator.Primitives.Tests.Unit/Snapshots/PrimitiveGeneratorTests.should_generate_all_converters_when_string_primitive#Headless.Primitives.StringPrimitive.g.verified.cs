@@ -38,7 +38,7 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
     public Type GetUnderlyingPrimitiveType() => typeof(string);
 
     /// <inheritdoc/>
-    public string GetUnderlyingPrimitiveValue() => this;
+    public string GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private string _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -223,11 +223,11 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static StringPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => s.ToString();
+    public static StringPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(s.ToString());
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static StringPrimitive Parse(string s, global::System.IFormatProvider? provider) => s ?? string.Empty;
+    public static StringPrimitive Parse(string s, global::System.IFormatProvider? provider) => new(s ?? string.Empty);
 
     /// <inheritdoc/>
     public static bool TryParse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider, [MaybeNullWhen(false)] out StringPrimitive result)
@@ -331,17 +331,17 @@ public sealed partial class StringPrimitive : global::System.IEquatable<StringPr
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "string"/> (nullable) to <see cref = "StringPrimitive"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "string"/> (nullable) to <see cref = "StringPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator StringPrimitive?(string? value) => value is null ? null : new(value);
+    public static explicit operator StringPrimitive?(string? value) => value is null ? null : new(value);
 
-    /// <summary>Implicit conversion from <see cref = "StringPrimitive"/> (nullable) to <see cref = "string"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "StringPrimitive"/> (nullable) to <see cref = "string"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator string?(StringPrimitive? value) => value is null ? null : (string?)value._valueOrThrow;
+    public static explicit operator string?(StringPrimitive? value) => value is null ? null : (string?)value._valueOrThrow;
 
     #endregion
 

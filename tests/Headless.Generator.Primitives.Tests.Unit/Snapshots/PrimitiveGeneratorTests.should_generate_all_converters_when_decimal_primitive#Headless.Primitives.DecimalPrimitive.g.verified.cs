@@ -46,7 +46,7 @@ public readonly partial struct DecimalPrimitive : global::System.IEquatable<Deci
     public Type GetUnderlyingPrimitiveType() => typeof(decimal);
 
     /// <inheritdoc/>
-    public decimal GetUnderlyingPrimitiveValue() => this;
+    public decimal GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private decimal _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -177,7 +177,7 @@ public readonly partial struct DecimalPrimitive : global::System.IEquatable<Deci
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static DecimalPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => decimal.Parse(s, provider);
+    public static DecimalPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(decimal.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -295,25 +295,25 @@ public readonly partial struct DecimalPrimitive : global::System.IEquatable<Deci
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "decimal"/> to <see cref = "DecimalPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "decimal"/> to <see cref = "DecimalPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator DecimalPrimitive(decimal value) => new(value);
+    public static explicit operator DecimalPrimitive(decimal value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "decimal"/> (nullable) to <see cref = "DecimalPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator DecimalPrimitive?(decimal? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "DecimalPrimitive"/> to <see cref = "decimal"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator decimal(DecimalPrimitive value) => (decimal)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "DecimalPrimitive"/> (nullable) to <see cref = "decimal"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "decimal"/> (nullable) to <see cref = "DecimalPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator decimal?(DecimalPrimitive? value) => value is null ? null : (decimal?)value.Value._valueOrThrow;
+    public static explicit operator DecimalPrimitive?(decimal? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "DecimalPrimitive"/> to <see cref = "decimal"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator decimal(DecimalPrimitive value) => (decimal)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "DecimalPrimitive"/> (nullable) to <see cref = "decimal"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator decimal?(DecimalPrimitive? value) => value is null ? null : (decimal?)value.Value._valueOrThrow;
 
     #endregion
 

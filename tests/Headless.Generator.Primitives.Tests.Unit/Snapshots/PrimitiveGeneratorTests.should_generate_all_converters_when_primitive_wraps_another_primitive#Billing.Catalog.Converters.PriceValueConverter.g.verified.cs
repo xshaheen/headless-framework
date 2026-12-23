@@ -19,7 +19,7 @@ namespace Billing.Catalog.Converters;
 /// <summary>ValueConverter for <see cref = "Price"/></summary>
 public sealed class PriceValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<Price, decimal>
 {
-    public PriceValueConverter() : base(v => v, v => v) { }
+    public PriceValueConverter() : base(v => (decimal)v, v => (Price)v) { }
 
-    public PriceValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public PriceValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (decimal)v, v => (Price)v, mappingHints) { }
 }

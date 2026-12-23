@@ -29,8 +29,10 @@ CAPTCHA verification is its own domain: see [captcha.md](captcha.md).
 ## Agent Rules
 
 - To declare a strongly-typed primitive, install both `Headless.Generator.Primitives` and `Headless.Generator.Primitives.Abstractions`, and declare a `partial` type directly in a namespace that implements `IPrimitive<T>` with a static `Validate` method. Do not hand-write equality, conversions, or converters.
+- To declare a string ID, put `[IdPrefix("ord-")]` on it and create values with `OrderId.New(guid)`. Do not hand-write a `Prefix` constant or a `New` method: a hand-written pair does not refuse another type's ID.
+- Convert a primitive only where typed code meets raw data (a request, a database row, a third-party call), and write the conversion out: `new OrderId(text)` or `OrderId.TryCreate(...)` in, `(string)orderId` out. When a call does not compile because it expects another primitive or a raw value, change the parameter or property to the right primitive instead of adding a cast.
 - Define application errors, success messages, and localized text in paired `*.res.json` files with `Headless.Generator.Resources` instead of `.resx` files plus hand-written `*ErrorCodes`/`*ErrorDescriber` classes. Never pass raw error-code string literals to `new ErrorDescriptor(...)` or `ApiResult.Conflict(...)` (`HRESX100`).
-- Set the `Primitive*` MSBuild properties to `true` for every converter kind you need. Each one defaults to `false`, so a primitive without them serializes to JSON as an empty object and has no EF Core converter.
+- Set the `Primitive*` MSBuild property to `true` for every converter kind you need besides JSON. Only `PrimitiveJsonConverters` defaults to `true`, so a primitive has no EF Core converter until you turn that one on.
 - Use the `Headless.FluentValidation` rules (`UniqueElements()`, `Latitude()`, `PageSize()`, `Id()`, ...) instead of writing custom predicates for the same checks. Branch on the error code (`FluentValidatorErrors.Codes` for the Headless rules, `FluentValidatorErrorCodes` for FluentValidation's built-in rules), never on the localized message. In a 422 response, FluentValidation's built-in rules report Headless codes too (`NotEmpty()` reports `FluentValidatorErrorCodes.MustBeNotEmpty`, `g:must_be_not_empty`), through `HeadlessFluentValidationErrorCodeMapper`.
 - Pass `WithErrorDescriptor` a factory, such as a describer method group, not a descriptor captured in the validator's constructor. A captured description answers every request in the language of the first one.
 - To add a failure from an `ErrorDescriptor` by hand, such as `context.AddFailure(...)` inside `Custom`, pass `descriptor.ToValidationFailure(context.PropertyPath)`, not `new ValidationFailure(...)`. A hand-built failure has no params, so the 422 error loses them.
@@ -182,7 +184,7 @@ if (ValidatorOptions.Global.LanguageManager is LanguageManager languageManager)
 
 ## Headless.Generator.Primitives
 
-A Roslyn source generator that turns a `partial` type implementing `IPrimitive<T>` into a validated value type with equality, conversions, and opt-in converters.
+A Roslyn source generator that turns a `partial` type implementing `IPrimitive<T>` into a validated value type with equality, explicit conversions, a JSON converter, and opt-in converters for other stores and formats.
 
 ### Setup
 
@@ -191,11 +193,10 @@ dotnet add package Headless.Generator.Primitives
 dotnet add package Headless.Generator.Primitives.Abstractions
 ```
 
-Turn on each converter kind you need in the project that declares the primitives:
+The JSON converter is on by default. Turn on each other converter kind you need in the project that declares the primitives:
 
 ```xml
 <PropertyGroup>
-  <PrimitiveJsonConverters>true</PrimitiveJsonConverters>
   <PrimitiveTypeConverters>true</PrimitiveTypeConverters>
   <PrimitiveEntityFrameworkValueConverters>true</PrimitiveEntityFrameworkValueConverters>
 </PropertyGroup>
@@ -218,8 +219,20 @@ public sealed partial class Email : IPrimitive<string>
 }
 
 var email = new Email("user@example.com"); // throws InvalidPrimitiveValueException when Validate fails
-string value = email; // implicit conversion to the underlying value
+string value = (string)email; // conversions are explicit in both directions
 var json = JsonSerializer.Serialize(email); // "user@example.com"
+```
+
+For a string ID, declare the prefix and let the generator write the rest:
+
+```csharp
+using Headless.Generator.Primitives;
+
+[IdPrefix("ord-")]
+public sealed partial class OrderId : IPrimitive<string>;
+
+var id = OrderId.New(Guid.CreateVersion7()); // "ord-" and 32 hexadecimal digits
+OrderId.TryCreate("inv-42", out var none, out var error); // false: Must start with 'ord-' followed by a value.
 ```
 
 To map every primitive of the assembly in EF Core, call the generated helper from `ConfigureConventions`. It lives in `<AssemblyName>.Converters.Extensions`:
@@ -235,27 +248,30 @@ protected override void ConfigureConventions(ModelConfigurationBuilder configura
 
 To map one property, use the generated converter instead: `modelBuilder.Entity<User>().Property(u => u.Email).HasConversion<EmailValueConverter>();`.
 
-**Verify:** the build reports no `HF1xxx` diagnostic. In a unit test, assert that `new Email("bad")` throws `InvalidPrimitiveValueException`, and that `JsonSerializer.Serialize(email)` returns the underlying value as a JSON string, not `{}`.
+**Verify:** the build reports no `HF1xxx` diagnostic. In a unit test, assert that `new Email("bad")` throws `InvalidPrimitiveValueException`, and that `JsonSerializer.Serialize(email)` returns the underlying value as a JSON string, not `{}`. For an ID with a prefix, assert that `OrderId.TryCreate("inv-42", out _)` returns `false`.
 
 ### Configuration
 
-Set these MSBuild properties in the project that declares the primitives. Each defaults to `false`.
+Set these MSBuild properties in the project that declares the primitives.
 
-| Property | Generates |
-| --- | --- |
-| `PrimitiveJsonConverters` | A System.Text.Json converter that reads and writes the underlying value |
-| `PrimitiveTypeConverters` | A `TypeConverter`, for model binding from route and query values |
-| `PrimitiveEntityFrameworkValueConverters` | `{Name}ValueConverter` and the assembly's `AddPrimitivePropertyConversions()` helper |
-| `PrimitiveDapperConverters` | A Dapper type handler per primitive and the assembly's `AddPrimitivesDapperTypeHandlers()` helper |
-| `PrimitiveXmlConverters` | XML serialization support |
-| `PrimitiveMessagePackFormatters` | `{Name}MessagePackFormatter` and a `[MessagePackFormatter]` attribute on the primitive. The project must reference `MessagePack`. |
+| Property | Default | Generates |
+| --- | --- | --- |
+| `PrimitiveJsonConverters` | `true` | A System.Text.Json converter that reads and writes the underlying value. With `false`, a primitive serializes as an object of its public properties, such as `{}`. |
+| `PrimitiveTypeConverters` | `false` | A `TypeConverter`, for model binding from route and query values |
+| `PrimitiveEntityFrameworkValueConverters` | `false` | `{Name}ValueConverter` and the assembly's `AddPrimitivePropertyConversions()` helper |
+| `PrimitiveDapperConverters` | `false` | A Dapper type handler per primitive and the assembly's `AddPrimitivesDapperTypeHandlers()` helper |
+| `PrimitiveXmlConverters` | `false` | XML serialization support |
+| `PrimitiveMessagePackFormatters` | `false` | `{Name}MessagePackFormatter` and a `[MessagePackFormatter]` attribute on the primitive. The project must reference `MessagePack`. |
 
 ### Design and runtime behavior
 
 - The generator handles only a non-generic type declared directly in a namespace (the global namespace included). A nested or generic primitive gets nothing generated (`HF1004`, `HF1005`).
 - Converters go in `<Namespace>.Converters` beside the primitive, or `Converters` for a primitive in the global namespace. The EF Core and Dapper registration helpers go in `<AssemblyName>.Converters.Extensions`, with the assembly name turned into a valid namespace (`My-App` gives `My_App.Converters.Extensions`). Two primitives may share a simple name in different namespaces.
-- Generated members include the validating constructor, `TryCreate(...)` (which does not throw), `IEquatable<T>`, `IComparable<T>`, and the implicit conversion to the underlying type.
-- A primitive may wrap another primitive (`Price : IPrimitive<Amount>` where `Amount : IPrimitive<decimal>`), to any depth. It stores and serializes the innermost value: JSON, TypeConverter, XML, EF Core (`ValueConverter<Price, decimal>`), Dapper, and MessagePack read and write a `decimal`, and `GetUnderlyingPrimitiveType()` returns `typeof(decimal)`. `Validate`, `TryCreate`, `Parse`, and `GetUnderlyingPrimitiveValue()` take or return the wrapped `Amount`. Every value is validated as `Amount`, then as `Price`, so a value either one rejects fails the read. Implicit conversions go both ways to the innermost type, and from `Amount` to `Price`.
+- Generated members include the validating constructor, `TryCreate(...)` (which does not throw), `IEquatable<T>`, `IComparable<T>`, and explicit conversions to and from the underlying type.
+- No conversion is implicit. A raw value where a primitive is expected, a primitive where a raw value is expected, and `==` between two different primitives, or between a primitive and a raw value, do not compile. Two values of the same primitive compare with `==`. In an EF Core query, compare with a primitive: `x.CustomerId == new CustomerId(text)`.
+- `[IdPrefix]` generates `const string Prefix` and `static New(Guid)`, which returns the prefix followed by the GUID in `N` format. The constructor, `TryCreate`, `Parse`, and every converter refuse a value that does not start with the prefix (ordinal, case-sensitive) or that has nothing after it. What follows the prefix can be any text, so add a `Validate` method to restrict it. A declared `Validate` runs after the prefix check and never checks the prefix itself, so test a raw value with `TryCreate`, not `Validate`. Declare it as a public static method: an explicit interface implementation does not compile (`CS0103`). Without one, the generated `Validate` checks the prefix.
+- Adding or changing a prefix rejects stored values that lack it: an EF Core query that reads such a row throws `InvalidPrimitiveValueException`.
+- A primitive may wrap another primitive (`Price : IPrimitive<Amount>` where `Amount : IPrimitive<decimal>`), to any depth. It stores and serializes the innermost value: JSON, TypeConverter, XML, EF Core (`ValueConverter<Price, decimal>`), Dapper, and MessagePack read and write a `decimal`, and `GetUnderlyingPrimitiveType()` returns `typeof(decimal)`. `Validate`, `TryCreate`, `Parse`, and `GetUnderlyingPrimitiveValue()` take or return the wrapped `Amount`. Every value is validated as `Amount`, then as `Price`, so a value either one rejects fails the read. Explicit conversions go both ways to the innermost type, and from `Amount` to `Price`.
 - Reading the value of a `default` struct primitive throws `InvalidPrimitiveValueException` ("The domain value has not been initialized").
 - Declaring your own parameterless or value constructor conflicts with the generated one and fails with `CS0111`.
 - A primitive implements `IConvertible` only when its underlying type does, so `Guid`, `DateTimeOffset`, and `TimeSpan` primitives do not.
@@ -266,7 +282,7 @@ Set these MSBuild properties in the project that declares the primitives. Each d
 
 ### Diagnostics
 
-Each rule is reported on the primitive's type name, or on the offending attribute for `HF1012` and `HF1013`. `#pragma warning disable` and `.editorconfig` severity settings apply to them.
+Each rule is reported on the primitive's type name, or on the offending attribute for `HF1006`, `HF1007`, `HF1008`, `HF1012`, and `HF1013`. `#pragma warning disable` and `.editorconfig` severity settings apply to them.
 
 | ID | Severity | Meaning | Fix |
 | --- | --- | --- | --- |
@@ -275,6 +291,9 @@ Each rule is reported on the primitive's type name, or on the offending attribut
 | <a id="hf1002"></a>`HF1002` | Error | The primitive is not declared `partial`. | Add `partial` to the declaration. |
 | <a id="hf1004"></a>`HF1004` | Error | The primitive is declared inside another type. Nothing is generated for it. | Move the declaration directly into a namespace. |
 | <a id="hf1005"></a>`HF1005` | Error | The primitive declares type parameters. Nothing is generated for it. | Remove the type parameters, or declare one primitive per closed type. |
+| <a id="hf1006"></a>`HF1006` | Error | `[IdPrefix]` is on a primitive that does not wrap `string` directly. The prefix is ignored. | Remove the attribute, or wrap `string`. |
+| <a id="hf1007"></a>`HF1007` | Error | The ID prefix is empty or contains whitespace. The prefix is ignored. | Use a short prefix with its separator, such as `ord-`. |
+| <a id="hf1008"></a>`HF1008` | Error | An ID prefix equals or starts with the prefix of another ID in the assembly, so the other ID would accept its values. | Give each ID a prefix that no other prefix starts with. |
 | <a id="hf1012"></a>`HF1012` | Error | `[SerializationFormat]` is on a primitive that does not wrap `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly`, or `TimeSpan`. The format is ignored. | Remove the attribute, or wrap a date or time type. |
 | <a id="hf1013"></a>`HF1013` | Error | `[SupportedOperations]` is on a primitive that does not wrap a numeric type. The attribute is ignored. | Remove the attribute. |
 | <a id="hf1015"></a>`HF1015` | Warning | A class primitive wraps a value type. | Declare the primitive as a `struct`. |
@@ -292,6 +311,7 @@ Install it with `Headless.Generator.Primitives` (see [its setup](#headlessgenera
 
 | Attribute | Effect |
 | --- | --- |
+| `IdPrefixAttribute` | The prefix every value of a string ID starts with. Generates `Prefix`, `New(Guid)`, and the check that refuses another type's ID. |
 | `StringLengthAttribute` | Minimum and maximum length of a string primitive. A value out of range throws `InvalidPrimitiveValueException`. |
 | `SupportedOperationsAttribute` | Turns on arithmetic operators for a numeric primitive (`Addition`, `Subtraction`, ...) |
 | `SerializationFormatAttribute` | The format string a date or time primitive serializes with |

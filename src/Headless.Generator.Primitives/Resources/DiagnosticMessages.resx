@@ -42,6 +42,24 @@
   <data name="PrimitiveMustNotBeGenericMessage" xml:space="preserve">
     <value>Primitive '{0}' must not declare type parameters, so the generator can add its members</value>
   </data>
+  <data name="IdPrefixRequiresStringTitle" xml:space="preserve">
+    <value>IdPrefix requires a string primitive</value>
+  </data>
+  <data name="IdPrefixRequiresStringMessage" xml:space="preserve">
+    <value>Primitive '{0}' wraps '{1}'; [IdPrefix] applies only to a primitive that wraps string directly</value>
+  </data>
+  <data name="IdPrefixIsInvalidTitle" xml:space="preserve">
+    <value>ID prefix is empty or contains whitespace</value>
+  </data>
+  <data name="IdPrefixIsInvalidMessage" xml:space="preserve">
+    <value>The [IdPrefix] of '{0}' must be a non-empty string without whitespace</value>
+  </data>
+  <data name="IdPrefixOverlapsTitle" xml:space="preserve">
+    <value>ID prefixes overlap</value>
+  </data>
+  <data name="IdPrefixOverlapsMessage" xml:space="preserve">
+    <value>The prefix '{1}' of '{0}' equals or starts with the prefix '{3}' of '{2}', so '{2}' would accept the values of '{0}'; give each ID a prefix that no other prefix starts with</value>
+  </data>
   <data name="SerializationFormatRequiresDateOrTimeTitle" xml:space="preserve">
     <value>SerializationFormat requires a date or time primitive</value>
   </data>

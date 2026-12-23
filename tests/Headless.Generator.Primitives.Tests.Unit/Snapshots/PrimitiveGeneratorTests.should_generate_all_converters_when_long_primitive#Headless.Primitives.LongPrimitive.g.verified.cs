@@ -46,7 +46,7 @@ public readonly partial struct LongPrimitive : global::System.IEquatable<LongPri
     public Type GetUnderlyingPrimitiveType() => typeof(long);
 
     /// <inheritdoc/>
-    public long GetUnderlyingPrimitiveValue() => this;
+    public long GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private long _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -177,7 +177,7 @@ public readonly partial struct LongPrimitive : global::System.IEquatable<LongPri
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static LongPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => long.Parse(s, provider);
+    public static LongPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(long.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -295,25 +295,25 @@ public readonly partial struct LongPrimitive : global::System.IEquatable<LongPri
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "long"/> to <see cref = "LongPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "long"/> to <see cref = "LongPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator LongPrimitive(long value) => new(value);
+    public static explicit operator LongPrimitive(long value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "long"/> (nullable) to <see cref = "LongPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator LongPrimitive?(long? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "LongPrimitive"/> to <see cref = "long"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator long(LongPrimitive value) => (long)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "LongPrimitive"/> (nullable) to <see cref = "long"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "long"/> (nullable) to <see cref = "LongPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator long?(LongPrimitive? value) => value is null ? null : (long?)value.Value._valueOrThrow;
+    public static explicit operator LongPrimitive?(long? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "LongPrimitive"/> to <see cref = "long"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator long(LongPrimitive value) => (long)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "LongPrimitive"/> (nullable) to <see cref = "long"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator long?(LongPrimitive? value) => value is null ? null : (long?)value.Value._valueOrThrow;
 
     #endregion
 

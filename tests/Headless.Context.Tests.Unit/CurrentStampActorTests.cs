@@ -8,9 +8,9 @@ namespace Tests;
 
 public sealed class CurrentStampActorTests
 {
-    private static readonly UserId _SignedInUser = "user-1";
-    private static readonly AccountId _SignedInAccount = "account-1";
-    private static readonly UserId _ServiceUser = "import-service";
+    private static readonly UserId _SignedInUser = new("user-1");
+    private static readonly AccountId _SignedInAccount = new("account-1");
+    private static readonly UserId _ServiceUser = new("import-service");
 
     private static CurrentStampActor _Create()
     {

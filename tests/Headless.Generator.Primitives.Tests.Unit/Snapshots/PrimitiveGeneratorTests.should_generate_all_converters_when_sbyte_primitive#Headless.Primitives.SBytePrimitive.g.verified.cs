@@ -41,7 +41,7 @@ public readonly partial struct SBytePrimitive : global::System.IEquatable<SByteP
     public Type GetUnderlyingPrimitiveType() => typeof(sbyte);
 
     /// <inheritdoc/>
-    public sbyte GetUnderlyingPrimitiveValue() => this;
+    public sbyte GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private sbyte _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -172,7 +172,7 @@ public readonly partial struct SBytePrimitive : global::System.IEquatable<SByteP
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static SBytePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => sbyte.Parse(s, provider);
+    public static SBytePrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(sbyte.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -290,25 +290,25 @@ public readonly partial struct SBytePrimitive : global::System.IEquatable<SByteP
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "sbyte"/> to <see cref = "SBytePrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "sbyte"/> to <see cref = "SBytePrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator SBytePrimitive(sbyte value) => new(value);
+    public static explicit operator SBytePrimitive(sbyte value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "sbyte"/> (nullable) to <see cref = "SBytePrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator SBytePrimitive?(sbyte? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "SBytePrimitive"/> to <see cref = "sbyte"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator sbyte(SBytePrimitive value) => (sbyte)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "SBytePrimitive"/> (nullable) to <see cref = "sbyte"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "sbyte"/> (nullable) to <see cref = "SBytePrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator sbyte?(SBytePrimitive? value) => value is null ? null : (sbyte?)value.Value._valueOrThrow;
+    public static explicit operator SBytePrimitive?(sbyte? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "SBytePrimitive"/> to <see cref = "sbyte"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator sbyte(SBytePrimitive value) => (sbyte)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "SBytePrimitive"/> (nullable) to <see cref = "sbyte"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator sbyte?(SBytePrimitive? value) => value is null ? null : (sbyte?)value.Value._valueOrThrow;
 
     #endregion
 

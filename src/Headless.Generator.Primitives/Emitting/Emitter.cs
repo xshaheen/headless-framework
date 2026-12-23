@@ -180,7 +180,7 @@ internal static class Emitter
             _AddStringLengthAttributeValidation(data, builder);
         }
 
-        builder.AppendLine("ValidateOrThrow(value);");
+        builder.AppendLine($"ValidateOrThrow({data.WrapInParent("value")});");
         builder.CloseBracket().AppendLine("_value = value;").AppendLine("_isInitialized = true;").CloseBracket();
 
         builder.NewLine();

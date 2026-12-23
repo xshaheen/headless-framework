@@ -19,7 +19,7 @@ namespace Headless.Primitives.Converters;
 /// <summary>ValueConverter for <see cref = "ShortPrimitive"/></summary>
 public sealed class ShortPrimitiveValueConverter : global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<ShortPrimitive, short>
 {
-    public ShortPrimitiveValueConverter() : base(v => v, v => v) { }
+    public ShortPrimitiveValueConverter() : base(v => (short)v, v => (ShortPrimitive)v) { }
 
-    public ShortPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => v, v => v, mappingHints) { }
+    public ShortPrimitiveValueConverter(global::Microsoft.EntityFrameworkCore.Storage.ValueConversion.ConverterMappingHints? mappingHints = null) : base(v => (short)v, v => (ShortPrimitive)v, mappingHints) { }
 }

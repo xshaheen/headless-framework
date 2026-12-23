@@ -50,10 +50,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             usings.Add(data.ParentPrimitives[0].Namespace);
         }
 
-        if (data.GenerateImplicitOperators)
-        {
-            usings.Add("System.Diagnostics.CodeAnalysis");
-        }
+        usings.Add("System.Diagnostics.CodeAnalysis");
 
         if (options.GenerateJsonConverters)
         {
@@ -131,13 +128,11 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             .NewLine();
 
         // A nested primitive stores the innermost value but implements IPrimitive<TParent>, so it converts the stored
-        // value up to the parent through the parent's own implicit conversion, which validates it as the parent.
+        // value up to the parent through the parent's constructor, which validates it as the parent.
         builder
             .AppendInheritDoc()
             .AppendLine(
-                data.ParentPrimitives.Count == 0
-                    ? $"public {data.PrimitiveTypeFriendlyName} GetUnderlyingPrimitiveValue() => this;"
-                    : $"public {data.WrappedTypeName} GetUnderlyingPrimitiveValue() => {data.FieldName};"
+                $"public {data.WrappedTypeName} GetUnderlyingPrimitiveValue() => {data.WrapInParent(data.FieldName)};"
             )
             .NewLine();
 
@@ -155,6 +150,11 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .EmptyBracket()
                 .NewLine()
                 .NewLine();
+        }
+
+        if (data.IdPrefix is not null)
+        {
+            builder.GenerateIdPrefixMembers(data, data.IdPrefix);
         }
 
         builder.GenerateMandatoryMethods(data);
@@ -222,13 +222,10 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
             builder.AppendEndRegion();
         }
 
-        if (data.GenerateImplicitOperators)
-        {
-            builder.NewLine();
-            builder.AppendRegion("Implicit Operators");
-            builder.GenerateImplicitOperators(data);
-            builder.AppendEndRegion();
-        }
+        builder.NewLine();
+        builder.AppendRegion("Conversion Operators");
+        builder.GenerateConversionOperators(data);
+        builder.AppendEndRegion();
 
         if (needsMathOperators)
         {
@@ -286,7 +283,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
 
         builder.AppendLine(
             hasExplicitToStringMethod
-                ? $"public override string ToString() => ToString({data.FieldName});"
+                ? $"public override string ToString() => ToString({data.WrapInParent(data.FieldName)});"
                 : $"public override string ToString() => {data.FieldName}.ToString();"
         );
 
@@ -471,7 +468,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .AppendLine("try")
                 .OpenBracket()
                 .AppendLine(
-                    $"return JsonInternalConverters.{converterName}Converter.Read(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
+                    $"return ({data.ClassName})JsonInternalConverters.{converterName}Converter.Read(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
                 )
                 .CloseBracket();
         }
@@ -537,7 +534,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .AppendLine("try")
                 .OpenBracket()
                 .AppendLine(
-                    $"return JsonInternalConverters.{converterName}Converter.ReadAsPropertyName(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
+                    $"return ({data.ClassName})JsonInternalConverters.{converterName}Converter.ReadAsPropertyName(ref reader, typeToConvert, options){(primitiveTypeIsValueType ? "" : "!")};"
                 )
                 .CloseBracket();
         }

@@ -46,7 +46,7 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
     public Type GetUnderlyingPrimitiveType() => typeof(uint);
 
     /// <inheritdoc/>
-    public uint GetUnderlyingPrimitiveValue() => this;
+    public uint GetUnderlyingPrimitiveValue() => _valueOrThrow;
 
     private uint _valueOrThrow => _isInitialized ? _value : throw new InvalidPrimitiveValueException("The domain value has not been initialized", this);
 
@@ -177,7 +177,7 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static IntPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => uint.Parse(s, provider);
+    public static IntPrimitive Parse(global::System.ReadOnlySpan<char> s, global::System.IFormatProvider? provider) => new(uint.Parse(s, provider));
 
     /// <inheritdoc/>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
@@ -295,25 +295,25 @@ public readonly partial struct IntPrimitive : global::System.IEquatable<IntPrimi
 
     #endregion
 
-    #region Implicit Operators
+    #region Conversion Operators
 
-    /// <summary>Implicit conversion from <see cref = "uint"/> to <see cref = "IntPrimitive"/></summary>
+    /// <summary>Explicit conversion from <see cref = "uint"/> to <see cref = "IntPrimitive"/></summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator IntPrimitive(uint value) => new(value);
+    public static explicit operator IntPrimitive(uint value) => new(value);
 
-    /// <summary>Implicit conversion from <see cref = "uint"/> (nullable) to <see cref = "IntPrimitive"/> (nullable)</summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator IntPrimitive?(uint? value) => value is null ? null : new(value.Value);
-
-    /// <summary>Implicit conversion from <see cref = "IntPrimitive"/> to <see cref = "uint"/></summary>
-    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    public static implicit operator uint(IntPrimitive value) => (uint)value._valueOrThrow;
-
-    /// <summary>Implicit conversion from <see cref = "IntPrimitive"/> (nullable) to <see cref = "uint"/> (nullable)</summary>
+    /// <summary>Explicit conversion from <see cref = "uint"/> (nullable) to <see cref = "IntPrimitive"/> (nullable)</summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     [return: NotNullIfNotNull(nameof(value))]
-    public static implicit operator uint?(IntPrimitive? value) => value is null ? null : (uint?)value.Value._valueOrThrow;
+    public static explicit operator IntPrimitive?(uint? value) => value is null ? null : new(value.Value);
+
+    /// <summary>Explicit conversion from <see cref = "IntPrimitive"/> to <see cref = "uint"/></summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    public static explicit operator uint(IntPrimitive value) => (uint)value._valueOrThrow;
+
+    /// <summary>Explicit conversion from <see cref = "IntPrimitive"/> (nullable) to <see cref = "uint"/> (nullable)</summary>
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    [return: NotNullIfNotNull(nameof(value))]
+    public static explicit operator uint?(IntPrimitive? value) => value is null ? null : (uint?)value.Value._valueOrThrow;
 
     #endregion
 

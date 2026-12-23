@@ -85,6 +85,42 @@ internal static class DiagnosticDescriptors
         customTags: _CustomTags
     );
 
+    public static readonly DiagnosticDescriptor IdPrefixRequiresString = new(
+        "HF1006",
+        _Resource("IdPrefixRequiresStringTitle"),
+        _Resource("IdPrefixRequiresStringMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("IdPrefixRequiresStringMessage"),
+        helpLinkUri: _HelpLinkBase + "hf1006",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor IdPrefixIsInvalid = new(
+        "HF1007",
+        _Resource("IdPrefixIsInvalidTitle"),
+        _Resource("IdPrefixIsInvalidMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("IdPrefixIsInvalidMessage"),
+        helpLinkUri: _HelpLinkBase + "hf1007",
+        customTags: _CustomTags
+    );
+
+    public static readonly DiagnosticDescriptor IdPrefixOverlaps = new(
+        "HF1008",
+        _Resource("IdPrefixOverlapsTitle"),
+        _Resource("IdPrefixOverlapsMessage"),
+        _Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: _Resource("IdPrefixOverlapsMessage"),
+        helpLinkUri: _HelpLinkBase + "hf1008",
+        customTags: _CustomTags
+    );
+
     public static readonly DiagnosticDescriptor SerializationFormatRequiresDateOrTime = new(
         "HF1012",
         _Resource("SerializationFormatRequiresDateOrTimeTitle"),

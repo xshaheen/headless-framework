@@ -40,6 +40,21 @@ internal sealed class GeneratorData
     public string WrappedTypeName =>
         ParentPrimitives.Count == 0 ? PrimitiveTypeFriendlyName : ParentPrimitives[0].FriendlyName;
 
+    /// <summary>
+    /// An expression that turns <paramref name="expression"/>, of type <see cref="WrappedTypeName"/>, into the stored
+    /// value. A nested primitive goes through its parent's explicit conversion.
+    /// </summary>
+    public string UnwrapParent(string expression) =>
+        ParentPrimitives.Count == 0 ? expression : $"({PrimitiveTypeFriendlyName}){expression}";
+
+    /// <summary>
+    /// An expression that turns <paramref name="expression"/>, of the stored type, into <see cref="WrappedTypeName"/>. A
+    /// nested primitive goes through its parent's constructor, which validates the value as the parent. The parent's
+    /// conversion would not do for a class: it turns null into null without validating it.
+    /// </summary>
+    public string WrapInParent(string expression) =>
+        ParentPrimitives.Count == 0 ? expression : $"new {WrappedTypeName}({expression})";
+
     /// <summary>The namespace containing the type; empty for the global namespace.</summary>
     public required string Namespace { get; init; }
 
@@ -87,9 +102,6 @@ internal sealed class GeneratorData
     /// <summary>Whether to generate IParsable methods.</summary>
     public required bool GenerateParsable { get; init; }
 
-    /// <summary>Whether to generate implicit operators.</summary>
-    public required bool GenerateImplicitOperators { get; init; }
-
     /// <summary>The serialization format (if applicable).</summary>
     public required string? SerializationFormat { get; init; }
 
@@ -110,6 +122,18 @@ internal sealed class GeneratorData
 
     /// <summary>String length validation info.</summary>
     public (int minLength, int maxLength)? StringLengthAttributeValidation { get; set; }
+
+    /// <summary>The prefix every value of this ID starts with, from <c>[IdPrefix]</c>.</summary>
+    public required string? IdPrefix { get; init; }
+
+    /// <summary>Whether the declaration has its own <c>Validate</c>; a prefixed ID may leave it to the generator.</summary>
+    public required bool DeclaresValidate { get; init; }
+
+    /// <summary>
+    /// The method the constructor and <c>TryCreate</c> validate through: the type's own <c>Validate</c>, or the generated
+    /// method that checks the prefix before calling it.
+    /// </summary>
+    public string ValidationMethodName => IdPrefix is not null && DeclaresValidate ? "_ValidateWithPrefix" : "Validate";
 
     /// <summary>XML documentation comment for Swagger.</summary>
     public required string? XmlDocumentation { get; init; }
@@ -213,7 +237,6 @@ internal sealed class GeneratorData
             GenerateModulusOperator = generateModulus,
             GenerateComparison = generateComparison,
             GenerateParsable = generateParsable,
-            GenerateImplicitOperators = true,
             SerializationFormat = info.SerializationFormat,
             GenerateSpanFormattable = generateSpanFormattable,
             GenerateConvertibles = generateConvertibles,
@@ -221,6 +244,8 @@ internal sealed class GeneratorData
             GenerateXmlSerializableMethods = globalOptions.GenerateXmlConverters,
             HasExplicitToStringMethod = info.HasExplicitToStringMethod,
             StringLengthAttributeValidation = stringLengthValidation,
+            IdPrefix = info.IdPrefix,
+            DeclaresValidate = info.DeclaresValidate,
             XmlDocumentation = info.XmlDocumentation,
         };
     }
