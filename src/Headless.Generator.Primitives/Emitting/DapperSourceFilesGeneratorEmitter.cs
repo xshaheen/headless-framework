@@ -43,7 +43,7 @@ internal static class DapperSourceFilesGeneratorEmitter
         builder.AppendClass(
             isRecord: false,
             "public sealed",
-            _CreateHandlerClassName(data.ClassName),
+            _CreateHandlerClassName(data.UnescapedClassName),
             $"{TypeNames.DapperTypeHandler}<{data.ClassName}>"
         );
 
@@ -182,7 +182,7 @@ internal static class DapperSourceFilesGeneratorEmitter
         }
 
         builder.AppendLine(
-            $$"""_ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to {{data.ClassName}}"),"""
+            $$"""_ => throw new global::System.InvalidCastException($"Unable to cast object of type {value.GetType()} to {{data.UnescapedClassName}}"),"""
         );
 
         builder.CloseExpressionBracket(); // end switch expression
@@ -190,7 +190,7 @@ internal static class DapperSourceFilesGeneratorEmitter
         builder.CloseBracket(); // end class
 
         context.AddSource(
-            GeneratorData.HintName($"{data.ConvertersNamespace}.{_CreateHandlerClassName(data.ClassName)}"),
+            GeneratorData.HintName($"{data.ConvertersNamespace}.{_CreateHandlerClassName(data.UnescapedClassName)}"),
             builder.ToString()
         );
     }
@@ -233,7 +233,7 @@ internal static class DapperSourceFilesGeneratorEmitter
         foreach (var data in types)
         {
             builder.AppendLine(
-                $"global::Dapper.SqlMapper.AddTypeHandler(new global::{data.ConvertersNamespace}.{_CreateHandlerClassName(data.ClassName)}());"
+                $"global::Dapper.SqlMapper.AddTypeHandler(new global::{data.ConvertersNamespace}.{_CreateHandlerClassName(data.UnescapedClassName)}());"
             );
         }
 

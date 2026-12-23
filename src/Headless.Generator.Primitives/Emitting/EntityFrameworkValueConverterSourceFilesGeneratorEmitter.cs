@@ -39,7 +39,7 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
 
         builder.AppendNamespace(data.ConvertersNamespace);
 
-        var converterName = _CreateConverterClassName(data.ClassName);
+        var converterName = _CreateConverterClassName(data.UnescapedClassName);
 
         builder.AppendSummary($"ValueConverter for <see cref = \"{data.ClassName}\"/>");
         builder.AppendClass(
@@ -110,7 +110,7 @@ internal static class EntityFrameworkValueConverterSourceFilesGeneratorEmitter
         foreach (var data in types)
         {
             builder.AppendLine(
-                $"configurationBuilder.Properties<global::{data.FullyQualifiedName}>().HaveConversion<global::{data.ConvertersNamespace}.{_CreateConverterClassName(data.ClassName)}>();"
+                $"configurationBuilder.Properties<global::{data.FullyQualifiedName}>().HaveConversion<global::{data.ConvertersNamespace}.{_CreateConverterClassName(data.UnescapedClassName)}>();"
             );
         }
 

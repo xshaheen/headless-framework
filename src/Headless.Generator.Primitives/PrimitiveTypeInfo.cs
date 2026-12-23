@@ -60,14 +60,12 @@ internal sealed record PrimitiveParseResult(
 /// </summary>
 internal sealed record IdPrefixDeclaration(string TypeName, string Prefix, LocationInfo? Location);
 
-/// <summary>Info about a parent primitive type in the inheritance chain.</summary>
+/// <summary>
+/// Info about a parent primitive type in the inheritance chain. The name and namespace are escaped, so both can be
+/// written into source.
+/// </summary>
 [StructLayout(LayoutKind.Auto)]
-internal readonly record struct ParentPrimitiveInfo(
-    string Name,
-    string Namespace,
-    string FriendlyName,
-    bool IsValueType
-);
+internal readonly record struct ParentPrimitiveInfo(string Name, string Namespace, bool IsValueType);
 
 /// <summary>String length validation info.</summary>
 [StructLayout(LayoutKind.Auto)]

@@ -4,6 +4,7 @@ using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Headless.Generator.Primitives.Shared;
@@ -11,6 +12,21 @@ namespace Headless.Generator.Primitives.Shared;
 /// <summary>Extension methods for working with Roslyn's Compilation and related types.</summary>
 internal static class SymbolExtensions
 {
+    /// <summary>
+    /// Escapes an identifier that is a C# keyword with <c>@</c>. Contextual keywords are escaped too, because some of
+    /// them are not valid type names without it.
+    /// </summary>
+    /// <param name="name">The symbol's name, which never carries the escape.</param>
+    /// <returns>The name as it must be written in source.</returns>
+    public static string EscapeIdentifier(this string name)
+    {
+        return
+            SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None
+            && SyntaxFacts.GetContextualKeywordKind(name) == SyntaxKind.None
+            ? name
+            : "@" + name;
+    }
+
     /// <summary>Checks if the symbol has public accessibility.</summary>
     /// <param name="symbol">The symbol to check.</param>
     /// <returns>True if the symbol has public accessibility; otherwise, false.</returns>

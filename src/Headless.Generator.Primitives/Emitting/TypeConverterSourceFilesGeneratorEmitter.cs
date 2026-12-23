@@ -32,7 +32,7 @@ internal static class TypeConverterSourceFilesGeneratorEmitter
         builder.AppendClass(
             isRecord: false,
             "public sealed",
-            CreateClassName(data.ClassName),
+            CreateClassName(data.UnescapedClassName),
             $"{friendlyName}Converter"
         );
 
@@ -56,8 +56,7 @@ internal static class TypeConverterSourceFilesGeneratorEmitter
                 .CloseBracket()
                 .AppendLine("catch (InvalidPrimitiveValueException ex)")
                 .OpenBracket()
-                .Append("throw new FormatException(\"Cannot parse ")
-                .AppendLine("\", ex);")
+                .AppendLine($"throw new FormatException(\"Cannot parse {data.UnescapedClassName}\", ex);")
                 .CloseBracket()
                 .CloseBracket()
                 .NewLine()
@@ -79,16 +78,14 @@ internal static class TypeConverterSourceFilesGeneratorEmitter
                 .CloseBracket()
                 .AppendLine("catch (InvalidPrimitiveValueException ex)")
                 .OpenBracket()
-                .Append("throw new FormatException(\"Cannot parse ")
-                .Append(data.ClassName)
-                .AppendLine("\", ex);")
+                .AppendLine($"throw new FormatException(\"Cannot parse {data.UnescapedClassName}\", ex);")
                 .CloseBracket();
         }
 
         builder.CloseBracket().CloseBracket();
 
         context.AddSource(
-            GeneratorData.HintName($"{data.ConvertersNamespace}.{CreateClassName(data.ClassName)}"),
+            GeneratorData.HintName($"{data.ConvertersNamespace}.{CreateClassName(data.UnescapedClassName)}"),
             builder.ToString()
         );
     }

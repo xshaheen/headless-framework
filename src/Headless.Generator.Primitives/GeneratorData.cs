@@ -1,7 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Generator.Primitives.Extensions;
+using Headless.Generator.Primitives.Shared;
 using Headless.SourceGenerators;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Headless.Generator.Primitives.Models;
 
@@ -37,8 +39,7 @@ internal sealed class GeneratorData
     /// The <c>T</c> of the type's <c>IPrimitive&lt;T&gt;</c>: the directly wrapped primitive for a nested primitive,
     /// else the underlying type. <c>Validate</c>, <c>TryCreate</c>, and <c>GetUnderlyingPrimitiveValue</c> use it.
     /// </summary>
-    public string WrappedTypeName =>
-        ParentPrimitives.Count == 0 ? PrimitiveTypeFriendlyName : ParentPrimitives[0].FriendlyName;
+    public string WrappedTypeName => ParentPrimitives.Count == 0 ? PrimitiveTypeFriendlyName : ParentPrimitives[0].Name;
 
     /// <summary>
     /// An expression that turns <paramref name="expression"/>, of type <see cref="WrappedTypeName"/>, into the stored
@@ -72,8 +73,14 @@ internal sealed class GeneratorData
     public static string HintName(string generatedTypeFullName) =>
         generatedTypeFullName.Replace("@", string.Empty) + ".g.cs";
 
-    /// <summary>The class name.</summary>
+    /// <summary>The type's name as source must write it: a C# keyword is escaped with <c>@</c>.</summary>
     public required string ClassName { get; init; }
+
+    /// <summary>
+    /// The type's name without a keyword escape, for text and for the names of generated types that start with it, such as
+    /// <c>eventJsonConverter</c>.
+    /// </summary>
+    public required string UnescapedClassName { get; init; }
 
     /// <summary>Whether the type is a value type (struct).</summary>
     public required bool IsValueType { get; init; }
@@ -104,6 +111,28 @@ internal sealed class GeneratorData
 
     /// <summary>The serialization format (if applicable).</summary>
     public required string? SerializationFormat { get; init; }
+
+    /// <summary>The serialization format as a C# string literal; only valid when there is one.</summary>
+    public string SerializationFormatLiteral => SymbolDisplay.FormatLiteral(SerializationFormat!, quote: true);
+
+    /// <summary>
+    /// The styles argument of <c>ParseExact</c> and <c>TryParseExact</c>. <c>DateTime</c> keeps the kind the text states,
+    /// as its JSON converter does; without the flag a UTC value reads back as a local time.
+    /// </summary>
+    public string ParseStyles =>
+        UnderlyingType switch
+        {
+            PrimitiveUnderlyingType.DateTime => $"{TypeNames.DateTimeStyles}.RoundtripKind",
+            PrimitiveUnderlyingType.TimeSpan => $"{TypeNames.TimeSpanStyles}.None",
+            _ => $"{TypeNames.DateTimeStyles}.None",
+        };
+
+    /// <summary>
+    /// An expression that parses <paramref name="text"/> with the serialization format into the stored type. A nested
+    /// primitive does the same, because the wrapped primitive has no <c>ParseExact</c>.
+    /// </summary>
+    public string ParseExact(string text, string provider) =>
+        $"{PrimitiveTypeFriendlyName}.ParseExact({text}, {SerializationFormatLiteral}, {provider}, {ParseStyles})";
 
     /// <summary>Whether to generate ISpanFormattable methods.</summary>
     public required bool GenerateSpanFormattable { get; init; }
@@ -227,7 +256,8 @@ internal sealed class GeneratorData
             ParentPrimitives = info.ParentPrimitives,
             Namespace = info.Namespace,
             FullyQualifiedName = info.FullyQualifiedName,
-            ClassName = info.ClassName,
+            ClassName = info.ClassName.EscapeIdentifier(),
+            UnescapedClassName = info.ClassName,
             IsValueType = info.IsValueType,
             Modifiers = info.Modifiers,
             GenerateSubtractionOperators = generateSubtraction,

@@ -39,7 +39,7 @@ internal static class MessagePackFormatterSourceFilesGeneratorEmitter
         builder.AppendClass(
             isRecord: false,
             "public sealed",
-            CreateClassName(data.ClassName),
+            CreateClassName(data.UnescapedClassName),
             $"{TypeNames.IMessagePackFormatter}<{formattedName}>"
         );
 
@@ -97,7 +97,7 @@ internal static class MessagePackFormatterSourceFilesGeneratorEmitter
         builder.CloseBracket(); // end class
 
         context.AddSource(
-            GeneratorData.HintName($"{data.ConvertersNamespace}.{CreateClassName(data.ClassName)}"),
+            GeneratorData.HintName($"{data.ConvertersNamespace}.{CreateClassName(data.UnescapedClassName)}"),
             builder.ToString()
         );
     }

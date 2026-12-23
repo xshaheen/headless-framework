@@ -186,6 +186,254 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         compilation.GetTypeByMetadataName("Orders.event.Converters.AmountDapperTypeHandler").Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData("event", "public sealed partial class", "string", "\"abcd\"")]
+    [InlineData("event", "public readonly partial struct", "int", "12")]
+    [InlineData("record", "public sealed partial class", "string", "\"abcd\"")]
+    [InlineData("partial", "public readonly partial struct", "int", "12")]
+    public void should_round_trip_a_primitive_named_after_a_keyword_and_one_wrapping_it(
+        string keyword,
+        string declaration,
+        string underlyingType,
+        string json
+    )
+    {
+        // given
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Orders
+            {
+                {{declaration}} @{{keyword}} : IPrimitive<{{underlyingType}}>
+                {
+                    public static PrimitiveValidationResult Validate({{underlyingType}} value) => PrimitiveValidationResult.Ok;
+                }
+
+                {{declaration}} @class : IPrimitive<@{{keyword}}>
+                {
+                    public static PrimitiveValidationResult Validate(@{{keyword}} value) => PrimitiveValidationResult.Ok;
+                }
+            }
+            """;
+
+        // when
+        var (diagnostics, compilation) = _Compile("Shop", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+
+        foreach (var name in new[] { keyword, "class" })
+        {
+            var type = assembly.GetType($"Orders.{name}", throwOnError: true)!;
+            var primitive = JsonSerializer.Deserialize(json, type)!;
+            JsonSerializer.Serialize(primitive, type).Should().Be(json);
+            _XmlRoundTrip(type, primitive).Should().Be(primitive);
+
+            // Generated type names and messages carry the name without the escape.
+            foreach (
+                var converter in new[]
+                {
+                    "JsonConverter",
+                    "TypeConverter",
+                    "ValueConverter",
+                    "DapperTypeHandler",
+                    "MessagePackFormatter",
+                }
+            )
+            {
+                assembly.GetType($"Orders.Converters.{name}{converter}").Should().NotBeNull();
+            }
+
+            FluentActions
+                .Invoking(() => ((IComparable)primitive).CompareTo(new object()))
+                .Should()
+                .Throw<ArgumentException>()
+                .WithMessage($"Object is not a {name} *");
+        }
+    }
+
+    [Theory]
+    [InlineData("Amount")]
+    [InlineData("@event")]
+    public void should_keep_the_declared_accessibility_when_no_converter_is_generated(string name)
+    {
+        // given: a generated part that says public would conflict with the declaration
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Orders;
+
+            internal readonly partial struct {{name}} : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        // when
+        var (diagnostics, _) = _Compile("Shop", source, new PrimitiveGlobalOptions { GenerateJsonConverters = false });
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+    }
+
+    public static TheoryData<string, string, string, object> SerializationFormats =>
+        new()
+        {
+            // underlying type, format, formatted text, value
+            { "DateTime", "dd/MM/yyyy HH:mm", "31/01/2026 14:05", new DateTime(2026, 1, 31, 14, 5, 0) },
+            { "DateTime", "o", "2026-01-31T14:05:00.0000000Z", new DateTime(2026, 1, 31, 14, 5, 0, DateTimeKind.Utc) },
+            {
+                "DateTimeOffset",
+                "dd/MM/yyyy HH:mm zzz",
+                "31/01/2026 14:05 +03:00",
+                new DateTimeOffset(2026, 1, 31, 14, 5, 0, TimeSpan.FromHours(3))
+            },
+            { "DateOnly", "dd/MM/yyyy", "31/01/2026", new DateOnly(2026, 1, 31) },
+            { "TimeOnly", "HH:mm", "14:05", new TimeOnly(14, 5) },
+            { "TimeSpan", @"d\.hh\:mm", "2.14:05", new TimeSpan(2, 14, 5, 0) },
+        };
+
+    [Theory]
+    [MemberData(nameof(SerializationFormats))]
+    public void should_round_trip_and_reject_text_through_the_serialization_format(
+        string underlyingType,
+        string format,
+        string text,
+        object value
+    )
+    {
+        // given
+        var (diagnostics, compilation) = _Compile("Billing.Domain", _FormattedSource(underlyingType, format));
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var assembly = _Load(compilation);
+
+        foreach (var name in new[] { "Stamp", "NestedStamp", "DeepStamp" })
+        {
+            var type = assembly.GetType($"Billing.{name}", throwOnError: true)!;
+            var converterType = assembly.GetType($"Billing.Converters.{name}TypeConverter", throwOnError: true)!;
+            var typeConverter = (TypeConverter)Activator.CreateInstance(converterType)!;
+            var dictionaryType = typeof(Dictionary<,>).MakeGenericType(type, typeof(int));
+            var json = $"\"{text}\"";
+            var expected = Activator.CreateInstance(type, value)!;
+
+            // then: every reader accepts what every writer produces
+            _Parse(type, text).Should().Be(expected, name);
+            _TryParse(type, text, CultureInfo.InvariantCulture).Should().Be((true, expected), name);
+            JsonSerializer.Serialize(expected, type).Should().Be(JsonSerializer.Serialize(text), name);
+            JsonSerializer.Deserialize(json, type).Should().Be(expected, name);
+            typeConverter.ConvertFromInvariantString(text).Should().Be(expected, name);
+            _XmlRoundTrip(type, expected).Should().Be(expected, name);
+
+            var dictionary = JsonSerializer.Deserialize($"{{{json}:1}}", dictionaryType)!;
+            ((System.Collections.IDictionary)dictionary).Contains(expected).Should().BeTrue(name);
+
+            // Equality ignores a DateTime's kind, so write the values back to prove the readers kept it.
+            JsonSerializer.Serialize(_Parse(type, text), type).Should().Be(JsonSerializer.Serialize(text), name);
+            JsonSerializer
+                .Serialize(_TryParse(type, text, CultureInfo.InvariantCulture).Result, type)
+                .Should()
+                .Be(JsonSerializer.Serialize(text), name);
+
+            // then: text in another format is rejected, by TryParse without throwing
+            _TryParse(type, "not-a-value", CultureInfo.InvariantCulture).Created.Should().BeFalse(name);
+            FluentActions
+                .Invoking(() => _Parse(type, "not-a-value"))
+                .Should()
+                .Throw<TargetInvocationException>(name)
+                .WithInnerExceptionExactly<FormatException>(name);
+            FluentActions
+                .Invoking(() => JsonSerializer.Deserialize("\"not-a-value\"", type))
+                .Should()
+                .Throw<JsonException>(name)
+                .WithMessage("The JSON value could not be converted to *Path: $*", name);
+            FluentActions
+                .Invoking(() => JsonSerializer.Deserialize("{\"not-a-value\":1}", dictionaryType))
+                .Should()
+                .Throw<JsonException>(name);
+        }
+    }
+
+    [Fact]
+    public void should_report_an_out_of_range_time_span_as_a_json_error()
+    {
+        // given: TimeSpan.ParseExact throws OverflowException, not FormatException, for an hour above 23
+        var (diagnostics, compilation) = _Compile("Billing.Domain", _FormattedSource("TimeSpan", @"d\.hh\:mm"));
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.Stamp", throwOnError: true)!;
+        var dictionaryType = typeof(Dictionary<,>).MakeGenericType(type, typeof(int));
+
+        // then
+        FluentActions.Invoking(() => JsonSerializer.Deserialize("\"1.25:00\"", type)).Should().Throw<JsonException>();
+        FluentActions
+            .Invoking(() => JsonSerializer.Deserialize("{\"1.25:00\":1}", dictionaryType))
+            .Should()
+            .Throw<JsonException>();
+        _TryParse(type, "1.25:00", CultureInfo.InvariantCulture).Created.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("readonly partial struct", "Billing")]
+    [InlineData("sealed partial class", "")]
+    public void should_reject_a_formatted_value_that_a_wrapped_primitive_refuses(string kind, string @namespace)
+    {
+        // given
+        var source = _FormattedSource(
+            "DateOnly",
+            "dd/MM/yyyy",
+            "new DateOnly(2026, 1, 1)",
+            "new DateOnly(2026, 1, 2)",
+            kind,
+            @namespace
+        );
+        var (diagnostics, compilation) = _Compile("Billing.Domain", source);
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType($"{@namespace}.DeepStamp".TrimStart('.'), throwOnError: true)!;
+
+        // then: the innermost Stamp refuses the first date and NestedStamp the second
+        foreach (var refused in new[] { "01/01/2026", "02/01/2026" })
+        {
+            _TryParse(type, refused, CultureInfo.InvariantCulture).Created.Should().BeFalse(refused);
+            FluentActions
+                .Invoking(() => JsonSerializer.Deserialize($"\"{refused}\"", type))
+                .Should()
+                .Throw<JsonException>(refused)
+                .WithMessage("*Rejected*");
+        }
+
+        _TryParse(type, "03/01/2026", CultureInfo.InvariantCulture).Created.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_use_the_caller_culture_to_parse_and_the_invariant_culture_to_write_xml()
+    {
+        // given: the culture replaces the date separator that "/" stands for
+        var (diagnostics, compilation) = _Compile("Billing.Domain", _FormattedSource("DateOnly", "dd/MM/yyyy"));
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+        var type = _Load(compilation).GetType("Billing.Stamp", throwOnError: true)!;
+        var stamp = Activator.CreateInstance(type, new DateOnly(2026, 1, 31))!;
+        var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+        culture.DateTimeFormat.DateSeparator = ".";
+
+        // then
+        _TryParse(type, "31.01.2026", culture).Should().Be((true, stamp));
+        _TryParse(type, "31.01.2026", CultureInfo.InvariantCulture).Created.Should().BeFalse();
+
+        var previous = CultureInfo.CurrentCulture;
+
+        try
+        {
+            CultureInfo.CurrentCulture = culture;
+            _WriteXml(stamp).Should().Contain("31/01/2026");
+            _XmlRoundTrip(type, stamp).Should().Be(stamp);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     [Fact]
     public void should_compile_a_primitive_declared_in_the_global_namespace()
     {
@@ -689,6 +937,19 @@ public sealed class GeneratedSourceCompilationTests : TestBase
 
     private static object _XmlRoundTrip(Type primitiveType, object primitive)
     {
+        // The parameterless constructor is obsolete as an error for callers, but reflection still reaches it, which is
+        // how XmlSerializer creates the instance it reads into.
+        var read = Activator.CreateInstance(primitiveType)!;
+
+        using var reader = XmlReader.Create(new StringReader(_WriteXml(primitive)));
+        reader.MoveToContent();
+        ((IXmlSerializable)read).ReadXml(reader);
+
+        return read;
+    }
+
+    private static string _WriteXml(object primitive)
+    {
         var xml = new StringBuilder();
 
         using (var writer = XmlWriter.Create(xml))
@@ -698,15 +959,60 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             writer.WriteEndElement();
         }
 
-        // The parameterless constructor is obsolete as an error for callers, but reflection still reaches it, which is
-        // how XmlSerializer creates the instance it reads into.
-        var read = Activator.CreateInstance(primitiveType)!;
+        return xml.ToString();
+    }
 
-        using var reader = XmlReader.Create(new StringReader(xml.ToString()));
-        reader.MoveToContent();
-        ((IXmlSerializable)read).ReadXml(reader);
+    private static (bool Created, object? Result) _TryParse(Type primitiveType, string text, CultureInfo culture)
+    {
+        var method = primitiveType
+            .GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name is "TryParse" && m.GetParameters()[0].ParameterType == typeof(string));
+        object?[] arguments = [text, culture, null];
+        var created = (bool)method.Invoke(null, arguments)!;
 
-        return read;
+        return (created, arguments[2]);
+    }
+
+    // NestedStamp wraps Stamp and DeepStamp wraps NestedStamp, each with the same format.
+    private static string _FormattedSource(
+        string underlyingType,
+        string format,
+        string rejectedByStamp = "default",
+        string rejectedByNestedStamp = "default",
+        string kind = "readonly partial struct",
+        string @namespace = "Billing"
+    )
+    {
+        var attribute = $"[SerializationFormat({SymbolDisplay.FormatLiteral(format, quote: true)})]";
+
+        return $$"""
+            using System;
+            using Headless.Generator.Primitives;
+
+            {{(@namespace.Length == 0 ? "" : $"namespace {@namespace};")}}
+
+            {{attribute}}
+            public {{kind}} Stamp : IPrimitive<{{underlyingType}}>
+            {
+                public static PrimitiveValidationResult Validate({{underlyingType}} value) =>
+                    value == {{rejectedByStamp}} ? "Rejected stamp" : PrimitiveValidationResult.Ok;
+            }
+
+            {{attribute}}
+            public {{kind}} NestedStamp : IPrimitive<Stamp>
+            {
+                public static PrimitiveValidationResult Validate(Stamp value) =>
+                    value.GetUnderlyingPrimitiveValue() == {{rejectedByNestedStamp}}
+                        ? "Rejected nested stamp"
+                        : PrimitiveValidationResult.Ok;
+            }
+
+            {{attribute}}
+            public {{kind}} DeepStamp : IPrimitive<NestedStamp>
+            {
+                public static PrimitiveValidationResult Validate(NestedStamp value) => PrimitiveValidationResult.Ok;
+            }
+            """;
     }
 
     private static string _PrimitiveSource(
@@ -794,7 +1100,8 @@ public sealed class GeneratedSourceCompilationTests : TestBase
 
     private static (ImmutableArray<Diagnostic> Diagnostics, Compilation Compilation) _Compile(
         string assemblyName,
-        string source
+        string source,
+        PrimitiveGlobalOptions? options = null
     )
     {
         var compilation = GeneratorCompilation.Create(assemblyName, [("primitives.cs", source)], _References.Value);
@@ -802,7 +1109,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         CSharpGeneratorDriver
             .Create(new PrimitiveGenerator())
             .WithUpdatedParseOptions(GeneratorCompilation.ParseOptions)
-            .WithUpdatedAnalyzerConfigOptions(new TestHelpers.PrimitiveConfigOptionsProvider(_AllConverters))
+            .WithUpdatedAnalyzerConfigOptions(new TestHelpers.PrimitiveConfigOptionsProvider(options ?? _AllConverters))
             .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics);
 
         return (output.GetDiagnostics(AbortToken).AddRange(generatorDiagnostics), output);
