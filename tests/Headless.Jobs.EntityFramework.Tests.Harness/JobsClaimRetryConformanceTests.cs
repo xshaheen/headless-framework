@@ -155,6 +155,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         var joinId = Guid.NewGuid();
         fault.Arm();
 
+        using var allowed = StrategyOwnedTransactions.AllowCallerTransaction();
         using var scope = new TransactionScope(
             TransactionScopeOption.Required,
             TransactionScopeAsyncFlowOption.Enabled

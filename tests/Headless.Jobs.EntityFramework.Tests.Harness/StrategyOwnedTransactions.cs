@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Transactions;
+using Headless;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -49,6 +50,17 @@ public sealed class StrategyOwnedTransactions(
                 createProviderDefault(dependencies)
             ))
         );
+    }
+
+    /// <summary>
+    /// Lifts the rule until the result is disposed, for a test of what the store does inside a caller's own ambient
+    /// transaction: the provider's default strategy accepts one, and only a retrying strategy refuses it.
+    /// </summary>
+    public static IDisposable AllowCallerTransaction()
+    {
+        _IsRunning.Value = true;
+
+        return DisposableFactory.Create(static () => _IsRunning.Value = false);
     }
 
     public bool RetriesOnFailure => false;
