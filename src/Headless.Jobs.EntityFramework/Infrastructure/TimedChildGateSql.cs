@@ -25,7 +25,12 @@ internal static class TimedChildGateSql
     /// are renamed, so the unqualified parent-id column can only bind to the candidate row. The clause is
     /// self-contained SQL structure built only from provider-delimited identifiers and enum-name literals.
     /// </summary>
-    public static string Build(TimeJobRelationalMapping mapping)
+    /// <param name="mapping">The delimited time-job columns.</param>
+    /// <param name="parentTableHint">
+    /// A table hint for the parent lookup, or an empty string. SQL Server pins the lookup to the primary key, because a
+    /// scan of the table waits for the rows another node's claim still holds.
+    /// </param>
+    public static string Build(TimeJobRelationalMapping mapping, string parentTableHint)
     {
         const string onSuccess = nameof(RunCondition.OnSuccess);
         const string onFailure = nameof(RunCondition.OnFailure);
@@ -54,7 +59,7 @@ internal static class TimedChildGateSql
         var onFailureOrCancelledParent = parentExists($"'{failed}', '{cancelled}'");
         var onAnyParent = parentExists($"'{succeeded}', '{dueDone}', '{failed}', '{cancelled}'");
         var onDecisionParent =
-            $"{mapping.DecisionPath} IS NOT NULL AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {idAlias}, {mapping.Status} AS {statusAlias}, {mapping.SelectedDecisionPath} AS {selectedPathAlias} FROM {mapping.Table}) AS gate_parent WHERE gate_parent.{idAlias} = {mapping.ParentId} AND gate_parent.{statusAlias} IN ('{succeeded}', '{dueDone}') AND gate_parent.{selectedPathAlias} IS NOT NULL AND gate_parent.{selectedPathAlias} = {mapping.DecisionPath})";
+            $"{mapping.DecisionPath} IS NOT NULL AND EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {idAlias}, {mapping.Status} AS {statusAlias}, {mapping.SelectedDecisionPath} AS {selectedPathAlias} FROM {mapping.Table} {parentTableHint}) AS gate_parent WHERE gate_parent.{idAlias} = {mapping.ParentId} AND gate_parent.{statusAlias} IN ('{succeeded}', '{dueDone}') AND gate_parent.{selectedPathAlias} IS NOT NULL AND gate_parent.{selectedPathAlias} = {mapping.DecisionPath})";
 
         // A NULL RunCondition is ungated (matches the in-memory and EF C#-null-semantics behavior). It needs its own
         // arm because SQL three-valued logic makes `NULL NOT IN (...)` evaluate to UNKNOWN — without this the row
@@ -76,7 +81,7 @@ internal static class TimedChildGateSql
         // an outer table alias.
         string parentExists(string statuses)
         {
-            return $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {idAlias}, {mapping.Status} AS {statusAlias} FROM {mapping.Table}) AS gate_parent WHERE gate_parent.{idAlias} = {mapping.ParentId} AND gate_parent.{statusAlias} IN ({statuses}))";
+            return $"EXISTS (SELECT 1 FROM (SELECT {mapping.Id} AS {idAlias}, {mapping.Status} AS {statusAlias} FROM {mapping.Table} {parentTableHint}) AS gate_parent WHERE gate_parent.{idAlias} = {mapping.ParentId} AND gate_parent.{statusAlias} IN ({statuses}))";
         }
     }
 

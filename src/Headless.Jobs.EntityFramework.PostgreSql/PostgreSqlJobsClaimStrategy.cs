@@ -166,7 +166,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
                             mapping.CancelRequested,
                             JobsSqlDialects.PostgreSql
                         )}
-                          {TimedChildGateSql.Build(mapping)}
+                          {TimedChildGateSql.Build(mapping, "")}
                           {JoinGroupGateSql.Build(mapping, "")}
                           {WorkflowCompletionGateSql.Build(mapping, "")}
                           {_TimeJobRunnableClause(_runFilter, mapping.Function)}
@@ -796,7 +796,7 @@ internal sealed class PostgreSqlJobsClaimStrategy<TDbContext, TTimeJob, TCronJob
             )
             + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= {SqlDialectTokens.Now} + INTERVAL '{_DueSlackSeconds} second')))"
             + " "
-            + TimedChildGateSql.Build(mapping)
+            + TimedChildGateSql.Build(mapping, "")
             + " "
             + JoinGroupGateSql.Build(mapping, "")
             + " "

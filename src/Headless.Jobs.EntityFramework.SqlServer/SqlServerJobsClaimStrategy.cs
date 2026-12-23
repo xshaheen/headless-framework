@@ -165,7 +165,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                             mapping.CancelRequested,
                             "Microsoft.EntityFrameworkCore.SqlServer"
                         )}
-                          {TimedChildGateSql.Build(mapping)}
+                          {TimedChildGateSql.Build(mapping, JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex))}
                           {JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))}
                           {WorkflowCompletionGateSql.Build(mapping, _WorkflowMemberHint(mapping))}
                           {_TimeJobRunnableClause(_runFilter, mapping.Function)}
@@ -822,7 +822,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             )
             + $" AND (({mapping.Function} = '{JobContract.WorkflowWaitFunction}' AND {mapping.ExecutionTime} IS NOT NULL AND {mapping.ExecutionTime} <= {SqlDialectTokens.Now}) OR ({mapping.Function} <> '{JobContract.WorkflowWaitFunction}' AND ({mapping.ExecutionTime} IS NULL OR {mapping.ExecutionTime} <= DATEADD(second, {_DueSlackSeconds}, {SqlDialectTokens.Now}))))"
             + " "
-            + TimedChildGateSql.Build(mapping)
+            + TimedChildGateSql.Build(mapping, JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex))
             + " "
             + JoinGroupGateSql.Build(mapping, _JoinBranchHint(mapping))
             + " "
@@ -833,13 +833,13 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
     // filtered index can otherwise be planned as a scan of the whole table.
     private static string _JoinBranchHint(TimeJobRelationalMapping mapping)
     {
-        return mapping.JoinIdIndex is { } index ? $"WITH (INDEX({index}), FORCESEEK)" : "";
+        return JobsSqlDialects.SqlServerSeekHint(mapping.JoinIdIndex);
     }
 
     // Pins the completion gate's member lookup to the filtered WorkflowId index when the model has it.
     private static string _WorkflowMemberHint(TimeJobRelationalMapping mapping)
     {
-        return mapping.WorkflowIdIndex is { } index ? $"WITH (INDEX({index}), FORCESEEK)" : "";
+        return JobsSqlDialects.SqlServerSeekHint(mapping.WorkflowIdIndex);
     }
 
     // The acquire predicate's @owner is bound by _ClaimRootsAsync, which every root claim runs through.
@@ -1023,14 +1023,19 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         // JobWorkflow.MaxStructuralDepth = 64, well under the 32767 ceiling). SQL structure contains only
         // provider-delimited EF metadata identifiers and fixed clauses; every runtime value remains a command
         // parameter.
+        //
+        // Every lookup is pinned to a seek by id or parent id, so the statement reads only the claimed trees and never
+        // waits for the rows of a tree another node is claiming.
+        var byId = JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex);
+        var byParent = JobsSqlDialects.SqlServerSeekHint(mapping.ParentIdIndex);
         var rootDeadline =
-            $"(SELECT root.{mapping.Lease.ExpiresAt} FROM {mapping.Table} AS root WHERE root.{mapping.Id} = descendants.root_id)";
+            $"(SELECT root.{mapping.Lease.ExpiresAt} FROM {mapping.Table} AS root {byId} WHERE root.{mapping.Id} = descendants.root_id)";
 #pragma warning disable CA2100
         command.CommandText = $"""
             WITH descendants (node_id, depth, root_id) AS (
                 SELECT child.{mapping.Id}, 2, child.{mapping.ParentId}
-                FROM {mapping.Table} AS child
-                INNER JOIN {mapping.Table} AS parent ON parent.{mapping.Id} = child.{mapping.ParentId}
+                FROM {mapping.Table} AS child {byParent}
+                INNER JOIN {mapping.Table} AS parent {byId} ON parent.{mapping.Id} = child.{mapping.ParentId}
                 WHERE {dialect.InList($"child.{mapping.ParentId}", "rootIds", SqlColumnType.Guid)}
                   AND parent.{mapping.Function} <> '{JobContract.WorkflowWaitFunction}'
                   AND child.{mapping.Status} = @idle
@@ -1039,7 +1044,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                   AND @maxDepth >= 2
                 UNION ALL
                 SELECT child.{mapping.Id}, descendants.depth + 1, descendants.root_id
-                FROM {mapping.Table} AS child
+                FROM {mapping.Table} AS child {byParent}
                 INNER JOIN descendants ON descendants.node_id = child.{mapping.ParentId}
                 WHERE descendants.depth < @maxDepth
                   AND child.{mapping.Status} = @idle
@@ -1048,10 +1053,10 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             )
             UPDATE job
             SET {scope.Assignments(rootDeadline)},
-                {mapping.UpdatedAt} = (SELECT root.{mapping.UpdatedAt} FROM {mapping.Table} AS root WHERE root.{mapping.Id} = descendants.root_id),
+                {mapping.UpdatedAt} = (SELECT root.{mapping.UpdatedAt} FROM {mapping.Table} AS root {byId} WHERE root.{mapping.Id} = descendants.root_id),
                 {mapping.ChangedAt} = {_NextChangedAt("job." + mapping.ChangedAt, "SYSUTCDATETIME()")}
             OUTPUT inserted.{mapping.Id}, inserted.{mapping.Lease.Generation}
-            FROM {mapping.Table} AS job
+            FROM {mapping.Table} AS job {byId}
             INNER JOIN descendants ON job.{mapping.Id} = descendants.node_id
             WHERE job.{mapping.Status} = @idle
             OPTION (MAXRECURSION {maxChainDepth.ToString(CultureInfo.InvariantCulture)});

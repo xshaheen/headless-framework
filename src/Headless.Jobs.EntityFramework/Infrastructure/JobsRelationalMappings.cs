@@ -148,12 +148,14 @@ internal sealed record CronOccurrenceRelationalMapping(
 internal sealed record TimeJobRelationalMapping(
     string Table,
     string Id,
+    string? IdIndex,
     string Status,
     JobsLeaseColumns Lease,
     string OnNodeDeath,
     string UpdatedAt,
     string ExecutionTime,
     string ParentId,
+    string? ParentIdIndex,
     string RunCondition,
     string DecisionPath,
     string SelectedDecisionPath,
@@ -197,12 +199,14 @@ internal sealed record TimeJobRelationalMapping(
         return new TimeJobRelationalMapping(
             sql.DelimitIdentifier(tableName, entity.GetSchema()),
             Column(nameof(TimeJobEntity.Id)),
+            JobsIndexNames.PrimaryKey(entity, store, sql),
             Column(nameof(TimeJobEntity.Status)),
             JobsLeaseColumns.Create(entity, store, sql),
             Column(nameof(TimeJobEntity.OnNodeDeath)),
             Column(nameof(TimeJobEntity.UpdatedAt)),
             Column(nameof(TimeJobEntity.ExecutionTime)),
             Column(nameof(TimeJobEntity.ParentId)),
+            JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.ParentId), store, sql),
             Column(nameof(TimeJobEntity.RunCondition)),
             Column(nameof(TimeJobEntity.DecisionPath)),
             Column(nameof(TimeJobEntity.SelectedDecisionPath)),
@@ -210,9 +214,9 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.ChangedAt)),
             Column(nameof(TimeJobEntity.JoinId)),
             Column(nameof(TimeJobEntity.JoinPolicy)),
-            _SingleColumnIndex(entity, nameof(TimeJobEntity.JoinId), store, sql),
+            JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.JoinId), store, sql),
             Column(nameof(TimeJobEntity.WorkflowId)),
-            _SingleColumnIndex(entity, nameof(TimeJobEntity.WorkflowId), store, sql),
+            JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.WorkflowId), store, sql),
             Column(nameof(TimeJobEntity.CancelRequested)),
             Column(nameof(TimeJobEntity.CancelRequestedAt)),
             Column(nameof(TimeJobEntity.EligibleAt)),
@@ -222,30 +226,37 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks))
         );
     }
+}
 
-    // A filtered single-column index by its final name, for a dialect that pins lookups to it. Null when the model has
-    // no such index, so the lookup runs unhinted rather than naming an index the database does not have.
-    private static string? _SingleColumnIndex(
+/// <summary>The delimited index names a dialect pins its lookups to.</summary>
+internal static class JobsIndexNames
+{
+    /// <summary>The primary key's index, or <see langword="null"/> when the key has no name in the store.</summary>
+    public static string? PrimaryKey(IEntityType entity, StoreObjectIdentifier store, ISqlGenerationHelper sql)
+    {
+        return entity.FindPrimaryKey()?.GetName(store) is { } name ? sql.DelimitIdentifier(name) : null;
+    }
+
+    /// <summary>
+    /// The unnamed index on <paramref name="propertyName"/> alone, or <see langword="null"/> when the model has none, so
+    /// the lookup runs unhinted rather than naming an index the database does not have.
+    /// </summary>
+    /// <remarks>
+    /// <c>ParentId</c> also has a named index over the idle rows, which a lookup that passes the status as a parameter
+    /// cannot use.
+    /// </remarks>
+    public static string? SingleColumn(
         IEntityType entity,
         string propertyName,
         StoreObjectIdentifier store,
         ISqlGenerationHelper sql
     )
     {
-        var property = entity.FindProperty(propertyName);
-        foreach (var index in entity.GetIndexes())
-        {
-            if (
-                index.Properties.Count == 1
-                && index.Properties[0] == property
-                && index.GetDatabaseName(store) is { } name
-            )
-            {
-                return sql.DelimitIdentifier(name);
-            }
-        }
-
-        return null;
+        return
+            entity.FindProperty(propertyName) is { } property
+            && entity.FindIndex(property)?.GetDatabaseName(store) is { } name
+            ? sql.DelimitIdentifier(name)
+            : null;
     }
 }
 

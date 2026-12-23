@@ -234,9 +234,11 @@ internal static class JobsSubtreeLeaseWalk
                     + $" AND {JobsLeaseGrant.HeldLive(columns, holderParameter)}"
                     + $" AND {JobsLeaseGrant.CurrentFence(columns, "jobs_node", nodeParameter, generationParameter)}";
                 var deadline = JobsLeaseGrant.StoredDeadline(columns, "jobs_deadline", nodeParameter);
+                // SQL Server takes an index hint on a FROM source only, never on the UPDATE target itself.
+                var byParent = JobsSqlDialects.SqlServerSeekHint(set.Index(nameof(TimeJobEntity.ParentId)));
                 var sql = JobsSqlDialects.UsesReturning(context)
                     ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {columns.Id};"
-                    : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} WHERE {where};";
+                    : $"UPDATE job SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{columns.Id} FROM {columns.Table} AS job {byParent} WHERE {where};";
 
                 await using var command = connection.CreateCommand();
                 command.Transaction = JobsLeaseRows.Transaction(context);

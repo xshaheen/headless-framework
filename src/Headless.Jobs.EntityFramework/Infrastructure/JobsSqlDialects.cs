@@ -16,6 +16,20 @@ internal static class JobsSqlDialects
 
     internal static bool UsesReturning(DbContext context) => context.Database.ProviderName is PostgreSql or Sqlite;
 
+    /// <summary>
+    /// The SQL Server table hint that pins a lookup to a seek on <paramref name="index"/>, or nothing when the model has
+    /// no such index.
+    /// </summary>
+    /// <remarks>
+    /// Left to choose, the optimizer reads the whole table while it is small, and that read waits for the rows another
+    /// node's claim still holds; two statements doing it to each other deadlock. PostgreSQL and SQLite readers never wait
+    /// for a writer's rows, so their statements need no hint.
+    /// </remarks>
+    internal static string SqlServerSeekHint(string? index)
+    {
+        return index is null ? string.Empty : $"WITH (INDEX({index}), FORCESEEK)";
+    }
+
     internal static ISqlDialect Resolve(DbContext context)
     {
         var provider = context.Database.ProviderName;

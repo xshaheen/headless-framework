@@ -57,6 +57,12 @@ internal sealed class JobsRowSet
     /// <summary>The delimited column of <paramref name="propertyName"/>.</summary>
     public string Column(string propertyName) => _sql.DelimitIdentifier(_Property(propertyName).Column);
 
+    /// <summary>The delimited primary-key index, or <see langword="null"/> when the key has no name in the store.</summary>
+    public string? KeyIndex => JobsIndexNames.PrimaryKey(_entity, _store, _sql);
+
+    /// <summary>The delimited single-column index on <paramref name="propertyName"/>, or <see langword="null"/>.</summary>
+    public string? Index(string propertyName) => JobsIndexNames.SingleColumn(_entity, propertyName, _store, _sql);
+
     /// <summary>Binds <paramref name="value"/> as a parameter typed like <paramref name="propertyName"/>, and returns its placeholder.</summary>
     public string Parameter(string propertyName, object? value)
     {
