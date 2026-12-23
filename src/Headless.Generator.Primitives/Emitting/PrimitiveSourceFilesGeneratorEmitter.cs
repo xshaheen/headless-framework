@@ -87,13 +87,15 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
 
         if (options.GenerateJsonConverters)
         {
-            builder.AppendJsonConverterAttribute($"global::{data.ConvertersNamespace}.{data.ClassName}JsonConverter");
+            builder.AppendJsonConverterAttribute(
+                $"global::{data.ConvertersNamespace}.{data.UnescapedClassName}JsonConverter"
+            );
         }
 
         if (options.GenerateTypeConverters)
         {
             builder.AppendTypeConverterAttribute(
-                $"global::{data.ConvertersNamespace}.{TypeConverterSourceFilesGeneratorEmitter.CreateClassName(data.ClassName)}"
+                $"global::{data.ConvertersNamespace}.{TypeConverterSourceFilesGeneratorEmitter.CreateClassName(data.UnescapedClassName)}"
             );
         }
 
@@ -102,7 +104,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
         if (options.GenerateMessagePackFormatters)
         {
             builder.AppendMessagePackFormatterAttribute(
-                $"global::{data.ConvertersNamespace}.{MessagePackFormatterSourceFilesGeneratorEmitter.CreateClassName(data.ClassName)}"
+                $"global::{data.ConvertersNamespace}.{MessagePackFormatterSourceFilesGeneratorEmitter.CreateClassName(data.UnescapedClassName)}"
             );
         }
 
@@ -173,7 +175,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
 
         builder.NewLine();
         builder.AppendRegion("IComparable Implementation");
-        builder.GenerateComparableCode(data.ClassName, data.IsValueType);
+        builder.GenerateComparableCode(data);
         builder.NewLine();
         builder.AppendEndRegion();
 
@@ -451,7 +453,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
         builder.AppendClass(
             isRecord: false,
             "public sealed",
-            data.ClassName + "JsonConverter",
+            data.UnescapedClassName + "JsonConverter",
             $"JsonConverter<{data.ClassName}>"
         );
 
@@ -478,13 +480,13 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .AppendLine("if (reader.TokenType != JsonTokenType.String)")
                 .AppendIndentation()
                 .Append("throw new JsonException(\"Expected a string value to deserialize ")
-                .Append(data.ClassName)
+                .Append(data.UnescapedClassName)
                 .AppendLine("\");")
                 .NewLine()
                 .Append(
                     "var str = reader.GetString() ?? throw new JsonException(\"Expected a non-null string value to deserialize "
                 )
-                .Append(data.ClassName)
+                .Append(data.UnescapedClassName)
                 .AppendLine("\");")
                 .AppendLine("try")
                 .OpenBracket()
@@ -544,13 +546,13 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
                 .AppendLine("if (reader.TokenType != JsonTokenType.String)")
                 .AppendIndentation()
                 .Append("throw new JsonException(\"Expected a string value to deserialize ")
-                .Append(data.ClassName)
+                .Append(data.UnescapedClassName)
                 .AppendLine("\");")
                 .NewLine()
                 .Append(
                     "var str = reader.GetString() ?? throw new JsonException(\"Expected a non-null string value to deserialize "
                 )
-                .Append(data.ClassName)
+                .Append(data.UnescapedClassName)
                 .AppendLine("\");")
                 .AppendLine("try")
                 .OpenBracket()
@@ -587,7 +589,7 @@ internal static class PrimitiveSourceFilesGeneratorEmitter
         builder.CloseBracket();
 
         context.AddSource(
-            GeneratorData.HintName($"{data.ConvertersNamespace}.{data.ClassName}JsonConverter"),
+            GeneratorData.HintName($"{data.ConvertersNamespace}.{data.UnescapedClassName}JsonConverter"),
             builder.ToString()
         );
     }

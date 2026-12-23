@@ -268,7 +268,7 @@ internal static class Parser
 
         // Extract parent primitives info
         var parentPrimitives = parentSymbols
-            .Select(p => new ParentPrimitiveInfo(p.Name, _NamespaceOf(p), p.GetFriendlyName(), p.IsValueType))
+            .Select(p => new ParentPrimitiveInfo(p.Name.EscapeIdentifier(), _NamespaceOf(p), p.IsValueType))
             .ToEquatableArray();
 
         // Extract all needed attributes in single pass using cheap Name property
@@ -430,9 +430,14 @@ internal static class Parser
         }
 #pragma warning restore ERP022
 
+        var typeNamespace = _NamespaceOf(typeSymbol);
+        var escapedName = typeSymbol.Name.EscapeIdentifier();
+
         return new PrimitiveTypeInfo(
-            FullyQualifiedName: typeSymbol.ToDisplayString(_SourceNameFormat),
-            Namespace: _NamespaceOf(typeSymbol),
+            // The display format escapes only reserved keywords, and a member that returns a type written as "partial"
+            // reads as a partial member.
+            FullyQualifiedName: typeNamespace.Length == 0 ? escapedName : $"{typeNamespace}.{escapedName}",
+            Namespace: typeNamespace,
             ClassName: typeSymbol.Name,
             IsValueType: typeSymbol.IsValueType,
             IsRecord: typeSymbol.IsRecord,

@@ -137,10 +137,10 @@ internal static class RoslynExtensions
     /// Gets the name of the class specified in the type declaration syntax.
     /// </summary>
     /// <param name="proxy">The type declaration syntax to retrieve the class name from.</param>
-    /// <returns>The name of the class.</returns>
+    /// <returns>The name of the class, without a keyword escape, as <see cref="ISymbol.Name"/> reports it.</returns>
     public static string GetClassName(this TypeDeclarationSyntax proxy)
     {
-        return proxy.Identifier.Text + proxy.TypeParameterList?.ToFullString();
+        return proxy.Identifier.ValueText + proxy.TypeParameterList?.ToFullString();
     }
 
     /// <summary>Builds up the linked list of ParentClass starting from the type closest to our target type.</summary>

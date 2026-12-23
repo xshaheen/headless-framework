@@ -186,6 +186,98 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         compilation.GetTypeByMetadataName("Orders.event.Converters.AmountDapperTypeHandler").Should().NotBeNull();
     }
 
+    [Theory]
+    [InlineData("event", "public sealed partial class", "string", "\"abcd\"")]
+    [InlineData("event", "public readonly partial struct", "int", "12")]
+    [InlineData("record", "public sealed partial class", "string", "\"abcd\"")]
+    [InlineData("partial", "public readonly partial struct", "int", "12")]
+    public void should_round_trip_a_primitive_named_after_a_keyword_and_one_wrapping_it(
+        string keyword,
+        string declaration,
+        string underlyingType,
+        string json
+    )
+    {
+        // given
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Orders
+            {
+                {{declaration}} @{{keyword}} : IPrimitive<{{underlyingType}}>
+                {
+                    public static PrimitiveValidationResult Validate({{underlyingType}} value) => PrimitiveValidationResult.Ok;
+                }
+
+                {{declaration}} @class : IPrimitive<@{{keyword}}>
+                {
+                    public static PrimitiveValidationResult Validate(@{{keyword}} value) => PrimitiveValidationResult.Ok;
+                }
+            }
+            """;
+
+        // when
+        var (diagnostics, compilation) = _Compile("Shop", source);
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+
+        var assembly = _Load(compilation);
+
+        foreach (var name in new[] { keyword, "class" })
+        {
+            var type = assembly.GetType($"Orders.{name}", throwOnError: true)!;
+            var primitive = JsonSerializer.Deserialize(json, type)!;
+            JsonSerializer.Serialize(primitive, type).Should().Be(json);
+            _XmlRoundTrip(type, primitive).Should().Be(primitive);
+
+            // Generated type names and messages carry the name without the escape.
+            foreach (
+                var converter in new[]
+                {
+                    "JsonConverter",
+                    "TypeConverter",
+                    "ValueConverter",
+                    "DapperTypeHandler",
+                    "MessagePackFormatter",
+                }
+            )
+            {
+                assembly.GetType($"Orders.Converters.{name}{converter}").Should().NotBeNull();
+            }
+
+            FluentActions
+                .Invoking(() => ((IComparable)primitive).CompareTo(new object()))
+                .Should()
+                .Throw<ArgumentException>()
+                .WithMessage($"Object is not a {name} *");
+        }
+    }
+
+    [Theory]
+    [InlineData("Amount")]
+    [InlineData("@event")]
+    public void should_keep_the_declared_accessibility_when_no_converter_is_generated(string name)
+    {
+        // given: a generated part that says public would conflict with the declaration
+        var source = $$"""
+            using Headless.Generator.Primitives;
+
+            namespace Orders;
+
+            internal readonly partial struct {{name}} : IPrimitive<int>
+            {
+                public static PrimitiveValidationResult Validate(int value) => PrimitiveValidationResult.Ok;
+            }
+            """;
+
+        // when
+        var (diagnostics, _) = _Compile("Shop", source, new PrimitiveGlobalOptions { GenerateJsonConverters = false });
+
+        // then
+        diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).Should().BeEmpty();
+    }
+
     [Fact]
     public void should_compile_a_primitive_declared_in_the_global_namespace()
     {
@@ -689,6 +781,19 @@ public sealed class GeneratedSourceCompilationTests : TestBase
 
     private static object _XmlRoundTrip(Type primitiveType, object primitive)
     {
+        // The parameterless constructor is obsolete as an error for callers, but reflection still reaches it, which is
+        // how XmlSerializer creates the instance it reads into.
+        var read = Activator.CreateInstance(primitiveType)!;
+
+        using var reader = XmlReader.Create(new StringReader(_WriteXml(primitive)));
+        reader.MoveToContent();
+        ((IXmlSerializable)read).ReadXml(reader);
+
+        return read;
+    }
+
+    private static string _WriteXml(object primitive)
+    {
         var xml = new StringBuilder();
 
         using (var writer = XmlWriter.Create(xml))
@@ -698,15 +803,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
             writer.WriteEndElement();
         }
 
-        // The parameterless constructor is obsolete as an error for callers, but reflection still reaches it, which is
-        // how XmlSerializer creates the instance it reads into.
-        var read = Activator.CreateInstance(primitiveType)!;
-
-        using var reader = XmlReader.Create(new StringReader(xml.ToString()));
-        reader.MoveToContent();
-        ((IXmlSerializable)read).ReadXml(reader);
-
-        return read;
+        return xml.ToString();
     }
 
     private static string _PrimitiveSource(
@@ -794,7 +891,8 @@ public sealed class GeneratedSourceCompilationTests : TestBase
 
     private static (ImmutableArray<Diagnostic> Diagnostics, Compilation Compilation) _Compile(
         string assemblyName,
-        string source
+        string source,
+        PrimitiveGlobalOptions? options = null
     )
     {
         var compilation = GeneratorCompilation.Create(assemblyName, [("primitives.cs", source)], _References.Value);
@@ -802,7 +900,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         CSharpGeneratorDriver
             .Create(new PrimitiveGenerator())
             .WithUpdatedParseOptions(GeneratorCompilation.ParseOptions)
-            .WithUpdatedAnalyzerConfigOptions(new TestHelpers.PrimitiveConfigOptionsProvider(_AllConverters))
+            .WithUpdatedAnalyzerConfigOptions(new TestHelpers.PrimitiveConfigOptionsProvider(options ?? _AllConverters))
             .RunGeneratorsAndUpdateCompilation(compilation, out var output, out var generatorDiagnostics);
 
         return (output.GetDiagnostics(AbortToken).AddRange(generatorDiagnostics), output);

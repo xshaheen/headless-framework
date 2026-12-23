@@ -24,10 +24,10 @@ internal static class MethodGeneratorEmitter
     {
         builder
             .AppendSummary("Tries to create an instance of AsciiString from the specified value.")
-            .AppendParamDescription("value", $"The value to create {data.ClassName} from")
+            .AppendParamDescription("value", $"The value to create {data.UnescapedClassName} from")
             .AppendParamDescription(
                 "result",
-                $"When this method returns, contains the created {data.ClassName} if the conversion succeeded, or null if the conversion failed."
+                $"When this method returns, contains the created {data.UnescapedClassName} if the conversion succeeded, or null if the conversion failed."
             )
             .AppendReturnsDescription("true if the conversion succeeded; otherwise, false.");
 
@@ -46,10 +46,10 @@ internal static class MethodGeneratorEmitter
 
         builder
             .AppendSummary("Tries to create an instance of AsciiString from the specified value.")
-            .AppendParamDescription("value", $"The value to create {data.ClassName} from")
+            .AppendParamDescription("value", $"The value to create {data.UnescapedClassName} from")
             .AppendParamDescription(
                 "result",
-                $"When this method returns, contains the created {data.ClassName} if the conversion succeeded, or null if the conversion failed."
+                $"When this method returns, contains the created {data.UnescapedClassName} if the conversion succeeded, or null if the conversion failed."
             )
             .AppendParamDescription(
                 "errorMessage",
@@ -642,10 +642,12 @@ internal static class MethodGeneratorEmitter
 
     /// <summary>Generates code for implementing the IComparable interface for the specified type.</summary>
     /// <param name="builder">The source code builder.</param>
-    /// <param name="className">The name of the class.</param>
-    /// <param name="isValueType">A flag indicating if the type is a value type.</param>
-    internal static void GenerateComparableCode(this SourceCodeBuilder builder, string className, bool isValueType)
+    /// <param name="data">The generator data.</param>
+    internal static void GenerateComparableCode(this SourceCodeBuilder builder, GeneratorData data)
     {
+        var className = data.ClassName;
+        var isValueType = data.IsValueType;
+
         builder
             .AppendInheritDoc()
             .AppendLine("public int CompareTo(object? obj)")
@@ -654,7 +656,9 @@ internal static class MethodGeneratorEmitter
             .OpenBracket()
             .AppendLine("null => 1,")
             .AppendLine($"{className} c => CompareTo(c),")
-            .AppendLine($"_ => throw new ArgumentException(\"Object is not a {className}\", nameof(obj)),")
+            .AppendLine(
+                $"_ => throw new ArgumentException(\"Object is not a {data.UnescapedClassName}\", nameof(obj)),"
+            )
             .CloseExpressionBracket()
             .CloseBracket();
 
