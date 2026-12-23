@@ -17,6 +17,8 @@ namespace Headless.Authentication;
 [PublicAPI]
 public static class SetupAuthenticationPostgreSql
 {
+    private const string _PackageName = "Headless.Authentication.PostgreSql";
+
     extension(HeadlessAuthenticationSetupBuilder setup)
     {
         /// <summary>
@@ -113,12 +115,14 @@ public static class SetupAuthenticationPostgreSql
             services.TryAddSingleton<IChallengeStore>(sp => new RelationalChallengeStore(
                 PostgreSqlDialect.Instance,
                 sp.GetRequiredService<IOptions<PostgreSqlAuthenticationOptions>>().Value,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                _PackageName
             ));
             services.TryAddSingleton<ISessionStore>(sp => new RelationalSessionStore(
                 PostgreSqlDialect.Instance,
                 sp.GetRequiredService<IOptions<PostgreSqlAuthenticationOptions>>().Value,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                _PackageName
             ));
             services.TryAddSingleton<ITotpStore>(sp => new RelationalTotpStore(
                 PostgreSqlDialect.Instance,

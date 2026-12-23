@@ -17,6 +17,8 @@ namespace Headless.Authentication;
 [PublicAPI]
 public static class SetupAuthenticationSqlServer
 {
+    private const string _PackageName = "Headless.Authentication.SqlServer";
+
     extension(HeadlessAuthenticationSetupBuilder setup)
     {
         /// <summary>
@@ -111,12 +113,14 @@ public static class SetupAuthenticationSqlServer
             services.TryAddSingleton<IChallengeStore>(sp => new RelationalChallengeStore(
                 SqlServerDialect.Instance,
                 sp.GetRequiredService<IOptions<SqlServerAuthenticationOptions>>().Value,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                _PackageName
             ));
             services.TryAddSingleton<ISessionStore>(sp => new RelationalSessionStore(
                 SqlServerDialect.Instance,
                 sp.GetRequiredService<IOptions<SqlServerAuthenticationOptions>>().Value,
-                sp.GetRequiredService<TimeProvider>()
+                sp.GetRequiredService<TimeProvider>(),
+                _PackageName
             ));
             services.TryAddSingleton<ITotpStore>(sp => new RelationalTotpStore(
                 SqlServerDialect.Instance,
