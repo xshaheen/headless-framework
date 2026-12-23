@@ -36,6 +36,7 @@ internal sealed class JobsFallbackBackgroundService(
     internal const string OrphanReclaimDuty = "jobs.orphan-reclaim";
     internal const string ReservationsDuty = "jobs.reservations";
     internal const string RetentionDuty = "jobs.retention";
+    internal const string WorkflowRetentionDuty = "jobs.workflow-retention";
 
     private readonly JobsRetentionOptions _retention = retentionOptions?.Value ?? new JobsRetentionOptions();
 
@@ -48,11 +49,13 @@ internal sealed class JobsFallbackBackgroundService(
     private IClusterDuty? _orphanDuty;
     private IClusterDuty? _reservationDuty;
     private IClusterDuty? _retentionDuty;
+    private IClusterDuty? _workflowRetentionDuty;
     private int _started;
     private long _lastOrphanSweepTimestamp;
     private long _lastStallSweepTimestamp;
     private long _lastReservationSweepTimestamp;
     private long _lastRetentionSweepTimestamp;
+    private long _lastWorkflowRetentionSweepTimestamp;
     private readonly TimeSpan _fallbackJobPeriod = schedulerOptions.FallbackIntervalChecker;
 
     // One cadence with the dead-owner bridge, which resolves the same value and logs the clamp. Only the durable path
@@ -169,6 +172,7 @@ internal sealed class JobsFallbackBackgroundService(
                 await _ReclaimOrphanedOwnersAsync(loopToken).ConfigureAwait(false);
                 await _DeleteExpiredReservationsAsync(loopToken).ConfigureAwait(false);
                 await _PurgeFinishedJobsAsync(loopToken).ConfigureAwait(false);
+                await _PurgeExpiredWorkflowsAsync(loopToken).ConfigureAwait(false);
 
                 var functions = await internalJobsManager.RunTimedOutTickers(loopToken).ConfigureAwait(false);
 
@@ -283,6 +287,11 @@ internal sealed class JobsFallbackBackgroundService(
         {
             _retentionDuty ??= _dutyElection.Declare(RetentionDuty, _fallbackJobPeriod);
         }
+
+        // Workflow retention is stamped per workflow as PurgeAfter (including by scheduling-only hosts), so every
+        // worker host competes for the workflow retention duty; when no workflow carries PurgeAfter, the probe is one
+        // cheap empty filtered-index read per period on one node of the cluster.
+        _workflowRetentionDuty ??= _dutyElection.Declare(WorkflowRetentionDuty, _fallbackJobPeriod);
     }
 
     private void _WithdrawDuties()
@@ -295,6 +304,8 @@ internal sealed class JobsFallbackBackgroundService(
         _orphanDuty = null;
         _retentionDuty?.Dispose();
         _retentionDuty = null;
+        _workflowRetentionDuty?.Dispose();
+        _workflowRetentionDuty = null;
     }
 
     // Runs on the way out of the queuing loop, possibly while an exception unwinds, so it never throws: a fault here
@@ -453,6 +464,42 @@ internal sealed class JobsFallbackBackgroundService(
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             logger.LogJobsRetentionSweepFailed(exception, _fallbackJobPeriod);
+        }
+    }
+
+    // Deletes expired finished workflows past their stored PurgeAfter instant, in bounded batches per pass. Gated and
+    // isolated from finished-run retention so a failure in either purge neither blocks the other nor delays the
+    // timed-out work behind them.
+    private async Task _PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken)
+    {
+        if (
+            _lastWorkflowRetentionSweepTimestamp != 0
+            && timeProvider.GetElapsedTime(_lastWorkflowRetentionSweepTimestamp) < _fallbackJobPeriod
+        )
+        {
+            return;
+        }
+
+        _lastWorkflowRetentionSweepTimestamp = timeProvider.GetTimestamp();
+
+        if (_workflowRetentionDuty?.ShouldRun() == false)
+        {
+            return;
+        }
+
+        try
+        {
+            var purged = await internalJobsManager.PurgeExpiredWorkflowsAsync(cancellationToken).ConfigureAwait(false);
+            _workflowRetentionDuty?.RecordProgress();
+
+            if (purged.PurgedCount > 0)
+            {
+                logger.LogJobsWorkflowRetentionSwept(purged.PurgedCount);
+            }
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogJobsWorkflowRetentionSweepFailed(exception, _fallbackJobPeriod);
         }
     }
 
@@ -643,4 +690,22 @@ internal static partial class JobsFallbackBackgroundServiceLog
         Message = "Jobs fallback service resumed because the node rejoined coordination membership as {Owner}."
     )]
     internal static partial void LogJobsFallbackResumedOnRejoin(this ILogger logger, string owner);
+
+    [LoggerMessage(
+        EventId = 3208,
+        Level = LogLevel.Warning,
+        Message = "The workflow retention sweep failed; expired workflows stay until it runs again in {FallbackPeriod}."
+    )]
+    internal static partial void LogJobsWorkflowRetentionSweepFailed(
+        this ILogger logger,
+        Exception exception,
+        TimeSpan fallbackPeriod
+    );
+
+    [LoggerMessage(
+        EventId = 3209,
+        Level = LogLevel.Information,
+        Message = "Deleted expired workflows past their retention window: {WorkflowCount} workflows."
+    )]
+    internal static partial void LogJobsWorkflowRetentionSwept(this ILogger logger, int workflowCount);
 }

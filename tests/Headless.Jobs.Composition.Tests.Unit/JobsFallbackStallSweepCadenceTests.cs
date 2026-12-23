@@ -1,10 +1,14 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Threading.Channels;
+using Headless;
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.BackgroundServices;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Jobs.Managers;
+using Headless.Jobs.Provider;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -226,12 +230,229 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                     _retention.CronOccurrenceFailed,
                     Arg.Any<CancellationToken>()
                 );
+            await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
             await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
         }
         finally
         {
             await harness.Service.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Fact]
+    public async Task should_still_run_finished_job_purge_and_timed_out_work_when_workflow_purge_fails()
+    {
+        var manager = _Manager(drainingPasses: 0);
+        manager
+            .PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<WorkflowPurgeResult>(new TimeoutException("workflow store is busy")));
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock, _retention);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            await manager
+                .Received(1)
+                .PurgeFinishedJobsAsync(
+                    _retention.Succeeded,
+                    _retention.Failed,
+                    _retention.CronOccurrenceSucceeded,
+                    _retention.CronOccurrenceFailed,
+                    Arg.Any<CancellationToken>()
+                );
+            await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task should_purge_expired_workflows_once_per_period_on_fake_clock_and_drain_batches_across_passes()
+    {
+        // given a real in-memory store with 505 expired final workflows (> 500 per pass), one unexpired workflow, one
+        // workflow without retention configured, and one workflow in CompensationFailed
+        var start = new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new TimerSignalingFakeTimeProvider();
+        clock.Advance(start - clock.GetUtcNow());
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddHeadlessGuidGenerator();
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            NodeId = "node-a",
+            FallbackIntervalChecker = _period,
+            // Deliberately leave WorkflowRetentionSeconds null on this worker host to prove it still sweeps
+            // workflows stamped with PurgeAfter by another host.
+        };
+        services.AddSingleton(schedulerOptions);
+        var serviceProvider = services.BuildServiceProvider();
+        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(serviceProvider);
+
+        var expiredIds = new Guid[505];
+        for (var i = 0; i < expiredIds.Length; i++)
+        {
+            expiredIds[i] = await _SeedCompletedWorkflowAsync(
+                store,
+                clock.GetUtcNow(),
+                retentionSeconds: 3600,
+                purgeAfter: clock.GetUtcNow().AddMinutes(10).AddSeconds(i),
+                AbortToken
+            );
+        }
+
+        var unexpiredId = await _SeedCompletedWorkflowAsync(
+            store,
+            clock.GetUtcNow(),
+            retentionSeconds: 86_400,
+            purgeAfter: clock.GetUtcNow().AddHours(24),
+            AbortToken
+        );
+        var noRetentionId = await _SeedCompletedWorkflowAsync(
+            store,
+            clock.GetUtcNow(),
+            retentionSeconds: null,
+            purgeAfter: null,
+            AbortToken
+        );
+
+        var manager = _RealInternalManager(store, clock, schedulerOptions, serviceProvider);
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // Pass 1 at t=0: nothing is expired yet, so every workflow stays.
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            (await store.GetWorkflowAsync(expiredIds[0], AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(noRetentionId, AbortToken)).Should().NotBeNull();
+
+            // Advance fake clock past the 505 workflows' PurgeAfter (but still before unexpiredId's 24h window).
+            clock.Advance(TimeSpan.FromHours(1));
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            // Pass 2 deletes the first bounded batch (500 oldest) and leaves the remaining 5 for pass 3.
+            (await store.GetWorkflowAsync(expiredIds[0], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(expiredIds[499], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(expiredIds[500], AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(unexpiredId, AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(noRetentionId, AbortToken)).Should().NotBeNull();
+
+            // Pass 3 (one FallbackIntervalChecker later) deletes the remaining 5 expired workflows.
+            clock.Advance(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            (await store.GetWorkflowAsync(expiredIds[500], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(expiredIds[504], AbortToken)).Should().BeNull();
+            (await store.GetWorkflowAsync(unexpiredId, AbortToken)).Should().NotBeNull();
+            (await store.GetWorkflowAsync(noRetentionId, AbortToken)).Should().NotBeNull();
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+            await serviceProvider.DisposeAsync();
+        }
+    }
+
+    private static async Task<Guid> _SeedCompletedWorkflowAsync(
+        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        DateTimeOffset now,
+        int? retentionSeconds,
+        DateTimeOffset? purgeAfter,
+        CancellationToken ct
+    )
+    {
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = workflowId,
+            Name = "wf-bg-sweep",
+            RootFunction = "orders.start",
+            Status = JobWorkflowStatus.Running,
+            RetentionSeconds = retentionSeconds,
+            CreatedAt = now,
+        };
+        var root = new TimeJobEntity
+        {
+            Id = workflowId,
+            WorkflowId = workflowId,
+            Function = "orders.start",
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = workflowId,
+            Function = JobContract.WorkflowCompletionFunction,
+            Status = JobStatus.Idle,
+            ExecutionTime = now.UtcDateTime,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
+
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([workflowId], ct)).Single();
+        var done = new JobExecutionState
+        {
+            JobId = claimed.Id,
+            FunctionName = claimed.Function,
+            ClaimOwner = claimed.Lease.Holder!,
+            ClaimGeneration = claimed.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Succeeded);
+        await store.UpdateTimeJobAsync(done, ct);
+
+        var comp = (await store.AcquireImmediateTimeJobsAsync([completionId], ct)).Single();
+        await store.CompleteWorkflowAsync(JobsLeaseTables.TimeJob(comp.Id, comp.Lease.Generation), workflowId, ct);
+
+        if (purgeAfter is not null)
+        {
+            store.SetWorkflowPurgeAfterForTest(workflowId, purgeAfter);
+        }
+
+        return workflowId;
+    }
+
+    private static InternalJobsManager<TimeJobEntity, CronJobEntity> _RealInternalManager(
+        JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        TimeProvider clock,
+        SchedulerOptionsBuilder schedulerOptions,
+        IServiceProvider serviceProvider
+    )
+    {
+        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
+        ownerIdentity.DisplayOwner.Returns("node-a");
+        ownerIdentity.MembershipLostToken.Returns(CancellationToken.None);
+        ownerIdentity
+            .TryGetStampOwner(out Arg.Any<string?>())
+            .Returns(call =>
+            {
+                call[0] = "node-a";
+                return true;
+            });
+
+        return new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+            store,
+            clock,
+            Substitute.For<IJobsNotificationHubSender>(),
+            new CronScheduleCache(TimeZoneInfo.Utc),
+            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            JobsRequestSerializationOptions.Default,
+            serviceProvider.GetRequiredService<IGuidGenerator>(),
+            serviceProvider,
+            schedulerOptions
+        );
     }
 
     private static readonly JobsRetentionOptions _retention = new()

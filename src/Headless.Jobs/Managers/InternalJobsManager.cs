@@ -3070,6 +3070,14 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         );
     }
 
+    public Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken = default)
+    {
+        return persistenceProvider.PurgeExpiredWorkflowsAsync(
+            JobValueLimits.DefaultWorkflowPurgeBatchSize,
+            cancellationToken
+        );
+    }
+
     public async Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default)
     {
         var result = await persistenceProvider

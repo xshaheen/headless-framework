@@ -100,27 +100,36 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     {
         lock (_keyedOperations)
         {
-            if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, id, out removed))
+            if (!_TryRemoveTimeJobLocked(id, out removed))
             {
                 return false;
             }
-
-            if (_CurrentTimeJobKey(removed) is { } key)
-            {
-                _currentTimeJobIds.Remove(key);
-            }
-
-            if (removed.WorkflowId is { } workflowId)
-            {
-                _RemoveWorkflowMemberIndex(workflowId, id);
-            }
-
-            _RemoveAllOwnerValuesLocked(JobValueOwnerKind.TimeJob, id);
-            _SyncDispatchGraceIndex(job: null, id);
         }
 
         // Outside the keyed lock: the attempt lock is never taken while holding it.
         _RemoveAttempts(_timeJobAttempts, id);
+        return true;
+    }
+
+    private bool _TryRemoveTimeJobLocked(Guid id, [NotNullWhen(true)] out TTimeJob? removed)
+    {
+        if (!_TryRemoveSlotRow(_timeJobs, _timeJobSlotCandidates, id, out removed))
+        {
+            return false;
+        }
+
+        if (_CurrentTimeJobKey(removed) is { } key)
+        {
+            _currentTimeJobIds.Remove(key);
+        }
+
+        if (removed.WorkflowId is { } workflowId)
+        {
+            _RemoveWorkflowMemberIndex(workflowId, id);
+        }
+
+        _RemoveAllOwnerValuesLocked(JobValueOwnerKind.TimeJob, id);
+        _SyncDispatchGraceIndex(job: null, id);
         return true;
     }
 

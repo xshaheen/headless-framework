@@ -1243,16 +1243,19 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         // Only publish signal value, key state, and downstream transitions after the wait row CAS succeeds.
         var valueKey = new JobValueKey(JobValueOwnerKind.TimeJob, waitJob.Id, JobValueKind.Signal, waitJob.SignalName!);
-        _jobValues[valueKey] = new JobValueEntity
-        {
-            OwnerKind = JobValueOwnerKind.TimeJob,
-            OwnerId = waitJob.Id,
-            ValueKind = JobValueKind.Signal,
-            Name = waitJob.SignalName!,
-            Version = version,
-            Payload = [.. payload],
-            SavedAt = now,
-        };
+        _SetJobValueLocked(
+            valueKey,
+            new JobValueEntity
+            {
+                OwnerKind = JobValueOwnerKind.TimeJob,
+                OwnerId = waitJob.Id,
+                ValueKind = JobValueKind.Signal,
+                Name = waitJob.SignalName!,
+                Version = version,
+                Payload = [.. payload],
+                SavedAt = now,
+            }
+        );
 
         keyRow.State = JobSignalKeyState.Consumed;
         keyRow.PayloadVersion = version;

@@ -1461,18 +1461,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         string sql = provider switch
         {
             JobsSqlDialects.PostgreSql => $"""
-                SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}
+                SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}, {mapping.PurgeAfter}
                 FROM {mapping.Table}
                 WHERE {mapping.Id} = @id
                 FOR UPDATE
                 """,
             "Microsoft.EntityFrameworkCore.SqlServer" => $"""
-                SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}
+                SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}, {mapping.PurgeAfter}
                 FROM {mapping.Table} WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
                 WHERE {mapping.Id} = @id
                 """,
             _ => $"""
-                SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}
+                SELECT {mapping.Status}, {mapping.TenantId}, {mapping.RootFunction}, {mapping.Revision}, {mapping.EndReason}, {mapping.CurrentCompensationRound}, {mapping.CorrelationId}, {mapping.RetentionSeconds}, {mapping.PurgeAfter}
                 FROM {mapping.Table}
                 WHERE {mapping.Id} = @id
                 """,
@@ -1507,6 +1507,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         int? retentionSeconds = await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false)
             ? null
             : reader.GetInt32(7);
+        DateTimeOffset? purgeAfter =
+            await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null
+            : string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
+                ? new DateTimeOffset(reader.GetInt64(8), TimeSpan.Zero)
+            : await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken).ConfigureAwait(false);
 
         return new LockedWorkflowInstance(
             workflowId,
@@ -1517,7 +1522,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             endReason,
             currentRound,
             correlationId,
-            retentionSeconds
+            retentionSeconds,
+            purgeAfter
         );
     }
 
@@ -1757,7 +1763,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         JobWorkflowEndReason? EndReason,
         int CurrentCompensationRound,
         string? CorrelationId,
-        int? RetentionSeconds
+        int? RetentionSeconds,
+        DateTimeOffset? PurgeAfter
     );
 
     private readonly record struct LockedWorkflowMember(Guid Id, JobStatus Status, bool CancelRequested);

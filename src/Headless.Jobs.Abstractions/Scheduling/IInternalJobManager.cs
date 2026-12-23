@@ -360,4 +360,10 @@ internal interface IInternalJobManager
         TimeSpan? cronOccurrenceFailedRetention,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Runs one bounded pass deleting expired finished workflows whose stored <c>PurgeAfter</c> instant has passed on
+    /// the store clock.
+    /// </summary>
+    Task<WorkflowPurgeResult> PurgeExpiredWorkflowsAsync(CancellationToken cancellationToken = default);
 }

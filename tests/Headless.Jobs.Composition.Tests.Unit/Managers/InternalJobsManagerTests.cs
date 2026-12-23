@@ -781,6 +781,19 @@ public sealed class InternalJobsManagerTests : TestBase
         request.MaxBatches.Should().Be(20);
     }
 
+    [Fact]
+    public async Task should_purge_expired_workflows_in_bounded_batches()
+    {
+        var sut = _CreateSut();
+        var purged = new WorkflowPurgeResult { PurgedCount = 4, PurgedWorkflowIds = [Guid.NewGuid()] };
+        sut.Provider.PurgeExpiredWorkflowsAsync(500, Arg.Any<CancellationToken>()).Returns(Task.FromResult(purged));
+
+        var result = await sut.Manager.PurgeExpiredWorkflowsAsync(AbortToken);
+
+        result.Should().Be(purged);
+        await sut.Provider.Received(1).PurgeExpiredWorkflowsAsync(500, AbortToken);
+    }
+
     private sealed record Sut(
         InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
         IJobPersistenceProvider<FakeTimeJob, FakeCronJob> Provider,

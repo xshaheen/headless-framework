@@ -29,6 +29,7 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
         JobsFallbackBackgroundService.StallReclaimDuty,
         JobsFallbackBackgroundService.ReservationsDuty,
         JobsFallbackBackgroundService.OrphanReclaimDuty,
+        JobsFallbackBackgroundService.WorkflowRetentionDuty,
     ];
 
     [Fact]
@@ -54,6 +55,7 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
             await hostA.Manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
             await hostA.Manager.Received(1).DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>());
             await hostA.Manager.Received(1).GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>());
+            await hostA.Manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
 
             foreach (var standby in new[] { hostB, hostC })
             {
@@ -62,6 +64,7 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
                     .Manager.DidNotReceive()
                     .DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>());
                 await standby.Manager.DidNotReceive().GetActiveOwnerIdsAsync(Arg.Any<CancellationToken>());
+                await standby.Manager.DidNotReceive().PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
 
                 // Re-dispatching timed-out work is not a duty: every host still does it.
                 await standby.Manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
@@ -153,6 +156,7 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
             // then
             await host.Manager.Received(1).ReclaimStalledResources(Arg.Any<CancellationToken>());
             await host.Manager.Received(1).DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>());
+            await host.Manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
             duties.Declared("host-a").Should().BeEmpty();
         }
         finally
@@ -282,6 +286,33 @@ public sealed class JobsFallbackDutyElectionTests : TestBase
         }
 
         duties.Declared("host-a").Should().BeEmpty("a stopped loop withdraws every duty it held");
+    }
+
+    [Fact]
+    public async Task should_record_progress_independently_when_one_retention_purge_fails()
+    {
+        // given a host holding both retention duties where workflow purge throws and finished-job purge succeeds
+        var duties = new SharedDuties { Holder = "host-a" };
+        var clock = new TimerSignalingFakeTimeProvider();
+        var retention = new JobsRetentionOptions { Succeeded = TimeSpan.FromHours(24) };
+        await using var host = _Host("host-a", duties, clock, retention: retention);
+        host.Manager.PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<WorkflowPurgeResult>(new TimeoutException("workflow store busy")));
+
+        await host.Service.StartAsync(AbortToken);
+
+        try
+        {
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            duties.Progress("host-a").Should().Contain(JobsFallbackBackgroundService.RetentionDuty);
+            duties.Progress("host-a").Should().NotContain(JobsFallbackBackgroundService.WorkflowRetentionDuty);
+            await host.Manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await host.Service.StopAsync(CancellationToken.None);
+        }
     }
 
     private static FallbackHost _Host(

@@ -199,6 +199,105 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
         Sorts(jobPlan).Should().BeFalse("the index returns the oldest jobs first; {0}", jobPlan);
     }
 
+    [Fact]
+    public virtual async Task workflow_retention_purge_reads_expired_workflows_oldest_first_from_the_filtered_index()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "claim-index-wf-retention",
+            start: false,
+            cancellationToken: ct
+        );
+        await using var db = await _CreateDbContextAsync(host, ct);
+
+        var past = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var rows = new List<JobWorkflowInstanceEntity>(1500 + _FinishedRows);
+        // Live and unretained workflows must stay outside the filtered index.
+        for (var i = 0; i < 1500; i++)
+        {
+            rows.Add(
+                new JobWorkflowInstanceEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Name = "live-wf",
+                    RootFunction = "wf.live",
+                    Status = i % 3 == 0 ? JobWorkflowStatus.Running : JobWorkflowStatus.Succeeded,
+                    CreatedAt = past.AddMinutes(i),
+                    PurgeAfter = null,
+                    ChangedAt = past.UtcDateTime,
+                }
+            );
+        }
+
+        // Expired final workflows with PurgeAfter set (large enough that LIMIT 10 beats sorting the backlog).
+        for (var i = 0; i < _FinishedRows; i++)
+        {
+            rows.Add(
+                new JobWorkflowInstanceEntity
+                {
+                    Id = Guid.NewGuid(),
+                    Name = "expired-wf",
+                    RootFunction = "wf.expired",
+                    Status = JobWorkflowStatus.Succeeded,
+                    RetentionSeconds = 3600,
+                    CreatedAt = past.AddSeconds(i),
+                    CompletedAt = past.AddSeconds(i),
+                    PurgeAfter = past.AddHours(1).AddSeconds(i),
+                    ChangedAt = past.UtcDateTime,
+                }
+            );
+        }
+
+        db.Set<JobWorkflowInstanceEntity>().AddRange(rows);
+        await db.SaveChangesAsync(ct);
+
+        var workflowTable = WorkflowInstanceRelationalMapping.Create(db).Table;
+        await _AnalyzeTableAsync(workflowTable, ct);
+
+        var indexName = db
+            .Model.FindEntityType(typeof(JobWorkflowInstanceEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index.GetFilter() is not null
+                && index
+                    .Properties.Select(p => p.Name)
+                    .SequenceEqual([nameof(JobWorkflowInstanceEntity.PurgeAfter), nameof(JobWorkflowInstanceEntity.Id)])
+            )
+            .GetDatabaseName()!;
+
+        await using var connection = fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await PreferIndexAsync(connection, ct);
+
+        var initialSql = JobsEfCorePersistenceProvider<
+            JobsDbContext,
+            TimeJobEntity,
+            CronJobEntity
+        >.BuildWorkflowPurgeCandidateSelectSql(db, pageSize: 10, hasCursor: false);
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = initialSql;
+            var plan = await ExplainAsync(cmd, ct);
+            plan.Should().Contain(indexName);
+            Sorts(plan).Should().BeFalse("the filtered index returns expired workflows oldest first; {0}", plan);
+            ScansTable(plan).Should().BeFalse("the purge probe must not scan live workflows; {0}", plan);
+        }
+
+        var pagedSql = JobsEfCorePersistenceProvider<
+            JobsDbContext,
+            TimeJobEntity,
+            CronJobEntity
+        >.BuildWorkflowPurgeCandidateSelectSql(db, pageSize: 10, hasCursor: true);
+        await using var pagedCmd = connection.CreateCommand();
+        pagedCmd.CommandText = pagedSql;
+        JobsCoordinationFixtureExtensions.AddParameter(pagedCmd, "afterPurgeAfter", past.AddHours(1));
+        JobsCoordinationFixtureExtensions.AddParameter(pagedCmd, "afterId", Guid.Empty);
+        var pagedPlan = await ExplainAsync(pagedCmd, ct);
+        pagedPlan.Should().Contain(indexName);
+        Sorts(pagedPlan).Should().BeFalse("the paged read stays ordered by the filtered index; {0}", pagedPlan);
+        ScansTable(pagedPlan).Should().BeFalse("the paged read must not scan live workflows; {0}", pagedPlan);
+    }
+
     private static string _RetentionIndexName<TEntity>(JobsDbContext db) =>
         db
             .Model.FindEntityType(typeof(TEntity))!

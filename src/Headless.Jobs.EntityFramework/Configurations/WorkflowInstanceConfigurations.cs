@@ -77,11 +77,21 @@ internal static class WorkflowInstanceConfigurations
             entity.Property(x => x.TenantId).UseCollation(contractCollation);
         }
 
+        var purgeAfterCol = JobsStorageNaming.QuotedColumn(style, nameof(JobWorkflowInstanceEntity.PurgeAfter));
+        var statusCol = JobsStorageNaming.QuotedColumn(style, nameof(JobWorkflowInstanceEntity.Status));
+
         entity
             .HasIndex("Status", "CreatedAt")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "Status", "CreatedAt"));
 
-        entity.HasIndex("PurgeAfter").HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "PurgeAfter"));
+        // Filtered to final workflows with retention configured, ordered by (PurgeAfter, Id), so the background
+        // retention sweep serves candidate reads from the index with no sort and never scans live or unretained rows.
+        entity
+            .HasIndex(nameof(JobWorkflowInstanceEntity.PurgeAfter), nameof(JobWorkflowInstanceEntity.Id))
+            .HasFilter(
+                $"{purgeAfterCol} IS NOT NULL AND {statusCol} IN ('{nameof(JobWorkflowStatus.Succeeded)}', '{nameof(JobWorkflowStatus.Failed)}', '{nameof(JobWorkflowStatus.Cancelled)}', '{nameof(JobWorkflowStatus.Compensated)}', '{nameof(JobWorkflowStatus.Resolved)}')"
+            )
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "PurgeAfter"));
 
         JobsChangeMarkerModelConfiguration.ConfigureColumn(entity, style, table);
 
