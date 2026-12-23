@@ -27,7 +27,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultHttpResult> DispatchAsync(
+    public static async Task<ApiResultHttpResult> DispatchAsync(
         this ISender sender,
         IRequest<ApiResult>? request,
         CancellationToken cancellationToken = default
@@ -55,7 +55,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultHttpResult<T>> DispatchAsync<T>(
+    public static async Task<ApiResultHttpResult<T>> DispatchAsync<T>(
         this ISender sender,
         IRequest<ApiResult<T>>? request,
         CancellationToken cancellationToken = default
@@ -84,7 +84,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultCreatedHttpResult<T>> DispatchCreatedAsync<T>(
+    public static async Task<ApiResultCreatedHttpResult<T>> DispatchCreatedAsync<T>(
         this ISender sender,
         IRequest<ApiResult<T>>? request,
         Func<T, string> location,
@@ -114,7 +114,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
         IRequest<ApiResult<T>>? request,
         CancellationToken cancellationToken = default
@@ -136,7 +136,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
         IRequest<ApiResult<T>>? request,
         Func<T, string> location,
@@ -158,7 +158,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
         this ISender sender,
         IRequest<ApiResult>? request,
         CancellationToken cancellationToken = default
@@ -179,7 +179,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
         this ISender sender,
         IRequest<ApiResult>? request,
         string location,
@@ -201,7 +201,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultHttpResult> DispatchAsync(
+    public static async Task<ApiResultHttpResult> DispatchAsync(
         this ISender sender,
         ICommand<ApiResult>? command,
         CancellationToken cancellationToken = default
@@ -229,7 +229,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultHttpResult<T>> DispatchAsync<T>(
+    public static async Task<ApiResultHttpResult<T>> DispatchAsync<T>(
         this ISender sender,
         ICommand<ApiResult<T>>? command,
         CancellationToken cancellationToken = default
@@ -258,7 +258,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultCreatedHttpResult<T>> DispatchCreatedAsync<T>(
+    public static async Task<ApiResultCreatedHttpResult<T>> DispatchCreatedAsync<T>(
         this ISender sender,
         ICommand<ApiResult<T>>? command,
         Func<T, string> location,
@@ -288,7 +288,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
         ICommand<ApiResult<T>>? command,
         CancellationToken cancellationToken = default
@@ -310,7 +310,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
+    public static Task<ApiResultAcceptedHttpResult<T>> DispatchAcceptedAsync<T>(
         this ISender sender,
         ICommand<ApiResult<T>>? command,
         Func<T, string> location,
@@ -332,7 +332,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
         this ISender sender,
         ICommand<ApiResult>? command,
         CancellationToken cancellationToken = default
@@ -353,7 +353,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> or <paramref name="location"/> is <see langword="null"/>.</exception>
-    public static ValueTask<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
+    public static Task<ApiResultAcceptedHttpResult> DispatchAcceptedAsync(
         this ISender sender,
         ICommand<ApiResult>? command,
         string location,
@@ -374,7 +374,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultHttpResult> DispatchAsync(
+    public static async Task<ApiResultHttpResult> DispatchAsync(
         this ISender sender,
         IQuery<ApiResult>? query,
         CancellationToken cancellationToken = default
@@ -402,7 +402,7 @@ public static class HeadlessSenderExtensions
     /// <param name="cancellationToken">The request-aborted token.</param>
     /// <returns>The HTTP result for the handler's outcome.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sender"/> is <see langword="null"/>.</exception>
-    public static async ValueTask<ApiResultHttpResult<T>> DispatchAsync<T>(
+    public static async Task<ApiResultHttpResult<T>> DispatchAsync<T>(
         this ISender sender,
         IQuery<ApiResult<T>>? query,
         CancellationToken cancellationToken = default
@@ -420,7 +420,7 @@ public static class HeadlessSenderExtensions
         return new ApiResultHttpResult<T>(result);
     }
 
-    private static async ValueTask<ApiResultAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
+    private static async Task<ApiResultAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
         ISender sender,
         ICommand<ApiResult<T>>? command,
         Func<T, string>? location,
@@ -437,7 +437,7 @@ public static class HeadlessSenderExtensions
         return new ApiResultAcceptedHttpResult<T>(result, location);
     }
 
-    private static async ValueTask<ApiResultAcceptedHttpResult> _DispatchAcceptedAsync(
+    private static async Task<ApiResultAcceptedHttpResult> _DispatchAcceptedAsync(
         ISender sender,
         ICommand<ApiResult>? command,
         string? location,
@@ -454,7 +454,7 @@ public static class HeadlessSenderExtensions
         return new ApiResultAcceptedHttpResult(result, location);
     }
 
-    private static async ValueTask<ApiResultAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
+    private static async Task<ApiResultAcceptedHttpResult<T>> _DispatchAcceptedAsync<T>(
         ISender sender,
         IRequest<ApiResult<T>>? request,
         Func<T, string>? location,
@@ -471,7 +471,7 @@ public static class HeadlessSenderExtensions
         return new ApiResultAcceptedHttpResult<T>(result, location);
     }
 
-    private static async ValueTask<ApiResultAcceptedHttpResult> _DispatchAcceptedAsync(
+    private static async Task<ApiResultAcceptedHttpResult> _DispatchAcceptedAsync(
         ISender sender,
         IRequest<ApiResult>? request,
         string? location,

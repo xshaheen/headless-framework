@@ -488,7 +488,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPatch(pattern, _FromCommandBody<TCommand>);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromQueryParameters<TQuery, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromQueryParameters<TQuery, TResponse>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -498,7 +498,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(query, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromQueryParameters<TQuery>(
+    private static Task<ApiResultHttpResult> _FromQueryParameters<TQuery>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -508,7 +508,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync(query, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromQueryBody<TQuery, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromQueryBody<TQuery, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TQuery? query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -518,7 +518,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(query, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromCommandParameters<TCommand, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromCommandParameters<TCommand, TResponse>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -528,7 +528,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(command, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromCommandParameters<TCommand>(
+    private static Task<ApiResultHttpResult> _FromCommandParameters<TCommand>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -538,7 +538,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync(command, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromCommandBody<TCommand, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromCommandBody<TCommand, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -548,7 +548,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(command, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromCommandBody<TCommand>(
+    private static Task<ApiResultHttpResult> _FromCommandBody<TCommand>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -560,7 +560,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
 
     // Static methods instead of lambdas: a method group converts to a Delegate whose parameter attributes the
     // request delegate factory reads the same way, and it allocates no closure per mapping.
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromParameters<TRequest, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromParameters<TRequest, TResponse>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -570,7 +570,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromParameters<TRequest>(
+    private static Task<ApiResultHttpResult> _FromParameters<TRequest>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -582,7 +582,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
 
     // EmptyBodyBehavior.Allow binds an empty body as null so DispatchAsync answers it with a problem-details 400; the
     // framework default answers a bare 400 before the handler runs.
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromBody<TRequest, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromBody<TRequest, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -592,7 +592,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromBody<TRequest>(
+    private static Task<ApiResultHttpResult> _FromBody<TRequest>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken

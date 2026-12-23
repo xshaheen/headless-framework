@@ -554,7 +554,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
     // 400 problem as the ApiResult family and each route publishes its success type the same way. Static methods
     // instead of lambdas: a method group keeps the parameter attributes the request delegate factory reads, and it
     // allocates no closure per mapping.
-    private static async ValueTask<ApiResultHttpResult<TResponse>> _RequestFromParameters<TRequest, TResponse>(
+    private static async Task<ApiResultHttpResult<TResponse>> _RequestFromParameters<TRequest, TResponse>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -566,7 +566,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult<TResponse>(response);
     }
 
-    private static async ValueTask<ApiResultHttpResult> _RequestFromParameters<TRequest>(
+    private static async Task<ApiResultHttpResult> _RequestFromParameters<TRequest>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -580,7 +580,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
 
     // EmptyBodyBehavior.Allow binds an empty body as null so the handler answers it with a problem-details 400; the
     // framework default answers a bare 400 before the handler runs.
-    private static async ValueTask<ApiResultHttpResult<TResponse>> _RequestFromBody<TRequest, TResponse>(
+    private static async Task<ApiResultHttpResult<TResponse>> _RequestFromBody<TRequest, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -597,7 +597,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult<TResponse>(response);
     }
 
-    private static async ValueTask<ApiResultHttpResult> _RequestFromBody<TRequest>(
+    private static async Task<ApiResultHttpResult> _RequestFromBody<TRequest>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -614,7 +614,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult(ApiResult.Ok());
     }
 
-    private static async ValueTask<ApiResultHttpResult<TResponse>> _QueryFromParameters<TQuery, TResponse>(
+    private static async Task<ApiResultHttpResult<TResponse>> _QueryFromParameters<TQuery, TResponse>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -626,7 +626,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult<TResponse>(response);
     }
 
-    private static async ValueTask<ApiResultHttpResult> _QueryFromParameters<TQuery>(
+    private static async Task<ApiResultHttpResult> _QueryFromParameters<TQuery>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -638,7 +638,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult(ApiResult.Ok());
     }
 
-    private static async ValueTask<ApiResultHttpResult<TResponse>> _QueryFromBody<TQuery, TResponse>(
+    private static async Task<ApiResultHttpResult<TResponse>> _QueryFromBody<TQuery, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TQuery? query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -655,7 +655,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult<TResponse>(response);
     }
 
-    private static async ValueTask<ApiResultHttpResult<TResponse>> _CommandFromParameters<TCommand, TResponse>(
+    private static async Task<ApiResultHttpResult<TResponse>> _CommandFromParameters<TCommand, TResponse>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -667,7 +667,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult<TResponse>(response);
     }
 
-    private static async ValueTask<ApiResultHttpResult> _CommandFromParameters<TCommand>(
+    private static async Task<ApiResultHttpResult> _CommandFromParameters<TCommand>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -679,7 +679,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult(ApiResult.Ok());
     }
 
-    private static async ValueTask<ApiResultHttpResult<TResponse>> _CommandFromBody<TCommand, TResponse>(
+    private static async Task<ApiResultHttpResult<TResponse>> _CommandFromBody<TCommand, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -696,7 +696,7 @@ public static class HeadlessPlainRequestEndpointRouteBuilderExtensions
         return new ApiResultHttpResult<TResponse>(response);
     }
 
-    private static async ValueTask<ApiResultHttpResult> _CommandFromBody<TCommand>(
+    private static async Task<ApiResultHttpResult> _CommandFromBody<TCommand>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
