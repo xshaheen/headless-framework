@@ -15,6 +15,7 @@ internal static class TypeNames
     public const string TypeCode = "global::System.TypeCode";
     public const string CultureInfo = "global::System.Globalization.CultureInfo";
     public const string DateTimeStyles = "global::System.Globalization.DateTimeStyles";
+    public const string TimeSpanStyles = "global::System.Globalization.TimeSpanStyles";
     public const string StringComparison = "global::System.StringComparison";
     public const string IParsable = "global::System.IParsable";
     public const string ISpanParsable = "global::System.ISpanParsable";

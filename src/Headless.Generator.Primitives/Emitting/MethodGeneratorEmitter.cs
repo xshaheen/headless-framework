@@ -12,11 +12,6 @@ namespace Headless.Generator.Primitives.Helpers;
 /// <summary>A helper class providing methods for generating code related to Swagger, TypeConverter, JsonConverter, and other operations.</summary>
 internal static class MethodGeneratorEmitter
 {
-    private static string? _EscapeFormatString(string? format)
-    {
-        return format?.Replace("\\", @"\\").Replace("\"", "\\\"");
-    }
-
     /// <summary>TryCreate,TryCreate with error message methods for the specified type, and ValidateOrThrow.</summary>
     /// <param name="builder">The source code builder.</param>
     /// <param name="data">The generator data containing type information.</param>
@@ -489,7 +484,6 @@ internal static class MethodGeneratorEmitter
         var underlyingType = data.WrappedTypeName;
 
         var dataClassName = data.ClassName;
-        var format = data.SerializationFormat;
         var isString = data.IsPrimitiveUnderlyingTypString();
         var isChar = data.IsPrimitiveUnderlyingTypeChar();
         var isBool = data.IsPrimitiveUnderlyingTypeBool();
@@ -520,11 +514,11 @@ internal static class MethodGeneratorEmitter
         }
         else
         {
-            var parsed = format is null
-                ? $"{underlyingType}.Parse(s, provider)"
-                : $"{underlyingType}.ParseExact(s, \"{_EscapeFormatString(format)}\", provider)";
+            var parsed = data.SerializationFormat is null
+                ? data.UnwrapParent($"{underlyingType}.Parse(s, provider)")
+                : data.ParseExact("s", "provider");
 
-            builder.AppendLine($"new({data.UnwrapParent(parsed)});");
+            builder.AppendLine($"new({parsed});");
         }
 
         #endregion
@@ -556,6 +550,8 @@ internal static class MethodGeneratorEmitter
             )
             .OpenBracket();
 
+        var parsedValue = "value";
+
         if (isString)
         {
             builder.AppendLine("var value = s.ToString();");
@@ -570,18 +566,17 @@ internal static class MethodGeneratorEmitter
         {
             builder.AppendLine("if (!bool.TryParse(s, out var value))");
         }
+        else if (data.SerializationFormat is null)
+        {
+            builder.AppendLine($"if (!{underlyingType}.TryParse(s, provider, out var value))");
+        }
         else
         {
-            builder
-                .AppendIf(format is null, $"if (!{underlyingType}.TryParse(s, provider, out var value))")
-                .AppendIf(
-                    format is not null,
-                    $"if (!{underlyingType}.TryParseExact(s, \"{_EscapeFormatString(format)}\", out var value))"
-                );
+            parsedValue = _AppendTryParseExactCondition(builder, data);
         }
 
         builder.OpenBracket().AppendLine("result = default;").AppendLine("return false;").CloseBracket().NewLine();
-        _AppendTryCreateResult(builder, data, "value");
+        _AppendTryCreateResult(builder, data, parsedValue);
         builder.CloseBracket();
 
         #endregion
@@ -619,6 +614,36 @@ internal static class MethodGeneratorEmitter
         }
 
         #endregion
+    }
+
+    /// <summary>
+    /// Appends the condition that is true when the text does not match the serialization format or a wrapped primitive
+    /// refuses the value, and returns the expression of the value to create the primitive from.
+    /// </summary>
+    private static string _AppendTryParseExactCondition(SourceCodeBuilder builder, GeneratorData data)
+    {
+        builder.Append(
+            $"if (!{data.PrimitiveTypeFriendlyName}.TryParseExact(s, {data.SerializationFormatLiteral}, provider, {data.ParseStyles}, out var value)"
+        );
+
+        var parsedValue = "value";
+
+        // The innermost wrapped primitive is last and takes the stored value; each one outside it takes the one before.
+        // TryCreate keeps TryParse from throwing where the wrapped primitive's constructor would. Only the direct
+        // parent's namespace is imported, so each is named in full.
+        for (var i = data.ParentPrimitives.Count - 1; i >= 0; i--)
+        {
+            var parent = data.ParentPrimitives[i];
+            var parentName = parent.Namespace.Length == 0 ? parent.Name : $"{parent.Namespace}.{parent.Name}";
+            var index = i.ToString(CultureInfo.InvariantCulture);
+
+            builder.Append($" || !global::{parentName}.TryCreate({parsedValue}, out var parent{index})");
+            parsedValue = parent.IsValueType ? $"parent{index}.Value" : $"parent{index}";
+        }
+
+        builder.AppendLine(")");
+
+        return parsedValue;
     }
 
     private static void _AppendTryCreateResult(SourceCodeBuilder builder, GeneratorData data, string valueName)
@@ -771,11 +796,15 @@ internal static class MethodGeneratorEmitter
         builder.AppendInheritDoc();
         builder.AppendLine("public XmlSchema? GetSchema() => null;").NewLine();
 
-        var method = data.PrimitiveTypeFriendlyName switch
+        var readValue = data switch
         {
-            "string" => "ReadElementContentAsString",
-            "bool" => "ReadElementContentAsBoolean",
-            _ => $"ReadElementContentAs<{data.PrimitiveTypeFriendlyName}>",
+            { SerializationFormat: not null } => data.ParseExact(
+                "reader.ReadElementContentAsString()",
+                StaticValues.InvariantCulture
+            ),
+            { PrimitiveTypeFriendlyName: "string" } => "reader.ReadElementContentAsString()",
+            { PrimitiveTypeFriendlyName: "bool" } => "reader.ReadElementContentAsBoolean()",
+            _ => $"reader.ReadElementContentAs<{data.PrimitiveTypeFriendlyName}>()",
         };
 
         builder.AppendInheritDoc();
@@ -783,9 +812,7 @@ internal static class MethodGeneratorEmitter
         builder
             .AppendLine("public void ReadXml(XmlReader reader)")
             .OpenBracket()
-            .Append("var value = reader.")
-            .Append(method)
-            .AppendLine("();")
+            .AppendLine($"var value = {readValue};")
             .AppendLine($"ValidateOrThrow({data.WrapInParent("value")});")
             .AppendLine("System.Runtime.CompilerServices.Unsafe.AsRef(in _value) = value;")
             .AppendLine("System.Runtime.CompilerServices.Unsafe.AsRef(in _isInitialized) = true;")
@@ -807,7 +834,7 @@ internal static class MethodGeneratorEmitter
         else
         {
             builder.AppendLine(
-                $"public void WriteXml(XmlWriter writer) => writer.WriteString({data.FieldName}.ToString(\"{_EscapeFormatString(data.SerializationFormat)}\"));"
+                $"public void WriteXml(XmlWriter writer) => writer.WriteString({data.FieldName}.ToString({data.SerializationFormatLiteral}, {StaticValues.InvariantCulture}));"
             );
         }
     }

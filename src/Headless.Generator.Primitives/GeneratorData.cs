@@ -3,6 +3,7 @@
 using Headless.Generator.Primitives.Extensions;
 using Headless.Generator.Primitives.Shared;
 using Headless.SourceGenerators;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Headless.Generator.Primitives.Models;
 
@@ -110,6 +111,28 @@ internal sealed class GeneratorData
 
     /// <summary>The serialization format (if applicable).</summary>
     public required string? SerializationFormat { get; init; }
+
+    /// <summary>The serialization format as a C# string literal; only valid when there is one.</summary>
+    public string SerializationFormatLiteral => SymbolDisplay.FormatLiteral(SerializationFormat!, quote: true);
+
+    /// <summary>
+    /// The styles argument of <c>ParseExact</c> and <c>TryParseExact</c>. <c>DateTime</c> keeps the kind the text states,
+    /// as its JSON converter does; without the flag a UTC value reads back as a local time.
+    /// </summary>
+    public string ParseStyles =>
+        UnderlyingType switch
+        {
+            PrimitiveUnderlyingType.DateTime => $"{TypeNames.DateTimeStyles}.RoundtripKind",
+            PrimitiveUnderlyingType.TimeSpan => $"{TypeNames.TimeSpanStyles}.None",
+            _ => $"{TypeNames.DateTimeStyles}.None",
+        };
+
+    /// <summary>
+    /// An expression that parses <paramref name="text"/> with the serialization format into the stored type. A nested
+    /// primitive does the same, because the wrapped primitive has no <c>ParseExact</c>.
+    /// </summary>
+    public string ParseExact(string text, string provider) =>
+        $"{PrimitiveTypeFriendlyName}.ParseExact({text}, {SerializationFormatLiteral}, {provider}, {ParseStyles})";
 
     /// <summary>Whether to generate ISpanFormattable methods.</summary>
     public required bool GenerateSpanFormattable { get; init; }
