@@ -29,6 +29,14 @@ public sealed class PostgresIdleWaitTests(PostgreSqlDistributedLockFixture fixtu
         );
         await connection.OpenAsync(AbortToken);
 
+        // A reused pooled connection sends its session reset with the first operation, and the driver breaks the connection
+        // when that reply is interrupted. The monitor starts after an acquire, so a query always comes first there.
+        using (var command = connection.CreateCommand())
+        {
+            command.SetCommandText("SELECT 1");
+            await command.ExecuteNonQueryAsync(AbortToken);
+        }
+
         // when (each cancellation races the start of its wait. A dropped one lets the wait run its full 15 seconds, so
         // the shorter bound fails the test)
         for (var i = 0; i < 5_000; i++)
