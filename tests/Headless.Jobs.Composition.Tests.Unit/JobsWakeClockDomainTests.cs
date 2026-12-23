@@ -188,6 +188,226 @@ public sealed class JobsWakeClockDomainTests : TestBase
         (await rig.WaitForRepollAsync()).Should().Be(expectedRepoll);
     }
 
+    [Fact]
+    public async Task a_restart_polls_again_at_once_when_the_store_reports_the_cancelled_poll_as_its_own_error()
+    {
+        // given: a first poll in flight that answers its cancellation the way SQL Server does, with a store error
+        await using var rig = SchedulerRig.Polling(
+            async (poll, cancellationToken) =>
+            {
+                if (poll == 1)
+                {
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, cancellationToken);
+                    }
+                    catch (OperationCanceledException exception)
+                    {
+                        throw new InvalidOperationException("Operation cancelled by user.", exception);
+                    }
+                }
+
+                return new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(30));
+            }
+        );
+        await rig.WaitForFirstPollAsync();
+
+        // when
+        rig.Service.RestartIfNeeded(_NodeNow);
+
+        // then: the debounce and the release delay together stay inside the peek window
+        (await rig.WaitForRepollAsync(TimeSpan.FromMilliseconds(500))).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(1)] // due now, but later than this node's estimate of store now
+    [InlineData(200)]
+    public async Task a_job_that_arrives_while_a_poll_runs_shortens_the_sleep_that_follows_it(int dueInMilliseconds)
+    {
+        // given: the first poll plans an immediate wake, and the second, which misses the job, is still running
+        var finishPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = false;
+        await using var rig = SchedulerRig.Polling(
+            async (poll, cancellationToken) =>
+            {
+                if (poll == 2)
+                {
+                    await finishPoll.Task;
+                    cancelled = cancellationToken.IsCancellationRequested;
+                }
+
+                return new JobsWakeSchedule(_StoreNow, poll == 1 ? _StoreNow : _StoreNow.AddMinutes(30));
+            }
+        );
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // when
+        rig.Service.RestartIfNeeded(_StoreNow.AddMilliseconds(1 + dueInMilliseconds));
+        finishPoll.SetResult();
+
+        // then
+        (await rig.WaitForRepollAsync(pollNumber: 3)).Should().BeTrue();
+        cancelled.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task a_far_future_job_does_not_cancel_a_running_poll()
+    {
+        // given: a first poll in flight, before any wake was planned
+        var finishPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var rig = SchedulerRig.Polling(
+            async (_, cancellationToken) =>
+            {
+                await finishPoll.Task.WaitAsync(cancellationToken);
+
+                return new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(30));
+            }
+        );
+        await rig.WaitForFirstPollAsync();
+
+        // when: an enqueue asks for a wake an hour out, and more time passes than the restart throttle ever waits
+        rig.Service.RestartIfNeeded(_StoreNow.AddHours(1));
+        rig.AdvanceClock(TimeSpan.FromMilliseconds(300));
+        finishPoll.SetResult();
+
+        // then: that same poll completes and plans the wake
+        (await rig.WaitForPlannedWakeAsync()).Should().NotBeNull();
+        rig.PollCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task store_errors_that_keep_coinciding_with_restarts_are_reported()
+    {
+        // given: a store that is down, and a wake that arrives during every poll
+        SchedulerRig? started = null;
+        await using var rig = SchedulerRig.Polling(
+            async (poll, cancellationToken) =>
+            {
+                if (poll > 1)
+                {
+                    started!.Service.Restart();
+                }
+
+                // Only the test thread moves the clock, so the restart lands when it advances to the throttle's timer.
+                await Task.Delay(Timeout.Infinite, cancellationToken)
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+                throw new InvalidOperationException("the store is down");
+            }
+        );
+        started = rig;
+        await rig.WaitForFirstPollAsync();
+
+        // when: the fifth poll starts only after the fourth one failed
+        rig.Service.Restart();
+        (await rig.WaitForRepollAsync(TimeSpan.FromSeconds(5), pollNumber: 5)).Should().BeTrue();
+
+        // then
+        (await rig.WaitForHostErrorAsync()).Should().Contain("the store is down");
+    }
+
+    [Fact]
+    public async Task a_wake_without_a_due_time_counts_as_late_after_a_slow_poll_moved_the_clock_estimate_ahead()
+    {
+        // given: the first poll plans a long sleep and reads a store clock that is two seconds ahead of its start
+        await using var rig = SchedulerRig.Polling(
+            (poll, _) =>
+                poll switch
+                {
+                    1 => Task.FromResult(new JobsWakeSchedule(_NodeNow.AddSeconds(2), _NodeNow.AddMinutes(30))),
+                    2 => Task.FromException<JobsWakeSchedule>(new InvalidOperationException("deadlock victim")),
+                    _ => Task.FromResult(new JobsWakeSchedule(_NodeNow, _NodeNow.AddMinutes(30))),
+                }
+        );
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when: the poll that wake starts fails, and the next one comes a second later
+        rig.Service.Restart();
+        (await rig.WaitForRepollAsync(TimeSpan.FromSeconds(3), pollNumber: 3)).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task claims_a_restart_releases_past_the_peek_window_start_a_fallback_pass()
+    {
+        // given: the first poll was slow, so the job it claimed was already due for longer than the peek reaches back
+        var claimed = new JobExecutionState
+        {
+            JobId = Guid.NewGuid(),
+            FunctionName = "slow-claim",
+            ExecutionTime = _StoreNow.AddSeconds(-2),
+        };
+        await using var rig = SchedulerRig.Polling(
+            (poll, _) => Task.FromResult(new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(poll))),
+            poll => poll == 1 ? [claimed] : []
+        );
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when: a restart interrupts the loop before it dispatches the claim, which releases it as overdue as it was
+        rig.Service.RestartIfNeeded(_StoreNow);
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task a_wake_that_arrives_after_its_job_left_the_peek_window_starts_a_fallback_pass()
+    {
+        // given: a loop asleep until 12:30
+        await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when: the commit that released the job was slow, so its wake arrives two seconds after its due time
+        rig.Service.RestartIfNeeded(_StoreNow.AddSeconds(-2));
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
+    [Fact]
+    public async Task a_wake_for_a_job_the_peek_still_reaches_starts_no_fallback_pass()
+    {
+        // given
+        await using var rig = SchedulerRig.Sleeping(_StoreNow, _StoreNow.AddMinutes(30));
+        await rig.WaitForPlannedWakeAsync();
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when
+        rig.Service.RestartIfNeeded(_StoreNow);
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+        await rig.WaitForNextPlannedWakeAsync();
+
+        // then
+        pass.IsCompleted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task a_poll_that_follows_a_failed_one_starts_a_fallback_pass()
+    {
+        // given: the delay after a failure is as long as the peek reaches back, so the rows that wake was for are
+        // left to the fallback sweep
+        await using var rig = SchedulerRig.Polling(
+            (poll, _) =>
+                poll == 1
+                    ? Task.FromException<JobsWakeSchedule>(new InvalidOperationException("deadlock victim"))
+                    : Task.FromResult(new JobsWakeSchedule(_StoreNow, _StoreNow.AddMinutes(30)))
+        );
+        var pass = rig.FallbackWake.WaitAsync(TimeSpan.FromHours(1), new FakeTimeProvider(), AbortToken);
+
+        // when
+        (await rig.WaitForRepollAsync()).Should().BeTrue();
+
+        // then
+        await pass.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+    }
+
     private static (
         InternalJobsManager<FakeTimeJob, FakeCronJob> Manager,
         JobsInMemoryPersistenceProvider<FakeTimeJob, FakeCronJob> Provider
@@ -270,16 +490,43 @@ public sealed class JobsWakeClockDomainTests : TestBase
             TaskCreationOptions.RunContinuationsAsynchronously
         );
 
-        private readonly TaskCompletionSource _secondPoll = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<string?> _hostError = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        private readonly TaskCompletionSource _nextPlannedWake = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+
+        private readonly TaskCompletionSource[] _polls =
+        [
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+            new(TaskCreationOptions.RunContinuationsAsynchronously),
+        ];
+
         private int _pollCount;
         private readonly Task _loop;
 
         public JobsSchedulerBackgroundService Service { get; }
 
-        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStoreUtc) =>
-            new(storeNow, wakeAtStoreUtc);
+        public JobsFallbackWake FallbackWake { get; } = new();
 
-        private SchedulerRig(DateTime storeNow, DateTime wakeAtStoreUtc)
+        public static SchedulerRig Sleeping(DateTime storeNow, DateTime wakeAtStoreUtc) =>
+            new((_, _) => Task.FromResult(new JobsWakeSchedule(storeNow, wakeAtStoreUtc)));
+
+        /// <summary>Runs the loop against <paramref name="poll"/>, which receives the poll's number from 1.</summary>
+        public static SchedulerRig Polling(
+            Func<int, CancellationToken, Task<JobsWakeSchedule>> poll,
+            Func<int, JobExecutionState[]>? claims = null
+        ) => new(poll, claims);
+
+        private SchedulerRig(
+            Func<int, CancellationToken, Task<JobsWakeSchedule>> poll,
+            Func<int, JobExecutionState[]>? claims = null
+        )
         {
             _nodeClock = new FakeTimeProvider(new DateTimeOffset(_NodeNow, TimeSpan.Zero));
             _serviceClock = new ObservedNodeClock(_nodeClock);
@@ -289,26 +536,24 @@ public sealed class JobsWakeClockDomainTests : TestBase
             {
                 NotifyCoreAction = (value, type) =>
                 {
+                    if (type == CoreNotifyActionType.NotifyHostExceptionMessage)
+                    {
+                        _hostError.TrySetResult((string?)value);
+                    }
+
                     if (type == CoreNotifyActionType.NotifyNextOccurence)
                     {
-                        _firstPlannedWake.TrySetResult((DateTime?)value);
+                        if (!_firstPlannedWake.TrySetResult((DateTime?)value))
+                        {
+                            _nextPlannedWake.TrySetResult();
+                        }
                     }
                 },
             };
 
             manager
                 .GetNextJobs(AbortToken)
-                .ReturnsForAnyArgs(_ =>
-                {
-                    if (Interlocked.Increment(ref _pollCount) > 1)
-                    {
-                        _secondPoll.TrySetResult();
-                    }
-
-                    return Task.FromResult<(JobsWakeSchedule, JobExecutionState[])>(
-                        (new JobsWakeSchedule(storeNow, wakeAtStoreUtc), [])
-                    );
-                });
+                .ReturnsForAnyArgs(call => _PollAsync(poll, claims, call.Arg<CancellationToken>()));
             manager.ReleaseAcquiredResources(default!, AbortToken).ReturnsForAnyArgs(Task.CompletedTask);
 
             _serviceProvider = new ServiceCollection().AddSingleton(manager).BuildServiceProvider();
@@ -339,7 +584,8 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 ownerIdentity,
                 new SchedulerOptionsBuilder(),
                 TestActivationBarrier.Opened(),
-                NullLogger<JobsSchedulerBackgroundService>.Instance
+                NullLogger<JobsSchedulerBackgroundService>.Instance,
+                fallbackWake: FallbackWake
             );
             _loop = Service.StartAsync(_stop.Token);
         }
@@ -352,11 +598,38 @@ public sealed class JobsWakeClockDomainTests : TestBase
             return planned;
         }
 
-        public async Task<bool> WaitForRepollAsync()
+        private async Task<(JobsWakeSchedule, JobExecutionState[])> _PollAsync(
+            Func<int, CancellationToken, Task<JobsWakeSchedule>> poll,
+            Func<int, JobExecutionState[]>? claims,
+            CancellationToken cancellationToken
+        )
         {
-            var budgetEnd = _serviceClock.GetUtcNow() + _RepollVirtualBudget;
+            var number = Interlocked.Increment(ref _pollCount);
+            if (number <= _polls.Length)
+            {
+                _polls[number - 1].TrySetResult();
+            }
 
-            while (!_secondPoll.Task.IsCompleted)
+            return (await poll(number, cancellationToken), claims?.Invoke(number) ?? []);
+        }
+
+        /// <summary>Waits until a later poll returned and the loop planned its next sleep.</summary>
+        public Task WaitForNextPlannedWakeAsync() => _nextPlannedWake.Task.WaitAsync(_SignalBound, AbortToken);
+
+        public int PollCount => Volatile.Read(ref _pollCount);
+
+        public void AdvanceClock(TimeSpan by) => _nodeClock.Advance(by);
+
+        public Task<string?> WaitForHostErrorAsync() => _hostError.Task.WaitAsync(_SignalBound, AbortToken);
+
+        public Task WaitForFirstPollAsync() => _polls[0].Task.WaitAsync(_SignalBound, AbortToken);
+
+        public async Task<bool> WaitForRepollAsync(TimeSpan? virtualBudget = null, int pollNumber = 2)
+        {
+            var budgetEnd = _serviceClock.GetUtcNow() + (virtualBudget ?? _RepollVirtualBudget);
+            var polled = _polls[pollNumber - 1].Task;
+
+            while (!polled.IsCompleted)
             {
                 // Capture NextArmAsync before inspecting NextDueAt so a racing arm is never missed.
                 var armed = _serviceClock.NextArmAsync();
@@ -369,7 +642,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
 
                 try
                 {
-                    await armed.WaitAsync(_ArmBound, AbortToken);
+                    _ = await Task.WhenAny(armed, polled).WaitAsync(_ArmBound, AbortToken);
                 }
                 catch (TimeoutException)
                 {
@@ -377,7 +650,7 @@ public sealed class JobsWakeClockDomainTests : TestBase
                 }
             }
 
-            return _secondPoll.Task.IsCompleted;
+            return polled.IsCompleted;
         }
 
         public async ValueTask DisposeAsync()
