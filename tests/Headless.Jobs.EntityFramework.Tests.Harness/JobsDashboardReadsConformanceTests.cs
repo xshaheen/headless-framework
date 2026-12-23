@@ -166,26 +166,30 @@ public abstract class JobsDashboardReadsConformanceTests<TFixture>(TFixture fixt
         });
 
     [Fact]
-    public virtual Task a_count_over_ten_thousand_rows_stops_at_ten_thousand_and_reports_capped() =>
-        _RunAsync("reads-count", async (store, _, ct) =>
-        {
-            var at = _Minute(-60);
-            var jobs = Enumerable
-                .Range(0, JobRunCount.DefaultCap + 1)
-                .Select(index => _TimeJob(JobStatus.Succeeded, at.AddSeconds(index)))
-                .ToArray();
-            await store.AddTimeJobsAsync([.. jobs], ct);
-            await _AddTimeJobAsync(store, JobStatus.Failed, at, ct, function: "other.job");
+    public virtual async Task a_count_over_ten_thousand_rows_stops_at_ten_thousand_and_reports_capped()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("reads-count", ct);
+        var store = host.Persistence;
+        var at = _Minute(-60);
+        var first = await _AddTimeJobAsync(store, JobStatus.Succeeded, at, ct);
+        await fixture.CopyRowAsync<TimeJobEntity>(
+            host,
+            first,
+            Enumerable.Range(1, JobRunCount.DefaultCap).Select(index => at.AddSeconds(index)),
+            ct
+        );
+        await _AddTimeJobAsync(store, JobStatus.Failed, at, ct, function: "other.job");
 
-            var all = await store.CountJobRunsAsync(new JobRunQuery(), cancellationToken: ct);
-            var other = await store.CountJobRunsAsync(
-                new JobRunQuery { Functions = ["other.job"], Statuses = [JobStatus.Failed] },
-                cancellationToken: ct
-            );
+        var all = await store.CountJobRunsAsync(new JobRunQuery(), cancellationToken: ct);
+        var other = await store.CountJobRunsAsync(
+            new JobRunQuery { Functions = ["other.job"], Statuses = [JobStatus.Failed] },
+            cancellationToken: ct
+        );
 
-            all.Should().Be(new JobRunCount(10_000, Capped: true));
-            other.Should().Be(new JobRunCount(1, Capped: false));
-        });
+        all.Should().Be(new JobRunCount(10_000, Capped: true));
+        other.Should().Be(new JobRunCount(1, Capped: false));
+    }
 
     [Fact]
     public virtual Task a_failed_occurrence_leaves_its_group_once_a_later_one_succeeds_and_a_failed_time_job_stays_until_requeued() =>
