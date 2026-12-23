@@ -13,6 +13,7 @@ using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal;
 
 namespace Tests;
 
@@ -70,6 +71,14 @@ public class PostgreSqlJobsCoordinationFixture
     public virtual void ConfigureStore(DbContextOptionsBuilder db)
     {
         db.UseNpgsql(ConnectionString);
+    }
+
+    public void ConfigureJobsStore(DbContextOptionsBuilder db)
+    {
+        ConfigureStore(db);
+#pragma warning disable EF1001 // EF exposes the strategy a provider runs by default only as this internal type.
+        StrategyOwnedTransactions.Require(db, static dependencies => new NpgsqlExecutionStrategy(dependencies));
+#pragma warning restore EF1001
     }
 
     public void ConfigureRetryingStore(DbContextOptionsBuilder db)

@@ -7,22 +7,12 @@ namespace Tests;
 /// <summary>Runs the cross-provider Jobs+Coordination conformance suite against Postgres.</summary>
 [Collection<PostgreSqlJobsSchedulingCollection>]
 public sealed class PostgreSqlConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
-    : PostgreSqlConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
-
-/// <summary>The PostgreSql overrides of the shared suite, run on both the default and the retrying-strategy fixture.</summary>
-public abstract class PostgreSqlConformanceTestsBase<TFixture>(TFixture fixture)
-    : JobsCoordinationConformanceTests<TFixture>(fixture)
-    where TFixture : PostgreSqlJobsCoordinationFixture;
+    : JobsCoordinationConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture);
 
 /// <summary>Runs native Jobs claim conformance through PostgreSQL production registration.</summary>
 [Collection<PostgreSqlJobsClaimsCollection>]
 public sealed class PostgreSqlClaimConformanceTests(PostgreSqlJobsCoordinationFixture fixture)
-    : PostgreSqlClaimConformanceTestsBase<PostgreSqlJobsCoordinationFixture>(fixture);
-
-/// <summary>The PostgreSql overrides of the shared suite, run on both the default and the retrying-strategy fixture.</summary>
-public abstract class PostgreSqlClaimConformanceTestsBase<TFixture>(TFixture fixture)
-    : JobsClaimConformanceTests<TFixture>(fixture)
-    where TFixture : PostgreSqlJobsCoordinationFixture
+    : JobsClaimConformanceTests<PostgreSqlJobsCoordinationFixture>(fixture)
 {
     [Theory]
     [InlineData(true, "postgresql")]

@@ -12,6 +12,7 @@ using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.SqlServer.Storage.Internal;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -136,6 +137,14 @@ public class SqlServerJobsCoordinationFixture
     public virtual void ConfigureStore(DbContextOptionsBuilder db)
     {
         db.UseSqlServer(ConnectionString);
+    }
+
+    public void ConfigureJobsStore(DbContextOptionsBuilder db)
+    {
+        ConfigureStore(db);
+#pragma warning disable EF1001 // EF exposes the strategy a provider runs by default only as this internal type.
+        StrategyOwnedTransactions.Require(db, static dependencies => new SqlServerExecutionStrategy(dependencies));
+#pragma warning restore EF1001
     }
 
     public void ConfigureRetryingStore(DbContextOptionsBuilder db)

@@ -7,22 +7,12 @@ namespace Tests;
 /// <summary>Runs the cross-provider Jobs+Coordination conformance suite against SQL Server.</summary>
 [Collection<SqlServerJobsSchedulingCollection>]
 public sealed class SqlServerConformanceTests(SqlServerJobsCoordinationFixture fixture)
-    : SqlServerConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
-
-/// <summary>The SqlServer overrides of the shared suite, run on both the default and the retrying-strategy fixture.</summary>
-public abstract class SqlServerConformanceTestsBase<TFixture>(TFixture fixture)
-    : JobsCoordinationConformanceTests<TFixture>(fixture)
-    where TFixture : SqlServerJobsCoordinationFixture;
+    : JobsCoordinationConformanceTests<SqlServerJobsCoordinationFixture>(fixture);
 
 /// <summary>Runs native Jobs claim conformance through SQL Server production registration.</summary>
 [Collection<SqlServerJobsClaimsCollection>]
 public sealed class SqlServerClaimConformanceTests(SqlServerJobsCoordinationFixture fixture)
-    : SqlServerClaimConformanceTestsBase<SqlServerJobsCoordinationFixture>(fixture);
-
-/// <summary>The SqlServer overrides of the shared suite, run on both the default and the retrying-strategy fixture.</summary>
-public abstract class SqlServerClaimConformanceTestsBase<TFixture>(TFixture fixture)
-    : JobsClaimConformanceTests<TFixture>(fixture)
-    where TFixture : SqlServerJobsCoordinationFixture
+    : JobsClaimConformanceTests<SqlServerJobsCoordinationFixture>(fixture)
 {
     [Theory]
     [InlineData(true, "sqlserver")]
