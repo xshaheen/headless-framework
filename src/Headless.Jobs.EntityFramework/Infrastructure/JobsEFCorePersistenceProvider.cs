@@ -331,10 +331,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 // Recency ordering mirrors the first-appearance order the dashboard used to get from materializing
                 // rows ordered by execution time, so merged multi-source counts keep a stable status order.
-                return statusRows
-                    .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
-                    .Select(x => (x.Status, x.Count))
-                    .ToList();
+                return
+                [
+                    .. statusRows
+                        .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
+                        .Select(x => (x.Status, x.Count)),
+                ];
             },
             cancellationToken
         );
@@ -397,10 +399,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
-                return ownerRows
-                    .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
-                    .Select(x => (OwnerId: x.Key, x.Count))
-                    .ToList();
+                return
+                [
+                    .. ownerRows
+                        .OrderByDescending(x => x.LastSeen ?? DateTime.MinValue)
+                        .Select(x => (OwnerId: x.Key, x.Count)),
+                ];
             },
             cancellationToken
         );
@@ -2353,7 +2357,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 // Recency ordering mirrors the first-appearance order the dashboard used to get from materializing
                 // rows ordered by execution time, so merged multi-source counts keep a stable status order.
-                return statusRows.OrderByDescending(x => x.LastSeen).Select(x => (x.Status, x.Count)).ToList();
+                return [.. statusRows.OrderByDescending(x => x.LastSeen).Select(x => (x.Status, x.Count))];
             },
             cancellationToken
         );
@@ -2437,7 +2441,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
-                return ownerRows.OrderByDescending(x => x.LastSeen).Select(x => (OwnerId: x.Key, x.Count)).ToList();
+                return [.. ownerRows.OrderByDescending(x => x.LastSeen).Select(x => (OwnerId: x.Key, x.Count))];
             },
             cancellationToken
         );

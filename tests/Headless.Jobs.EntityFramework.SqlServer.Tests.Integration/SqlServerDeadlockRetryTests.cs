@@ -48,8 +48,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         await using var competitor = (SqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
-        await using var tx = competitorSpid.Transaction;
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
         // Hold an exclusive lock on the nonclustered index key only (covering query, does not touch PK_TimeJobs).
         await _ExecuteAsync(
@@ -66,7 +66,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             ct
         );
 
-        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
 
         // Request the clustered key that RenewTimeJobLeaseAsync already holds, triggering real error 1205 on it.
         await _ExecuteAsync(
@@ -119,8 +119,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         await using var competitor = (SqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
-        await using var tx = competitorSpid.Transaction;
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
         await _ExecuteAsync(
             competitor,
@@ -135,7 +135,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             ct
         );
 
-        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
 
         await _ExecuteAsync(
             competitor,
@@ -190,8 +190,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         await using var competitor = (SqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
-        await using var tx = competitorSpid.Transaction;
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
         // Lock only the second child: the parent renewal succeeds cleanly, then SlideClaimedDescendantsAsync locks the
         // first child and blocks on the second child.
@@ -210,7 +210,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             ct
         );
 
-        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
 
         // Request the first child that SlideClaimedDescendantsAsync holds, triggering real error 1205 on the slide.
         await _ExecuteAsync(
@@ -266,8 +266,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         await using var competitor = (SqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
-        await using var tx = competitorSpid.Transaction;
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
         await _ExecuteAsync(
             competitor,
@@ -283,7 +283,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
             ct
         );
 
-        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
 
         // Reclaim the row in the winning transaction: requesting PK triggers error 1205 on the renewal, and once the
         // renewal rolls back, this update advances LeaseGeneration to 2 before the renewal's retry runs.
@@ -331,8 +331,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         await using var competitor = (SqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
-        await using var tx = competitorSpid.Transaction;
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
         // Hold an exclusive lock on the clustered key without touching IX_TimeJobs_JoinId.
         await _ExecuteAsync(
@@ -346,7 +346,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         // GetJoinBranchesAsync seeks IX_TimeJobs_JoinId (holding S on the index key) and blocks on the PK key lookup.
         var readTask = host.Persistence.GetJoinBranchesAsync(joinId, ct);
 
-        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
 
         // Request an exclusive lock on IX_TimeJobs_JoinId, closing the cycle so GetJoinBranchesAsync gets 1205.
         await _ExecuteAsync(
@@ -391,8 +391,8 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
 
         await using var competitor = (SqlConnection)fixture.CreateConnection();
         await competitor.OpenAsync(ct);
-        var competitorSpid = await _BeginHighPriorityTransactionAsync(competitor, ct);
-        await using var tx = competitorSpid.Transaction;
+        var (competitorSpid, transaction) = await _BeginHighPriorityTransactionAsync(competitor, ct);
+        await using var tx = transaction;
 
         // Hold X on the child's PK without touching IX_TimeJobs_ParentId.
         await _ExecuteAsync(
@@ -406,7 +406,7 @@ public sealed class SqlServerDeadlockRetryTests(SqlServerJobsCoordinationFixture
         // GetTimeJobByIdAsync joins Children through IX_TimeJobs_ParentId (holding S) and blocks on the child PK.
         var readTask = host.Persistence.GetTimeJobByIdAsync(parentId, ct);
 
-        await _WaitUntilBlockedByAsync(competitorSpid.Spid, ct);
+        await _WaitUntilBlockedByAsync(competitorSpid, ct);
 
         await _ExecuteAsync(
             competitor,
