@@ -19,6 +19,8 @@ Pick the package by the kind of test you write:
 | `Headless.Testing.Testcontainers` | Integration tests that need a real database, cache, broker, or blob store | `HeadlessPostgreSqlFixture`, `HeadlessSqlServerFixture`, `HeadlessRedisFixture`, `HeadlessRabbitMqFixture`, the other fixtures, and `SqlServerQueryStore` |
 | `Headless.EntityFramework.Testing` | EF Core tenant-isolation assertions and deterministic command/race/fault test interceptors | `TenantIsolationDbAssertions`, `DbCommandRecorderInterceptor`, `RecordedDbCommand`, `SaveChangesRaceInterceptor`, `DbCommandRaceInterceptor`, `SaveChangesFailureInterceptor`, `DbCommandFailureInterceptor`, `DbTransactionFailureInterceptor` |
 | `Headless.Messaging.Testing` | Asserting published, consumed, and faulted messages | `MessagingTestHarness`, documented in [messaging.md](messaging/test-harness.md#headlessmessagingtesting) |
+| `Headless.Emails.Testing` | Script email responses and check retries | [RecordingEmailSender](emails.md#headlessemailstesting) |
+| `Headless.Sms.Testing` | Script SMS responses and check retries | [RecordingSmsSender](sms.md#headlesssmstesting) |
 
 The packages build on xUnit v3, AwesomeAssertions (a FluentAssertions fork), Bogus, and `Microsoft.Extensions.TimeProvider.Testing`. Write the application's tests on the same stack.
 

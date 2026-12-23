@@ -7,7 +7,7 @@
       "properties": {
         "IdleProbeThreshold": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets how long a pooled connection may sit unused before the next send probes it with NOOP. The default is 30 seconds. TimeSpan.Zero probes before every send.",
           "default": "00:00:30"
         },
@@ -46,7 +46,7 @@
         },
         "Timeout": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets the connection and command timeout applied to each pooled SMTP client. The default is 30 seconds.",
           "default": "00:00:30"
         },
@@ -75,7 +75,7 @@
               "properties": {
                 "IdleProbeThreshold": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets how long a pooled connection may sit unused before the next send probes it with NOOP. The default is 30 seconds. TimeSpan.Zero probes before every send.",
                   "default": "00:00:30"
                 },
@@ -114,7 +114,7 @@
                 },
                 "Timeout": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets the connection and command timeout applied to each pooled SMTP client. The default is 30 seconds.",
                   "default": "00:00:30"
                 },

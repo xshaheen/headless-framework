@@ -247,8 +247,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 if (
                     job.ParentId is not null
+                    || job.IsCompensationJob
                     || !_workflowInstances.TryGetValue(workflowId, out var instance)
-                    || instance.Status == JobWorkflowStatus.Running
+                    || !instance.Status.IsFinal()
                 )
                 {
                     return Task.FromResult(false);
@@ -502,11 +503,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 run.CreatedAt <= scope.ConfirmedAt
                 && run.Status is JobStatus.Idle or JobStatus.Queued or JobStatus.InProgress
                 && !run.CancelRequested
+                && !(_timeJobs.TryGetValue(run.Id, out var rawCancel) && rawCancel.IsCompensationJob)
             ),
             (JobRunKind.TimeJob, JobOperationKind.Delete) => runs.Where(run =>
                 run.ChangedAt <= scope.HighWaterMark
                 && run.Status != JobStatus.InProgress
                 && run.BusinessKey is null
+                && !(_timeJobs.TryGetValue(run.Id, out var rawDelete) && rawDelete.IsCompensationJob)
                 && (
                     run.WorkflowId is null
                     || (
@@ -686,6 +689,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             WaitArmedAt = job.WaitArmedAt,
             BusinessKey = job.BusinessKey,
             CancelRequested = job.CancelRequested,
+            CompensationForStepId = job.CompensationForStepId,
+            CompensationOrdinal = job.CompensationOrdinal,
+            CompensationRound = job.CompensationRound,
         };
     }
 

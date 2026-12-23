@@ -2,8 +2,10 @@
 
 using Headless.Checks;
 using Headless.Hosting;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 
 namespace Headless.Authentication;
 
@@ -65,6 +67,8 @@ public static class SetupAuthentication
                 }
 
                 services.TryAddSingleton<IChallengeService, ChallengeService>();
+                services.TryAddSingleton<IUnitOfWorkChallenges, UnitOfWorkChallengesFeature>();
+                services.AddUnitOfWork();
                 services.TryAddScoped<ICredentialVerifier<OtpCredential>, OtpCredentialVerifier>();
                 services.TryAddScoped<ICredentialVerifier<MagicLinkCredential>, MagicLinkCredentialVerifier>();
             }
@@ -122,6 +126,21 @@ public static class SetupAuthentication
                 }
 
                 services.TryAddScoped<ISessionManager, SessionManager>();
+                // A factory, so a host with a scoped custom ISessionStore still starts and only its unit.Sessions calls
+                // fail. The lifetime is checked here because the container refuses to capture a scoped store in this
+                // singleton only while scope validation is on, which is off in production by default.
+                services.TryAddSingleton<IUnitOfWorkSessions>(sp =>
+                {
+                    _RequireSingletonSessionStore(services);
+
+                    return new UnitOfWorkSessionsFeature(
+                        sp.GetRequiredService<ISessionStore>(),
+                        sp.GetRequiredService<IGuidGenerator>(),
+                        sp.GetRequiredService<IOptionsMonitor<SessionOptions>>(),
+                        sp.GetRequiredService<IServiceScopeFactory>()
+                    );
+                });
+                services.AddUnitOfWork();
                 services.TryAddScoped<IImpersonationManager, ImpersonationManager>();
             }
 
@@ -180,6 +199,23 @@ public static class SetupAuthentication
             }
 
             return services;
+        }
+    }
+
+    private static void _RequireSingletonSessionStore(IServiceCollection services)
+    {
+        // The last unkeyed registration is the one the container resolves.
+        var lifetime = services
+            .LastOrDefault(static x => !x.IsKeyedService && x.ServiceType == typeof(ISessionStore))
+            ?.Lifetime;
+
+        if (lifetime is { } registered && registered != ServiceLifetime.Singleton)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(ISessionStore)} is registered as {registered}, but unit.Sessions is shared by every unit of "
+                    + "work, so it needs a singleton store. Register the store as a singleton, or call "
+                    + $"{nameof(ISessionManager)}, which commits on its own."
+            );
         }
     }
 

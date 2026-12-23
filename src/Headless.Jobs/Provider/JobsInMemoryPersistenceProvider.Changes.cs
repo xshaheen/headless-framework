@@ -64,6 +64,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 .Select(static x => (x.Id, x.ChangedAt)),
             JobChangeKind.CronJob => _cronJobs.Values.Select(static x => (x.Id, x.ChangedAt)),
             JobChangeKind.CronJobOccurrence => _cronOccurrences.Values.Select(static x => (x.Id, x.ChangedAt)),
+            JobChangeKind.Workflow => _workflowInstances.Values.Select(static x => (x.Id, x.ChangedAt)),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
 

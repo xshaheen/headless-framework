@@ -47,11 +47,14 @@ public static class HeadlessJobsModelBuilderExtensions
         // The reservation table is not generic, so this is the one place a consumer-managed model maps it. It takes
         // its schema from the same option as every other Jobs table so an override cannot strand it in the default
         // schema.
-        var contractCollation = JobsContractCollation.TryResolve(context.Database.ProviderName);
+        var providerName = context.Database.ProviderName;
+        var contractCollation = JobsContractCollation.TryResolve(providerName);
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
-        WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation);
+        WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobValueConfigurations.Configure(builder, schema, style, contractCollation);
-        JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation, context.Database.ProviderName);
+        JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation, providerName);
+        JobCompensationDescriptorConfigurations.Configure(builder, schema, style, contractCollation, providerName);
+        JobWorkflowEventConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobsAttemptModelConfiguration.Configure(builder, typeof(TTimeJob), occurrenceType, schema, style);
         return builder;
     }

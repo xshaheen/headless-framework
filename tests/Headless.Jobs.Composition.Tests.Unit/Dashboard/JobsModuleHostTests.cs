@@ -45,7 +45,11 @@ public sealed class JobsModuleHostTests : TestBase
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(AbortToken));
         var counts = body.RootElement.GetProperty("counts");
-        counts.EnumerateObject().Select(property => property.Name).Should().BeEquivalentTo(Enum.GetNames<JobStatus>());
+        counts
+            .EnumerateObject()
+            .Select(property => property.Name)
+            .Should()
+            .BeEquivalentTo([.. Enum.GetNames<JobStatus>(), "WorkflowsCompensationFailed"]);
         counts.GetProperty("Failed").GetProperty("count").GetInt64().Should().Be(2);
         counts.GetProperty("Failed").GetProperty("capped").GetBoolean().Should().BeFalse();
         counts.GetProperty("Queued").GetProperty("count").GetInt64().Should().Be(0);

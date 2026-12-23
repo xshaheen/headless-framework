@@ -11,19 +11,19 @@
           "properties": {
             "ApplicationSaveLockAcquireTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long to wait when attempting to acquire the per-application save lock. Default: 5 minutes.",
               "default": "00:05:00"
             },
             "ApplicationSaveLockExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long the per-application save lock is held before it expires. Default: 10 minutes.",
               "default": "00:10:00"
             },
             "CommonSettingsUpdatedStampCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the lifetime of the common updated-stamp entry in the distributed cache. Default: 30 days.",
               "default": "30.00:00:00"
             },
@@ -34,13 +34,13 @@
             },
             "CrossApplicationsCommonLockAcquireTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long to wait when attempting to acquire the cross-application common lock. Default: 5 minutes.",
               "default": "00:05:00"
             },
             "CrossApplicationsCommonLockExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long the cross-application common lock is held before it expires. Default: 10 minutes.",
               "default": "00:10:00"
             },
@@ -51,7 +51,7 @@
             },
             "DynamicDefinitionsMemoryCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long the local in-memory definition cache is considered fresh before re-checking the distributed stamp. Default: 30 seconds.",
               "default": "00:00:30"
             },
@@ -67,7 +67,7 @@
             },
             "SettingsHashCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the lifetime of the settings hash stamp in the distributed cache, used to detect changes. Default: 30 days.",
               "default": "30.00:00:00"
             },
@@ -144,7 +144,7 @@
             },
             "ValueCacheExpiration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets the lifetime of cached setting values in the distributed cache. Default: 5 hours.",
               "default": "05:00:00"
             }

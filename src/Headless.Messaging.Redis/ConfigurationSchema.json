@@ -19,13 +19,13 @@
                 },
                 "EveryInstanceStreamMaxAge": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a stream that no consumer group reads keeps an entry. Only group-less every-instance readers read such a stream, such as cache invalidation and lock-release signals, and each one reads from the tail it found when it subscribed, so an entry is useful only until every live reader has polled past it. Must be at least 2 minutes. Defaults to 5 minutes.",
                   "default": "00:05:00"
                 },
                 "IdleConsumerDeleteAfter": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a consumer of a group must stay idle, with no pending entries, before the transport deletes it from the group. A restarted process reads under new consumer names when its machine name changes, so this removes the names it left behind. TimeSpan.Zero keeps every consumer. Defaults to 1 hour.",
                   "default": "01:00:00"
                 },
@@ -39,7 +39,7 @@
                 },
                 "PendingClaimMinIdleTime": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a stream entry must stay pending, delivered to a consumer and not acknowledged, before another consumer of the group claims it with XAUTOCLAIM. This is how entries held by a crashed consumer, or left pending by a rejected delivery, are delivered again. Must be greater than TimeSpan.Zero. Defaults to 60 seconds.",
                   "default": "00:01:00"
                 },
@@ -50,7 +50,7 @@
                 },
                 "StreamMaxAge": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a stream keeps an entry. Each publish trims, approximately, the entries older than this from the stream it appends to, so no stream grows without limit by default. TimeSpan.Zero keeps entries without an age limit. Must be TimeSpan.Zero or greater than PendingClaimMinIdleTime. Defaults to 7 days.",
                   "default": "7.00:00:00"
                 },

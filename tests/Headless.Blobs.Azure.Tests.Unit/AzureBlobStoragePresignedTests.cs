@@ -111,6 +111,31 @@ public sealed class AzureBlobStoragePresignedTests : TestBase
     }
 
     [Fact]
+    public async Task presigned_expiry_matches_the_signed_url_when_the_clock_has_a_fractional_second()
+    {
+        // given
+        var now = new DateTimeOffset(2099, 1, 1, 10, 0, 0, TimeSpan.Zero).AddMilliseconds(999.9);
+        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(now));
+        var location = new BlobLocation("mycontainer", "report.pdf");
+        var expiry = TimeSpan.FromMinutes(5);
+
+        // when
+        var download = await sut.GetPresignedDownloadUrlWithExpiryAsync(
+            location,
+            expiry,
+            cancellationToken: AbortToken
+        );
+        var upload = await sut.GetPresignedUploadUrlWithExpiryAsync(location, expiry, cancellationToken: AbortToken);
+
+        // then
+        foreach (var presigned in new[] { download, upload })
+        {
+            System.Web.HttpUtility.ParseQueryString(presigned.Url.Query)["se"].Should().Be("2099-01-01T10:05:00Z");
+            presigned.ExpiresAt.Should().Be(new DateTimeOffset(2099, 1, 1, 10, 5, 0, TimeSpan.Zero));
+        }
+    }
+
+    [Fact]
     public void implements_presigned_url_capability()
     {
         _CreateStorageWithoutSigningCredentials().Should().BeAssignableTo<IPresignedUrlBlobStorage>();

@@ -137,6 +137,144 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
         (await node.Store.GetJobRunAsync(childId, AbortToken)).Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_refuse_all_mutation_commands_on_undo_jobs_and_block_delete_during_compensating_and_compensation_failed()
+    {
+        await using var node = JobsModuleNode.Create(_time);
+        var now = _time.GetUtcNow();
+        var rootId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var root = new TimeJobEntity
+        {
+            Id = rootId,
+            WorkflowId = rootId,
+            Function = "orders.charge",
+            ExecutionTime = now.UtcDateTime,
+            Status = JobStatus.Idle,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = rootId,
+            Function = JobContract.WorkflowCompletionFunction,
+            ExecutionTime = now.UtcDateTime,
+            Status = JobStatus.Idle,
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = rootId,
+            Name = "dashboard-comp-workflow",
+            RootFunction = "orders.charge",
+            Status = JobWorkflowStatus.Running,
+            CreatedAt = now,
+        };
+        var staticComp = new JobCompensationDescriptorEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = rootId,
+            StepId = rootId,
+            Ordinal = 1,
+            IsStatic = true,
+            IsArmed = false,
+            Function = "orders.refund",
+            ContractVersion = JobContract.InitialVersion,
+            Retries = 0,
+            State = JobCompensationDescriptorState.Pending,
+            CreatedAt = now,
+        };
+
+        await node.Store.AddWorkflowAsync(instance, root, completion, [staticComp], seeder: null, AbortToken);
+
+        // Claim root, arm static compensation, fail root, then complete workflow to enter Compensating and publish undo job.
+        var rootClaim = (await node.Store.AcquireImmediateTimeJobsAsync([rootId], AbortToken)).Single();
+        var rootLease = JobsLeaseTables.TimeJob(rootClaim.Id, rootClaim.Lease.Generation);
+        (await node.Store.ArmStaticCompensationAsync(rootLease, rootId, AbortToken))
+            .Should()
+            .Be(JobCompensationArmOutcome.Armed);
+        var failRoot = new JobExecutionState
+        {
+            JobId = rootClaim.Id,
+            FunctionName = rootClaim.Function,
+            ClaimOwner = rootClaim.Lease.Holder!,
+            ClaimGeneration = rootClaim.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Failed);
+        (await node.Store.UpdateTimeJobAsync(failRoot, AbortToken)).Should().Be(1);
+        await _CompleteWorkflowAsync(node.Store, rootId, completionId, expectFinalTransition: false);
+
+        (await node.Store.GetWorkflowAsync(rootId, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Compensating);
+        // Deleting root while Compensating is refused.
+        (await node.Module.ExecuteAsync(_Command("jobs.delete", rootId), AbortToken))
+            .Refusal.Should()
+            .Be(JobsRules.ActiveWorkflowDelete);
+
+        // Find the published undo job and fail it so the workflow transitions into CompensationFailed.
+        var compItems = await node.Store.GetWorkflowCompensationsAsync(
+            rootId,
+            failedOnly: false,
+            limit: 10,
+            cancellationToken: AbortToken
+        );
+        var undoId = compItems.Single().UndoJobId!.Value;
+        var undoClaim = (await node.Store.AcquireImmediateTimeJobsAsync([undoId], AbortToken)).Single();
+        var failUndo = new JobExecutionState
+        {
+            JobId = undoClaim.Id,
+            FunctionName = undoClaim.Function,
+            ClaimOwner = undoClaim.Lease.Holder!,
+            ClaimGeneration = undoClaim.Lease.Generation,
+            Type = JobType.TimeJob,
+        }.SetProperty(x => x.Status, JobStatus.Failed);
+        (await node.Store.UpdateTimeJobAsync(failUndo, AbortToken)).Should().Be(1);
+        await _CompleteWorkflowAsync(node.Store, rootId, completionId, expectFinalTransition: false);
+
+        (await node.Store.GetWorkflowAsync(rootId, AbortToken))!
+            .Status.Should()
+            .Be(JobWorkflowStatus.CompensationFailed);
+        // Deleting root while CompensationFailed is refused.
+        (await node.Module.ExecuteAsync(_Command("jobs.delete", rootId), AbortToken))
+            .Refusal.Should()
+            .Be(JobsRules.ActiveWorkflowDelete);
+
+        // Undo jobs cannot be cancelled, edited, requeued, duplicated, or deleted on their own.
+        var undoAllowed = await _AllowedAsync(node, undoId);
+        _Answer(undoAllowed, "jobs.cancel").Allowed.Should().BeFalse();
+        _Answer(undoAllowed, "jobs.cancel").DisabledReason.Should().Be(JobsRules.CompensationJobMutation);
+        _Answer(undoAllowed, "jobs.edit").Allowed.Should().BeFalse();
+        _Answer(undoAllowed, "jobs.requeue").Allowed.Should().BeFalse();
+        _Answer(undoAllowed, "jobs.delete").Allowed.Should().BeFalse();
+        _Answer(undoAllowed, "jobs.duplicate").Allowed.Should().BeFalse();
+        _Answer(undoAllowed, "jobs.force-delete").Allowed.Should().BeFalse();
+
+        (await node.Module.ExecuteAsync(_Command("jobs.cancel", undoId), AbortToken))
+            .Refusal.Should()
+            .Be(JobsRules.CompensationJobMutation);
+        (await node.Module.ExecuteAsync(_Command("jobs.delete", undoId), AbortToken))
+            .Refusal.Should()
+            .Be(JobsRules.CompensationJobMutation);
+
+        // Bulk delete excludes undo jobs and active workflows as well.
+        var bulkScope = await node.Module.PrepareAsync(
+            new DashboardOperationScopeRequest
+            {
+                CommandId = "jobs.delete",
+                Filter = JsonSerializer.SerializeToElement(new { }),
+                CountLimit = 100,
+                SampleSize = 10,
+                CanReadPayload = true,
+                User = _User,
+            },
+            AbortToken
+        );
+        bulkScope.Sample.Should().NotContain(row => row.Target.Id == undoId.ToString());
+        bulkScope.Sample.Should().NotContain(row => row.Target.Id == rootId.ToString());
+    }
+
     private async Task<(Guid WorkflowId, Guid RootId, Guid ChildId, Guid CompletionId)> _AddWorkflowAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         bool failed
@@ -190,7 +328,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
             CreatedAt = now,
         };
 
-        await store.AddWorkflowAsync(instance, root, completion, seeder: null, AbortToken);
+        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, AbortToken);
         return (rootId, rootId, childId, completionId);
     }
 
@@ -231,7 +369,8 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
     private async Task _CompleteWorkflowAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         Guid workflowId,
-        Guid completionId
+        Guid completionId,
+        bool expectFinalTransition = true
     )
     {
         await store.ReleaseWorkflowCompletionAsync(workflowId, AbortToken);
@@ -242,7 +381,10 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
             workflowId,
             AbortToken
         );
-        result.InstanceTransitioned.Should().BeTrue();
+        if (expectFinalTransition)
+        {
+            result.InstanceTransitioned.Should().BeTrue();
+        }
     }
 
     private static Task<IReadOnlyList<DashboardCommandAvailability>> _AllowedAsync(JobsModuleNode node, Guid id) =>

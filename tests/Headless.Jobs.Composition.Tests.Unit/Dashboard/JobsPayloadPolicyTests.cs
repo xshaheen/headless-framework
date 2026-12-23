@@ -181,6 +181,377 @@ public sealed class JobsPayloadPolicyTests : TestBase
         refused.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
+    [Fact]
+    public async Task should_enforce_payload_policy_for_undo_jobs_and_withhold_payloads_on_all_workflow_routes()
+    {
+        await using var app = await _StartAsync(payloadPolicy: "JobsOperators");
+        var now = _time.GetUtcNow();
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var root = new TimeJobEntity
+        {
+            Id = workflowId,
+            WorkflowId = workflowId,
+            Function = "orders.reserve",
+            Status = JobStatus.Idle,
+            Request = _Request(),
+            CreatedAt = now,
+            UpdatedAt = now,
+            ExecutionTime = now.UtcDateTime,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = workflowId,
+            Function = JobContract.WorkflowCompletionFunction,
+            Status = JobStatus.Idle,
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            CreatedAt = now,
+            UpdatedAt = now,
+            ExecutionTime = now.UtcDateTime,
+        };
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = workflowId,
+            Name = "saga-payload-check",
+            RootFunction = "orders.reserve",
+            Status = JobWorkflowStatus.Running,
+            CreatedAt = now,
+            ChangedAt = now.UtcDateTime,
+        };
+        var staticComp = new JobCompensationDescriptorEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = workflowId,
+            StepId = workflowId,
+            Ordinal = 1,
+            IsStatic = true,
+            IsArmed = false,
+            Function = "orders.release",
+            ContractVersion = JobContract.InitialVersion,
+            Request = _Request(),
+            Retries = 0,
+            State = JobCompensationDescriptorState.Pending,
+            CreatedAt = now,
+        };
+        var store = _Store(app);
+        await store.AddWorkflowAsync(instance, root, completion, [staticComp], seeder: null, AbortToken);
+
+        // Drive workflow through real arm -> root fail -> publish undo -> undo fail -> CompensationFailed.
+        var rootClaim = (await store.AcquireImmediateTimeJobsAsync([workflowId], AbortToken)).Single();
+        (
+            await store.ArmStaticCompensationAsync(
+                JobsLeaseTables.TimeJob(rootClaim.Id, rootClaim.Lease.Generation),
+                workflowId,
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(JobCompensationArmOutcome.Armed);
+        (
+            await store.UpdateTimeJobAsync(
+                new JobExecutionState
+                {
+                    JobId = rootClaim.Id,
+                    FunctionName = rootClaim.Function,
+                    ClaimOwner = rootClaim.Lease.Holder!,
+                    ClaimGeneration = rootClaim.Lease.Generation,
+                    Type = JobType.TimeJob,
+                }.SetProperty(x => x.Status, JobStatus.Failed),
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        await store.ReleaseWorkflowCompletionAsync(workflowId, AbortToken);
+        var compClaim1 = (await store.AcquireImmediateTimeJobsAsync([completionId], AbortToken)).Single();
+        await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(compClaim1.Id, compClaim1.Lease.Generation),
+            workflowId,
+            AbortToken
+        );
+
+        var undoId = (
+            await store.GetWorkflowCompensationsAsync(
+                workflowId,
+                failedOnly: false,
+                limit: 10,
+                cancellationToken: AbortToken
+            )
+        )
+            .Single()
+            .UndoJobId!.Value;
+        var undoClaim = (await store.AcquireImmediateTimeJobsAsync([undoId], AbortToken)).Single();
+        (
+            await store.UpdateTimeJobAsync(
+                new JobExecutionState
+                {
+                    JobId = undoClaim.Id,
+                    FunctionName = undoClaim.Function,
+                    ClaimOwner = undoClaim.Lease.Holder!,
+                    ClaimGeneration = undoClaim.Lease.Generation,
+                    Type = JobType.TimeJob,
+                }.SetProperty(x => x.Status, JobStatus.Failed),
+                AbortToken
+            )
+        )
+            .Should()
+            .Be(1);
+        await store.ReleaseWorkflowCompletionAsync(workflowId, AbortToken);
+        var compClaim2 = (await store.AcquireImmediateTimeJobsAsync([completionId], AbortToken)).Single();
+        await store.CompleteWorkflowAsync(
+            JobsLeaseTables.TimeJob(compClaim2.Id, compClaim2.Lease.Generation),
+            workflowId,
+            AbortToken
+        );
+
+        var currentWorkflow = await store.GetWorkflowAsync(workflowId, AbortToken);
+        currentWorkflow.Should().NotBeNull();
+        currentWorkflow!.Status.Should().Be(JobWorkflowStatus.CompensationFailed);
+        var failedRevision = currentWorkflow.Revision;
+
+        using var client = JobsDashboardHttpHost.Client(app);
+        var viewer = await JobsDashboardHttpHost.SignInAsync(client, "viewer", AbortToken);
+        var ops = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // Payload policy protects undo job arguments identically to forward jobs.
+        using var viewerPayload = await JobsDashboardHttpHost.GetAsync(
+            client,
+            _PayloadPath(undoId),
+            viewer,
+            AbortToken
+        );
+        viewerPayload.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await viewerPayload.Content.ReadAsStringAsync(AbortToken)).Should().NotContain(_Secret);
+
+        using var opsPayload = await JobsDashboardHttpHost.GetAsync(client, _PayloadPath(undoId), ops, AbortToken);
+        opsPayload.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await opsPayload.Content.ReadAsStringAsync(AbortToken)).Should().Contain(_Secret);
+
+        // Workflow read routes never leak undo or step payloads, even to operators.
+        const string api = JobsDashboardHttpHost.Api;
+        foreach (
+            var path in new[]
+            {
+                $"{api}/workflows",
+                $"{api}/workflows?status=CompensationFailed",
+                $"{api}/workflows/{workflowId}",
+                $"{api}/workflows/{workflowId}/compensations",
+                $"{api}/workflows/{workflowId}/events",
+                "/headless/api/needs-you",
+            }
+        )
+        {
+            using var response = await JobsDashboardHttpHost.GetAsync(client, path, ops, AbortToken);
+            var text = await _OkBodyAsync(response, path);
+            text.Should().NotContain(_Secret, "{0} must never carry payloads", path);
+        }
+
+        // Viewer is refused operator repair shell commands with 403 and zero operator log entries.
+        using var viewerRepair = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = failedRevision },
+                reason = "viewer attempt",
+                confirmed = true,
+            },
+            viewer,
+            AbortToken
+        );
+        viewerRepair.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _log.Entries.Should().BeEmpty();
+
+        // Stale revision from operator returns 409 Conflict and writes zero operator log entries.
+        using var staleResolve = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = 1 },
+                reason = "stale revision",
+                confirmed = true,
+            },
+            ops,
+            AbortToken
+        );
+        staleResolve.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        _log.Entries.Should().BeEmpty();
+
+        // Valid revision from operator executes through the shell command, binds the signed-in principal as Actor,
+        // transitions to Resolved, records one operator log entry, and emits the workflow change on the Revision scale.
+        using var okResolve = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = failedRevision },
+                reason = "finance accepted risk",
+                confirmed = true,
+            },
+            ops,
+            AbortToken
+        );
+        var okBody = await _OkBodyAsync(okResolve, "resolve");
+        okBody.Should().Contain("\"done\"");
+        okBody.Should().NotContain(_Secret);
+
+        var logEntry = _log.Entries.Should().ContainSingle().Subject;
+        logEntry.Actor.Should().Be("ops");
+        logEntry.CommandId.Should().Be("jobs.resolve-workflow");
+        logEntry.Done.Should().Be(1);
+        logEntry.Reason.Should().Be("finance accepted risk");
+
+        var events = await _Store(app).GetWorkflowEventsAsync(workflowId, null, 20, null, false, AbortToken);
+        events.Should().NotBeNull();
+        events!.Should().Contain(e => e.Kind == JobWorkflowEventKind.WorkflowResolved && e.Actor == "ops");
+    }
+
+    [Fact]
+    public async Task should_preserve_committed_repair_outcome_when_post_commit_readback_throws()
+    {
+        var workflowId = Guid.NewGuid();
+        var reader = Substitute.For<IJobsDashboardReader>();
+        var writer = Substitute.For<IJobsDashboardWriter>();
+        var scheduler = Substitute.For<IJobsHostScheduler>();
+        var eventPublisher = Substitute.For<IDashboardEventPublisher>();
+        var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger<JobsChangePublisher>.Instance;
+        await using var changePublisher = new JobsChangePublisher(reader, eventPublisher, _time, logger);
+
+        var readCalls = 0;
+        reader
+            .GetWorkflowAsync(workflowId, AbortToken)
+            .Returns(_ =>
+            {
+                readCalls++;
+                if (readCalls == 1)
+                {
+                    return Task.FromResult<JobWorkflowRun?>(
+                        new JobWorkflowRun
+                        {
+                            Id = workflowId,
+                            Name = "readback-timeout",
+                            RootFunction = "orders.reserve",
+                            Status = JobWorkflowStatus.CompensationFailed,
+                            Revision = 3,
+                            CreatedAt = _time.GetUtcNow(),
+                            StepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                            CompensationStepCounts = new Dictionary<JobStatus, int> { [JobStatus.Failed] = 1 },
+                            FailedCompensationJobIds = [Guid.NewGuid()],
+                            TotalFailedCompensationCount = 1,
+                            AvailableActions = JobWorkflowActions.Resolve,
+                        }
+                    );
+                }
+
+                throw new TimeoutException("Simulated post-commit readback timeout.");
+            });
+
+        writer
+            .ResolveWorkflowAsync(workflowId, Arg.Any<JobWorkflowRepair>(), AbortToken)
+            .Returns(Task.FromResult(true));
+
+        var commands = new JobsCommands("jobs", reader, writer, scheduler, changePublisher, _time);
+        var identity = new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "ops")],
+            authenticationType: "Test"
+        );
+        var request = new DashboardCommandRequest
+        {
+            CommandId = commands.ResolveWorkflowId,
+            Ids = [workflowId.ToString("D")],
+            Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                [JobsCommands.ExpectedRevisionArgument] = JsonDocument.Parse("3").RootElement.Clone(),
+            },
+            Reason = "accepted risk",
+            Channel = DashboardChannels.Ui,
+            User = new System.Security.Claims.ClaimsPrincipal(identity),
+        };
+
+        var result = await commands.ExecuteAsync(request, AbortToken);
+
+        result.Refusal.Should().BeNull();
+        result.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Done);
+        readCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_block_workflow_repair_when_disabled_in_dashboard_command_settings()
+    {
+        await using var app = await JobsDashboardHttpHost.StartAsync(
+            _time,
+            _log,
+            AbortToken,
+            configureDashboard: dashboard => dashboard.Contributions(c => c.Disable("jobs.resolve-workflow"))
+        );
+
+        var now = _time.GetUtcNow();
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var store = _Store(app);
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = workflowId,
+                Name = "disabled-cmd-wf",
+                RootFunction = "orders.reserve",
+                Status = JobWorkflowStatus.CompensationFailed,
+                Revision = 2,
+                CreatedAt = now,
+                ChangedAt = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = workflowId,
+                WorkflowId = workflowId,
+                Function = "orders.reserve",
+                Status = JobStatus.Failed,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = completionId,
+                WorkflowId = workflowId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = now.UtcDateTime,
+            },
+            [],
+            seeder: null,
+            AbortToken
+        );
+
+        using var client = JobsDashboardHttpHost.Client(app);
+        var ops = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        using var disabled = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.resolve-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = 2 },
+                reason = "should be blocked",
+                confirmed = true,
+            },
+            ops,
+            AbortToken
+        );
+
+        disabled.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        _log.Entries.Should().BeEmpty();
+        (await store.GetWorkflowStatusAsync(workflowId, AbortToken)).Should().Be(JobWorkflowStatus.CompensationFailed);
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("", true)]

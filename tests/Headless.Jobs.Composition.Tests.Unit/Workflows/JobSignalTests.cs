@@ -289,6 +289,7 @@ public sealed class JobSignalTests : TestBase
                         Function = JobContract.WorkflowCompletionFunction,
                         Status = JobStatus.Idle,
                     },
+                    [],
                     seeder: null,
                     AbortToken
                 );
@@ -338,6 +339,7 @@ public sealed class JobSignalTests : TestBase
                         Function = JobContract.WorkflowCompletionFunction,
                         Status = JobStatus.Idle,
                     },
+                    [],
                     seeder: null,
                     AbortToken
                 );
@@ -500,6 +502,8 @@ public sealed class JobSignalTests : TestBase
         {
             jobs.AddModule<SignalTestModule>();
             jobs.SetSignalEarlyReplyLifetime(TimeSpan.FromSeconds(30));
+            // The dispatcher runs due jobs even before the host starts, and would race the manual claim below.
+            jobs.DisableBackgroundServices();
         });
 
         using var host = builder.Build();
@@ -635,6 +639,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -695,6 +700,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -855,6 +861,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );
@@ -889,6 +896,7 @@ public sealed class JobSignalTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );

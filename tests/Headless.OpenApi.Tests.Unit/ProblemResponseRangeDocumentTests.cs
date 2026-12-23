@@ -10,17 +10,15 @@ namespace Tests;
 /// <summary>Pins the 4XX and 5XX range responses that type every status an operation does not list.</summary>
 public sealed class ProblemResponseRangeDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync(Action<HeadlessOpenApiOptions>? configure = null) =>
+    private static Task<JsonNode> _GetDocumentAsync() => SampleApi.Documents.ReadAsync("v1", AbortToken);
+
+    private static Task<JsonNode> _GetDocumentAsync(Action<HeadlessOpenApiOptions> configure) =>
         OpenApiTestHost.GetDocumentAsync(
             builder =>
             {
                 SampleApi.AddServices(builder);
                 builder.Services.AddHeadlessOpenApi();
-
-                if (configure is not null)
-                {
-                    builder.Services.ConfigureHeadlessOpenApi(configure);
-                }
+                builder.Services.ConfigureHeadlessOpenApi(configure);
             },
             SampleApi.Map,
             "v1",

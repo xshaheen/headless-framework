@@ -19,9 +19,8 @@ namespace Tests;
 /// </summary>
 public sealed class ApiResultSuccessResponseDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder
@@ -53,10 +52,12 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
                         sender.DispatchAcceptedAsync(request, "/jobs", cancellationToken)
                 );
             },
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Theory]
     [InlineData("/minimal/jobs/created", "201")]

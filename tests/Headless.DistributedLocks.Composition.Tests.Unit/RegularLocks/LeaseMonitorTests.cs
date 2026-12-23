@@ -472,4 +472,28 @@ public sealed class LeaseMonitorTests : TestBase
         await callbackCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), AbortToken);
         sut.MonitoringTask.IsCompleted.Should().BeTrue();
     }
+
+    [Fact]
+    public async Task should_not_deadlock_when_callback_disposes_monitor_while_probe_is_in_flight()
+    {
+        // given - the store has not answered the probe, so the monitoring loop is still running when the deadline passes
+        var handle = new BlockingLeaseHandle(_timeProvider.GetTimestamp(), AbortToken);
+        await using var sut = _CreateMonitor(handle);
+        var callbackCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.LostToken.Register(() =>
+        {
+            // Dispose has to wait for that loop, so it resumes on another thread than this callback's.
+            sut.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            callbackCompleted.TrySetResult();
+        });
+        sut.TriggerImmediateValidation();
+        await handle.Blocking.Bounded();
+
+        // when - the loss deadline is 9s: the 10s lease less its 1s margin
+        _timeProvider.Advance(TimeSpan.FromSeconds(9));
+
+        // then
+        await callbackCompleted.Task.Bounded();
+        sut.MonitoringTask.IsCompleted.Should().BeTrue();
+    }
 }

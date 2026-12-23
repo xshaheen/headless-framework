@@ -218,21 +218,33 @@ public sealed class TenantScopedBlobStorageTests : TestBase
         presigned
             .GetPresignedUploadUrlAsync(_ScopedAvatar, expiry, constraints, AbortToken)
             .Returns(new Uri("https://u"));
+        var signedDownload = new PresignedBlobUrl(new Uri("https://de"), DateTimeOffset.UnixEpoch.AddDays(1));
+        var signedUpload = new PresignedBlobUrl(new Uri("https://ue"), DateTimeOffset.UnixEpoch.AddDays(2));
+        presigned
+            .GetPresignedDownloadUrlWithExpiryAsync(_ScopedAvatar, expiry, downloadOptions, AbortToken)
+            .Returns(signedDownload);
+        presigned
+            .GetPresignedUploadUrlWithExpiryAsync(_ScopedAvatar, expiry, constraints, AbortToken)
+            .Returns(signedUpload);
         presigned.SupportedUploadConstraints.Returns(PresignedUploadConstraintKinds.ContentType);
 
-        var (download, upload, supported) = await _AsTenantAsync(async s =>
+        var (download, upload, downloadWithExpiry, uploadWithExpiry, supported) = await _AsTenantAsync(async s =>
         {
             var scoped = (IPresignedUrlBlobStorage)s;
 
             return (
                 await scoped.GetPresignedDownloadUrlAsync(_Avatar, expiry, downloadOptions, AbortToken),
                 await scoped.GetPresignedUploadUrlAsync(_Avatar, expiry, constraints, AbortToken),
+                await scoped.GetPresignedDownloadUrlWithExpiryAsync(_Avatar, expiry, downloadOptions, AbortToken),
+                await scoped.GetPresignedUploadUrlWithExpiryAsync(_Avatar, expiry, constraints, AbortToken),
                 scoped.SupportedUploadConstraints
             );
         });
 
         download.Should().Be(new Uri("https://d"));
         upload.Should().Be(new Uri("https://u"));
+        downloadWithExpiry.Should().Be(signedDownload);
+        uploadWithExpiry.Should().Be(signedUpload);
         supported.Should().Be(PresignedUploadConstraintKinds.ContentType);
     }
 

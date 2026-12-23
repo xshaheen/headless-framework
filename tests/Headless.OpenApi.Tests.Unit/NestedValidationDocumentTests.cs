@@ -358,9 +358,8 @@ public sealed class NestedValidationDocumentTests : TestBase
         );
     }
 
-    private static Task<JsonNode> _GetCollectionDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _CollectionDocuments = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder.Services.AddScoped<IValidator<LinesCustomer>, LinesCustomerValidator>();
@@ -384,35 +383,39 @@ public sealed class NestedValidationDocumentTests : TestBase
                     .AllowAnonymous();
                 app.MapPost("/tags", ([FromBody] TagsCustomer customer) => TypedResults.Ok(customer)).AllowAnonymous();
             },
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
 
-    private static Task<JsonNode> _GetDocumentAsync(Action<OpenApiOptions>? configure = null)
+    private static Task<JsonNode> _GetCollectionDocumentAsync() => _CollectionDocuments.ReadAsync("v1", AbortToken);
+
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(_ConfigureServices, _Map, ["v1"], cancellationToken)
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
+
+    private static Task<JsonNode> _GetDocumentAsync(Action<OpenApiOptions> configure)
     {
         return OpenApiTestHost.GetDocumentAsync(
             builder =>
             {
                 _ConfigureServices(builder);
-                if (configure is not null)
-                {
-                    builder.Services.AddOpenApi("v1", configure);
-                }
+                builder.Services.AddOpenApi("v1", configure);
             },
-            app =>
-            {
-                app.MapPost("/customers", ([FromBody] NestedCustomer customer) => TypedResults.Ok(customer))
-                    .AllowAnonymous();
-                app.MapPost("/plain", ([FromBody] PlainCustomer customer) => TypedResults.Ok(customer))
-                    .AllowAnonymous();
-                app.MapPost("/nullable", ([FromBody] NullableCustomer customer) => TypedResults.Ok(customer))
-                    .AllowAnonymous();
-                app.MapPost("/deep", ([FromBody] DeepCustomer customer) => TypedResults.Ok(customer)).AllowAnonymous();
-            },
+            _Map,
             "v1",
             AbortToken
         );
+    }
+
+    private static void _Map(WebApplication app)
+    {
+        app.MapPost("/customers", ([FromBody] NestedCustomer customer) => TypedResults.Ok(customer)).AllowAnonymous();
+        app.MapPost("/plain", ([FromBody] PlainCustomer customer) => TypedResults.Ok(customer)).AllowAnonymous();
+        app.MapPost("/nullable", ([FromBody] NullableCustomer customer) => TypedResults.Ok(customer)).AllowAnonymous();
+        app.MapPost("/deep", ([FromBody] DeepCustomer customer) => TypedResults.Ok(customer)).AllowAnonymous();
     }
 
     private static void _ConfigureServices(WebApplicationBuilder builder)

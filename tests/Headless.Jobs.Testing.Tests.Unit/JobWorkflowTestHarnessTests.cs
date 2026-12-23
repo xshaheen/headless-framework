@@ -1043,4 +1043,265 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             .FailureFingerprint.Should()
             .Be(JobFailureFingerprints.WaitTimedOut);
     }
+
+    private sealed record UndoReserveArgs(string OrderId);
+
+    private sealed record UndoCaptureArgs(string OrderId);
+
+    [Fact]
+    public async Task should_support_compensation_crash_scripts_undo_order_and_operator_repair_in_harness()
+    {
+        var refundShouldFail = true;
+        var executedUndos = new List<string>();
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) =>
+            {
+                executedUndos.Add("orders.release-stock");
+                return ValueTask.CompletedTask;
+            })
+            .AddJob<CaptureArgs>("orders.capture", async (ctx, ct) =>
+            {
+                await ctx.RegisterCompensationAsync(
+                    new UndoCaptureArgs(ctx.Request.OrderId),
+                    new JobCompensationOptions { OperationKey = "refund", Retries = 0 },
+                    ct
+                );
+            })
+            .AddJob<UndoCaptureArgs>("orders.refund-payment", (_, _) =>
+            {
+                executedUndos.Add("orders.refund-payment");
+                if (refundShouldFail)
+                {
+                    throw new InvalidOperationException("gateway 503");
+                }
+
+                return ValueTask.CompletedTask;
+            })
+            .AddJob<SummaryArgs>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        // 1. Crash before arming: static undo never runs when step fails permanently without retries.
+        harness.CrashBeforeArming("reserve");
+        var wfCrashBefore = JobWorkflow
+            .Named("crash-before-arm")
+            .Start(new ReserveArgs("ord-cb"), new JobOptions { Retries = 0 });
+        wfCrashBefore
+            .Root.Named("reserve")
+            .CompensateWith(new UndoReserveArgs("ord-cb"), new JobCompensationOptions { Retries = 0 });
+
+        var wf1 = await harness.Scheduler.EnqueueAsync(wfCrashBefore.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        // Advance past lease expiry so the crashed attempt is reclaimed and settled.
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(10), cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf1, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Failed);
+        harness.GetCompensationOrder(wf1).Should().BeEmpty();
+
+        // 2. Crash after arming (before invocation): static undo IS armed, so after failure it runs.
+        harness.ClearCrashScripts();
+        harness.CrashAfterArming("reserve");
+        var wfCrashAfterArm = JobWorkflow
+            .Named("crash-after-arm")
+            .Start(new ReserveArgs("ord-ca"), new JobOptions { Retries = 0 });
+        wfCrashAfterArm
+            .Root.Named("reserve")
+            .CompensateWith(new UndoReserveArgs("ord-ca"), new JobCompensationOptions { Retries = 0 });
+
+        var wf2 = await harness.Scheduler.EnqueueAsync(wfCrashAfterArm.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(10), cancellationToken: AbortToken);
+        (await harness.GetWorkflowAsync(wf2, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Compensated);
+        harness.GetCompensationOrder(wf2).Should().Equal("orders.release-stock");
+
+        // 3. StubFail on ship triggers reverse-order rollback; refund fails -> CompensationFailed -> Resume -> Compensated.
+        harness.ClearCrashScripts();
+        harness.ClearInvocations();
+        executedUndos.Clear();
+        harness.StubFail("ship", "carrier rejected shipment");
+
+        var wfRepair = JobWorkflow
+            .Named("saga-repair")
+            .Start(new ReserveArgs("ord-r1"), new JobOptions { Retries = 0 });
+        wfRepair
+            .Root.Named("reserve")
+            .CompensateWith(new UndoReserveArgs("ord-r1"), new JobCompensationOptions { Retries = 0 })
+            .Then(new CaptureArgs("ord-r1"), new JobOptions { Retries = 0 })
+            .Named("capture")
+            .Then(new SummaryArgs("ord-r1"), new JobOptions { Retries = 0 })
+            .Named("ship");
+
+        var wf3 = await harness.Scheduler.EnqueueAsync(wfRepair.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var failedRun = await harness.GetWorkflowAsync(wf3, AbortToken);
+        failedRun.Should().NotBeNull();
+        failedRun!.Status.Should().Be(JobWorkflowStatus.CompensationFailed);
+        failedRun.EndReason.Should().Be(JobWorkflowEndReason.Failure);
+        failedRun.FailedCompensationJobIds.Should().ContainSingle();
+        failedRun.AvailableActions.Should().HaveFlag(JobWorkflowActions.ResumeCompensation);
+        failedRun.AvailableActions.Should().HaveFlag(JobWorkflowActions.SkipCompensation);
+        failedRun.AvailableActions.Should().HaveFlag(JobWorkflowActions.Resolve);
+
+        // Fix gateway and resume compensation via harness repair command.
+        refundShouldFail = false;
+        var resumed = await harness.ResumeCompensationAsync(
+            wf3,
+            new JobWorkflowRepair
+            {
+                ExpectedRevision = failedRun.Revision,
+                Actor = "ops-harness",
+                Reason = "gateway recovered",
+            },
+            AbortToken
+        );
+        resumed.Should().BeTrue();
+
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        var done = await harness.GetWorkflowAsync(wf3, AbortToken);
+        done!.Status.Should().Be(JobWorkflowStatus.Compensated);
+        harness
+            .GetCompensationOrder(wf3)
+            .Should()
+            .Equal("orders.refund-payment", "orders.refund-payment", "orders.release-stock");
+
+        var events = await harness.GetWorkflowEventsAsync(wf3, cancellationToken: AbortToken);
+        events.Should().NotBeNull();
+        events!.Should().Contain(e => e.Kind == JobWorkflowEventKind.CompensationResumed && e.Actor == "ops-harness");
+        events
+            .Should()
+            .Contain(e => e.Kind == JobWorkflowEventKind.Completed && e.Status == JobWorkflowStatus.Compensated);
+
+        // 4. StubFail on a step with static CompensateWith still durably arms the undo before invoking the stub,
+        // and an unconsumed CrashAfterEffect("reserve") left after the forward step threw never crashes its undo.
+        harness.ClearStubs();
+        harness.ClearCrashScripts();
+        harness.ClearInvocations();
+        harness.StubFail("reserve", "stubbed failure after arming");
+        harness.CrashAfterEffect("reserve");
+
+        var wfStubArm = JobWorkflow
+            .Named("stub-arms-static")
+            .Start(new ReserveArgs("ord-sa"), new JobOptions { Retries = 0 });
+        wfStubArm
+            .Root.Named("reserve")
+            .CompensateWith(new UndoReserveArgs("ord-sa"), new JobCompensationOptions { Retries = 0 });
+
+        var wf4 = await harness.Scheduler.EnqueueAsync(wfStubArm.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(wf4, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Compensated);
+        harness.GetCompensationOrder(wf4).Should().Equal("orders.release-stock");
+    }
+
+    [Fact]
+    public async Task harness_orders_compensation_by_invocation_entry_and_fires_crash_after_explicit_success_exit()
+    {
+        // 1. Overlapping async branch undos where the first started awaits the second finishing at the same fake-clock
+        // instant still report invocation-start order, not finish order.
+        var undoBFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entryOrder = new List<string>();
+        var orderGate = new Lock();
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) => ValueTask.CompletedTask)
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<SummaryArgs>("orders.ship", (_, _) => ValueTask.CompletedTask)
+            .AddJob<UndoReserveArgs>("orders.release-stock", async (_, ct) =>
+            {
+                bool isFirst;
+                lock (orderGate)
+                {
+                    isFirst = entryOrder.Count == 0;
+                    entryOrder.Add("orders.release-stock");
+                }
+
+                if (isFirst)
+                {
+                    await undoBFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                }
+                else
+                {
+                    undoBFinished.TrySetResult();
+                }
+            })
+            .AddJob<UndoCaptureArgs>("orders.refund-payment", async (_, ct) =>
+            {
+                bool isFirst;
+                lock (orderGate)
+                {
+                    isFirst = entryOrder.Count == 0;
+                    entryOrder.Add("orders.refund-payment");
+                }
+
+                if (isFirst)
+                {
+                    await undoBFinished.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                }
+                else
+                {
+                    undoBFinished.TrySetResult();
+                }
+            })
+            .Build();
+
+        var fanOutWf = JobWorkflow
+            .Named("overlap-undo-order")
+            .Start(new ReserveArgs("ord-ov"), new JobOptions { Retries = 0 });
+        fanOutWf
+            .Root.Named("root")
+            .FanOut(branches =>
+            {
+                branches.Add(new CaptureArgs("ord-ov"), new JobOptions { Retries = 0 }, b =>
+                    b.Named("b1")
+                        .CompensateWith(new UndoReserveArgs("ord-ov"), new JobCompensationOptions { Retries = 0 })
+                );
+                branches.Add(new SummaryArgs("ord-ov"), new JobOptions { Retries = 0 }, b =>
+                    b.Named("b2")
+                        .CompensateWith(new UndoCaptureArgs("ord-ov"), new JobCompensationOptions { Retries = 0 })
+                );
+            })
+            .Join(new SummaryArgs("ord-ov-join"), JoinPolicy.AllSucceeded, new JobOptions { Retries = 0 })
+            .Named("join");
+        harness.StubFail("join", "trigger rollback");
+
+        var wfOverlap = await harness.Scheduler.EnqueueAsync(fanOutWf.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        (await harness.GetWorkflowAsync(wfOverlap, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Compensated);
+        entryOrder.Should().HaveCount(2);
+        harness.GetCompensationOrder(wfOverlap).Should().Equal(entryOrder);
+
+        // 2. CrashAfterEffect fires even when a handler exits via TerminateExecutionException(JobStatus.Succeeded).
+        await using var explicitHarness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+                throw new TerminateExecutionException(JobStatus.Succeeded, "explicit-done")
+            )
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .Build();
+        explicitHarness.CrashAfterEffect("reserve-explicit");
+
+        var explicitWf = JobWorkflow
+            .Named("crash-after-explicit-success")
+            .Start(new ReserveArgs("ord-exp"), new JobOptions { Retries = 0 });
+        explicitWf
+            .Root.Named("reserve-explicit")
+            .CompensateWith(new UndoReserveArgs("ord-exp"), new JobCompensationOptions { Retries = 0 });
+
+        var wfExplicit = await explicitHarness.Scheduler.EnqueueAsync(explicitWf.Build(), AbortToken);
+        await explicitHarness.RunUntilIdleAsync(cancellationToken: AbortToken);
+        // Before lease expiry & reclaim, the crashed step must remain unsettled (workflow still Running).
+        (await explicitHarness.GetWorkflowAsync(wfExplicit, AbortToken))!
+            .Status.Should()
+            .Be(JobWorkflowStatus.Running);
+
+        await explicitHarness.AdvanceClockAsync(TimeSpan.FromMinutes(10), cancellationToken: AbortToken);
+        (await explicitHarness.GetWorkflowAsync(wfExplicit, AbortToken))!
+            .Status.Should()
+            .Be(JobWorkflowStatus.Compensated);
+        explicitHarness.GetCompensationOrder(wfExplicit).Should().Equal("orders.release-stock");
+    }
 }

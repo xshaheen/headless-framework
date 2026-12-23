@@ -134,6 +134,7 @@ jobs:
             tests/scripts/test-pre-push.sh
             tests/scripts/test-proof-coverage-gate.sh
             tests/scripts/test-messaging-integration.sh
+            tests/scripts/test-integration-scope.sh
             tests/scripts/test-proof-prune.sh
             tests/scripts/test-affected-package-versions.sh
             tests/scripts/test-affected-imports.sh
@@ -143,6 +144,8 @@ jobs:
             tests/scripts/test-proof-reruns.sh
             tests/scripts/test-proof-reuse.sh
             tests/scripts/test-prove.sh
+            tests/scripts/test-find-project.sh
+            tests/scripts/test-static-gates.sh
             tests/scripts/test-test-discipline.sh
           )
           log_dir=$(mktemp -d)

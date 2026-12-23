@@ -1,5 +1,11 @@
 import { cleanup } from '@testing-library/react'
-import { afterAll, afterEach } from 'vitest'
+import { afterAll, afterEach, beforeAll } from 'vitest'
+
+// The routes load their views on first use. Without this, the first test of a file loads its view inside Testing
+// Library's one-second wait, which a busy machine misses.
+beforeAll(async () => {
+  await Promise.all([import('../src/views/cluster.tsx'), import('../src/views/health.tsx')])
+})
 
 // Vitest runs without globals, so Testing Library cannot register its own cleanup.
 afterEach(() => {

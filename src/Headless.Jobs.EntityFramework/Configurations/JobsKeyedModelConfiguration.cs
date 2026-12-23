@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Hosting;
+using Headless.Jobs.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -104,6 +105,27 @@ internal static class JobsKeyedModelConfiguration
             .GenerateSqlLiteral(value: true);
         var entity = builder.Entity<TTimeJob>();
 
+        // Ensure SQLite UTC-tick converters exist on the comparable workflow timestamps even for consumer-managed
+        // models that constructed TimeJobConfigurations without passing Database.ProviderName.
+        if (string.Equals(context.Database.ProviderName, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+        {
+            foreach (
+                var propertyName in new[]
+                {
+                    nameof(TimeJobEntity.CancelRequestedAt),
+                    nameof(TimeJobEntity.EligibleAt),
+                    nameof(TimeJobEntity.IncompatibleBackoffUntil),
+                    nameof(TimeJobEntity.AttemptStartedAt),
+                }
+            )
+            {
+                if (entity.Metadata.FindProperty(propertyName) is { } property && property.GetValueConverter() is null)
+                {
+                    property.SetValueConverter(TimeJobConfigurations<TTimeJob>.SqliteNullableUtcTicksConverter);
+                }
+            }
+        }
+
         // Consumer-managed models (IgnoreModelCustomizer) may configure TimeJobEntity without passing
         // contractCollation; apply ordinal collation on workflow decision and signal columns when unset, and reject an
         // explicit incompatible collation so SQL comparisons on SQL Server stay case-sensitive.
@@ -201,6 +223,38 @@ internal static class JobsKeyedModelConfiguration
             .HasIndex([nameof(TimeJobEntity.ParentId)], "IX_TimeJobs_ParentId_Idle")
             .HasFilter($"{column(nameof(TimeJobEntity.Status))} = '{nameof(JobStatus.Idle)}' AND {parent} IS NOT NULL")
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "ParentId", "Idle"));
+        // Guarantees at most one compensation job row per (step, ordinal), so crash-replayed round publication is idempotent.
+        var compStep = column(nameof(TimeJobEntity.CompensationForStepId));
+        builder
+            .HasIndex(
+                [nameof(TimeJobEntity.CompensationForStepId), nameof(TimeJobEntity.CompensationOrdinal)],
+                "UX_TimeJobs_CompensationForStepId_CompensationOrdinal"
+            )
+            .IsUnique()
+            .HasFilter($"{compStep} IS NOT NULL")
+            .HasDatabaseName(
+                JobsStorageNaming.Name(style, "UX", tableName, "CompensationForStepId", "CompensationOrdinal")
+            );
+        // Bounded dispatch-grace sweep index covering runnable workflow members (forward and undo; waits and completion
+        // rows never carry EligibleAt) ordered by (EligibleAt, Id) so the sweep never scans outside its expired batch.
+        // Kept free of `<>` predicates so PostgreSQL's partial-index planner always proves index implication.
+        var eligibleAt = column(nameof(TimeJobEntity.EligibleAt));
+        builder
+            .HasIndex([nameof(TimeJobEntity.EligibleAt), nameof(TimeJobEntity.Id)], "IX_TimeJobs_DispatchGrace")
+            .HasFilter(
+                $"{workflow} IS NOT NULL AND {eligibleAt} IS NOT NULL AND {column(nameof(TimeJobEntity.Status))} IN ('{nameof(JobStatus.Idle)}', '{nameof(JobStatus.Queued)}')"
+            )
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "DispatchGrace"));
+        // The retention sweep reads one finished status at a time, oldest finish first, and deletes a chain by its root.
+        // Filtered to the rows it may delete, so keyed and workflow history, which it must keep, adds nothing to the scan.
+        var executedAt = column(nameof(TimeJobEntity.ExecutedAt));
+        builder
+            .HasIndex(
+                [nameof(TimeJobEntity.Status), nameof(TimeJobEntity.ExecutedAt), nameof(TimeJobEntity.Id)],
+                "IX_TimeJobs_Retention"
+            )
+            .HasFilter($"{executedAt} IS NOT NULL AND {parent} IS NULL AND {workflow} IS NULL AND {key} IS NULL")
+            .HasDatabaseName(HeadlessStorageNaming.IndexName(style, tableName, "Retention"));
         var tenantFilter = $"{key} IS NOT NULL AND {tenant} IS NOT NULL";
         var systemFilter = $"{key} IS NOT NULL AND {tenant} IS NULL";
         builder

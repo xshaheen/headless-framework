@@ -500,6 +500,8 @@
           "Headless.Hosting": "[1.0.0, )",
           "Headless.Sql": "[1.0.0, )",
           "Headless.Sql.Abstractions": "[1.0.0, )",
+          "Headless.UnitOfWork": "[1.0.0, )",
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )",
           "Microsoft.IdentityModel.JsonWebTokens": "[8.25.0, )"
         }
       },
@@ -508,7 +510,8 @@
         "dependencies": {
           "Headless.Checks": "[1.0.0, )",
           "Headless.Extensions": "[1.0.0, )",
-          "Headless.Primitives": "[1.0.0, )"
+          "Headless.Primitives": "[1.0.0, )",
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
       "headless.authentication.aspnetcore": {
@@ -537,7 +540,8 @@
           "FluentValidation": "[12.2.0, )",
           "Headless.Authentication": "[1.0.0, )",
           "Headless.Checks": "[1.0.0, )",
-          "Headless.Hosting": "[1.0.0, )"
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.UnitOfWork.Abstractions": "[1.0.0, )"
         }
       },
       "headless.authentication.tests.harness": {

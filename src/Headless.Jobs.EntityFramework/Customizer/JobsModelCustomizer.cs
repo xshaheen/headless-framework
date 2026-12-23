@@ -20,13 +20,16 @@ internal sealed class JobsModelCustomizer<TTimeJob, TCronJob>(ModelCustomizerDep
         // The provider decides the casing: PostgreSQL gets snake_case objects, every other database PascalCase.
         var style = JobsStorageNaming.StyleOf(context);
 
-        builder.ApplyConfiguration(new TimeJobConfigurations<TTimeJob>(schema, style, contractCollation));
+        var providerName = context.Database.ProviderName;
+        builder.ApplyConfiguration(new TimeJobConfigurations<TTimeJob>(schema, style, contractCollation, providerName));
         builder.ApplyConfiguration(new CronJobConfigurations<TCronJob>(schema, style, contractCollation));
         builder.ApplyConfiguration(new CronJobOccurrenceConfigurations<TCronJob>(schema, style, contractCollation));
         JobsIdempotencyModelConfiguration.Configure(builder, schema, style, contractCollation);
-        WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation);
+        WorkflowInstanceConfigurations.Configure(builder, schema, style, contractCollation, providerName);
         JobValueConfigurations.Configure(builder, schema, style, contractCollation);
-        JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation, context.Database.ProviderName);
+        JobSignalKeyConfigurations.Configure(builder, schema, style, contractCollation, providerName);
+        JobCompensationDescriptorConfigurations.Configure(builder, schema, style, contractCollation, providerName);
+        JobWorkflowEventConfigurations.Configure(builder, schema, style, contractCollation, providerName);
 
         base.Customize(builder, context);
         // Consumer OnModelCreating may rename any column. Build owned SQL only after those mappings have settled.

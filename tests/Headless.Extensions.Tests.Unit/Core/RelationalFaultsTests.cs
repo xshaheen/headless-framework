@@ -155,6 +155,34 @@ public sealed class RelationalFaultsTests : TestBase
         RelationalFaults.IsConcurrencyConflict(new FakeDbException(number: number)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("55P03", true)]
+    [InlineData("40P01", false)]
+    [InlineData(null, false)]
+    public void should_recognize_an_unavailable_lock_by_sqlstate(string? sqlState, bool expected)
+    {
+        var exception = new InvalidOperationException("query failed", new FakeDbException(sqlState: sqlState));
+
+        RelationalFaults.IsLockNotAvailable(exception).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(1222, true)]
+    [InlineData(1205, false)]
+    public void should_recognize_an_unavailable_lock_in_every_sql_server_error(int number, bool expected)
+    {
+        var exception = new Microsoft.Data.SqlClient.SqlException(3621, furtherNumbers: [number]);
+
+        RelationalFaults.IsLockNotAvailable(exception).Should().Be(expected);
+        RelationalFaults.IsLockNotAvailable(new FakeDbException(number: number)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_not_read_an_unavailable_lock_from_a_failure_without_a_database_exception()
+    {
+        RelationalFaults.IsLockNotAvailable(new TimeoutException("lost reply")).Should().BeFalse();
+    }
+
     [Fact]
     public void should_not_classify_an_io_failure_as_a_known_conflict()
     {
@@ -314,12 +342,14 @@ public sealed class RelationalFaultsTests : TestBase
         var unique = () => RelationalFaults.IsUniqueViolation(null!);
         var named = () => RelationalFaults.IsUniqueViolation(null!, out _);
         var conflict = () => RelationalFaults.IsConcurrencyConflict(null!);
+        var locked = () => RelationalFaults.IsLockNotAvailable(null!);
 
         find.Should().Throw<ArgumentNullException>();
         numbers.Should().Throw<ArgumentNullException>();
         unique.Should().Throw<ArgumentNullException>();
         named.Should().Throw<ArgumentNullException>();
         conflict.Should().Throw<ArgumentNullException>();
+        locked.Should().Throw<ArgumentNullException>();
     }
 
     private sealed class FakeDbException(string? sqlState = null, int number = 0, Exception? inner = null)

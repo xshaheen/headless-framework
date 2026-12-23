@@ -31,6 +31,13 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     // startup always sweeps and a host that starts with an already-stranded child does not wait out an interval.
     private long _lastStrandedSweepTicks = long.MinValue;
 
+    // Matches the one-second reach of the stores' time-job peek: a child released by one wake is claimable by the
+    // scheduler for that long.
+    private static readonly TimeSpan _PeriodicWakeInterval = TimeSpan.FromSeconds(1);
+
+    // One reference, so a pass never sees the due time of one wake with the timestamp of another.
+    private volatile PeriodicWake? _lastPeriodicWake;
+
     // Resolved from the container rather than taken as a constructor parameter: the recovery and rebase paths are the
     // only consumers, and threading a new required dependency through every construction site (including tests that
     // legitimately do not care about telemetry) would be churn for one optional signal. Null in hosts that register no
@@ -381,6 +388,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DeclaredDecisionPaths = timeJob.DeclaredDecisionPaths,
             SelectedDecisionPath = timeJob.SelectedDecisionPath,
             HasDirectWaitChild = timeJob.HasDirectWaitChild,
+            HasStaticCompensation = timeJob.HasStaticCompensation,
+            CompensationForStepId = timeJob.CompensationForStepId,
+            CompensationOrdinal = timeJob.CompensationOrdinal,
+            CompensationAttemptTimeoutTicks = timeJob.CompensationAttemptTimeoutTicks,
             ExecutionTime = timeJob.ExecutionTime ?? timeProvider.GetUtcNow().UtcDateTime,
             ClaimOwner = timeJob.Lease.Holder,
             ClaimGeneration = timeJob.Lease.Generation,
@@ -425,6 +436,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             DeclaredDecisionPaths = child.DeclaredDecisionPaths,
             SelectedDecisionPath = child.SelectedDecisionPath,
             HasDirectWaitChild = child.HasDirectWaitChild,
+            HasStaticCompensation = child.HasStaticCompensation,
+            CompensationForStepId = child.CompensationForStepId,
+            CompensationOrdinal = child.CompensationOrdinal,
+            CompensationAttemptTimeoutTicks = child.CompensationAttemptTimeoutTicks,
             RunCondition = child.RunCondition ?? RunCondition.OnAnyCompletedStatus,
             ClaimOwner = claimOwner,
             ClaimGeneration = child.Lease.Generation,
@@ -2378,7 +2393,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         // The dead-node sweep terminalizes parents in bulk (MarkFailed/Skip) and reports only counts, so a
         // per-parent reconcile cannot reach them — reconcile every terminal parent's timed children set-based here.
-        await _ReconcileAfterReclaimAsync(failures, cancellationToken).ConfigureAwait(false);
+        await _ReconcileAfterReclaimAsync(failures, shouldWake: null, cancellationToken).ConfigureAwait(false);
 
         return _CountsOrThrow(counts, failures);
     }
@@ -2400,7 +2415,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         // All owners share one set-based terminal-child reconciliation. Running it after every owner multiplies
         // an unbounded global scan during the exact fleet disruption this batch path is meant to recover from.
-        await _ReconcileAfterReclaimAsync(failures, cancellationToken).ConfigureAwait(false);
+        await _ReconcileAfterReclaimAsync(failures, shouldWake: null, cancellationToken).ConfigureAwait(false);
 
         return _CountsOrThrow(counts, failures);
     }
@@ -2444,11 +2459,32 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         // The stalled-lease sweep terminalizes parents in bulk (reporting only counts), so reconcile every
         // terminal parent's timed children set-based right after — release matching (re-stamp past-due) / skip
-        // non-matching + subtree — mirroring the dead-node path.
-        await _ReconcileAfterReclaimAsync(failures, cancellationToken).ConfigureAwait(false);
+        // non-matching + subtree — mirroring the dead-node path. A due child stays a candidate until it is claimed, so
+        // this periodic pass finds it again each time, and each wake cancels the scheduler's poll in progress. Waking
+        // for the same due time at most once per second leaves the poll time to claim the child when the period is
+        // shorter than that. Another due time means another child, so it wakes at once.
+        await _ReconcileAfterReclaimAsync(failures, _IsNewPeriodicWake, cancellationToken).ConfigureAwait(false);
 
         return _CountsOrThrow(counts, failures);
     }
+
+    private bool _IsNewPeriodicWake(DateTime due)
+    {
+        if (
+            _lastPeriodicWake is { } last
+            && last.Due == due
+            && timeProvider.GetElapsedTime(last.Timestamp) < _PeriodicWakeInterval
+        )
+        {
+            return false;
+        }
+
+        _lastPeriodicWake = new PeriodicWake(due, timeProvider.GetTimestamp());
+
+        return true;
+    }
+
+    private sealed record PeriodicWake(DateTime Due, long Timestamp);
 
     // Starts one store sweep, turning a synchronous throw into a faulted task, so both sweeps start and are awaited.
     private static Task<JobReclaimCounts> _Sweep(Func<Task<JobReclaimCounts>> sweep)
@@ -2488,11 +2524,23 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     }
 
     // The reconcile follows rows that already moved, so its failure joins the others instead of hiding their counts.
-    private async Task _ReconcileAfterReclaimAsync(List<Exception> failures, CancellationToken cancellationToken)
+    // A caller that repeats passes shouldWake to leave out a due time it already woke the scheduler for.
+    private async Task _ReconcileAfterReclaimAsync(
+        List<Exception> failures,
+        Func<DateTime, bool>? shouldWake,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
-            await _ReconcileAllTerminalTimedChildrenAsync(cancellationToken).ConfigureAwait(false);
+            var earliest = await persistenceProvider
+                .ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken)
+                .ConfigureAwait(false);
+            if (earliest is { } due && shouldWake?.Invoke(due) != false)
+            {
+                _WakeSchedulerFor(earliest);
+            }
+
             await FinishInterruptedSkipCascadesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -2524,17 +2572,41 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         _WakeSchedulerFor(earliest);
     }
 
-    public Task<WorkflowCompletionResult> CompleteWorkflowAsync(
+    public async Task<WorkflowCompletionResult> CompleteWorkflowAsync(
         JobExecutionState context,
         CancellationToken cancellationToken = default
     )
     {
         if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
         {
-            return Task.FromResult(WorkflowCompletionResult.Lost);
+            return WorkflowCompletionResult.Lost;
         }
 
-        return persistenceProvider.CompleteWorkflowAsync(row, workflowId, cancellationToken);
+        var result = await persistenceProvider
+            .CompleteWorkflowAsync(row, workflowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.Settled || result.InstanceTransitioned || result.PublishedCompensationRound is > 0)
+        {
+            try
+            {
+                await notificationHubSender.WorkflowChangedNotifyAsync(workflowId).ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Notification failure must never abort workflow completion; change readers recover.
+            catch (Exception exception)
+#pragma warning restore CA1031
+            {
+                // Swallowed intentionally: the workflow transition already committed and change readers deliver it.
+                _ = exception;
+            }
+        }
+
+        if (result.WakeScheduler)
+        {
+            _WakeSchedulerFor(timeProvider.GetUtcNow().UtcDateTime);
+        }
+
+        return result;
     }
 
     public async Task<WorkflowWaitTimeoutResult> TimeoutWorkflowWaitAsync(
@@ -2839,14 +2911,196 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         );
     }
 
-    private async Task _ReconcileAllTerminalTimedChildrenAsync(CancellationToken cancellationToken)
+    public async Task<bool> RegisterCompensationAsync(
+        Guid workflowId,
+        Guid stepId,
+        long claimGeneration,
+        Type? payloadType,
+        object? payload,
+        Type? jobType,
+        JobCompensationOptions? options,
+        string? stepCulture,
+        string? stepUICulture,
+        CancellationToken cancellationToken = default
+    )
     {
-        await _ApplyTerminalRunConditionsAndWakeAsync(parentId: null, cancellationToken).ConfigureAwait(false);
+        var functionRegistry = serviceProvider.GetRequiredService<JobFunctionRegistry>();
+        var policies = serviceProvider.GetService<JobSchedulingPolicies>() ?? JobSchedulingPolicies.Empty;
+
+        JobFunctionDescriptor undoDescriptor;
+        if (jobType is not null)
+        {
+            if (!functionRegistry.DescriptorsByJobType.TryGetValue(jobType, out undoDescriptor!))
+            {
+                throw new JobFunctionNotFoundException(
+                    $"No registered job matches compensation job type '{jobType.FullName ?? jobType.Name}'."
+                );
+            }
+        }
+        else if (payloadType is not null)
+        {
+            if (!functionRegistry.DescriptorsByRequestType.TryGetValue(payloadType, out undoDescriptor!))
+            {
+                throw new JobFunctionNotFoundException(
+                    $"No registered job handles compensation request type '{payloadType.FullName ?? payloadType.Name}'."
+                );
+            }
+        }
+        else
+        {
+            throw new InvalidOperationException("Compensation registration requires either a job type or a payload.");
+        }
+
+        var resolvedOptions = policies.ResolveCompensation(undoDescriptor, options);
+        byte[]? undoPayload = null;
+        string undoDigest = JobValueLimits.EmptyCompensationRequestDigest;
+        var undoBytes = 0;
+
+        if (undoDescriptor.RequestType is not null)
+        {
+            (undoPayload, undoDigest, undoBytes) = JobsValueSerialization.SerializeWithDigestAndLength(
+                payload!,
+                undoDescriptor.RequestType,
+                serializationOptions,
+                schedulerOptions.MaxCompensationPayloadBytes
+            );
+        }
+
+        var explicitKey = options?.OperationKey;
+        var attemptTimeout = options?.AttemptTimeout ?? schedulerOptions.DefaultCompensationAttemptTimeout;
+        var culture = resolvedOptions.Culture ?? stepCulture;
+        var uiCulture = resolvedOptions.UICulture ?? stepUICulture;
+
+        var request = new JobCompensationRegistrationRequest
+        {
+            WorkflowId = workflowId,
+            StepId = stepId,
+            ClaimGeneration = claimGeneration,
+            ClaimOwner = null,
+            Function = undoDescriptor.FunctionName,
+            ContractVersion = undoDescriptor.ContractVersion,
+            HasExplicitOperationKey = explicitKey is not null,
+            OperationKey = explicitKey ?? undoDigest,
+            Request = undoPayload,
+            RequestDigest = undoDigest,
+            RequestPayloadBytes = undoBytes,
+            Description = resolvedOptions.Description,
+            Retries = resolvedOptions.Retries ?? 0,
+            RetryIntervals = resolvedOptions.RetryIntervals,
+            Culture = culture,
+            UICulture = uiCulture,
+            AttemptTimeoutTicks = attemptTimeout.Ticks,
+            MaxCompensationsPerStep = schedulerOptions.MaxCompensationsPerStep,
+            MaxCompensationsPerWorkflow = schedulerOptions.MaxCompensationsPerWorkflow,
+            MaxWorkflowCompensationBytes = schedulerOptions.MaxWorkflowCompensationBytes,
+        };
+
+        var result = await persistenceProvider
+            .RegisterWorkflowCompensationAsync(request, cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.Outcome switch
+        {
+            JobCompensationRegistrationOutcome.Registered or JobCompensationRegistrationOutcome.Replayed => true,
+            JobCompensationRegistrationOutcome.FenceLost => false,
+            JobCompensationRegistrationOutcome.Conflict => throw new InvalidOperationException(
+                result.Message
+                    ?? $"Conflicting compensation registration for function '{undoDescriptor.FunctionName}': payload or frozen policy differs from the existing registration."
+            ),
+            JobCompensationRegistrationOutcome.LimitExceeded => throw new InvalidOperationException(
+                result.Message ?? "Workflow compensation descriptor limit exceeded."
+            ),
+            _ => false,
+        };
     }
 
-    // Runs the provider reconcile (per-parent when parentId is set, every terminal parent when null) and wakes the
-    // scheduler for the earliest released child, if any.
-    private async Task _ApplyTerminalRunConditionsAndWakeAsync(Guid? parentId, CancellationToken cancellationToken)
+    public async Task<bool> ArmStaticCompensationAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
+        {
+            return false;
+        }
+
+        var outcome = await persistenceProvider
+            .ArmStaticCompensationAsync(row, workflowId, cancellationToken)
+            .ConfigureAwait(false);
+
+        return outcome is JobCompensationArmOutcome.Armed or JobCompensationArmOutcome.AlreadyArmed;
+    }
+
+    public Task<bool> BackoffIncompatibleWorkflowMemberAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (context.ClaimedRow is not { } row)
+        {
+            return Task.FromResult(false);
+        }
+
+        return persistenceProvider.BackoffIncompatibleWorkflowMemberAsync(
+            row,
+            JobValueLimits.DefaultIncompatibleHostBackoff,
+            cancellationToken
+        );
+    }
+
+    public Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+        TimeSpan? succeededRetention,
+        TimeSpan? failedRetention,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return persistenceProvider.PurgeFinishedJobsAsync(
+            new FinishedJobPurgeRequest
+            {
+                SucceededRetention = succeededRetention,
+                FailedRetention = failedRetention,
+                MaxBatchSize = JobValueLimits.DefaultFinishedJobPurgeBatchSize,
+                MaxBatches = JobValueLimits.DefaultFinishedJobPurgeMaxBatches,
+            },
+            cancellationToken
+        );
+    }
+
+    public async Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await persistenceProvider
+            .SweepExpiredWorkflowDispatchGraceAsync(
+                schedulerOptions.WorkflowDispatchGrace,
+                JobValueLimits.DefaultDispatchGraceSweepBatchSize,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.FailedCount == 0)
+        {
+            return 0;
+        }
+
+        foreach (var memberId in result.FailedMemberIds)
+        {
+            await _ApplyTerminalRunConditionsAndWakeAsync(memberId, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var fanOutId in result.AffectedJoinFanOutIds)
+        {
+            await ReleaseCompletedJoinAsync(fanOutId, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var workflowId in result.AffectedWorkflowIds)
+        {
+            await ReleaseWorkflowCompletionAsync(workflowId, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result.FailedCount;
+    }
+
+    // Runs the provider's per-parent reconcile and wakes the scheduler for the earliest released child, if any.
+    private async Task _ApplyTerminalRunConditionsAndWakeAsync(Guid parentId, CancellationToken cancellationToken)
     {
         var earliest = await persistenceProvider
             .ApplyParentTerminalRunConditionsAsync(parentId, cancellationToken)

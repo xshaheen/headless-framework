@@ -279,6 +279,13 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .CreateDbContextAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        var storeNow = await JobsStoreClock
+            .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
+            .ConfigureAwait(false)
+            is { } dbUtcNow
+            ? new DateTimeOffset(dbUtcNow, TimeSpan.Zero)
+            : timeProvider.GetUtcNow();
+
         // Claimed and yielded ONE root at a time on purpose: a consumer that stops enumerating (cancellation, host
         // stop) must leave the remaining candidates unclaimed for the next sweep rather than stranding rows it will
         // never execute under a lease. Pinned by
@@ -305,6 +312,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                                         || x.ExecutionTime <= DateTime.UtcNow.AddSeconds(JobsDueSlack.Seconds)
                             )
                             .WhereRunnable(_runFilter)
+                            .WhereNotIncompatibleBackedOff(storeNow)
                             .WhereCanAcquireUsingDatabaseClock(owner)
                             .WhereClaimableUnderParentTerminalGate(jobs)
                             .WhereJoinGroupComplete(jobs)
@@ -355,7 +363,12 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .ConfigureAwait(false);
 
         var context = dbContext.Set<TTimeJob>();
-        var now = timeProvider.GetUtcNow();
+        var storeNow = await JobsStoreClock
+            .TryGetStatementUtcNowAsync(dbContext, cancellationToken)
+            .ConfigureAwait(false)
+            is { } dbUtcNow
+            ? new DateTimeOffset(dbUtcNow, TimeSpan.Zero)
+            : timeProvider.GetUtcNow();
 
         // Flat root load + in-memory rebuild of the non-timed subtree to MaxChainDepth (replaces a fixed-depth
         // nested projection).
@@ -365,6 +378,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             .AsNoTracking()
             .Where(x => x.ExecutionTime != null)
             .WhereRunnable(_runFilter)
+            .WhereNotIncompatibleBackedOff(storeNow)
             .WhereCanFallbackClaimUsingDatabaseClock()
             .Where(x => x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
             // The fallback selects timed rows directly (ExecutionTime != null), so a timed descendant is
@@ -407,6 +421,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                         q.Where(x => x.UpdatedAt == expectedUpdatedAt)
                             .Where(x => x.ExecutionTime != null && x.ExecutionTime <= DateTime.UtcNow.AddSeconds(-1))
                             .WhereRunnable(_runFilter)
+                            .WhereNotIncompatibleBackedOff(storeNow)
                             .WhereCanFallbackClaimUsingDatabaseClock()
                             .WhereClaimableUnderParentTerminalGate(context)
                             .WhereJoinGroupComplete(context)
@@ -801,9 +816,12 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
 
         var set = JobsRowSet.For<TTimeJob>(dbContext);
+        var backoffCol = set.Column(nameof(TimeJobEntity.IncompatibleBackoffUntil));
+        var backoffNow = set.DatabaseNowSql(nameof(TimeJobEntity.IncompatibleBackoffUntil));
         var condition =
             $"{set.Column(nameof(TimeJobEntity.UpdatedAt))} = {set.Parameter(nameof(TimeJobEntity.UpdatedAt), candidate.UpdatedAt)}"
             + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
+            + $" AND ({backoffCol} IS NULL OR {backoffCol} <= {backoffNow})"
             + $" AND {inlineDue(set)}";
         set.Value(nameof(TimeJobEntity.Status), JobStatus.Queued).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 

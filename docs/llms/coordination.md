@@ -119,7 +119,7 @@ While a hung holder keeps heartbeating, the standby keeps running the duty at it
 
 Hosts that share a `ClusterName` must share the store behind every duty name they declare: the election spreads each name over the whole cluster.
 
-The election logs EventId 16 `ClusterDutyTakenOver` (Warning) when a node below rank 0 begins taking over a duty, and EventId 17 `ClusterDutyHandedBack` (Information) when it stops because a higher-ranked host made progress. Skips log at Debug (EventIds 18 and 19).
+The election logs EventId 16 `ClusterDutyTakenOver` (Warning) when a node below rank 0 begins taking over a duty, and EventId 17 `ClusterDutyHandedBack` (Information) when it stops because a higher-ranked host made progress. Skips log at Debug (EventIds 18 and 19). The [Cluster dashboard module](dashboards/cluster-module.md#views) shows each duty's holder, the node that last made progress on it, and when.
 
 **Verify:** start two hosts on one cluster that declare the same duty. After one heartbeat, `GetLivenessSnapshotAsync()` lists the duty in both nodes' `DutyAges`, and `ShouldRun()` returns `true` on exactly one of them.
 

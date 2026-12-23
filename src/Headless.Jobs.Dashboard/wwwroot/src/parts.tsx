@@ -801,7 +801,18 @@ function RunChain({
   steps,
   branches,
 }: {
-  run: Pick<Run, 'parentId' | 'joinId' | 'joinPolicy' | 'decisionPath' | 'selectedDecisionPath'>
+  run: Pick<
+    Run,
+    | 'parentId'
+    | 'workflowId'
+    | 'compensationForStepId'
+    | 'compensationOrdinal'
+    | 'compensationRound'
+    | 'joinId'
+    | 'joinPolicy'
+    | 'decisionPath'
+    | 'selectedDecisionPath'
+  >
   steps: readonly string[]
   branches: readonly JoinBranch[] | undefined
 }) {
@@ -813,6 +824,30 @@ function RunChain({
 
   return (
     <FieldGrid columns={2}>
+      <Optional
+        label="Workflow"
+        span={2}
+        value={
+          run.workflowId ? (
+            <Link to={`/jobs/workflows/${encodeURIComponent(run.workflowId)}`}>
+              <Mono>{run.workflowId}</Mono>
+            </Link>
+          ) : undefined
+        }
+      />
+      <Optional
+        label="Compensates step"
+        span={2}
+        value={
+          run.compensationForStepId ? (
+            <>
+              {step(run.compensationForStepId)}
+              {run.compensationOrdinal !== undefined ? ` · ordinal ${run.compensationOrdinal}` : ''}
+              {run.compensationRound !== undefined ? ` · round ${run.compensationRound}` : ''}
+            </>
+          ) : undefined
+        }
+      />
       <GridField label="Runs after">
         {run.parentId ? step(run.parentId) : 'Nothing: this run starts its chain'}
       </GridField>
@@ -890,7 +925,11 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
   // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
   const withheld =
     !isWait && (!canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403))
-  const chain = run.parentId !== undefined || (detail.data?.children.length ?? 0) > 0
+  const chain =
+    run.parentId !== undefined ||
+    run.workflowId !== undefined ||
+    run.compensationForStepId !== undefined ||
+    (detail.data?.children.length ?? 0) > 0
 
   return (
     <DetailPanel

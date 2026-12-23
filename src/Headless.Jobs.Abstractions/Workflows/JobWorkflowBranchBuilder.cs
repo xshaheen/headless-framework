@@ -30,4 +30,31 @@ public sealed class JobWorkflowBranchBuilder
         _node.Named(label);
         return this;
     }
+
+    /// <summary>
+    /// Attaches one static compensation undo to this fan-out branch using a request payload resolved at enqueue.
+    /// </summary>
+    /// <typeparam name="TRequest">The undo request payload type.</typeparam>
+    /// <param name="payload">The undo request payload.</param>
+    /// <param name="options">Optional compensation policy overrides, operation key, and attempt timeout.</param>
+    /// <returns>This branch builder for fluent chaining.</returns>
+    public JobWorkflowBranchBuilder CompensateWith<TRequest>(TRequest payload, JobCompensationOptions? options = null)
+        where TRequest : notnull
+    {
+        _node.CompensateWith(payload, options);
+        return this;
+    }
+
+    /// <summary>
+    /// Attaches one static compensation undo to this fan-out branch using a job that takes no arguments.
+    /// </summary>
+    /// <typeparam name="TJob">The no-arg <c>[Job]</c> class to run during rollback.</typeparam>
+    /// <param name="options">Optional compensation policy overrides, operation key, and attempt timeout.</param>
+    /// <returns>This branch builder for fluent chaining.</returns>
+    public JobWorkflowBranchBuilder CompensateWith<TJob>(JobCompensationOptions? options = null)
+        where TJob : IJob
+    {
+        _node.CompensateWith<TJob>(options);
+        return this;
+    }
 }

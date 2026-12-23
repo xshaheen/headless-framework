@@ -17,25 +17,40 @@ namespace Headless.Messaging.Dashboard;
 /// <c>from</c> and <c>before</c> bound the added time, <c>before</c> exclusive; <c>after</c> is the <c>next</c> cursor
 /// an earlier page of the same sort and filters returned.
 /// </remarks>
-internal sealed record MessagingListRequest(
-    string? Store,
-    string? Status,
-    bool? Terminal,
-    bool? Retrying,
-    string? Consumer,
-    string? Name,
-    string? Fingerprint,
-    bool? Held,
-    string? Lane,
-    string? MessageId,
-    DateTimeOffset? From,
-    DateTimeOffset? Before,
-    string? Sort,
-    string? Direction,
-    int? Limit,
-    string? After
-)
+internal sealed record MessagingListRequest
 {
+    public string? Store { get; init; }
+
+    public string? Status { get; init; }
+
+    public bool? Terminal { get; init; }
+
+    public bool? Retrying { get; init; }
+
+    public string? Consumer { get; init; }
+
+    public string? Name { get; init; }
+
+    public string? Fingerprint { get; init; }
+
+    public bool? Held { get; init; }
+
+    public string? Lane { get; init; }
+
+    public string? MessageId { get; init; }
+
+    public DateTimeOffset? From { get; init; }
+
+    public DateTimeOffset? Before { get; init; }
+
+    public string? Sort { get; init; }
+
+    public string? Direction { get; init; }
+
+    public int? Limit { get; init; }
+
+    public string? After { get; init; }
+
     /// <summary>The sort key, the added time unless asked otherwise. Read after validation.</summary>
     public MessageListSortKey ReadSort() =>
         DashboardValidation.ParseEnum<MessageListSortKey>(Sort) ?? MessageListSortKey.Added;
@@ -97,24 +112,25 @@ internal sealed record MessagingSearchRequest
 
     /// <summary>The list filters of the search, without its text.</summary>
     public MessagingListRequest ToListRequest() =>
-        new(
-            Store,
-            Status,
-            Terminal,
-            Retrying,
-            Consumer,
-            Name,
-            Fingerprint,
-            Held,
-            Lane,
-            MessageId,
-            From,
-            Before,
-            Sort,
-            Direction,
-            Limit,
-            After
-        );
+        new()
+        {
+            Store = Store,
+            Status = Status,
+            Terminal = Terminal,
+            Retrying = Retrying,
+            Consumer = Consumer,
+            Name = Name,
+            Fingerprint = Fingerprint,
+            Held = Held,
+            Lane = Lane,
+            MessageId = MessageId,
+            From = From,
+            Before = Before,
+            Sort = Sort,
+            Direction = Direction,
+            Limit = Limit,
+            After = After,
+        };
 }
 
 /// <summary>Refuses a list query whose filters contradict each other or name a status or cursor the list does not know.</summary>

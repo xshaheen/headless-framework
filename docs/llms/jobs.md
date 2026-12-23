@@ -67,6 +67,8 @@ The default path:
 | Branch exclusively onto one named workflow path | `Decide(...)`, `JobDecisionPath`, and `context.Decide(path)` | Conditional enqueueing or empty-step flags |
 | Pass durable typed data between workflow steps | `JobStepKey<T>`, `Named(key)`, `SetResult`, `GetStepResultAsync`, or typed `FanOut(key, ...)` + `GetJoinBranchResultsAsync` | Stashing results in an ad-hoc table or mutating arguments |
 | Pause a workflow for an external reply with a timeout | `JobSignalKey<T>`, `WaitFor`, `IJobScheduler.SignalAsync` (or `unit.Jobs.SignalAsync`), `context.GetSignalAsync` | Polling loops or ad-hoc correlation tables |
+| Undo prior workflow steps on unhandled failure or cancellation | `CompensateWith`, `context.RegisterCompensationAsync`, `JobCompensationOptions` | Ad-hoc cleanup inside `Catch` or swallowing failures |
+| Repair a halted rollback (`CompensationFailed`) or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing undo jobs |
 | Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
 | Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
@@ -157,12 +159,24 @@ builder.Services.AddHeadlessJobs(options =>
         scheduler.MaxWorkflowNodes = 512; // default: 512; total nodes allowed per workflow enqueue
         scheduler.MaxDecisionPaths = 64; // default: 64; maximum declared paths per decider step
         scheduler.MaxUnmatchedSignalReplies = 1_000; // default: 1,000; active unmatched early replies per (scope, signal)
+        scheduler.MaxCompensationsPerStep = 32; // default: 32; descriptors allowed on one workflow step
+        scheduler.MaxCompensationsPerWorkflow = 512; // default: 512; descriptors allowed across one workflow
+        scheduler.MaxCompensationPayloadBytes = 64 * 1024; // default: 64 KiB uncompressed per undo payload
+        scheduler.MaxWorkflowCompensationBytes = 8 * 1024 * 1024; // default: 8 MiB cumulative undo payload bytes per workflow
         scheduler.NodeId = "my-node"; // in-memory store only; the durable store uses the coordination owner tag
     });
     options.SetSignalEarlyReplyLifetime(TimeSpan.FromHours(24)); // default: 24 hours
     options.SetSignalTombstoneRetention(TimeSpan.FromDays(30)); // default: 30 days
+    options.SetDefaultCompensationAttemptTimeout(TimeSpan.FromMinutes(5)); // default: 5 min per undo attempt
+    options.SetWorkflowCancellationGrace(TimeSpan.FromMinutes(2)); // default: 2 min before store force-terminates cancelled steps
+    options.SetWorkflowDispatchGrace(TimeSpan.FromMinutes(10)); // default: 10 min before unclaimed workflow members expire Failed
 
     options.ConfigureStorage(storage => storage.Schema = "background"); // default: "headless"
+    options.ConfigureRetention(retention =>
+    {
+        retention.Succeeded = TimeSpan.FromDays(1); // default: null (kept forever); also DueDone, Cancelled, Skipped
+        retention.Failed = TimeSpan.FromDays(15); // default: null (kept forever)
+    });
     options.SetMaxJobValueBytes(64 * 1024); // default: 64 KiB before compression; caps step results and checkpoints
     options.SetExceptionHandler<MyJobExceptionHandler>();
     options.UseGZipCompression(); // compress stored arguments; decompression capped at 64 MiB
@@ -186,6 +200,7 @@ builder.Services.AddHeadlessJobs(options =>
 | `Tune`, `RunOnly`, `Headless:Jobs:Jobs:{identity}` | [declaring.md](jobs/declaring.md#tune-jobs-and-filter-what-a-host-runs) |
 | `SeedRecurringJob`, `SeedOwner`, `IgnoreSeedDefinedCronJobs`, `UseJobsSeeder` | [recurring.md](jobs/recurring.md#seeded-recurring-jobs) |
 | `ConfigureStorage`, `UseEntityFramework` | [storage.md](jobs/storage.md) |
+| `ConfigureRetention` | [operations.md](jobs/operations.md#finished-run-retention) |
 | `DisableBackgroundServices`, `DisableStartupInitialization` | [testing.md](jobs/testing.md) |
 
 - `UseGZipCompression()` caps decompression at 64 MiB. Use `UseGZipCompression(maxDecompressedBytes)` only when the app deliberately supports a different bounded size.
@@ -242,6 +257,6 @@ Read this file on every Jobs task. Read a topic file when its row matches the ta
 | Configuring retries and failure policies, handling exceptions, alerting on failed runs, choosing what a node crash does, or requeueing a failed run | [failures.md](jobs/failures.md) |
 | Limiting concurrency per node or across the cluster, reporting progress, sizing leases, draining on shutdown, or diagnosing node identity and dead-node recovery | [execution.md](jobs/execution.md) |
 | Choosing or wiring the durable store, the PostgreSQL or SQL Server claim package, the schema, or a model you manage yourself | [storage.md](jobs/storage.md) |
-| Wiring readiness checks, reading the `describe` manifest, adding OpenTelemetry, reading attempt history or failure fingerprints, or adding the Jobs dashboard | [operations.md](jobs/operations.md) |
+| Wiring readiness checks, reading the `describe` manifest, adding OpenTelemetry, deleting finished runs after a retention window, reading attempt history or failure fingerprints, or adding the Jobs dashboard | [operations.md](jobs/operations.md) |
 | Unit-testing a job handler or configuring a test host that uses Jobs | [testing.md](jobs/testing.md) |
 | Implementing your own `IJobPersistenceProvider` | [custom-persistence.md](jobs/custom-persistence.md) |

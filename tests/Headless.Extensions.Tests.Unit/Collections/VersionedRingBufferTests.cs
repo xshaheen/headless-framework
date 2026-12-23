@@ -142,15 +142,25 @@ public sealed class VersionedRingBufferTests : TestBase
     }
 
     [Fact]
-    public async Task should_stop_waiting_when_canceled()
+    public async Task should_cancel_only_the_callers_wait_and_wake_all_other_readers_on_the_next_change()
     {
         var buffer = new VersionedRingBuffer<Entry>(1);
         using var cts = new CancellationTokenSource();
         var wait = buffer.WaitForChangeAsync(0, cts.Token).AsTask();
+        var first = buffer.WaitForChangeAsync(0, AbortToken).AsTask();
+        var second = buffer.WaitForChangeAsync(0, AbortToken).AsTask();
 
         await cts.CancelAsync();
 
         await FluentActions.Awaiting(() => wait).Should().ThrowAsync<OperationCanceledException>();
+        first.IsCompleted.Should().BeFalse();
+        second.IsCompleted.Should().BeFalse();
+
+        buffer.Add(sequence => new Entry(sequence, "a"));
+        buffer.Clear();
+
+        (await first).Should().Be(1);
+        (await second).Should().Be(1);
     }
 
     [Fact]

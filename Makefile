@@ -39,11 +39,11 @@ endef
 # Stable per checkout so up, status, and down in separate makes agree; said on stderr so a JSON=1
 # report stays clean.
 define cli_tmp_dir
-t="$${TMPDIR:-/tmp}"; d="$${t%/}/cli-$(CLI_KEY)"; echo "make: no .wiki/ at or above $(REPO_ROOT); runtime files go to $$d. Run x-project-init to keep them in the repo's .local/." >&2; printf '%s' "$$d"
+t="$${TMPDIR:-/tmp}"; d="$${t%/}/cli-$(CLI_KEY)"; echo "make: no .wiki/ at or above $(REPO_ROOT); runtime files go to $$d. They move to the repo's .local/ once a .wiki/ exists." >&2; printf '%s' "$$d"
 endef
 
-# The first recipe line of a capture target: exit 1 naming x-project-init when the variable is empty.
-need_wiki = [ -n "$($(1))" ] || { echo "$@: no .wiki/ at or above $(REPO_ROOT), and captures are kept only in a project with a wiki. Run x-project-init to create it." >&2; exit 1; }
+# The first recipe line of a capture target: exit 1 when the variable is empty.
+need_wiki = [ -n "$($(1))" ] || { echo "$@: no .wiki/ at or above $(REPO_ROOT), and captures are kept only in a project with a wiki." >&2; exit 1; }
 
 DOTNET ?= dotnet
 PNPM ?= pnpm
@@ -144,6 +144,10 @@ DASHBOARD_BUILD_SCRIPT ?= build
 # never SIGKILLs shared MSBuild worker nodes that another worktree's build attached to (MSB4166).
 export MSBUILDDISABLENODEREUSE ?= 1
 export DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER ?= 1
+# Compilers and test processes end before the runtime's profile-guided recompilation pays back: it instruments each
+# hot method and compiles it twice. The setting changes no build output and no test. Benchmarks measure the runtime's
+# own defaults, so they drop it.
+export DOTNET_TieredPGO ?= 0
 AUTO_RESTORE ?= true
 MSBUILD_ARGS ?=
 # Optional core budget passed to MSBuild outside MSBUILD_ARGS so changing concurrency does not invalidate proof-reuse
@@ -220,8 +224,6 @@ endif
 # CI still runs every transitive dependent. AFFECTED_TRANSITIVE=true widens a local run to match CI.
 AFFECTED_TRANSITIVE ?= false
 AFFECTED_SCOPE_ARGS = $(if $(filter true,$(AFFECTED_TRANSITIVE)),--transitive,)
-# Filter targets scope to one project when TEST_PROJECT is set and fall back to the whole solution.
-TEST_SCOPE_TARGET = $(if $(TEST_PROJECT),test-project,test)
 # repeated <cmd...>: run the command REPEAT times (a flake loop) and report how many runs failed; with REPEAT=1 it
 # runs once and keeps the command's own exit status. Every run builds incrementally, a no-op after the first.
 REPEAT ?= 1
@@ -233,8 +235,10 @@ REPEATED = repeated() { \
 # Restore is the largest fixed cost in the scoped test loop and almost never has work to do: the
 # package graph moves only when Directory.Packages.props, the project file, or its lock file moves.
 # Assert the project is restored and current instead of restoring, and name the command that fixes
-# it, so a missing restore is one sentence rather than a wall of CS0234/NETSDK1004.
-ASSERT_RESTORED = assert_restored() { local project="$$1" dir assets input; dir="$${project%/*}"; assets="$$dir/obj/project.assets.json"; if [ ! -f "$$assets" ]; then printf 'ERROR: %s is not restored (%s is missing).\n       Run: make restore-project PROJECT=%s   (or `make bootstrap` in a fresh clone/worktree)\n' "$$project" "$$assets" "$$project" >&2; return 2; fi; for input in Directory.Packages.props "$$project" "$$dir/packages.lock.json"; do if [ -f "$$input" ] && [ "$$input" -nt "$$assets" ]; then printf 'ERROR: restore is stale for %s (%s is newer than %s).\n       Run: make restore-project PROJECT=%s\n' "$$project" "$$input" "$$assets" "$$project" >&2; return 2; fi; done; }
+# it, so a missing restore is one sentence rather than a wall of CS0234/NETSDK1004. A restore that failed also writes
+# project.assets.json, with no package in it, and `dotnet test` then reports that the project uses the VSTest runner, so
+# the check reads NuGet's own verdict from project.nuget.cache too (a builtin read, because it runs once per project).
+ASSERT_RESTORED = assert_restored() { local project="$$1" dir assets input verdict=""; dir="$${project%/*}"; assets="$$dir/obj/project.assets.json"; if [ ! -f "$$assets" ]; then printf 'ERROR: %s is not restored (%s is missing).\n       Run: make restore-project PROJECT=%s   (or `make bootstrap` in a fresh clone/worktree)\n' "$$project" "$$assets" "$$project" >&2; return 2; fi; if [ -f "$$dir/obj/project.nuget.cache" ]; then IFS= read -r -d '' -n 300 verdict < "$$dir/obj/project.nuget.cache" || true; fi; case "$$verdict" in *'"success": false'*) printf 'ERROR: the last restore of %s failed.\n       Run: make restore-project PROJECT=%s\n' "$$project" "$$project" >&2; return 2;; esac; for input in Directory.Packages.props "$$project" "$$dir/packages.lock.json"; do if [ -f "$$input" ] && [ "$$input" -nt "$$assets" ]; then printf 'ERROR: restore is stale for %s (%s is newer than %s).\n       Run: make restore-project PROJECT=%s\n' "$$project" "$$input" "$$assets" "$$project" >&2; return 2; fi; done; }
 # A no-op restore leaves project.assets.json untouched, so after an input's timestamp moves without a
 # package change (a branch switch, an edit to an unrelated property) the assert above would call the
 # project stale forever, however often it is restored. Every restore a target runs therefore stamps
@@ -251,6 +255,28 @@ SOLUTION_PROJECTS = sed -n 's/.*<Project Path="\([^"]*\)".*/\1/p' "$(SOLUTION)" 
 PYTHON ?= python3
 GRAPH = $(PYTHON) scripts/project-graph.py
 PROOF = $(PYTHON) scripts/proof.py
+# PROJECT and TEST_PROJECT take a project's name (`Headless.Slugs`, `Slugs`, or its folder) as well as its .csproj path.
+# Only a command-line value is looked up: an environment variable that happens to be called PROJECT is not ours.
+# A test filter is data, not shell text: a generic class name holds a backtick and a query holds quotes, so every such value
+# reaches the shell through this quoting.
+sq = '$(subst ','\'',$(1))'
+define resolve_project
+ifeq ($$(origin $(1)),command line)
+ifneq ($$(strip $$($(1))),)
+ifeq ($$(filter %.csproj %.slnx %.slnf,$$($(1))),)
+override $(1) := $$(shell $$(GRAPH) find-project --name=$$(call sq,$$($(1))))
+ifeq ($$($(1)),)
+$$(error $(1) names no project; see the message above)
+endif
+endif
+endif
+endif
+endef
+$(eval $(call resolve_project,PROJECT))
+$(eval $(call resolve_project,TEST_PROJECT))
+# in_test_project <class|method|namespace|query> <pattern>: sets `project` to TEST_PROJECT, else to the one test project
+# whose tests the pattern selects, and stops with the candidates when that is not exactly one.
+in_test_project = project=$(call sq,$(TEST_PROJECT)); [ -n "$$project" ] || project="$$($(GRAPH) find-project --$(1)=$(call sq,$(2)))"
 # Each proof target keeps the newest PROOF_KEEP bundles of its own kind (-verify, -integration, ...), counting the one
 # it starts, and deletes the older ones; nothing else ever removed a bundle, and one worktree had 52 of them (22 GB).
 # test-failed reads the newest -verify, -test, or -integration bundle, which is always kept. PROOF_KEEP=0 keeps every
@@ -316,11 +342,12 @@ AFFECTED_COVERAGE_UNCOLLECTED_NOTE = if [ "$$uncollected" = 1 ]; then \
 	fi;
 
 # Restore is asserted, not repeated: the solution-filter restore runs only when a selected project's
-# assets are missing or older than Directory.Packages.props or its lock file.
+# assets are missing or older than Directory.Packages.props or its lock file. It is locked, because a gate that rewrote a
+# stale lock file would pass on its next run without anyone having run make restore.
 AFFECTED_BUILD_STAGES = if [ -s "$$run/build.txt" ]; then \
 		stale=0; while IFS= read -r project; do assert_restored "$$project" 2>/dev/null || stale=1; done < "$$run/build.txt"; \
 		if [ $$stale -eq 1 ]; then \
-			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" $(SLNF_RESTORE_ARGS) -v:q -nologo; then \
+			if $(PROOF) run --dir "$$run" --name restore -- $(DOTNET) restore "$$run/build.slnf" --locked-mode $(SLNF_RESTORE_ARGS) -v:q -nologo; then \
 				while IFS= read -r project; do mark_restored "$$project"; done < "$$run/build.txt"; \
 			else status=1; fi; \
 		fi; \
@@ -389,6 +416,9 @@ AFFECTED_MODULE_REUSE_STAGE = $(GRAPH) module-keys --dir "$$run" --salt "$${run\
 # command, not shell text.
 AFFECTED_FORMAT_STAGE = $(FORMAT_CHANGED_FN); \
 	$(PROOF) run --dir "$$run" --name format -- bash -c "$$(declare -f format_changed); format_changed worktree" || true;
+# Runs before the build stage and not beside it, because both write obj/project.assets.json. A stale lock file fails the
+# bundle without blocking the build or the tests, as the format stage does.
+AFFECTED_LOCKS_STAGE = $(PROOF) run --dir "$$run" --name locks -- $(MAKE) --no-print-directory check-locks || true;
 # Test code may not add a real wait, a wall-clock read, a per-test timeout or retry, a skip without an issue or
 # capability, or a local clock that overrides CreateTimer (scripts/test-discipline.py). The stage checks the changed test files against eng/test-discipline-baseline.txt
 # and fails the bundle without blocking the build or the tests, as the format stage does.
@@ -405,15 +435,17 @@ AFFECTED_DASHBOARD_STAGE = $(DASHBOARD_CHECK_FN); $(CHANGED_DASHBOARDS_FN); \
 # message-only amend or a rebase onto a main that touched nothing the selection builds costs seconds, not a gate run.
 # The key (scripts/project-graph.py input-key) hashes the build closure's files, the build-wide files, the closure's
 # entries in the solution, the test-discipline baseline and the central package versions, the branch's patch, the
-# selection, and the settings below; any change to one runs every stage. PROOF_REUSE=false always runs.
+# selection, and the settings below; any change to one runs every stage. PROOF_REUSE=false always runs. A gate that checks
+# the lock files sets `locks`, which adds every project and lock file to the key when the branch changes one, because a
+# rebase can bring in a project outside the closure whose lock file the branch makes stale.
 PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 2
+PROOF_GATE_VERSION = 3
 PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
-PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
+PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" $${locks:+--lock-files} --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
 	if [ "$(PROOF_REUSE)" = true ] && $(PROOF) reuse --dir "$$run" --root "$${run%/*}" --key "$$key"; then $(PROOF_REPORT) "$$run"; exit 0; fi;
 PROOF_REPORT = report() { cat "$$1/summary.md"; printf '\033[36mProof bundle:\033[0m %s (read summary.md and state its result in the PR by behavior, never paste it; summary.json for tools)\n' "$$1"; }; report
 DOTNET_OUTDATED_AUDIT_ARGS ?= --no-restore --idle-timeout $(DEPENDENCY_AUDIT_IDLE_TIMEOUT) --output "$(DEPENDENCY_AUDIT_DIR)/outdated.json" --output-format json
@@ -435,16 +467,17 @@ CI_TEST_SELECTION = $(if $(CI_TEST_SOLUTION),--solution "$(CI_TEST_SOLUTION)" --
 help: ## Show available commands.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nCommands:\n"} /^[a-zA-Z0-9_.-]+:.*##/ { printf "  %-28s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@printf "\nExamples (inner loop first):\n"
-	@printf "  make test-class CLASS='*CultureHelperTests' TEST_PROJECT=tests/Headless.Extensions.Tests.Unit/Headless.Extensions.Tests.Unit.csproj   # seconds; add REPEAT=5 for a flake\n"
-	@printf "  make test-project TEST_PROJECT=tests/Headless.Api.Composition.Tests.Unit/Headless.Api.Composition.Tests.Unit.csproj\n"
+	@printf "  make test-class CLASS='*CultureHelperTests'   # seconds: finds the test project; REPEAT=5 for a flake, ATTACH=true for a debugger\n"
+	@printf "  make test-project TEST_PROJECT=Headless.Api.Composition.Tests.Unit\n"
+	@printf "  make lint-affected              # before each commit: format, test discipline, lock files, analyzers; no tests\n"
 	@printf "  make dashboard-jobs-test       # lint, type-check, unit-test, and build one dashboard SPA\n"
 	@printf "  make build-affected             # compile the change; the proof names each compiler error\n"
-	@printf "  make test-affected              # before the gate: every affected unit-test project, minutes when Jobs is in it\n"
-	@printf "  make verify-affected            # the pre-PR proof: format, build, analyzers, unit tests, changed dashboards\n"
+	@printf "  make test-affected              # before the gate: every affected unit-test project\n"
+	@printf "  make verify-affected            # the pre-PR proof: format, lock files, build, analyzers, unit tests, changed dashboards\n"
 	@printf "  make test-affected-integration  # agent-only, needs Docker: integration suites; gates changed lines of packages with an integration project\n"
-	@printf "  make mutation PROJECT=src/Headless.Checks/Headless.Checks.csproj   # Stryker.NET mutation score; reported, never gated\n"
+	@printf "  make mutation PROJECT=Headless.Checks   # Stryker.NET mutation score; reported, never gated\n"
 	@printf "  make test-failed                # after a narrow fix: only the modules the last proof failed; then verify-affected once\n"
-	@printf "  make prove TEST='*SlugTests' TEST_PROJECT=tests/Headless.Slugs.Tests.Unit/Headless.Slugs.Tests.Unit.csproj   # a fix's tests fail on origin/main, pass here\n"
+	@printf "  make prove TEST='*CultureHelperTests'   # a fix's tests fail on origin/main, pass here\n"
 	@printf "  make check                      # the CI gate over the affected scope: check-layering, test-discipline, verify-affected\n"
 	@printf "  make quality-analyzers-affected\n"
 	@printf "  make bench-compare BENCH_AREA=Caching BENCH_FILTER='*Memory*' BASE=origin/main\n"
@@ -455,7 +488,8 @@ help: ## Show available commands.
 	@printf "  make doctor JSON=1              # prerequisites per capability group as the project CLI contract report\n\n"
 	@printf "Scoping notes:\n"
 	@printf "  CONFIGURATION defaults to Release, matching CI; overriding it means a separate set of build outputs.\n"
-	@printf "  test-class/-method/-namespace/-trait/-query are solution-wide unless you add TEST_PROJECT=<csproj>.\n"
+	@printf "  PROJECT and TEST_PROJECT take a project name or a .csproj path.\n"
+	@printf "  test-class/-method/-namespace/-query find their one test project; add TEST_PROJECT=<name> when several match.\n"
 	@printf "  build-fast/build-project-fast skip analyzers and MinVer: type-checking only, never a quality gate.\n\n"
 
 # doctor report (project CLI contract v1). stdin: one check per line, `group|component|check|status|reason|fix`
@@ -511,7 +545,7 @@ if [ -f "$${nm_pre}pnpm-lock.yaml" ]; then stale=""; \
   if [ -d "$${nm_pre}node_modules" ] && { [ ! -f "$${nm_pre}node_modules/.modules.yaml" ] || [ -f "$${nm_pre}node_modules/.package-lock.json" ]; }; then stale="$${nm_pre}node_modules"; fi; \
   while read -r member; do for lock in "$$nm_pre"$$member/node_modules/.package-lock.json; do [ ! -f "$$lock" ] || stale="$$stale $${lock%/.package-lock.json}"; done; done < <(awk '/^[^ #]/ { pk = ($$0 ~ /^packages:/) } pk && /^ *- / { print $$2 }' "$${nm_pre}pnpm-workspace.yaml" 2>/dev/null || true); \
   install="$(PNPM) install --frozen-lockfile"; [ "$$nm_root" = . ] || install="$(PNPM) --dir $$nm_root install --frozen-lockfile"; \
-  if [ -n "$$stale" ]; then echo "quality|dashboards|node_modules|fail|npm wrote $${stale# }; Node resolves those packages before pnpm's, so the dashboard SPAs type-check and build against other versions|rm -rf $${stale# }, then $$install"; \
+  if [ -n "$$stale" ]; then echo "quality|dashboards|node_modules|fail|npm wrote $${stale# }; Node resolves those packages before pnpm's, so the dashboard SPAs type-check and build against other versions|delete $${stale# }, then run: $$install"; \
   elif [ -d "$${nm_pre}node_modules" ]; then echo "quality|dashboards|node_modules|ok|pnpm installed $${nm_pre}node_modules|"; \
   else echo "quality|dashboards|node_modules|ok|not installed yet; the first dashboard build or check runs $$install|"; fi; \
 fi
@@ -550,45 +584,50 @@ doctor: ## Check prerequisites per capability group with a fix for each; JSON=1 
 	  elif perl -e 'alarm 3; exec @ARGV' docker info >/dev/null 2>&1; then echo "data|sandbox|docker|ok|daemon reachable|"; \
 	  else echo "data|sandbox|docker|gated|docker daemon not reachable; only STORE=postgres and db-q need it|start Docker Desktop"; fi; \
 	  echo "observe|sandbox|logs|ok|make logs reads $(SANDBOX_LOG)|"; \
+	  echo "debug|tests|attach|ok|make test-class CLASS=<pattern> ATTACH=true waits for a debugger|"; \
 	} | $(doctor_report)
 
-# The five filter targets below select which tests RUN; on their own they do not narrow what gets
-# BUILT. Without TEST_PROJECT they delegate to `test`, which builds all ~430 projects and hands the
-# whole solution to the runner (integration modules included, so Docker is required) just to execute
-# the handful of matching tests. Add TEST_PROJECT=<csproj> and the same filter runs inside that one
-# project instead, which is what a scoped inner loop wants.
+# The filter targets find the one test project that declares what the filter names (scripts/project-graph.py find-project)
+# and build and run only that project, so the short command is also the fast one. They never widen on their own: a
+# filter that matches several projects, or none, stops with the candidates. The whole-solution run is explicit:
+# `make test TEST_FILTER='--filter-class "*X"'` builds all ~430 projects and needs Docker.
 .PHONY: test-class
-test-class: ## The inner loop: run tests matching CLASS (MTP --filter-class) inside TEST_PROJECT, else solution-wide; REPEAT=N runs it N times and counts the failed runs.
-	@test -n "$(CLASS)" || (echo "CLASS is required. Example: make test-class CLASS='*CultureHelperTests' TEST_PROJECT=tests/Headless.Extensions.Tests.Unit/Headless.Extensions.Tests.Unit.csproj" && exit 2)
-	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number. Example: make test-class CLASS='*CultureHelperTests' TEST_PROJECT=<csproj> REPEAT=5" >&2; exit 2;; esac
-	@$(REPEATED) $(MAKE) --no-print-directory $(TEST_SCOPE_TARGET) TEST_FILTER='--filter-class "$(CLASS)"'
+test-class: ## The inner loop. Run the tests matching CLASS (MTP --filter-class) in the test project that holds them; TEST_PROJECT=<name> picks one when several do, REPEAT=N runs it N times.
+	@test -n $(call sq,$(CLASS)) || (echo "CLASS is required. Example: make test-class CLASS='*CultureHelperTests'" >&2 && exit 2)
+	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number. Example: make test-class CLASS='*CultureHelperTests' REPEAT=5" >&2; exit 2;; esac
+	@$(call in_test_project,class,$(CLASS)); \
+	$(REPEATED) $(MAKE) --no-print-directory test-project TEST_PROJECT="$$project" TEST_FILTER=$(call sq,--filter-class $(call sq,$(CLASS)))
 
 .PHONY: test-method
-test-method: ## Run tests matching METHOD (MTP --filter-method). Solution-wide unless TEST_PROJECT is set; REPEAT=N runs it N times.
-	@test -n "$(METHOD)" || (echo "METHOD is required. Example: make test-method METHOD='*utc_now_should_return_correct_utc_time'" && exit 2)
-	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number." >&2; exit 2;; esac
-	@$(REPEATED) $(MAKE) --no-print-directory $(TEST_SCOPE_TARGET) TEST_FILTER='--filter-method "$(METHOD)"'
+test-method: ## Run the tests matching METHOD (MTP --filter-method) in the test project that holds them; TEST_PROJECT=<name> picks one when several do, REPEAT=N runs it N times.
+	@test -n $(call sq,$(METHOD)) || (echo "METHOD is required. Example: make test-method METHOD='*should_combine_two_sequences_when_concat_async'" >&2 && exit 2)
+	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number. Example: make test-method METHOD='*should_combine_two_sequences_when_concat_async' REPEAT=5" >&2; exit 2;; esac
+	@$(call in_test_project,method,$(METHOD)); \
+	$(REPEATED) $(MAKE) --no-print-directory test-project TEST_PROJECT="$$project" TEST_FILTER=$(call sq,--filter-method $(call sq,$(METHOD)))
 
 .PHONY: test-namespace
-test-namespace: ## Run tests matching NAMESPACE (MTP --filter-namespace). Solution-wide unless TEST_PROJECT is set; REPEAT=N runs it N times.
-	@test -n "$(NAMESPACE)" || (echo "NAMESPACE is required. Example: make test-namespace NAMESPACE=Headless.Api.Tests" && exit 2)
-	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number." >&2; exit 2;; esac
-	@$(REPEATED) $(MAKE) --no-print-directory $(TEST_SCOPE_TARGET) TEST_FILTER='--filter-namespace "$(NAMESPACE)"'
-
-.PHONY: test-trait
-test-trait: ## Run tests matching TRAIT (MTP --filter-trait). Solution-wide unless TEST_PROJECT is set; REPEAT=N runs it N times.
-	@test -n "$(TRAIT)" || (echo "TRAIT is required. Example: make test-trait TRAIT='Category=Unit'" && exit 2)
-	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number." >&2; exit 2;; esac
-	@$(REPEATED) $(MAKE) --no-print-directory $(TEST_SCOPE_TARGET) TEST_FILTER='--filter-trait "$(TRAIT)"'
+test-namespace: ## Run the tests matching NAMESPACE (MTP --filter-namespace) in the test project that holds them; TEST_PROJECT=<name> picks one when several do, REPEAT=N runs it N times.
+	@test -n $(call sq,$(NAMESPACE)) || (echo "NAMESPACE is required. Example: make test-namespace NAMESPACE='Tests.Core'" >&2 && exit 2)
+	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number. Example: make test-namespace NAMESPACE='Tests.Core' REPEAT=5" >&2; exit 2;; esac
+	@$(call in_test_project,namespace,$(NAMESPACE)); \
+	$(REPEATED) $(MAKE) --no-print-directory test-project TEST_PROJECT="$$project" TEST_FILTER=$(call sq,--filter-namespace $(call sq,$(NAMESPACE)))
 
 .PHONY: test-query
-test-query: ## Run tests matching QUERY (MTP --filter-query). Solution-wide unless TEST_PROJECT is set; REPEAT=N runs it N times.
-	@test -n "$(QUERY)" || (echo "QUERY is required. Example: make test-query QUERY='/Headless.Extensions.Tests.Unit/Tests.Core/CultureHelperTests/*'" && exit 2)
+test-query: ## Run the tests matching QUERY (MTP --filter-query) in the test project that holds them; TEST_PROJECT=<name> picks one when several do, REPEAT=N runs it N times.
+	@test -n $(call sq,$(QUERY)) || (echo "QUERY is required. Example: make test-query QUERY='/Headless.Extensions.Tests.Unit/Tests.Core/CultureHelperTests/*'" >&2 && exit 2)
+	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number. Example: make test-query QUERY='/Headless.Extensions.Tests.Unit/Tests.Core/CultureHelperTests/*' REPEAT=5" >&2; exit 2;; esac
+	@$(call in_test_project,query,$(QUERY)); \
+	$(REPEATED) $(MAKE) --no-print-directory test-project TEST_PROJECT="$$project" TEST_FILTER=$(call sq,--filter-query $(call sq,$(QUERY)))
+
+.PHONY: test-trait
+test-trait: ## Run tests matching TRAIT (MTP --filter-trait) in TEST_PROJECT; REPEAT=N runs it N times.
+	@test -n $(call sq,$(TRAIT)) && test -n "$(TEST_PROJECT)" || (echo "TRAIT and TEST_PROJECT are required, because a trait can sit in any project. Example: make test-trait TRAIT='Category=Unit' TEST_PROJECT=Headless.Extensions.Tests.Unit" >&2 && exit 2)
 	@case "$(REPEAT)" in ''|*[!0-9]*|0) echo "REPEAT must be a positive whole number." >&2; exit 2;; esac
-	@$(REPEATED) $(MAKE) --no-print-directory $(TEST_SCOPE_TARGET) TEST_FILTER='--filter-query "$(QUERY)"'
+	@$(REPEATED) $(MAKE) --no-print-directory test-project TEST_PROJECT="$(TEST_PROJECT)" TEST_FILTER=$(call sq,--filter-trait $(call sq,$(TRAIT)))
 
 # Regression proof for a fix: the tests TEST selects (an MTP class filter by default; PROVE_FILTER=--filter-method
-# selects by method) inside TEST_PROJECT must fail on the merge base with BASE and pass here. The base checkout gets
+# selects by method) inside TEST_PROJECT, by default the project that declares them, must fail on the merge base with
+# BASE and pass here. The base checkout gets
 # this checkout's changed and new test files copied in, because the new test is the probe and the fix is what the base
 # lacks. The base builds TEST_PROJECT before it runs the tests, because a copied test file that does not compile there
 # (a fake implementing a member the branch renamed, say) would otherwise read as the test failing on the base: that run
@@ -601,13 +640,14 @@ test-query: ## Run tests matching QUERY (MTP --filter-query). Solution-wide unle
 # values follow it, and a value such as 'a.cs src/Options.cs' would otherwise put an `n` in the search.
 PROVE_FILTER ?= --filter-class
 PROVE_PATHS ?= tests
-PROVE_BUILD = $(DOTNET) build "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
-PROVE_TEST = $(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --results-directory "$(TEST_RESULTS_DIR)/prove" $(TEST_ARGS) $(PROVE_FILTER) '$(TEST)' $(MSBUILD_ARGS)
+PROVE_BUILD = $(DOTNET) build "$$project" --configuration "$(CONFIGURATION)" $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS)
+PROVE_TEST = $(DOTNET) test --project "$$project" --configuration "$(CONFIGURATION)" --results-directory "$(TEST_RESULTS_DIR)/prove" $(TEST_ARGS) $(PROVE_FILTER) $(call sq,$(TEST)) $(MSBUILD_ARGS)
 
 .PHONY: prove
-prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base, 5 when the copied tests do not build on the base.
-	@[ -n "$(TEST)" ] && [ -n "$(TEST_PROJECT)" ] || { echo "TEST and TEST_PROJECT select the tests that hold the fix. Example: make prove TEST='*SlugTests' TEST_PROJECT=tests/Headless.Slugs.Tests.Unit/Headless.Slugs.Tests.Unit.csproj BASE=origin/main" >&2; exit 2; }
-	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST=$(TEST) on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
+prove: ## Prove a fix: the tests TEST selects (in the project that holds them, or TEST_PROJECT) fail on the merge base with BASE (default origin/main) and pass here; exit 3 when they also pass on the base, 5 when the copied tests do not build on the base.
+	@[ -n $(call sq,$(TEST)) ] || { echo "TEST selects the tests that hold the fix. Example: make prove TEST='*CultureHelperTests' BASE=origin/main" >&2; exit 2; }
+	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST="$(call sq,$(TEST))" on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
+	$(call in_test_project,$(PROVE_FILTER:--filter-%=%),$(TEST)); \
 	base=$$(git merge-base "$(or $(BASE),origin/main)" HEAD) || { echo "prove: cannot resolve the merge base with BASE=$(or $(BASE),origin/main)" >&2; exit 1; }; \
 	logs='$(CLI_DIR)/prove'; dir="$$logs/base"; mkdir -p "$$logs"; \
 	git worktree remove --force "$$dir" 2>/dev/null || true; \
@@ -619,7 +659,7 @@ prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge 
 	if ! (cd "$$dir" && $(PROVE_BUILD)) > "$$logs/base-build.log" 2>&1; then b='build failed'; \
 	elif (cd "$$dir" && $(PROVE_TEST) --no-build) > "$$logs/base.log" 2>&1; then b=pass; else b=fail; fi; \
 	if $(PROVE_TEST) > "$$logs/head.log" 2>&1; then h=pass; else h=fail; fi; \
-	printf '| Commit | %s |\n| --- | --- |\n| base %s | %s |\n| head %s | %s |\n' "$(TEST)" "$$(git rev-parse --short "$$base")" "$$b" "$$(git rev-parse --short HEAD)" "$$h"; \
+	printf '| Commit | %s |\n| --- | --- |\n| base %s | %s |\n| head %s | %s |\n' $(call sq,$(TEST)) "$$(git rev-parse --short "$$base")" "$$b" "$$(git rev-parse --short HEAD)" "$$h"; \
 	echo "Logs: $$logs/base-build.log $$logs/base.log $$logs/head.log"; \
 	case "$$b$$h" in \
 	  failpass) echo "prove: fails on base, passes on head. Confirm the base failure is the bug:"; tail -n 15 "$$logs/base.log"; exit 0 ;; \
@@ -633,18 +673,27 @@ prove: ## Prove a fix: the tests TEST selects in TEST_PROJECT fail on the merge 
 	esac
 
 # A narrow fix after a failed verify-affected proves itself on the modules that failed, in seconds to a minute,
-# instead of the whole gate again (one Jobs module alone takes ~4 min). It reads the latest -verify, -test, or
-# -integration bundle's summary.json; the other failed stages are named with the target that repeats them. The final
-# proof is still one full run of the gate that failed.
+# instead of the whole gate again. It reads the latest -verify, -test, or -integration bundle's summary.json; the other
+# failed stages are named with the target that repeats them. The failed projects build once, through one solution
+# filter, and their modules run at the same time under the cap their tier uses. The final proof is still one full run
+# of the gate that failed.
+FAILED_DIR = $(ARTIFACTS_DIR)/test-failed
+
 .PHONY: test-failed
-test-failed: ## Re-run only the test projects whose modules failed in the last verify-affected, test-affected, or test-affected-integration proof (PROOF_BUNDLE=<dir> picks another).
+test-failed: ## Re-run only the test projects whose modules failed in the last verify-affected, test-affected, or test-affected-integration proof, together (PROOF_BUNDLE=<dir> picks another).
 	@projects="$$($(PROOF) failed --root "$(ARTIFACTS_DIR)/proof" $(if $(PROOF_BUNDLE),--dir "$(PROOF_BUNDLE)",))"; \
-	if [ -z "$$projects" ]; then exit 0; fi; failed=""; \
+	if [ -z "$$projects" ]; then exit 0; fi; \
+	$(ASSERT_RESTORED); $(MARK_RESTORED); mkdir -p "$(FAILED_DIR)"; keep=(); stale=0; parallel=$(UNIT_TEST_MAX_PARALLEL); dumps=$(UNIT_TEST_DUMPS); \
 	for project in $$projects; do \
-		$(MAKE) --no-print-directory test-project TEST_PROJECT="$$project" || failed="$$failed $$project"; \
+		keep+=(--project "$$project"); assert_restored "$$project" 2>/dev/null || stale=1; \
+		case "$$project" in *.Tests.Unit.csproj) ;; *) parallel=$(TEST_MAX_PARALLEL); dumps=true ;; esac; \
 	done; \
-	if [ -n "$$failed" ]; then printf '[test-failed] still failing:%s\n' "$$failed" >&2; exit 3; fi; \
-	echo "[test-failed] every previously failed module passes. Finish with: make verify-affected"
+	filter="$(FAILED_DIR)/failed.slnf"; $(GRAPH) solution-filter --out "$$filter" --solution "$(SOLUTION)" "$${keep[@]}"; \
+	if [ $$stale -eq 1 ]; then $(DOTNET) restore "$$filter" --locked-mode $(SLNF_RESTORE_ARGS) -v:q -nologo; for project in $$projects; do mark_restored "$$project"; done; fi; \
+	$(DOTNET) build "$$filter" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS); \
+	EnableTestDumps=$$dumps $(DOTNET) test --solution "$$filter" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(FAILED_DIR)/results" --max-parallel-test-modules $$parallel $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) \
+		|| { echo "[test-failed] still failing; the failed tests are listed above" >&2; exit 3; }; \
+	echo "[test-failed] every previously failed module passes. Finish with the gate that failed, usually: make verify-affected"
 
 .PHONY: bootstrap
 bootstrap: tools restore hooks ## Initialize a clone/worktree: restore tools, packages, and git hooks.
@@ -664,6 +713,29 @@ endif
 restore: ## Restore NuGet packages (locked mode when CI is set).
 	$(DOTNET) restore "$(SOLUTION)" -p:Configuration="$(CONFIGURATION)" $(SOLUTION_RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
 	@$(MARK_RESTORED); $(SOLUTION_PROJECTS) | while IFS= read -r project; do mark_restored "$$project"; done
+
+# A project reference or package change that leaves a packages.lock.json behind compiles and tests here, because a local
+# restore rewrites the lock file, and then fails every CI job at its locked restore (NU1004). This asks NuGet the same
+# question first. It restores the whole solution, not the affected set, because one new reference changes the lock file
+# of every project above it; on an idle machine with a warm package cache that is 7-10 s, spent only when a file that can
+# move a lock file changed. --force, because a no-op restore does not read the lock files again and so passes a lock file
+# change that was discarded after the restore. The projects outside the solution that keep a lock file (a test's nested
+# probes) join it in a generated solution, because a restore of their own each doubled the time.
+LOCK_INPUTS = '*.csproj' '*.props' '*.targets' '*packages.lock.json' global.json '*[nN]u[gG]et.[cC]onfig'
+LOCK_SOLUTION = $(ARTIFACTS_DIR)/check-locks.slnx
+LOCK_RESTORE_ARGS = --locked-mode --force -p:Configuration="$(CONFIGURATION)" -p:NuGetAudit=false -v:q -nologo
+
+.PHONY: check-locks
+check-locks: ## Fail when a changed reference or package version left a packages.lock.json stale, as CI's locked restore does; skips when no project file changed vs AFFECTED_BASE.
+	@base="$$(git merge-base "$(AFFECTED_BASE)" HEAD 2>/dev/null || true)"; \
+	if [ -n "$$base" ] && [ -z "$$(git diff --name-only "$$base" -- $(LOCK_INPUTS); git ls-files --others --exclude-standard -- $(LOCK_INPUTS))" ]; then \
+		echo "[locks] no project, package, or lock file changed; nothing to check"; exit 0; fi; \
+	projects="$$({ $(SOLUTION_PROJECTS); git ls-files --cached --others --exclude-standard -- '*packages.lock.json' | while IFS= read -r lock; do ls "$${lock%/*}"/*.csproj 2>/dev/null || true; done; } | LC_ALL=C sort -u)"; \
+	mkdir -p "$(ARTIFACTS_DIR)"; { echo '<Solution>'; printf '%s\n' "$$projects" | sed 's|.*|  <Project Path="$(CURDIR)/&" />|'; echo '</Solution>'; } > "$(LOCK_SOLUTION)"; \
+	$(DOTNET) restore "$(LOCK_SOLUTION)" $(RESTORE_ARGS) $(LOCK_RESTORE_ARGS) || { \
+		echo "[locks] the locked restore failed. For NU1004, a lock file is stale: run make restore, then commit the packages.lock.json files it changes. A project outside $(SOLUTION) needs: make restore-project PROJECT=<its .csproj>" >&2; exit 3; }; \
+	$(MARK_RESTORED); printf '%s\n' "$$projects" | while IFS= read -r project; do mark_restored "$$project"; done; \
+	echo "[locks] every packages.lock.json matches its project"
 
 .PHONY: restore-project
 RESTORE_PROJECT = $(DOTNET) restore "$(PROJECT)" -p:Configuration="$(CONFIGURATION)" $(RESTORE_ARGS) $(RESTORE_LOCK_ARGS)
@@ -695,10 +767,14 @@ hooks: ## Wire the committed hooks in .githooks: through global hooks that dispa
 # "Formatted 30 files" as 30 rewrites and re-ran a build to re-prove them. A file is formatted only when its
 # working tree matched the index, so any diff left afterwards is CSharpier's: those files are re-staged and
 # listed, and a commit that needed no formatting prints nothing.
+# What CSharpier formats: C# and the MSBuild XML files. CI's format job checks them all, so the hooks and the local gate
+# do too.
+FORMAT_PATHS = '*.cs' '*.csproj' '*.props' '*.targets' '*.slnx'
+
 .PHONY: hook-pre-commit
-hook-pre-commit: ## Git hook: format staged C# files before commit; lists only the files it changed.
+hook-pre-commit: ## Git hook: format staged C# and MSBuild files before commit; lists only the files it changed.
 	@staged=(); safe=(); skipped=(); changed=(); \
-	while IFS= read -r file; do staged+=("$$file"); done < <(git diff --cached --name-only --diff-filter=ACMR -- '*.cs'); \
+	while IFS= read -r file; do staged+=("$$file"); done < <(git diff --cached --name-only --diff-filter=ACMR -- $(FORMAT_PATHS)); \
 	if [ "$${#staged[@]}" -eq 0 ]; then exit 0; fi; \
 	for file in "$${staged[@]}"; do \
 		if git diff --quiet -- "$$file"; then safe+=("$$file"); else skipped+=("$$file"); fi; \
@@ -715,11 +791,11 @@ hook-pre-commit: ## Git hook: format staged C# files before commit; lists only t
 	if [ "$${#skipped[@]}" -gt 0 ]; then \
 		printf '\033[33m[pre-commit]\033[0m skipped auto-format for %d partially-staged file(s) (formatting the whole file would commit unstaged hunks):\n' "$${#skipped[@]}"; \
 		printf '  %s\n' "$${skipped[@]}"; \
-		printf 'Stage the whole file, or run: dotnet csharpier format <file>\n'; \
+		printf 'Stage the whole file, or run: make format-changed\n'; \
 	fi
 
 .PHONY: hook-pre-push
-hook-pre-push: hook-pre-push-message hook-format-check ## Git hook: CSharpier-check the changed C# files before push. No build; CI compiles.
+hook-pre-push: hook-pre-push-message hook-format-check ## Git hook: CSharpier-check the changed C# and MSBuild files before push. No build; CI compiles.
 
 .PHONY: hook-pre-push-message
 hook-pre-push-message:
@@ -733,7 +809,7 @@ hook-pre-push-message:
 # merge gate proves anyway. Run `make hook-build` by hand when you want that solution-wide compile
 # before pushing. Assumes `make bootstrap` already restored tools (no tool-restore in the hot path).
 .PHONY: hook-format-check
-hook-format-check: ## Git hook: CSharpier-check the C# files committed since AFFECTED_BASE (a stacked branch's parent, else origin/main).
+hook-format-check: ## Git hook: CSharpier-check the C# and MSBuild files committed since AFFECTED_BASE (a stacked branch's parent, else origin/main).
 	@$(FORMAT_CHANGED) committed
 
 # CSharpier costs ~60 ms per path argument and ~0.3 s per directory scan (measured: 80 files 4.5 s as
@@ -748,13 +824,13 @@ FORMAT_CHANGED_MAX_DIRS ?= 100
 FORMAT_CHANGED_FN = format_changed() { \
 	local mode="$$1" base file dir out rc=0 arc=0; local -a files=() dirs=(); \
 	base="$$(git merge-base "$(AFFECTED_BASE)" HEAD 2>/dev/null || true)"; \
-	if [ -z "$$base" ]; then echo "[format] no merge base with $(AFFECTED_BASE); checking every C\# file"; $(DOTNET) csharpier check .; return; fi; \
+	if [ -z "$$base" ]; then echo "[format] no merge base with $(AFFECTED_BASE); checking every file"; $(DOTNET) csharpier check .; return; fi; \
 	while IFS= read -r -d '' file; do if [ -f "$$file" ]; then files+=("$$file"); fi; done < <( \
 		if [ "$$mode" = worktree ]; then \
-			git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$$base" -- '*.cs'; \
-			git -c core.quotePath=false ls-files -z --others --exclude-standard -- '*.cs'; \
-		else git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$$base"...HEAD -- '*.cs'; fi); \
-	if [ "$${\#files[@]}" -eq 0 ]; then echo "[format] no changed C\# files to check"; return 0; fi; \
+			git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$$base" -- $(FORMAT_PATHS); \
+			git -c core.quotePath=false ls-files -z --others --exclude-standard -- $(FORMAT_PATHS); \
+		else git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$$base"...HEAD -- $(FORMAT_PATHS); fi); \
+	if [ "$${\#files[@]}" -eq 0 ]; then echo "[format] no changed C\# or MSBuild files to check"; return 0; fi; \
 	while IFS= read -r dir; do dirs+=("$$dir"); done < <(printf '%s\n' "$${files[@]}" | awk -F/ '{ print (NF >= 3 ? $$1 "/" $$2 : $$0) }' | sort -u); \
 	if [ "$${\#dirs[@]}" -gt $(FORMAT_CHANGED_MAX_DIRS) ]; then dirs=(.); fi; \
 	out="$$($(DOTNET) csharpier check "$${dirs[@]}" 2>&1)" || rc=$$?; \
@@ -768,23 +844,23 @@ FORMAT_CHANGED_FN = format_changed() { \
 			if (named == 0 && rc != 0) exit 1 }' rc="$$rc" <(printf '%s\n' "$${files[@]}") <(printf '%s\n' "$$out") || arc=$$?; \
 	if [ $$arc -eq 1 ]; then printf '%s\n' "$$out" >&2; echo "[format] csharpier exited $$rc without naming a file" >&2; return $$rc; fi; \
 	if [ $$arc -ne 0 ]; then return $$arc; fi; \
-	printf '[format] %d changed C\# file(s) formatted (%d folder(s) scanned)\n' "$${\#files[@]}" "$${\#dirs[@]}"; }
+	printf '[format] %d changed file(s) formatted (%d folder(s) scanned)\n' "$${\#files[@]}" "$${\#dirs[@]}"; }
 FORMAT_CHANGED = $(FORMAT_CHANGED_FN); format_changed
 
 .PHONY: format-check-changed
-format-check-changed: ## Check C# formatting of the files changed vs AFFECTED_BASE, committed or not; the local gate's format stage.
+format-check-changed: ## Check the formatting of the C# and MSBuild files changed vs AFFECTED_BASE, committed or not; the local gate's format stage.
 	@$(FORMAT_CHANGED) worktree
 
 # The write side of format-check-changed: the same file list, formatted in place. `make format` walks
 # the whole repo, so agents fixing their own change reached for raw `dotnet csharpier` instead.
 .PHONY: format-changed
-format-changed: ## Format the C# files changed vs AFFECTED_BASE, committed or not (writes files; format-check-changed checks them).
+format-changed: ## Format the C# and MSBuild files changed vs AFFECTED_BASE, committed or not (writes files; format-check-changed checks them).
 	@base="$$(git merge-base "$(AFFECTED_BASE)" HEAD 2>/dev/null || true)"; \
 	if [ -z "$$base" ]; then echo "[format] no merge base with $(AFFECTED_BASE); run make format for the whole repo" >&2; exit 2; fi; \
 	files=(); while IFS= read -r -d '' file; do if [ -f "$$file" ]; then files+=("$$file"); fi; done < <( \
-		git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$$base" -- '*.cs'; \
-		git -c core.quotePath=false ls-files -z --others --exclude-standard -- '*.cs'); \
-	if [ "$${#files[@]}" -eq 0 ]; then echo "[format] no changed C# files to format"; exit 0; fi; \
+		git -c core.quotePath=false diff -z --name-only --diff-filter=ACMR "$$base" -- $(FORMAT_PATHS); \
+		git -c core.quotePath=false ls-files -z --others --exclude-standard -- $(FORMAT_PATHS)); \
+	if [ "$${#files[@]}" -eq 0 ]; then echo "[format] no changed C# or MSBuild files to format"; exit 0; fi; \
 	$(DOTNET) csharpier format "$${files[@]}"
 
 # Manual pre-push sanity build; no longer wired into the hook. Warning posture is NOT "warnings stay
@@ -899,13 +975,14 @@ quality-analyzers-affected: ## Analyze the projects changed vs AFFECTED_BASE; wr
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 # The build does not report every finding verify-affected fails on (info-level analyzer suggestions, a formatting
-# drift, a new test wait), so a change can compile, pass its tests, and still fail the gate after the suites ran.
+# drift, a new test wait, a stale lock file), so a change can compile, pass its tests, and still fail the gate after
+# the suites ran.
 # lint-affected is that gate's static stages alone, run before each commit: it builds only the changed projects and
 # runs no test. Every stage runs and every failure is reported, so one edit fixes them all.
-LINT_AFFECTED_STAGES ?= format-check-changed test-discipline quality-analyzers-affected
+LINT_AFFECTED_STAGES ?= format-check-changed test-discipline check-locks quality-analyzers-affected
 
 .PHONY: lint-affected
-lint-affected: ## Before each commit: verify-affected's static stages alone (format-check-changed, test-discipline, quality-analyzers-affected), building only the changed projects and running no test; every failure is reported.
+lint-affected: ## Before each commit: verify-affected's static stages alone (format-check-changed, test-discipline, check-locks, quality-analyzers-affected), building only the changed projects and running no test; every failure is reported.
 	@failed=""; for stage in $(LINT_AFFECTED_STAGES); do $(MAKE) --no-print-directory $$stage || failed="$$failed $$stage"; done; \
 	if [ -n "$$failed" ]; then printf '[lint-affected] failed:%s\n' "$$failed" >&2; exit 1; fi; \
 	printf '[lint-affected] passed: %s\n' "$(LINT_AFFECTED_STAGES)"
@@ -1171,8 +1248,8 @@ up: ## Build and start the dashboard sandbox in the background (STORE=memory|pos
 	if [ "$(STORE)" = postgres ]; then \
 	  command -v docker >/dev/null 2>&1 || { echo "STORE=postgres needs Docker. Install it or run: make up STORE=memory"; exit 4; }; \
 	  $(SANDBOX_COMPOSE_CMD) up -d --wait; fi; \
+	($(worktree_rev)) > "$(SANDBOX_REV)"; \
 	$(DOTNET) build "$(SANDBOX_PROJECT)" -c "$(CONFIGURATION)" -nologo -v:q -clp:ErrorsOnly -clp:NoSummary; \
-	git rev-parse HEAD > "$(SANDBOX_REV)"; \
 	set -a; . "$(SANDBOX_ENV)"; set +a; \
 	export ASPNETCORE_URLS="$(SANDBOX_URL)" ASPNETCORE_ENVIRONMENT=Development Sandbox__Store="$(STORE)" Sandbox__Auth="$(AUTH)" Sandbox__SequencesDatabasePath="$(SANDBOX_DIR)/sequences.db" Sandbox__ClaimCheckDirectory="$(SANDBOX_DIR)/claim-check"; \
 	if [ "$(STORE)" = postgres ]; then \
@@ -1224,20 +1301,30 @@ down: ## Stop the sandbox `up` started, and its PostgreSQL when it started one (
 	if [ -n "$$compose" ] && [ "$$compose" != none ]; then SANDBOX_COMPOSE_PROJECT="$$compose" SANDBOX_PG_PORT="$(SANDBOX_PG_PORT)" docker compose -f "$(SANDBOX_COMPOSE)" down; fi; \
 	rm -f "$(SANDBOX_STATE)" "$(SANDBOX_REV)"
 
+# HEAD, or HEAD plus a hash of the working tree when it differs, so an instance built before an uncommitted edit reads as
+# stale. `up` records it before the build, so an edit saved while it compiles is stale too. The hash goes to a temporary
+# index and object folder, so `status` writes nothing to the repository; a tree that cannot be hashed gets a value that
+# never repeats, so it reads as stale instead of current.
+define worktree_rev
+h=$$(git rev-parse --verify -q HEAD 2>/dev/null) || { echo unknown; exit 0; }; d=$$(mktemp -d "$${TMPDIR:-/tmp}/worktree-rev.XXXXXX"); mkdir "$$d/objects"; export GIT_ALTERNATE_OBJECT_DIRECTORIES="$$(cd "$$(git rev-parse --git-path objects)" && pwd -P)"; i="$$(git rev-parse --git-path index)"; export GIT_OBJECT_DIRECTORY="$$d/objects" GIT_INDEX_FILE="$$d/index"; cp -p "$$i" "$$d/index" 2>/dev/null || git read-tree HEAD 2>/dev/null || true; t=$$(git add -A -- . >/dev/null 2>&1 && git write-tree 2>/dev/null) || t="$$(printf %05d "$$RANDOM")$$(date +%S%M%H)"; rm -rf "$$d"; unset GIT_OBJECT_DIRECTORY GIT_INDEX_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES; if [ "$$t" = "$$(git rev-parse "$$h^{tree}" 2>/dev/null)" ]; then echo "$$h"; else echo "$$h+$$(printf %.12s "$$t")"; fi
+endef
+
 # status report (project CLI contract v1). stdin: one service per line, `name|owner|pid|port|built_from|ready|usable`.
-# Table, or the contract JSON when JSON=1. Always exits 0. It compares built_from with HEAD and derives drivable and
-# the reason that blocks it, so a caller drives only an instance this checkout started from the current revision.
+# Table, or the contract JSON when JSON=1. Always exits 0. It compares built_from with the working tree and derives
+# drivable and the reason that blocks it, so a caller drives only an instance this checkout started from the current
+# code, uncommitted edits included.
 define status_report
-awk -F'|' -v json="$(JSON)" -v head="$$(git rev-parse --verify -q HEAD 2>/dev/null || echo unknown)" ' \
+awk -F'|' -v json="$(JSON)" -v head="$$($(worktree_rev))" ' \
 function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return "\"" s "\"" } \
 function num(s) { return (s ~ /^[0-9]+$$/) ? s : "null" } \
 function yes(s) { return (s == "1" || s == "true") } \
+function short(s,  i) { i = index(s, "+"); return i ? substr(s, 1, 12) substr(s, i) : substr(s, 1, 12) } \
 { n++; nm[n] = $$1; own[n] = $$2; pid[n] = $$3; port[n] = $$4; built[n] = $$5; rd[n] = yes($$6); us[n] = yes($$7); \
   st[n] = (own[n] == "ours" && built[n] != head); \
   if (reason == "") { \
     if (own[n] == "foreign") reason = nm[n] ": port " port[n] " is held by an instance this checkout did not start; stop it or move this stack to a free port"; \
     else if (own[n] == "none") reason = nm[n] ": not running. Run: make up && make ready"; \
-    else if (st[n]) reason = nm[n] ": built from " (built[n] == "" ? "an unrecorded revision" : substr(built[n], 1, 12)) ", HEAD is " substr(head, 1, 12) ". Run: make down && make up && make ready"; \
+    else if (st[n]) reason = nm[n] ": built from " (built[n] == "" ? "an unrecorded revision" : short(built[n])) ", the working tree is " short(head) ". Run: make down && make up && make ready"; \
     else if (!us[n]) reason = nm[n] ": " (rd[n] ? "answers but is not usable (migrations or seed missing)" : "not ready") ". Run: make ready" } } \
 END { drivable = (n > 0 && reason == ""); if (n == 0) reason = "no service declared"; \
   if (json) { printf "{\"contract\": 1, \"services\": ["; \
@@ -1245,7 +1332,7 @@ END { drivable = (n > 0 && reason == ""); if (n == 0) reason = "no service decla
       (i > 1 ? ", " : ""), q(nm[i]), q(own[i]), num(pid[i]), num(port[i]), (built[i] == "" ? "null" : q(built[i])), q(head), (st[i] ? "true" : "false"), (rd[i] ? "true" : "false"), (us[i] ? "true" : "false"); \
     printf "], \"drivable\": %s, \"reason\": %s}\n", (drivable ? "true" : "false"), q(reason) } \
   else { for (i = 1; i <= n; i++) printf "%-12s %-8s pid %-7s port %-6s built %-12s %s%s %s\n", nm[i], own[i], (pid[i] == "" ? "-" : pid[i]), (port[i] == "" ? "-" : port[i]), \
-      (built[i] == "" ? "-" : substr(built[i], 1, 12)), (st[i] ? "stale " : ""), (rd[i] ? "ready" : "not-ready"), (us[i] ? "usable" : "not-usable"); \
+      (built[i] == "" ? "-" : short(built[i])), (st[i] ? "stale " : ""), (rd[i] ? "ready" : "not-ready"), (us[i] ? "usable" : "not-usable"); \
     printf "drivable: %s%s\n", (drivable ? "yes" : "no"), (reason != "" ? " (" reason ")" : "") } }'
 endef
 
@@ -1257,7 +1344,7 @@ endef
 # when this checkout's compose project has the container, ready and usable when its healthcheck reports healthy.
 # Every probe is bounded (curl -m, perl's alarm around docker), and nothing is written.
 .PHONY: status
-status: ## Is this checkout's sandbox running, built from HEAD, and usable? JSON=1 prints the project CLI contract report.
+status: ## Is this checkout's sandbox running, built from the working tree, and usable? JSON=1 prints the project CLI contract report.
 	@{ rev=$$(cat "$(SANDBOX_REV)" 2>/dev/null || true); state="$$(cat "$(SANDBOX_STATE)" 2>/dev/null || true)"; \
 	  url="$$(printf '%s' "$$state" | sed -n 's/.*url=\([^ ]*\).*/\1/p')"; url="$${url:-$(SANDBOX_URL)}"; port="$${url##*:}"; \
 	  compose="$$(printf '%s' "$$state" | sed -n 's/.*compose=\([^ ]*\).*/\1/p')"; \
@@ -1309,11 +1396,11 @@ sandbox-reset: ## Stop the sandbox and delete its PostgreSQL volume, sequences d
 # missing one as gated on `make tools`. CI is the exception: its format job starts from a runner with no restored
 # tools and calls format-check alone, so with CI set format-check restores them first.
 .PHONY: format
-format: ## Format C# code with CSharpier.
+format: ## Format C# and MSBuild files with CSharpier.
 	$(DOTNET) csharpier format .
 
 .PHONY: format-check
-format-check: ## Check C# formatting without writing changes.
+format-check: ## Check C# and MSBuild file formatting without writing changes.
 	$(DOTNET) csharpier check .
 
 .PHONY: test
@@ -1390,8 +1477,15 @@ test-modules: build ## Run prebuilt unit and integration test DLLs via MTP --tes
 		$(DOTNET) test --test-modules "$$modules" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) || status=1; \
 	done; exit $$status
 
+# ATTACH=true on test-project or a filter target debugs the tests: the module prints its process id and waits for a
+# debugger. It runs the test executable, because `dotnet test` hides the module's output, the process id with it, and
+# without the hang dump, which would kill a module that sits at a breakpoint.
+ATTACH ?= false
+TEST_PROJECT_ATTACH = @echo "[attach] attach the debugger to the process id printed below; CONFIGURATION=Debug keeps locals and stepping exact"; \
+	EnableTestDumps=false TESTINGPLATFORM_WAIT_ATTACH_DEBUGGER=1 $(DOTNET) run --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore $(MSBUILD_ARGS) -- --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER)
+
 .PHONY: test-project
-test-project: ## Run one test project (auto-restores only when stale unless AUTO_RESTORE=false): make test-project TEST_PROJECT=tests/.../*.csproj
+test-project: ## Run one test project (auto-restores only when stale unless AUTO_RESTORE=false): make test-project TEST_PROJECT=<name>; ATTACH=true waits for a debugger.
 	@test -n "$(TEST_PROJECT)" || (echo "TEST_PROJECT is required. Example: make test-project TEST_PROJECT=tests/Headless.Api.Composition.Tests.Unit/Headless.Api.Composition.Tests.Unit.csproj" && exit 2)
 	@mkdir -p "$(TEST_RESULTS_DIR)"
 	@$(ASSERT_RESTORED); $(MARK_RESTORED); \
@@ -1403,7 +1497,7 @@ test-project: ## Run one test project (auto-restores only when stale unless AUTO
 			assert_restored "$(TEST_PROJECT)"; \
 		fi; \
 	fi
-	$(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS)
+	$(if $(filter true,$(ATTACH)),$(TEST_PROJECT_ATTACH),$(DOTNET) test --project "$(TEST_PROJECT)" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS))
 
 CONFORMANCE_PORT ?= 5310
 CONFORMANCE_ORIGIN ?= http://localhost:5173
@@ -1452,7 +1546,7 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 .PHONY: test-affected-integration
-# Agent-run and local only: CI runs no integration suite. verify-affected already gates the packages without an
+# Agent-run and local only: CI's integration workflows are advisory and collect no coverage. verify-affected already gates the packages without an
 # integration project, so this target judges only the edited packages that own one: it runs every unit suite that
 # references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
 # holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
@@ -1474,14 +1568,15 @@ test-affected-integration: ## Build the affected set, run its integration tests,
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 .PHONY: verify-affected
-verify-affected: ## Format-check the changed files, then build and analyze the affected set, unit-test it (with coverage) and gate unit coverage, plus dashboard-<name>-test for a changed SPA; one proof bundle for the PR body.
+verify-affected: ## Format-check the changed files and check the lock files, then build and analyze the affected set, unit-test it (with coverage) and gate unit coverage, plus dashboard-<name>-test for a changed SPA; one proof bundle for the PR body.
 	@$(AFFECTED_PREPARE) "$(PROOF_RUN)-verify"; \
-	run="$(PROOF_RUN)-verify"; status=0; coverage="$(VERIFY_COVERAGE)"; \
+	run="$(PROOF_RUN)-verify"; status=0; locks=1; coverage="$(VERIFY_COVERAGE)"; \
 	$(PROOF_REUSE_STAGE) \
 	$(AFFECTED_COVERAGE_NEEDED_STAGE) \
 	$(AFFECTED_MODULE_REUSE_STAGE) \
 	( $(AFFECTED_FORMAT_STAGE) ) & fmt_pid=$$!; \
 	( $(AFFECTED_TEST_DISCIPLINE_STAGE) ) & disc_pid=$$!; \
+	$(AFFECTED_LOCKS_STAGE) \
 	$(AFFECTED_BUILD_STAGES) \
 	wait "$$fmt_pid" || true; wait "$$disc_pid" || true; \
 	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
@@ -1505,7 +1600,7 @@ verify-affected: ## Format-check the changed files, then build and analyze the a
 CHECK_GATES ?= check-layering test-discipline verify-affected
 
 .PHONY: check
-check: ## CI gate over the affected scope: check-layering, test-discipline over every test file, then verify-affected (format, build, analyzers, tests, changed dashboards); every failure is reported.
+check: ## CI gate over the affected scope: check-layering, test-discipline over every test file, then verify-affected (format, lock files, build, analyzers, tests, changed dashboards); every failure is reported.
 	@failed=""; for gate in $(CHECK_GATES); do $(MAKE) $$gate || failed="$$failed $$gate"; done; \
 	if [ -n "$$failed" ]; then printf '[check] failed:%s\n' "$$failed" >&2; exit 1; fi; \
 	printf '[check] passed: %s\n' "$(CHECK_GATES)"
@@ -1589,6 +1684,22 @@ test-messaging-integration: ## Run the messaging integration suites with no retr
 messaging-integration-scope: ## Print the messaging integration run's selection for EVENT (pull_request|push|schedule|workflow_dispatch); a pull request or push diffs against BASE.
 	@$(PYTHON) -I scripts/messaging-integration-scope.py select --event "$(EVENT)" --base "$(BASE)" $(if $(CHAOS_PROFILE),--chaos-profile "$(CHAOS_PROFILE)",)
 
+# integration.yml: every integration suite the messaging workflow does not run. The scope job picks and shards them; each
+# shard builds its suites once through a solution filter and runs them with no retries and no coverage.
+.PHONY: integration-scope
+integration-scope: ## Print the integration workflow's suites, in shards, for EVENT (pull_request|schedule|workflow_dispatch); a pull request diffs against BASE.
+	@$(PYTHON) -I scripts/integration-scope.py --event "$(EVENT)" --base "$(BASE)"
+
+INTEGRATION_PROJECTS ?=
+CI_INTEGRATION_DIR ?= $(TEST_RESULTS_DIR)/integration
+.PHONY: ci-integration
+ci-integration: ## CI: build INTEGRATION_PROJECTS (paths, space separated) once and run them with TRX reports (needs Docker).
+	@test -n "$(strip $(INTEGRATION_PROJECTS))" || { echo "INTEGRATION_PROJECTS is required; make integration-scope prints the shards." >&2; exit 2; }
+	@mkdir -p "$(CI_INTEGRATION_DIR)"
+	@$(GRAPH) solution-filter --out "$(CI_INTEGRATION_DIR)/integration.slnf" --solution "$(SOLUTION)" $(foreach project,$(INTEGRATION_PROJECTS),--project "$(project)")
+	@$(MAKE) --no-print-directory rebuild SOLUTION="$(CI_INTEGRATION_DIR)/integration.slnf"
+	@$(MAKE) --no-print-directory ci-test CI_TEST_SOLUTION="$(CI_INTEGRATION_DIR)/integration.slnf" CI_COVERAGE=false TEST_RESULTS_DIR="$(CI_INTEGRATION_DIR)" CI_TEST_ARGS="--report-trx $(AFFECTED_TIMEOUT_ARGS)"
+
 .PHONY: messaging-drift-report
 messaging-drift-report: ## Label simulator drift apart from provider failures in a messaging integration run's TRX files and conformance export under MESSAGING_DRIFT_REPORT_ROOT; writes summary.md there and exits 3 on drift.
 	@$(PYTHON) -I scripts/messaging-drift-report.py --results "$(MESSAGING_DRIFT_REPORT_ROOT)" --exclude-providers "$(MESSAGING_DRIFT_EXCLUDED_PROVIDERS)" --out "$(MESSAGING_DRIFT_REPORT_ROOT)/summary.md"
@@ -1623,8 +1734,8 @@ MUTATION_THRESHOLD_HIGH ?= 85
 MUTATION_THRESHOLD_LOW ?= 70
 
 .PHONY: mutation
-mutation: tools ## Mutation-test one package against its unit tests with Stryker.NET: make mutation PROJECT=src/Headless.Checks/Headless.Checks.csproj (SINCE=<ref> limits it to changed code). Reports the score; never gates.
-	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make mutation PROJECT=src/Headless.Checks/Headless.Checks.csproj" && exit 2)
+mutation: tools ## Mutation-test one package against its unit tests with Stryker.NET: make mutation PROJECT=Headless.Checks (SINCE=<ref> limits it to changed code). Reports the score; never gates.
+	@test -n "$(PROJECT)" || (echo "PROJECT is required. Example: make mutation PROJECT=Headless.Checks" && exit 2)
 	@name="$$(basename "$(PROJECT)" .csproj)"; tests="$(CURDIR)/tests/$$name.Tests.Unit/$$name.Tests.Unit.csproj"; \
 	test -f "$$tests" || { echo "No unit-test project at tests/$$name.Tests.Unit for $(PROJECT)." >&2; exit 2; }; \
 	cd "$(dir $(PROJECT))" && $(DOTNET) dotnet-stryker --test-runner mtp --test-project "$$tests" \
@@ -1743,7 +1854,7 @@ BENCH_RUN = bench_run() { \
 	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")"; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
-	(cd "$$tree" && $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
+	(cd "$$tree" && env -u DOTNET_TieredPGO $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
 	git worktree remove --force "$$tree" >/dev/null 2>&1 || rm -rf "$$tree"; return $$rc; }; \
 	working_tree_ref() { \
 	local head dir tree rc; head="$$(git rev-parse HEAD)" || return 1; \

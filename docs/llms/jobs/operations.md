@@ -5,7 +5,7 @@ packages: Jobs.Dashboard
 
 # Operate and observe jobs
 
-> Part of [Jobs](../jobs.md). Readiness checks, the `describe` host manifest, OpenTelemetry traces and metrics, attempt history, failure fingerprints, and the Jobs dashboard module.
+> Part of [Jobs](../jobs.md). Readiness checks, the `describe` host manifest, OpenTelemetry traces and metrics, finished-run retention, attempt history, failure fingerprints, and the Jobs dashboard module.
 
 ## Readiness and host manifest
 
@@ -170,7 +170,7 @@ Exception messages, stacks, and reasons on spans hold at most 1,024 characters.
 | `headless.jobs.cron.occurrences.skipped` | Counter | `{occurrence}` | `headless.jobs.skip_reason`, `headless.jobs.function` | Due cron occurrences recorded as skipped instead of running |
 | `headless.jobs.post_commit_signals.dropped` | Counter | `{signal}` | `headless.jobs.drop_reason` | Post-commit signals dropped before the worker ran them; the next poll picks up the row |
 | `headless.jobs.cron.fingerprint_sweep.deferred` | Counter | `{pass}` | `headless.jobs.deferral_reason` | Cron rule sweeps deferred for [fleet agreement](recurring.md#fleet-agreement) |
-| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Workflow instances whose completion transaction transitioned them out of `Running` |
+| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Workflow instances that reached a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`) |
 | `headless.jobs.signals.early_replies.expired` | Counter | `{reply}` | *(none)* | Unmatched early signal replies that expired before any workflow claimed them (emits warning log event `3245`; a version-mismatched early reply discarded at wait arming logs warning event `3246`) |
 
 Tag values:
@@ -181,7 +181,7 @@ Tag values:
 | `headless.jobs.outcome` | `succeeded` (including a success the fallback sweep recorded), `failed`, `cancelled`, `skipped`, or `lease_lost`. The first four count once the store holds that status. `lease_lost` is not a status: the run stopped without owning its row, counted once per run, and its `OnNodeDeath` policy settles it on reclaim. A run a graceful stop hands back records nothing |
 | `headless.jobs.reclaim.reason` | `lease_expired` (a lease lapsed), `dead_node` (membership declared the owner dead), or `orphaned_owner` (the owner is absent from membership) |
 | `headless.jobs.reclaim.action` | `released` (back to `Idle`), `marked_failed` (`MarkFailed`), `skipped` (`Skip`), or `cancelled` (a cancelled workflow or fan-out member) |
-| `headless.jobs.workflow.outcome` | `succeeded`, `failed`, or `cancelled`; paired with `headless.jobs.function` (the workflow's root function, bounded by the host's registry or `_other`) |
+| `headless.jobs.workflow.outcome` | `succeeded`, `failed`, `cancelled`, `compensated`, or `resolved`; paired with `headless.jobs.function` (the workflow's root function, bounded by the host's registry or `_other`) |
 | `error.type` | Fully qualified type name of the exception behind a `failed` outcome; absent on other outcomes |
 | `headless.jobs.lease_loss.reason` | On `lease_lost` only, the first reason the run lost its row: `renewal_unmatched`, `renewal_timed_out`, `renewal_failed`, `membership_lost`, `row_not_owned`, `retry_write_unmatched`, `completion_rejected`, `release_unmatched`, `release_failed`, or `start_rejected` (the write that starts a chain child matched no row) |
 | `headless.jobs.retry.kind` | `in_process` (the failure policy retried inside the run) or `recovery` (a run claimed with attempts already spent) |
@@ -198,6 +198,37 @@ Both histograms use buckets from 5 ms to 1 hour (`0.005` to `3600` seconds). Eve
 - **The sweep's side.** The node that reclaims the row records `headless.jobs.reclaims` with the reason and the action its `OnNodeDeath` policy took.
 - **The durable record.** The dashboard's run timeline reads [attempt history](#attempt-history): `marked_failed` and `skipped` match `Failed` and `Skipped` attempts whose reason is `Lease lapsed while running!` or `Node is not alive!`, and a `released` running row matches a `Lost` attempt. A row released before it started has no attempt, so `released` can exceed the `Lost` attempts.
 - **The log.** Lease loss logs event `3130` at `Warning` with the job, function, and reason. Each function logs at most one such warning per minute, stating how many more it held back; the held-back ones log event `3131` at `Debug`. A loss before the handler starts logs its own warning (`3105`).
+
+## Finished-run retention
+
+Finished time jobs and cron occurrences stay in the store forever by default. Set a retention window so that Jobs deletes them for you. Do not write a job that deletes from the Jobs tables: it can break a chain, a workflow, or the cron schedule.
+
+```csharp
+options.ConfigureRetention(retention =>
+{
+    retention.Succeeded = TimeSpan.FromHours(24);
+    retention.Failed = TimeSpan.FromDays(15);
+});
+```
+
+`ConfigureRetention(configuration.GetSection("Headless:Jobs:Retention"))` binds the same windows from configuration. Both forms compose, last call wins. Changing a window needs a restart.
+
+| Setting | Default | Runs it deletes |
+| --- | --- | --- |
+| `Succeeded` | `null` (kept forever) | `Succeeded`, `DueDone`, `Cancelled`, and `Skipped` |
+| `Failed` | `null` (kept forever) | `Failed` |
+
+- **Validation.** A window that is zero, negative, or longer than 36,500 days fails startup.
+- **When a run expires.** The window counts from `ExecutedAt`, on the store's clock. A run without an `ExecutedAt` is kept.
+- **What goes with a run.** Its attempt history and its stored checkpoint.
+- **Chains.** A chain is deleted whole, once every member is finished and past the window of its own status. Until then every member stays.
+- **Kept whatever their age.** `Idle`, `Queued`, and `InProgress` runs, [keyed jobs](scheduling.md), and workflow members, which follow `SetWorkflowRetention`.
+- **Cron occurrences.** Each definition keeps its most recent started or finished occurrence, so the dashboard still shows its last run. An occurrence later than the definition's reconciled schedule position stays until the schedule passes it.
+- **Pace.** The fallback sweep runs the purge once per `FallbackIntervalChecker`, on one node of the cluster, in transactions of up to 500 chains or 500 occurrences, and deletes at most 10,000 of each per pass. A large backlog therefore drains over several passes. A failed purge is logged and retried on the next pass, and does not stop the rest of the sweep.
+- **Hosts.** A host with `DisableBackgroundServices()` purges nothing.
+- **Idempotent enqueues.** A duplicate enqueue returns the first run's id. When the idempotency window outlives the retention window, that id may name a run that was already deleted.
+
+**Verify:** wait one `FallbackIntervalChecker` after a run passes its window. The node that ran the purge logs `Deleted finished runs past their retention window` with both counts at Information level, and the run is gone from the dashboard.
 
 ## Attempt history
 
@@ -222,7 +253,7 @@ A failed time job or cron occurrence stores `FailureFingerprint`, a versioned ke
 
 - **From the live exception.** The fingerprint uses the innermost exception (after unwrapping `AggregateException` and `TargetInvocationException`) and its top three stack frames outside `System.*` and `Microsoft.*`, without line numbers. It is `v1:` followed by 16 hex characters. An exception the handler wraps itself is fingerprinted as the wrapper. It is computed by `FailureFingerprint.Compute` from `Headless.Extensions` ([extensions.md](../extensions.md)), so fingerprints compare across features.
 - **Stored with the failure.** The row keeps the fingerprint of its most recent failed attempt, even after a later attempt succeeds. A requeue clears it.
-- **Fixed causes.** A failure the store writes without an exception stores a constant from `JobFailureFingerprints`: `v1:node-not-alive` (dead-node sweep, `MarkFailed`), `v1:lease-lapsed` (lapsed-lease sweep, `MarkFailed`), `v1:interrupted-by-shutdown` (a graceful stop settled a `MarkFailed` run), `v1:retry-budget-exhausted-by-recovery`, or `v1:wait-timed-out` (`JobFailureFingerprints.WaitTimedOut`, workflow wait timeout).
+- **Fixed causes.** A failure the store writes without an exception stores a constant from `JobFailureFingerprints`: `v1:node-not-alive` (dead-node sweep, `MarkFailed`), `v1:lease-lapsed` (lapsed-lease sweep, `MarkFailed`), `v1:interrupted-by-shutdown` (a graceful stop settled a `MarkFailed` run), `v1:retry-budget-exhausted-by-recovery`, `v1:wait-timed-out` (`JobFailureFingerprints.WaitTimedOut`, workflow wait timeout), `v1:compensation-attempt-timed-out` (`JobFailureFingerprints.CompensationAttemptTimedOut`, undo attempt exceeded `AttemptTimeout`), or `v1:dispatch-grace-expired` (`JobFailureFingerprints.DispatchGraceExpired`, workflow member unclaimed past `WorkflowDispatchGrace`).
 - **Versioned.** A change to the algorithm is a new prefix. Rows under an older version keep their groups until they age out.
 - **Bounds.** The column holds at most `JobFailureFingerprints.MaxLength` (64) characters. The stored exception text is JSON with the outer exception's type and message, its frames, and up to five inner exceptions, at most 4,096 characters, with the message capped at 1,024. Cut text ends with `… [truncated]`. When `AddHeadlessRedaction()` registers a text redactor, the message and frames are masked before they are stored and truncated, and so are a terminated run's reason and the node's host exception that the dashboard shows.
 

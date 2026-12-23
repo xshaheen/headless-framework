@@ -135,6 +135,44 @@ public sealed class SignedUrlEndpointTests : TestBase
     }
 
     [Fact]
+    public async Task should_serve_a_url_until_exactly_the_returned_expiry()
+    {
+        // given: the token keeps whole milliseconds, so the clock carries a finer part for it to drop.
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken);
+        await _UploadAsync(app.DefaultStorage, _Report, "report-bytes");
+        app.Time.Advance(TimeSpan.FromMicroseconds(700));
+        var presigned = await _Presigned(app.DefaultStorage)
+            .GetPresignedDownloadUrlWithExpiryAsync(_Report, _Expiry, cancellationToken: AbortToken);
+        using var client = app.CreateClient();
+
+        // when
+        app.Time.SetUtcNow(presigned.ExpiresAt.AddTicks(-1));
+        using var before = await client.GetAsync(presigned.Url, AbortToken);
+        app.Time.SetUtcNow(presigned.ExpiresAt);
+        using var atExpiry = await client.GetAsync(presigned.Url, AbortToken);
+
+        // then
+        before.StatusCode.Should().Be(HttpStatusCode.OK);
+        atExpiry.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task should_return_the_signed_expiry_when_minting_an_upload_url()
+    {
+        await using var app = await SignedUrlTestApp.StartAsync(AbortToken);
+        var presigned = await _Presigned(app.DefaultStorage)
+            .GetPresignedUploadUrlWithExpiryAsync(_Report, _Expiry, cancellationToken: AbortToken);
+        using var client = app.CreateClient();
+        using var body = new StringContent("report-bytes");
+
+        app.Time.SetUtcNow(presigned.ExpiresAt.AddTicks(-1));
+        using var response = await client.PutAsync(presigned.Url, body, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        presigned.ExpiresAt.Should().Be(new DateTimeOffset(2026, 9, 26, 10, 15, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
     public async Task should_return_not_found_when_blob_does_not_exist()
     {
         await using var app = await SignedUrlTestApp.StartAsync(AbortToken);

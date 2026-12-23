@@ -188,9 +188,36 @@ internal static class JobsClaimedWrite
         {
             set.Value(nameof(TimeJobEntity.Status), JobStatus.Idle);
 
+            if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+            {
+                set.Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+            }
+
             if (retryAfter is { } remaining)
             {
                 set.DatabaseNowPlus(nameof(TimeJobEntity.ExecutionTime), remaining);
+                if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+                {
+                    var workflowCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+                    var fnCol = set.Column(nameof(TimeJobEntity.Function));
+                    var eligibleCol = set.Column(nameof(TimeJobEntity.EligibleAt));
+                    var eligibleNow = set.DatabaseNowSql(nameof(TimeJobEntity.EligibleAt), remaining);
+                    set.Expression(
+                        nameof(TimeJobEntity.EligibleAt),
+                        $"CASE WHEN {workflowCol} IS NOT NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND {fnCol} <> '{JobContract.WorkflowWaitFunction}' THEN {eligibleNow} ELSE {eligibleCol} END"
+                    );
+                }
+            }
+            else if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+            {
+                var workflowCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+                var fnCol = set.Column(nameof(TimeJobEntity.Function));
+                var eligibleCol = set.Column(nameof(TimeJobEntity.EligibleAt));
+                var eligibleNow = set.DatabaseNowSql(nameof(TimeJobEntity.EligibleAt));
+                set.Expression(
+                    nameof(TimeJobEntity.EligibleAt),
+                    $"CASE WHEN {workflowCol} IS NOT NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND {fnCol} <> '{JobContract.WorkflowWaitFunction}' THEN {eligibleNow} ELSE {eligibleCol} END"
+                );
             }
 
             set.DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
@@ -245,6 +272,11 @@ internal static class JobsClaimedWrite
                 .Value(nameof(TimeJobEntity.SkippedReason), reason);
         }
 
+        if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            set.Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+        }
+
         set.DatabaseNow(nameof(TimeJobEntity.ExecutedAt)).DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
 
         if (!settleCancelledWorkflowOrGroup)
@@ -296,6 +328,10 @@ internal static class JobsClaimedWrite
             .Value(nameof(TimeJobEntity.Status), JobStatus.Cancelled)
             .DatabaseNow(nameof(TimeJobEntity.ExecutedAt))
             .DatabaseNow(nameof(TimeJobEntity.UpdatedAt));
+        if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            cancelSet.Value(nameof(TimeJobEntity.AttemptStartedAt), value: null);
+        }
 
         var settled = await FencedRows
             .SettleAsync(
@@ -338,7 +374,8 @@ internal static class JobsClaimedWrite
         FencedRow<Guid> row,
         TimeSpan duration,
         bool readCancellation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TimeSpan? workflowCancellationGrace = null
     )
         where TEntity : class
     {
@@ -349,12 +386,86 @@ internal static class JobsClaimedWrite
         var id = set.Parameter(nameof(TimeJobEntity.Id), row.Key);
         var generation = set.LeaseParameter(nameof(RowLeaseSnapshot.Generation), row.Generation);
         var running = set.Parameter(nameof(TimeJobEntity.Status), JobStatus.InProgress);
-        var deadline = dialect.ShiftByDuration(SqlDialectTokens.Now, _RenewDurationParameter);
+        var baseDeadline = dialect.ShiftByDuration(SqlDialectTokens.Now, _RenewDurationParameter);
         var projected = readCancellation ? set.Column(nameof(TimeJobEntity.CancelRequested)) : columns.Id;
         var where =
             $"{columns.Id} = {id} AND {columns.Generation} = {generation}"
             + $" AND {columns.State} = {_ActiveLiteral} AND {columns.ExpiresAt} > {SqlDialectTokens.Now}"
             + $" AND {set.Column(nameof(TimeJobEntity.Status))} = {running}";
+        var deadline = baseDeadline;
+
+        if (typeof(TimeJobEntity).IsAssignableFrom(typeof(TEntity)))
+        {
+            var provider = context.Database.ProviderName;
+            var workflowCol = set.Column(nameof(TimeJobEntity.WorkflowId));
+            var cancelReqCol = set.Column(nameof(TimeJobEntity.CancelRequested));
+            var cancelAtCol = set.Column(nameof(TimeJobEntity.CancelRequestedAt));
+            var compStepCol = set.Column(nameof(TimeJobEntity.CompensationForStepId));
+            var compTimeoutCol = set.Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks));
+            var attemptStartCol = set.Column(nameof(TimeJobEntity.AttemptStartedAt));
+            var isTrue = set.Parameter(nameof(TimeJobEntity.CancelRequested), value: true);
+            var grace = workflowCancellationGrace ?? JobValueLimits.DefaultWorkflowCancellationGrace;
+            var graceTicks = grace.Ticks;
+
+            var cancelCond = $"{workflowCol} IS NOT NULL AND {cancelReqCol} = {isTrue} AND {cancelAtCol} IS NOT NULL";
+            var attemptCond =
+                $"{compStepCol} IS NOT NULL AND {compTimeoutCol} IS NOT NULL AND {compTimeoutCol} > 0 AND {attemptStartCol} IS NOT NULL";
+
+            if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
+            {
+                var cancelCutoff =
+                    $"({cancelAtCol} + ({graceTicks.ToString(CultureInfo.InvariantCulture)} / 10.0) * INTERVAL '1 microsecond')";
+                var attemptCutoff = $"({attemptStartCol} + ({compTimeoutCol} / 10.0) * INTERVAL '1 microsecond')";
+                where +=
+                    $" AND NOT ({cancelCond} AND {SqlDialectTokens.Now} >= {cancelCutoff})"
+                    + $" AND NOT ({attemptCond} AND {SqlDialectTokens.Now} >= {attemptCutoff})";
+                deadline =
+                    $"LEAST({baseDeadline}, "
+                    + $"CASE WHEN {cancelCond} THEN {cancelCutoff} ELSE {baseDeadline} END, "
+                    + $"CASE WHEN {attemptCond} THEN {attemptCutoff} ELSE {baseDeadline} END)";
+            }
+            else if (string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
+            {
+                var graceDays = (graceTicks / TimeSpan.TicksPerDay).ToString(CultureInfo.InvariantCulture);
+                var graceRemMs = (graceTicks % TimeSpan.TicksPerDay / TimeSpan.TicksPerMillisecond).ToString(
+                    CultureInfo.InvariantCulture
+                );
+                var graceRemNs = (graceTicks % TimeSpan.TicksPerMillisecond * 100).ToString(
+                    CultureInfo.InvariantCulture
+                );
+                var cancelCutoff =
+                    $"DATEADD(nanosecond, {graceRemNs}, DATEADD(millisecond, {graceRemMs}, DATEADD(day, {graceDays}, {cancelAtCol})))";
+                var attemptCutoff =
+                    $"DATEADD(nanosecond, CAST(({compTimeoutCol} % 10000) * 100 AS int), "
+                    + $"DATEADD(millisecond, CAST(({compTimeoutCol} % 864000000000) / 10000 AS int), "
+                    + $"DATEADD(day, CAST({compTimeoutCol} / 864000000000 AS int), {attemptStartCol})))";
+                where +=
+                    $" AND NOT ({cancelCond} AND {SqlDialectTokens.Now} >= {cancelCutoff})"
+                    + $" AND NOT ({attemptCond} AND {SqlDialectTokens.Now} >= {attemptCutoff})";
+                var afterCancel =
+                    $"CASE WHEN {cancelCond} AND {cancelCutoff} < {baseDeadline} THEN {cancelCutoff} ELSE {baseDeadline} END";
+                deadline =
+                    $"CASE WHEN {attemptCond} AND {attemptCutoff} < ({afterCancel}) THEN {attemptCutoff} ELSE ({afterCancel}) END";
+            }
+            else if (string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+            {
+                var nowTicks = set.DatabaseNowSql(nameof(TimeJobEntity.AttemptStartedAt));
+                var cancelCutoffTicks = $"({cancelAtCol} + {graceTicks.ToString(CultureInfo.InvariantCulture)})";
+                var attemptCutoffTicks = $"({attemptStartCol} + {compTimeoutCol})";
+                var cancelCutoffText =
+                    $"(strftime('%Y-%m-%d %H:%M:%f', ({cancelCutoffTicks} - 621355968000000000) / 10000000.0, 'unixepoch') || '000+00:00')";
+                var attemptCutoffText =
+                    $"(strftime('%Y-%m-%d %H:%M:%f', ({attemptCutoffTicks} - 621355968000000000) / 10000000.0, 'unixepoch') || '000+00:00')";
+                where +=
+                    $" AND NOT ({cancelCond} AND {nowTicks} >= {cancelCutoffTicks})"
+                    + $" AND NOT ({attemptCond} AND {nowTicks} >= {attemptCutoffTicks})";
+                deadline =
+                    $"MIN({baseDeadline}, "
+                    + $"CASE WHEN {cancelCond} THEN {cancelCutoffText} ELSE {baseDeadline} END, "
+                    + $"CASE WHEN {attemptCond} THEN {attemptCutoffText} ELSE {baseDeadline} END)";
+            }
+        }
+
         var sql = JobsSqlDialects.UsesReturning(context)
             ? $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} WHERE {where} RETURNING {projected};"
             : $"UPDATE {columns.Table} SET {columns.ExpiresAt} = {deadline} OUTPUT inserted.{projected} WHERE {where};";

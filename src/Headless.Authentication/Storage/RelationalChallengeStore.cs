@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
+using Headless.UnitOfWork;
 
 namespace Headless.Authentication;
 
@@ -15,13 +16,16 @@ namespace Headless.Authentication;
 /// and performs attempt increment and consumption in one atomic SQL statement.
 /// </summary>
 #pragma warning disable CA2100 // SQL text comes from ISqlDialect over validated schema/table names; all values are parameters.
-internal sealed class RelationalChallengeStore : IChallengeStore
+internal sealed class RelationalChallengeStore : IEnlistableChallengeStore
 {
     private static readonly ReadOnlyMemory<byte> _ReplaySentinelHash = Enumerable.Repeat((byte)0x5A, 32).ToArray();
+
+    private const string _Operation = "authentication challenge";
 
     private readonly ISqlDialect _dialect;
     private readonly RelationalAuthenticationOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly string _packageName;
     private readonly string _table;
     private readonly ChallengeColumns _c;
     private readonly string _insertSql;
@@ -43,12 +47,14 @@ internal sealed class RelationalChallengeStore : IChallengeStore
     public RelationalChallengeStore(
         ISqlDialect dialect,
         RelationalAuthenticationOptions options,
-        TimeProvider timeProvider
+        TimeProvider timeProvider,
+        string packageName
     )
     {
         _dialect = Argument.IsNotNull(dialect);
         _options = Argument.IsNotNull(options);
         _timeProvider = Argument.IsNotNull(timeProvider);
+        _packageName = Argument.IsNotNullOrWhiteSpace(packageName);
 
         _table = dialect.Qualify(options.Schema, options.ChallengesTableName);
         _c = new ChallengeColumns(dialect);
@@ -139,20 +145,24 @@ internal sealed class RelationalChallengeStore : IChallengeStore
             )
         );
 
+        // On a small table SQL Server prefers a heap scan, which waits on every row an open unit of work has written.
+        // Seeking keeps a revoke waiting only on the challenges it is about. SQL Server refuses the hint on the UPDATE
+        // target itself, so the table is named again in a FROM clause.
+        var revoke = string.Equals(dialect.DisplayName, "PostgreSQL", StringComparison.OrdinalIgnoreCase)
+            ? $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now} "
+            : $"UPDATE t SET {c.RevokedAt} = {SqlDialectTokens.Now} FROM {_table} AS t WITH (FORCESEEK) ";
         var activePredicate = $"{c.ConsumedAt} IS NULL AND {c.RevokedAt} IS NULL";
 
         // Exact tenant match used when CreateAsync invalidates earlier challenges for the same (purpose, target, tenant).
         _invalidateExactWithTenantSql = dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now} "
-                    + $"WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} = @TenantId AND {activePredicate};"
+                $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} = @TenantId AND {activePredicate};"
             )
         );
 
         _invalidateExactNullTenantSql = dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now} "
-                    + $"WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} IS NULL AND {activePredicate};"
+                $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {c.TenantId} IS NULL AND {activePredicate};"
             )
         );
 
@@ -160,22 +170,19 @@ internal sealed class RelationalChallengeStore : IChallengeStore
         _revokeByTargetWithTenantSql = _invalidateExactWithTenantSql;
         _revokeByTargetAllTenantsSql = dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now} "
-                    + $"WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {activePredicate};"
+                $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.Target} = @Target AND {activePredicate};"
             )
         );
 
         _revokeBySubjectWithTenantSql = dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now} "
-                    + $"WHERE {c.Purpose} = @Purpose AND {c.SubjectId} = @SubjectId AND {c.TenantId} = @TenantId AND {activePredicate};"
+                $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.SubjectId} = @SubjectId AND {c.SubjectId} IS NOT NULL AND {c.TenantId} = @TenantId AND {activePredicate};"
             )
         );
 
         _revokeBySubjectAllTenantsSql = dialect.Render(
             new SqlClockedStatement(
-                $"UPDATE {_table} SET {c.RevokedAt} = {SqlDialectTokens.Now} "
-                    + $"WHERE {c.Purpose} = @Purpose AND {c.SubjectId} = @SubjectId AND {activePredicate};"
+                $"{revoke}WHERE {c.Purpose} = @Purpose AND {c.SubjectId} = @SubjectId AND {c.SubjectId} IS NOT NULL AND {activePredicate};"
             )
         );
 
@@ -241,107 +248,112 @@ internal sealed class RelationalChallengeStore : IChallengeStore
 
         return _RunAsync(
             "auth.challenge.create",
-            async (connection, transaction, ct) =>
+            (connection, transaction, ct) => _CreateAsync(connection, transaction, request, ct),
+            cancellationToken
+        );
+    }
+
+    private async Task<ChallengeRecord> _CreateAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        ChallengeStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        if (request.InvalidateExistingForTarget)
+        {
+            var sql = request.TenantId is not null ? _invalidateExactWithTenantSql : _invalidateExactNullTenantSql;
+            await using var inv = _Command(connection, transaction, sql);
+            _dialect.AddParameter(
+                inv,
+                "Purpose",
+                SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+                request.Purpose
+            );
+            _dialect.AddParameter(
+                inv,
+                "Target",
+                SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
+                request.Target
+            );
+
+            if (request.TenantId is not null)
             {
-                if (request.InvalidateExistingForTarget)
-                {
-                    var sql = request.TenantId is not null
-                        ? _invalidateExactWithTenantSql
-                        : _invalidateExactNullTenantSql;
-                    await using var inv = _Command(connection, transaction, sql);
-                    _dialect.AddParameter(
-                        inv,
-                        "Purpose",
-                        SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
-                        request.Purpose
-                    );
-                    _dialect.AddParameter(
-                        inv,
-                        "Target",
-                        SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
-                        request.Target
-                    );
-
-                    if (request.TenantId is not null)
-                    {
-                        _dialect.AddParameter(
-                            inv,
-                            "TenantId",
-                            SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
-                            request.TenantId
-                        );
-                    }
-
-                    await inv.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-                }
-
-                var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(request.Metadata);
-
-                await using var command = _Command(connection, transaction, _insertSql);
-                _dialect.AddParameter(command, "ChallengeId", SqlColumnType.Guid, request.ChallengeId);
                 _dialect.AddParameter(
-                    command,
+                    inv,
                     "TenantId",
                     SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
                     request.TenantId
                 );
-                _dialect.AddParameter(
-                    command,
-                    "Purpose",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
-                    request.Purpose
-                );
-                _dialect.AddParameter(
-                    command,
-                    "Target",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
-                    request.Target
-                );
-                _dialect.AddParameter(
-                    command,
-                    "SubjectId",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
-                    request.SubjectId
-                );
-                _dialect.AddParameter(command, "SecretHash", SqlColumnType.FixedBinary(32), request.SecretHash);
-                _dialect.AddParameter(
-                    command,
-                    "KeyId",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.KeyIdMaxLength),
-                    request.KeyId
-                );
-                _dialect.AddParameter(command, "MaxAttempts", SqlColumnType.Int32, request.MaxAttempts);
-                _dialect.AddDuration(command, "TimeToLive", request.TimeToLive);
-                _dialect.AddParameter(command, "MetadataJson", SqlColumnType.Json, metadataJson);
+            }
 
-                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            await inv.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-                if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                {
-                    throw new InvalidOperationException("Challenge insert returned no row.");
-                }
+        var metadataJson = AuthenticationJsonSerializer.SerializeMetadata(request.Metadata);
 
-                var createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, ct).ConfigureAwait(false);
-                var expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, ct).ConfigureAwait(false);
-
-                return new ChallengeRecord
-                {
-                    ChallengeId = request.ChallengeId,
-                    TenantId = request.TenantId,
-                    Purpose = request.Purpose,
-                    Target = request.Target,
-                    SubjectId = request.SubjectId,
-                    Attempts = 0,
-                    MaxAttempts = request.MaxAttempts,
-                    CreatedAt = createdAt,
-                    ExpiresAt = expiresAt,
-                    ConsumedAt = null,
-                    RevokedAt = null,
-                    Metadata = request.Metadata,
-                };
-            },
-            cancellationToken
+        await using var command = _Command(connection, transaction, _insertSql);
+        _dialect.AddParameter(command, "ChallengeId", SqlColumnType.Guid, request.ChallengeId);
+        _dialect.AddParameter(
+            command,
+            "TenantId",
+            SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
+            request.TenantId
         );
+        _dialect.AddParameter(
+            command,
+            "Purpose",
+            SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+            request.Purpose
+        );
+        _dialect.AddParameter(
+            command,
+            "Target",
+            SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
+            request.Target
+        );
+        _dialect.AddParameter(
+            command,
+            "SubjectId",
+            SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
+            request.SubjectId
+        );
+        _dialect.AddParameter(command, "SecretHash", SqlColumnType.FixedBinary(32), request.SecretHash);
+        _dialect.AddParameter(
+            command,
+            "KeyId",
+            SqlColumnType.KeyText(ChallengeFieldLimits.KeyIdMaxLength),
+            request.KeyId
+        );
+        _dialect.AddParameter(command, "MaxAttempts", SqlColumnType.Int32, request.MaxAttempts);
+        _dialect.AddDuration(command, "TimeToLive", request.TimeToLive);
+        _dialect.AddParameter(command, "MetadataJson", SqlColumnType.Json, metadataJson);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("Challenge insert returned no row.");
+        }
+
+        var createdAt = await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken).ConfigureAwait(false);
+        var expiresAt = await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken).ConfigureAwait(false);
+
+        return new ChallengeRecord
+        {
+            ChallengeId = request.ChallengeId,
+            TenantId = request.TenantId,
+            Purpose = request.Purpose,
+            Target = request.Target,
+            SubjectId = request.SubjectId,
+            Attempts = 0,
+            MaxAttempts = request.MaxAttempts,
+            CreatedAt = createdAt,
+            ExpiresAt = expiresAt,
+            ConsumedAt = null,
+            RevokedAt = null,
+            Metadata = request.Metadata,
+        };
     }
 
     public Task<ChallengeVerifyResult> VerifyAndConsumeAsync(
@@ -566,37 +578,42 @@ internal sealed class RelationalChallengeStore : IChallengeStore
     {
         return _RunAsync(
             "auth.challenge.revoke_by_target",
-            async (connection, transaction, ct) =>
-            {
-                var sql = tenantId is not null ? _revokeByTargetWithTenantSql : _revokeByTargetAllTenantsSql;
-                await using var command = _Command(connection, transaction, sql);
-                _dialect.AddParameter(
-                    command,
-                    "Purpose",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
-                    purpose
-                );
-                _dialect.AddParameter(
-                    command,
-                    "Target",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength),
-                    target
-                );
-
-                if (tenantId is not null)
-                {
-                    _dialect.AddParameter(
-                        command,
-                        "TenantId",
-                        SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
-                        tenantId
-                    );
-                }
-
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            },
+            (connection, transaction, ct) =>
+                _RevokeByTargetAsync(connection, transaction, purpose, target, tenantId, ct),
             cancellationToken
         );
+    }
+
+    private async Task<int> _RevokeByTargetAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string purpose,
+        string target,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
+    {
+        var sql = tenantId is not null ? _revokeByTargetWithTenantSql : _revokeByTargetAllTenantsSql;
+        await using var command = _Command(connection, transaction, sql);
+        _dialect.AddParameter(
+            command,
+            "Purpose",
+            SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+            purpose
+        );
+        _dialect.AddParameter(command, "Target", SqlColumnType.KeyText(ChallengeFieldLimits.TargetMaxLength), target);
+
+        if (tenantId is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "TenantId",
+                SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
+                tenantId
+            );
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public Task<int> RevokeBySubjectAsync(
@@ -608,37 +625,47 @@ internal sealed class RelationalChallengeStore : IChallengeStore
     {
         return _RunAsync(
             "auth.challenge.revoke_by_subject",
-            async (connection, transaction, ct) =>
-            {
-                var sql = tenantId is not null ? _revokeBySubjectWithTenantSql : _revokeBySubjectAllTenantsSql;
-                await using var command = _Command(connection, transaction, sql);
-                _dialect.AddParameter(
-                    command,
-                    "Purpose",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
-                    purpose
-                );
-                _dialect.AddParameter(
-                    command,
-                    "SubjectId",
-                    SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
-                    subjectId
-                );
-
-                if (tenantId is not null)
-                {
-                    _dialect.AddParameter(
-                        command,
-                        "TenantId",
-                        SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
-                        tenantId
-                    );
-                }
-
-                return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            },
+            (connection, transaction, ct) =>
+                _RevokeBySubjectAsync(connection, transaction, purpose, subjectId, tenantId, ct),
             cancellationToken
         );
+    }
+
+    private async Task<int> _RevokeBySubjectAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string purpose,
+        string subjectId,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
+    {
+        var sql = tenantId is not null ? _revokeBySubjectWithTenantSql : _revokeBySubjectAllTenantsSql;
+        await using var command = _Command(connection, transaction, sql);
+        _dialect.AddParameter(
+            command,
+            "Purpose",
+            SqlColumnType.KeyText(ChallengeFieldLimits.PurposeMaxLength),
+            purpose
+        );
+        _dialect.AddParameter(
+            command,
+            "SubjectId",
+            SqlColumnType.KeyText(ChallengeFieldLimits.SubjectIdMaxLength),
+            subjectId
+        );
+
+        if (tenantId is not null)
+        {
+            _dialect.AddParameter(
+                command,
+                "TenantId",
+                SqlColumnType.KeyText(ChallengeFieldLimits.TenantIdMaxLength),
+                tenantId
+            );
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public Task<bool> TryAcquireReplayMarkerAsync(
@@ -933,6 +960,71 @@ internal sealed class RelationalChallengeStore : IChallengeStore
             RevokedAt = revokedAt,
             Metadata = AuthenticationJsonSerializer.DeserializeMetadata(metadataJson),
         };
+    }
+
+    public void ValidateEnlistment(IUnitOfWork unitOfWork)
+    {
+        var (connection, _) = _RequireLive(unitOfWork);
+
+        RelationalEnlistment.RequireSameDatabase(
+            unitOfWork,
+            this,
+            static store => store._dialect.CreateConnection(store._options.ConnectionString),
+            connection,
+            _packageName,
+            _Operation
+        );
+    }
+
+    public async Task<ChallengeRecord> CreateEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        ChallengeStoreCreateRequest request,
+        CancellationToken cancellationToken
+    )
+    {
+        Argument.IsNotNull(request);
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _CreateAsync(connection, transaction, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<int> RevokeByTargetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string purpose,
+        string target,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _RevokeByTargetAsync(connection, transaction, purpose, target, tenantId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<int> RevokeBySubjectEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        string purpose,
+        string subjectId,
+        string? tenantId,
+        CancellationToken cancellationToken
+    )
+    {
+        var (connection, transaction) = _RequireLive(unitOfWork);
+
+        return await _RevokeBySubjectAsync(connection, transaction, purpose, subjectId, tenantId, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private (DbConnection Connection, DbTransaction Transaction) _RequireLive(IUnitOfWork unitOfWork)
+    {
+        return RelationalEnlistment.RequireLive(
+            unitOfWork,
+            _dialect.ConnectionType,
+            _dialect.TransactionType,
+            _packageName,
+            _Operation
+        );
     }
 
     private async Task<T> _RunReadAsync<T>(

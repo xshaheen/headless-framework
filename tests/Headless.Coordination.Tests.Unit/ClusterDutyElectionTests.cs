@@ -194,6 +194,73 @@ public sealed class ClusterDutyElectionTests : TestBase
             .BeLessThanOrEqualTo(stoppedAt + options.SuspicionThreshold + options.HeartbeatInterval + _Interval);
     }
 
+    [Theory]
+    [InlineData("duty-0")]
+    [InlineData("duty-1")]
+    [InlineData("duty-2")]
+    public async Task should_read_the_holder_from_the_snapshot_as_the_host_that_runs_the_duty(string dutyName)
+    {
+        // given
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, dutyName, "node-a", "node-b", "node-c");
+        await cluster.RunAsync(loops, 2 * _Interval, AbortToken);
+
+        // when
+        var runs = await cluster.RunAsync(loops, 3 * _Interval, AbortToken);
+        var holder = ClusterDutyRank.Holder(dutyName, await cluster.Store.ReadLivenessAsync(AbortToken));
+
+        // then
+        runs.Should().NotBeEmpty().And.OnlyContain(run => run.Host.Identity == holder);
+
+        // when the holder's process stops and the store no longer reads it as alive
+        var stopped = loops.Single(loop => loop.Host.Identity == holder);
+        stopped.Host.Running = false;
+        stopped.Mode = DutyLoopMode.Hung;
+        await cluster.RunAsync(loops, 2 * _Interval, AbortToken);
+        var runsAfter = await cluster.RunAsync(loops, 3 * _Interval, AbortToken);
+        var holderAfter = ClusterDutyRank.Holder(dutyName, await cluster.Store.ReadLivenessAsync(AbortToken));
+
+        // then
+        holderAfter.Should().NotBeNull().And.NotBe(holder);
+        runsAfter.Should().NotBeEmpty().And.OnlyContain(run => run.Host.Identity == holderAfter);
+    }
+
+    [Fact]
+    public async Task should_keep_naming_a_hung_host_as_the_holder_while_another_host_runs_the_duty()
+    {
+        // given
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, _Duty, "node-a", "node-b", "node-c");
+        var ranked = _RankedHosts(cluster, _Duty);
+        await cluster.RunAsync(loops, 2 * _Interval, AbortToken);
+        loops.Single(loop => loop.Host == ranked[0]).Mode = DutyLoopMode.Hung;
+
+        // when
+        var runs = await cluster.RunAsync(loops, 10 * _Interval, AbortToken);
+        var holder = ClusterDutyRank.Holder(_Duty, await cluster.Store.ReadLivenessAsync(AbortToken));
+
+        // then
+        runs.Should().NotBeEmpty().And.OnlyContain(run => run.Host == ranked[1]);
+        holder.Should().Be(ranked[0].Identity);
+    }
+
+    [Fact]
+    public async Task should_read_no_holder_when_no_alive_host_declares_the_duty()
+    {
+        // given
+        using var cluster = new DutyElectionCluster();
+        var loops = await _DeclareOnAsync(cluster, _Duty, "node-a", "node-b");
+        await cluster.RunAsync(loops, _Interval, AbortToken);
+
+        // when every host stops beating
+        cluster.Advance(cluster.Options.SuspicionThreshold + TimeSpan.FromSeconds(1));
+        var snapshot = await cluster.Store.ReadLivenessAsync(AbortToken);
+
+        // then
+        snapshot.Should().OnlyContain(node => node.DutyAges.ContainsKey(_Duty));
+        ClusterDutyRank.Holder(_Duty, snapshot).Should().BeNull();
+    }
+
     [Fact]
     public async Task should_run_when_the_host_does_not_heartbeat_even_though_its_snapshot_is_fresh()
     {

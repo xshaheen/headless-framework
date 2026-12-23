@@ -118,21 +118,27 @@ internal sealed class JobsRowSet
     public string DatabaseNowSql(string propertyName, TimeSpan offset = default)
     {
         var (_, mapping, columnType) = _Property(propertyName);
-        var isDateTimeOffset = mapping.ClrType == typeof(DateTimeOffset);
+        var clrType = Nullable.GetUnderlyingType(mapping.ClrType) ?? mapping.ClrType;
+        var isDateTimeOffset = clrType == typeof(DateTimeOffset);
         // Whole milliseconds, rendered invariant: the offset is a computed number, never caller text.
         var milliseconds = (long)Math.Round(offset.TotalMilliseconds, MidpointRounding.ToEven);
         var ms = milliseconds.ToString(CultureInfo.InvariantCulture);
 
         if (_provider is JobsSqlDialects.Sqlite)
         {
-            // EF Core's SQLite provider stores a DateTime as trimmed text and a DateTimeOffset with explicit +00:00
-            // offset so stamps sort and round-trip with the values EF Core writes.
+            // EF Core's SQLite provider stores a DateTime as trimmed text, an unconverted DateTimeOffset with explicit
+            // +00:00 offset, and converted workflow DateTimeOffset columns as UTC ticks (INTEGER).
             var modifier =
                 milliseconds == 0
                     ? string.Empty
                     : ", '"
                         + (milliseconds / 1000m).ToString("+0.###;-0.###", CultureInfo.InvariantCulture)
                         + " seconds'";
+
+            if (isDateTimeOffset && mapping.Converter?.ProviderClrType == typeof(long))
+            {
+                return $"((CAST((julianday('now'{modifier}) - 2440587.5) * 86400000 AS INTEGER) * 10000) + 621355968000000000)";
+            }
 
             return isDateTimeOffset
                 ? $"(strftime('%Y-%m-%d %H:%M:%f', 'now'{modifier}) || '000+00:00')"

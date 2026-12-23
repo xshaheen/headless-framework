@@ -395,6 +395,12 @@ function attentionPath(item: AttentionItem) {
     return `/jobs/runs?status=Failed&function=${encodeURIComponent(fn)}&fingerprint=${encodeURIComponent(scope.fingerprint)}`
   }
 
+  if (item.target?.kind === 'workflow') {
+    return item.target.id === 'compensation-failed'
+      ? '/jobs/workflows?status=CompensationFailed'
+      : `/jobs/workflows/${encodeURIComponent(item.target.id)}`
+  }
+
   return item.target?.kind === 'function'
     ? `/jobs/functions/${encodeURIComponent(item.target.id)}`
     : '/jobs/runs?status=Failed'

@@ -6,8 +6,8 @@ namespace Tests.Fakes;
 
 /// <summary>
 /// Concrete <see cref="DatabaseConnection"/> over a <see cref="FakeDbConnection"/> for exercising
-/// <c>ConnectionMonitor</c> in isolation. <see cref="SleepAsync"/> mirrors a real provider's server-side sleep by
-/// routing the supplied executor through a command, so the monitoring probe is observable on the fake connection.
+/// <c>ConnectionMonitor</c> in isolation. The monitor's probe query runs on the fake connection, and
+/// <see cref="WaitWhileIdleHandler"/> stands in for the wait between probes.
 /// </summary>
 internal sealed class TestDatabaseConnection(
     FakeDbConnection connection,
@@ -17,7 +17,7 @@ internal sealed class TestDatabaseConnection(
 {
     public FakeDbConnection Fake { get; } = connection;
 
-    public override bool ShouldPrepareCommands => false;
+    public override bool ShouldPrepareCommands => true;
 
     protected override void ClearPool() { }
 
@@ -26,15 +26,14 @@ internal sealed class TestDatabaseConnection(
         return exception is OperationCanceledException;
     }
 
-    public override async Task SleepAsync(
-        TimeSpan sleepTime,
-        Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-        CancellationToken cancellationToken
-    )
-    {
-        using var command = CreateCommand();
-        command.SetCommandText("SELECT 1 /* monitoring probe */");
+    /// <summary>
+    /// The monitor's idle wait. Returns at once by default, so the monitor goes straight to its probe query; a test sets
+    /// it to hold the wait open.
+    /// </summary>
+    public Func<CancellationToken, Task>? WaitWhileIdleHandler { get; set; }
 
-        await executor(command, cancellationToken).ConfigureAwait(false);
+    public override Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        return WaitWhileIdleHandler?.Invoke(cancellationToken) ?? Task.CompletedTask;
     }
 }

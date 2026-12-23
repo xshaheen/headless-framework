@@ -87,6 +87,26 @@ export interface NodeDetail {
   events: MembershipEvent[]
 }
 
+/** One node that declares a duty. */
+export interface DutyNode {
+  id: string
+  state: NodeState
+  isHolder: boolean
+  /** A node that never ran the duty reports a starting age, so this is then not a real run. */
+  lastProgressAt: string
+}
+
+export interface ClusterDuty {
+  /** The duty's name, as the row id. */
+  id: string
+  name: string
+  /** The node the election picks, or `null` while no alive node declares the duty. */
+  holder: string | null
+  lastProgressNode: string
+  lastProgressAt: string
+  nodes: DutyNode[]
+}
+
 export interface EventLog {
   observer: string
   clock: string
@@ -219,6 +239,29 @@ export function readNodeDetail(value: unknown): NodeDetail {
       }
     }),
     events: list(item.events, 'node events', readEvent),
+  }
+}
+
+export function readDuty(value: unknown): ClusterDuty {
+  const item = record(value, 'duty')
+  const name = text(item.name, 'duty name')
+
+  return {
+    id: name,
+    name,
+    holder: optionalText(item.holder, 'duty holder'),
+    lastProgressNode: text(item.lastProgressNode, 'last progress node'),
+    lastProgressAt: text(item.lastProgressAt, 'last progress'),
+    nodes: list(item.nodes, 'duty nodes', (entry) => {
+      const node = record(entry, 'duty node')
+
+      return {
+        id: text(node.id, 'duty node id'),
+        state: oneOf(nodeStates, node.state, 'duty node state'),
+        isHolder: flag(node.isHolder, 'holder flag'),
+        lastProgressAt: text(node.lastProgressAt, 'node progress'),
+      }
+    }),
   }
 }
 
@@ -377,6 +420,19 @@ export function useNodeDetail(id: string | undefined) {
     queryFn: () => read(api, `cluster/nodes/${encodeURIComponent(id ?? '')}`, readNodeDetail),
     enabled: id !== undefined,
     retry: false,
+  })
+}
+
+/** Every declared duty; refetched as the nodes are, because its progress moves with their heartbeats. */
+export function useDuties(enabled: boolean, interval: number | false) {
+  const { api } = useDashboard()
+  const isPaused = useStreamPaused()
+
+  return useQuery({
+    queryKey: [...queryKeys.nodes, 'duties'],
+    queryFn: () => read(api, 'cluster/duties', (value) => list(record(value, 'duty list').items, 'duties', readDuty)),
+    enabled,
+    refetchInterval: isPaused ? false : interval,
   })
 }
 

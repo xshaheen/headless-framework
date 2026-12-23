@@ -9,6 +9,7 @@
     <InternalsVisibleTo Include="Headless.Coordination.PostgreSql" />
     <InternalsVisibleTo Include="Headless.Coordination.SqlServer" />
     <InternalsVisibleTo Include="Headless.Coordination.Redis" />
+    <InternalsVisibleTo Include="Headless.Cluster.Dashboard" />
     <InternalsVisibleTo Include="Headless.Coordination.Tests.Unit" />
     <InternalsVisibleTo Include="Headless.Jobs.Composition.Tests.Unit" />
   </ItemGroup>

@@ -116,18 +116,45 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
     Task<TTimeJob> IWorkflowTimeJobManager<TTimeJob>.AddWorkflowAsync(
         TTimeJob root,
         string? workflowName,
+        IReadOnlyList<PendingStaticCompensation<TTimeJob>> staticCompensations,
         CancellationToken cancellationToken
-    ) => _core.AddWorkflowAsync(root, workflowName, unitOfWork, cancellationToken);
+    ) => _core.AddWorkflowAsync(root, workflowName, staticCompensations, unitOfWork, cancellationToken);
 
     Task<JobWorkflowRun?> IWorkflowTimeJobManager<TTimeJob>.GetWorkflowAsync(
         Guid workflowId,
         CancellationToken cancellationToken
     ) => _core.GetWorkflowAsync(workflowId, cancellationToken);
 
+    Task<IReadOnlyList<JobWorkflowEvent>?> IWorkflowTimeJobManager<TTimeJob>.GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        CancellationToken cancellationToken
+    ) => _core.GetWorkflowEventsAsync(workflowId, afterRevision, limit, cancellationToken);
+
     Task<bool> IWorkflowTimeJobManager<TTimeJob>.CancelWorkflowAsync(
         Guid workflowId,
         CancellationToken cancellationToken
     ) => _core.CancelWorkflowAsync(workflowId, cancellationToken);
+
+    Task<bool> IWorkflowTimeJobManager<TTimeJob>.ResumeCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    ) => _core.ResumeCompensationAsync(workflowId, repair, cancellationToken);
+
+    Task<bool> IWorkflowTimeJobManager<TTimeJob>.SkipCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    ) => _core.SkipCompensationAsync(workflowId, compensationJobId, repair, cancellationToken);
+
+    Task<bool> IWorkflowTimeJobManager<TTimeJob>.ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    ) => _core.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
 
     Task<JobSignalOutcome> IWorkflowTimeJobManager<TTimeJob>.SendWorkflowSignalAsync(
         string signalName,

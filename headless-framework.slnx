@@ -244,6 +244,7 @@
         <Project Path="src\Headless.Emails.Dev\Headless.Emails.Dev.csproj" />
         <Project Path="src\Headless.Emails.Mailkit\Headless.Emails.Mailkit.csproj" />
         <Project Path="src\Headless.Emails.Resend\Headless.Emails.Resend.csproj" />
+        <Project Path="src\Headless.Emails.Testing\Headless.Emails.Testing.csproj" />
     </Folder>
     <Folder Name="/Emails/Tests/">
         <Project Path="tests/Headless.Emails.Composition.Tests.Unit/Headless.Emails.Composition.Tests.Unit.csproj" />
@@ -586,6 +587,8 @@
         <Project Path="src\Headless.EntityFramework.Primitives\Headless.EntityFramework.Primitives.csproj" />
         <Project Path="src\Headless.EntityFramework\Headless.EntityFramework.csproj" />
         <Project Path="src\Headless.EntityFramework.Messaging\Headless.EntityFramework.Messaging.csproj" />
+        <Project Path="src\Headless.EntityFramework.PostgreSql\Headless.EntityFramework.PostgreSql.csproj" />
+        <Project Path="src\Headless.EntityFramework.SqlServer\Headless.EntityFramework.SqlServer.csproj" />
         <Project Path="src\Headless.EntityFramework.Testing\Headless.EntityFramework.Testing.csproj" />
     </Folder>
     <Folder Name="/Orms/Tests/">
@@ -595,6 +598,8 @@
         <Project Path="tests\Headless.EntityFramework.Messaging.Tests.Integration\Headless.EntityFramework.Messaging.Tests.Integration.csproj" />
         <Project Path="tests\Headless.EntityFramework.Messaging.Tests.Unit\Headless.EntityFramework.Messaging.Tests.Unit.csproj" />
         <Project Path="benchmarks/Headless.EntityFramework.Benchmarks/Headless.EntityFramework.Benchmarks.csproj" />
+        <Project Path="tests\Headless.EntityFramework.PostgreSql.Tests.Unit\Headless.EntityFramework.PostgreSql.Tests.Unit.csproj" />
+        <Project Path="tests\Headless.EntityFramework.SqlServer.Tests.Unit\Headless.EntityFramework.SqlServer.Tests.Unit.csproj" />
         <Project Path="tests\Headless.EntityFramework.Tests.Harness\Headless.EntityFramework.Tests.Harness.csproj" />
         <Project Path="tests\Headless.EntityFramework.Testing.Tests.Unit\Headless.EntityFramework.Testing.Tests.Unit.csproj" />
         <Project Path="tests\Headless.EntityFramework.Tests.Integration\Headless.EntityFramework.Tests.Integration.csproj" />
@@ -748,6 +753,7 @@
         <Project Path="src\Headless.Sms\Headless.Sms.csproj" />
         <Project Path="src\Headless.Sms.Dev\Headless.Sms.Dev.csproj" />
         <Project Path="src\Headless.Sms.Infobip\Headless.Sms.Infobip.csproj" />
+        <Project Path="src\Headless.Sms.Testing\Headless.Sms.Testing.csproj" />
         <Project Path="src\Headless.Sms.Twilio\Headless.Sms.Twilio.csproj" />
         <Project Path="src\Headless.Sms.VictoryLink\Headless.Sms.VictoryLink.csproj" />
         <Project Path="src\Headless.Sms.Vodafone\Headless.Sms.Vodafone.csproj" />

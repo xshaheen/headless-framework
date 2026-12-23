@@ -13,6 +13,36 @@ namespace Headless.Coordination;
 /// </summary>
 internal static class ClusterDutyRank
 {
+    /// <summary>
+    /// The node that holds <paramref name="duty"/> in <paramref name="snapshot"/>: the top-ranked alive node that
+    /// declares it, or <see langword="null"/> when none does.
+    /// </summary>
+    public static NodeIdentity? Holder(string duty, IReadOnlyList<NodeLivenessSnapshot> snapshot)
+    {
+        NodeIdentity? holder = null;
+        var holderName = "";
+        var holderScore = 0UL;
+
+        foreach (var node in snapshot)
+        {
+            if (node.State != NodeLivenessState.Alive || !node.DutyAges.ContainsKey(duty))
+            {
+                continue;
+            }
+
+            if (holder is not null && !Outranks(duty, node.Identity, holderName, holderScore))
+            {
+                continue;
+            }
+
+            holder = node.Identity;
+            holderName = node.Identity.ToString();
+            holderScore = Score(duty, holderName);
+        }
+
+        return holder;
+    }
+
     /// <summary>The number of candidates that rank above <paramref name="self"/> for <paramref name="duty"/>.</summary>
     public static int Of(string duty, NodeIdentity self, IReadOnlyList<NodeLivenessSnapshot> candidates)
     {

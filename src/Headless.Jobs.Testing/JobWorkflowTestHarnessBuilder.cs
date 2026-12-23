@@ -329,6 +329,7 @@ public sealed class JobWorkflowTestHarnessBuilder
         services.AddSingleton<JobsExecutionCancellationRegistry>();
         services.AddSingleton<JobsExecutionTaskHandler>();
 
+        lifecycleHook.AttachStubRegistry(stubRegistry);
         var serviceProvider = services.BuildServiceProvider();
         return new JobWorkflowTestHarness(serviceProvider, clock, stubRegistry, lifecycleHook);
     }

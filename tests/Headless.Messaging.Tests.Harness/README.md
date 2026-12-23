@@ -442,10 +442,10 @@ subscriber.ReceivedMessages.Should().ContainSingle(m => m.Id == message.Id);
 
 ```bash
 # One class in one project: seconds for the fast tier
-make test-class CLASS='*SimulatorBrokerFaultTests' TEST_PROJECT=tests/Headless.Messaging.Tests.Unit/Headless.Messaging.Tests.Unit.csproj
+make test-class CLASS='*SimulatorBrokerFaultTests'
 
 # Chase a flaky fault test
-make test-class CLASS='*RabbitMqNetworkFaultTests' REPEAT=5 TEST_PROJECT=tests/Headless.Messaging.RabbitMq.Tests.Integration/Headless.Messaging.RabbitMq.Tests.Integration.csproj
+make test-class CLASS='*RabbitMqNetworkFaultTests' REPEAT=5
 
 # Before a PR that touches a provider or storage package (needs Docker)
 make test-affected-integration

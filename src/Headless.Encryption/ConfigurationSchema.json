@@ -11,7 +11,7 @@
           "properties": {
             "KeyCacheDuration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets or sets how long an unwrapped data key, and a scope's active key id, stay cached. It bounds how long another host keeps using a key after ShredAsync or keeps encrypting with the previous version after RotateAsync. The default is 1 hour.",
               "default": "01:00:00"
             },

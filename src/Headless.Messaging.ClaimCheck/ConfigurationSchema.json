@@ -23,7 +23,7 @@
                     },
                     "Interval": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets or sets how often the pass runs. Defaults to one hour, because each pass lists the prefix and a listing is a billed call on most object stores. One host of the cluster runs each pass.",
                       "default": "01:00:00"
                     }
@@ -37,7 +37,7 @@
                 },
                 "Retention": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets how long a claimed body is kept after it is written. Required, and at least the longest replay window of the host's claimed messages: the longest of the failed-message expiry and the inbox retention of the host's consumers, plus the longest delivery deadline of its claimed lanes. Startup fails when it is shorter.",
                   "default": "00:00:00"
                 },

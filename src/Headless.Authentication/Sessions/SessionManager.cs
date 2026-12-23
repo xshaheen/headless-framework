@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Security.Cryptography;
 using Headless.Authentication.Internal;
 using Headless.Checks;
 using Headless.Sql;
@@ -30,87 +29,15 @@ internal sealed class SessionManager(
     private readonly IReadOnlyList<ISessionLifecycleHook> _lifecycleHooks = [.. Argument.IsNotNull(lifecycleHooks)];
     private readonly ILogger<SessionManager> _logger = Argument.IsNotNull(logger);
 
-    private static SecretKeyRing _CreateKeyRing(SessionOptions options) =>
-        new(options.ActiveKeyId, options.Pepper, options.PreviousPeppers);
-
     public async Task<SessionIssued> IssueAsync(
         SessionIssueRequest request,
         CancellationToken cancellationToken = default
     )
     {
         Argument.IsNotNull(request);
-        Argument.IsNotNull(request.Subject);
-        _ValidatePortableRequired(
-            request.Subject.SubjectId,
-            SessionFieldLimits.SubjectIdMaxLength,
-            nameof(request.Subject.SubjectId)
-        );
-        _ValidatePortableOptional(
-            request.Subject.TenantId,
-            SessionFieldLimits.TenantIdMaxLength,
-            nameof(request.Subject.TenantId)
-        );
-        _ValidatePortableOptional(
-            request.Subject.AccountId,
-            SessionFieldLimits.AccountIdMaxLength,
-            nameof(request.Subject.AccountId)
-        );
-        _ValidatePortableOptional(
-            request.Subject.AccountType,
-            SessionFieldLimits.AccountTypeMaxLength,
-            nameof(request.Subject.AccountType)
-        );
-
-        var realm = _NormalizeRealm(request.Realm, nameof(request.Realm));
-
-        var options = _optionsMonitor.CurrentValue;
-        var keyRing = _CreateKeyRing(options);
-
-        var (idle, absolute) = options.ResolveLifetimes(
-            request.LifetimeClass,
-            request.Subject.AccountType,
-            request.CustomIdleLifetime,
-            request.CustomAbsoluteLifetime
-        );
-
-        idle = SqlPortable.Truncate(idle);
-        absolute = SqlPortable.Truncate(absolute);
-
-        var sessionId = _guidGenerator.Create();
-        var sessionSalt = RandomNumberGenerator.GetBytes(32);
-
-        var stored = await _store
-            .CreateAsync(
-                new SessionStoreCreateRequest
-                {
-                    SessionId = sessionId,
-                    TenantId = request.Subject.TenantId,
-                    Realm = realm,
-                    SubjectId = request.Subject.SubjectId,
-                    AccountId = request.Subject.AccountId,
-                    AccountType = request.Subject.AccountType,
-                    LifetimeClass = request.LifetimeClass,
-                    AllowRefresh = true,
-                    SessionSalt = sessionSalt,
-                    KeyId = keyRing.ActiveKeyId,
-                    IdleLifetime = idle,
-                    AbsoluteLifetime = absolute,
-                    AbsoluteExpiresAtCap = request.CustomAbsoluteExpiresAt,
-                    FactorProofs = request.Subject.Proofs,
-                    DeviceMetadata = request.DeviceMetadata,
-                    Metadata = request.Metadata,
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-
-        var refreshToken = RefreshTokenProtector.Protect(
-            keyRing,
-            stored.SessionSalt.Span,
-            stored.Session.SessionId,
-            stored.Session.Generation,
-            stored.KeyId
-        );
+        var (create, keyRing) = SessionRequests.PrepareIssue(request, _optionsMonitor.CurrentValue, _guidGenerator);
+        var stored = await _store.CreateAsync(create, cancellationToken).ConfigureAwait(false);
+        var refreshToken = SessionRequests.CreateRefreshToken(keyRing, stored);
 
         var accessToken = await _accessTokenIssuer
             .IssueAsync(
@@ -160,7 +87,7 @@ internal sealed class SessionManager(
         }
 
         var options = _optionsMonitor.CurrentValue;
-        var keyRing = _CreateKeyRing(options);
+        var keyRing = SessionRequests.CreateKeyRing(options);
 
         if (!RefreshTokenProtector.Verify(keyRing, existing.SessionSalt.Span, in parsed))
         {
@@ -169,7 +96,7 @@ internal sealed class SessionManager(
 
         // Enforce strict trust-domain isolation: a refresh token issued in one realm can never mint tokens or run
         // validators/rotation in another realm.
-        var requestedRealm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+        var requestedRealm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
 
         if (!string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
         {
@@ -270,13 +197,7 @@ internal sealed class SessionManager(
             );
         }
 
-        var refreshToken = RefreshTokenProtector.Protect(
-            keyRing,
-            rotated.Record.SessionSalt.Span,
-            rotated.Record.Session.SessionId,
-            rotated.Record.Session.Generation,
-            rotated.Record.KeyId
-        );
+        var refreshToken = SessionRequests.CreateRefreshToken(keyRing, rotated.Record);
 
         var accessToken = await _accessTokenIssuer
             .IssueAsync(
@@ -316,7 +237,7 @@ internal sealed class SessionManager(
         Argument.IsNotEmpty(request.SessionId);
         Argument.IsNotNullOrEmpty(request.Proofs);
 
-        var requestedRealm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+        var requestedRealm = SessionRequests.NormalizeRealm(request.Realm, nameof(request.Realm));
         var existing = await _store.GetAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
         if (existing is null || !string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
@@ -373,33 +294,7 @@ internal sealed class SessionManager(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotNull(request);
-        Argument.IsNotEmpty(request.SessionId);
-
-        if (request.UpdateTenantId)
-        {
-            _ValidatePortableOptional(request.TenantId, SessionFieldLimits.TenantIdMaxLength, nameof(request.TenantId));
-        }
-
-        if (request.UpdateAccountId)
-        {
-            _ValidatePortableOptional(
-                request.AccountId,
-                SessionFieldLimits.AccountIdMaxLength,
-                nameof(request.AccountId)
-            );
-        }
-
-        if (request.UpdateAccountType)
-        {
-            _ValidatePortableOptional(
-                request.AccountType,
-                SessionFieldLimits.AccountTypeMaxLength,
-                nameof(request.AccountType)
-            );
-        }
-
-        var requestedRealm = _NormalizeRealm(request.Realm, nameof(request.Realm));
+        var (update, requestedRealm) = SessionRequests.PrepareScopeUpdate(request);
         var existing = await _store.GetAsync(request.SessionId, cancellationToken).ConfigureAwait(false);
 
         if (existing is null || !string.Equals(existing.Session.Realm, requestedRealm, StringComparison.Ordinal))
@@ -407,23 +302,7 @@ internal sealed class SessionManager(
             return null;
         }
 
-        var updated = await _store
-            .UpdateScopeAsync(
-                new SessionStoreScopeUpdate
-                {
-                    SessionId = request.SessionId,
-                    UpdateTenantId = request.UpdateTenantId,
-                    TenantId = request.TenantId,
-                    UpdateAccountId = request.UpdateAccountId,
-                    AccountId = request.AccountId,
-                    UpdateAccountType = request.UpdateAccountType,
-                    AccountType = request.AccountType,
-                    MetadataUpdates = request.MetadataUpdates,
-                    MetadataKeysToRemove = request.MetadataKeysToRemove,
-                },
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        var updated = await _store.UpdateScopeAsync(update, cancellationToken).ConfigureAwait(false);
 
         if (updated is null)
         {
@@ -483,8 +362,7 @@ internal sealed class SessionManager(
         CancellationToken cancellationToken = default
     )
     {
-        Argument.IsNotEmpty(sessionId);
-        _ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
+        SessionRequests.ValidateRevoke(sessionId, revocationDetail, revokedBySubjectId);
 
         var revoked = await _store
             .RevokeAsync(sessionId, reason, revocationDetail, revokedBySubjectId, cancellationToken)
@@ -512,10 +390,7 @@ internal sealed class SessionManager(
         CancellationToken cancellationToken = default
     )
     {
-        _ValidatePortableRequired(subjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(subjectId));
-        _ValidatePortableOptional(tenantId, SessionFieldLimits.TenantIdMaxLength, nameof(tenantId));
-        _ValidatePortableOptional(accountId, SessionFieldLimits.AccountIdMaxLength, nameof(accountId));
-        _ValidateRevocationMetadata(revocationDetail, revokedBySubjectId);
+        SessionRequests.ValidateRevokeAll(subjectId, tenantId, accountId, revocationDetail, revokedBySubjectId);
 
         return _store.RevokeAllForSubjectAsync(
             subjectId,
@@ -536,9 +411,9 @@ internal sealed class SessionManager(
         CancellationToken cancellationToken = default
     )
     {
-        _ValidatePortableRequired(subjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(subjectId));
-        _ValidatePortableOptional(tenantId, SessionFieldLimits.TenantIdMaxLength, nameof(tenantId));
-        _ValidatePortableOptional(accountId, SessionFieldLimits.AccountIdMaxLength, nameof(accountId));
+        PortableField.Required(subjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(subjectId));
+        PortableField.Optional(tenantId, SessionFieldLimits.TenantIdMaxLength, nameof(tenantId));
+        PortableField.Optional(accountId, SessionFieldLimits.AccountIdMaxLength, nameof(accountId));
 
         return _store.ListActiveForSubjectAsync(subjectId, tenantId, accountId, cancellationToken);
     }
@@ -546,9 +421,9 @@ internal sealed class SessionManager(
     public Task<SessionPage> ListForSubjectAsync(SessionListQuery query, CancellationToken cancellationToken = default)
     {
         Argument.IsNotNull(query);
-        _ValidatePortableRequired(query.SubjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(query.SubjectId));
-        _ValidatePortableOptional(query.TenantId, SessionFieldLimits.TenantIdMaxLength, nameof(query.TenantId));
-        _ValidatePortableOptional(query.AccountId, SessionFieldLimits.AccountIdMaxLength, nameof(query.AccountId));
+        PortableField.Required(query.SubjectId, SessionFieldLimits.SubjectIdMaxLength, nameof(query.SubjectId));
+        PortableField.Optional(query.TenantId, SessionFieldLimits.TenantIdMaxLength, nameof(query.TenantId));
+        PortableField.Optional(query.AccountId, SessionFieldLimits.AccountIdMaxLength, nameof(query.AccountId));
         Argument.IsPositiveOrZero(query.Offset, paramName: nameof(query.Offset));
         Argument.IsPositive(query.Limit, paramName: nameof(query.Limit));
         Argument.IsLessThanOrEqualTo(query.Limit, 500, paramName: nameof(query.Limit));
@@ -565,54 +440,5 @@ internal sealed class SessionManager(
             batchSize,
             cancellationToken
         );
-    }
-
-    private static void _ValidateRevocationMetadata(string? revocationDetail, string? revokedBySubjectId)
-    {
-        if (revocationDetail is not null)
-        {
-            Argument.IsLessThanOrEqualTo(
-                revocationDetail.Length,
-                SessionFieldLimits.RevocationDetailMaxLength,
-                paramName: nameof(revocationDetail)
-            );
-        }
-
-        _ValidatePortableOptional(
-            revokedBySubjectId,
-            SessionFieldLimits.SubjectIdMaxLength,
-            nameof(revokedBySubjectId)
-        );
-    }
-
-    private static void _ValidatePortableRequired(string value, int maxLength, string paramName)
-    {
-        Argument.IsNotNullOrWhiteSpace(value, paramName: paramName);
-        Argument.IsPortableKey(value, paramName: paramName);
-        Argument.IsLessThanOrEqualTo(value.Length, maxLength, paramName: paramName);
-    }
-
-    private static string? _NormalizeRealm(string? realm, string paramName)
-    {
-        if (string.IsNullOrWhiteSpace(realm))
-        {
-            return null;
-        }
-
-        Argument.IsPortableKey(realm, paramName: paramName);
-        Argument.IsLessThanOrEqualTo(realm.Length, SessionFieldLimits.RealmMaxLength, paramName: paramName);
-        return realm;
-    }
-
-    private static void _ValidatePortableOptional(string? value, int maxLength, string paramName)
-    {
-        if (value is null)
-        {
-            return;
-        }
-
-        Argument.IsNotNullOrWhiteSpace(value, paramName: paramName);
-        Argument.IsPortableKey(value, paramName: paramName);
-        Argument.IsLessThanOrEqualTo(value.Length, maxLength, paramName: paramName);
     }
 }

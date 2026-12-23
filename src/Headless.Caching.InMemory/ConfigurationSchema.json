@@ -35,13 +35,13 @@
           "properties": {
             "BackgroundFactoryCeiling": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the runaway guard for a detached background factory after a soft timeout. Defaults to Timeout.InfiniteTimeSpan (no ceiling): a detached factory runs to completion, matching the behavior of comparable caches. Provide a finite, positive value to bound how long a detached factory may hold the per-key lock; when the ceiling fires, the coordinator cancels the internal token, releases the lock, and makes a best-effort restamp of the stale reserve. Must be finite when IsFailSafeEnabled is set together with a finite FactorySoftTimeout: that is the only combination that detaches the factory, so an infinite ceiling would let a hung factory hold the per-key lock indefinitely. Validation rejects that combination.",
               "default": "-00:00:00.0010000"
             },
             "Duration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing.",
               "default": "00:00:00"
             },
@@ -54,25 +54,25 @@
             },
             "FactoryHardTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the absolute factory timeout. When this timeout fires, the coordinator cancels the factory and either serves a stale value or throws CacheFactoryTimeoutException.",
               "default": "-00:00:00.0010000"
             },
             "FactorySoftTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets how long a factory-backed read waits before returning a stale value and letting the factory continue in the background. Applies only when fail-safe is enabled and a stale reserve exists.",
               "default": "-00:00:00.0010000"
             },
             "FailSafeMaxDuration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the maximum duration from entry creation for which a stale value can be served when fail-safe activates. The coordinator applies max(Duration, FailSafeMaxDuration) so physical retention never ends before logical freshness.",
               "default": "1.00:00:00"
             },
             "FailSafeThrottleDuration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the throttle window applied after fail-safe activates. The coordinator restamps the stale reserve with a fresh logical lifetime of this duration, clamped to the entry's remaining physical lifetime (the earlier of now + FailSafeThrottleDuration and the physical expiry), so the throttle never extends physical retention. Within that window reads are served the last-known-good value as fresh, so the failing factory is not re-invoked until the window lapses.",
               "default": "00:00:30"
             },
@@ -83,13 +83,13 @@
             },
             "JitterMaxDuration": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the maximum random duration added to Duration on each write to desynchronize the expiry of entries created together (anti-stampede): without it, a batch of entries written in the same burst all expire at the same instant and trigger a synchronized factory stampede on the next read wave. The actual offset is sampled uniformly in [0, JitterMaxDuration) per write and is applied to the entry's logical, physical, and eager spans alike, so it never breaks the physical >= logical invariant the engine relies on. Defaults to TimeSpan.Zero (no jitter). Must be zero or positive.",
               "default": "00:00:00"
             },
             "LockTimeout": {
               "type": "string",
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets how long a factory-backed read waits to acquire the per-key factory lock when no stale reserve is available to serve. Defaults to Timeout.InfiniteTimeSpan (wait until the in-flight factory releases the lock, matching the behavior of comparable caches). Provide a finite, positive value so a caller that cannot acquire the lock in time degrades to a miss (NoValue) instead of blocking, bounding tail latency when an in-flight factory is slow and no fail-safe reserve exists. When a stale reserve does exist and FactorySoftTimeout is finite, that soft timeout governs the wait instead and the caller is served the stale value on elapse.",
               "default": "-00:00:00.0010000"
             },
@@ -123,7 +123,7 @@
                 "string",
                 "null"
               ],
-              "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+              "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
               "description": "Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
             },
             "Tags": {
@@ -156,7 +156,7 @@
         },
         "MaintenanceInterval": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets the interval between background maintenance passes that reap physically-expired entries and enforce capacity limits. Shorter intervals reduce peak memory at the cost of more background CPU. Default: 250 ms.",
           "default": "00:00:00.2500000"
         },
@@ -243,13 +243,13 @@
                   "properties": {
                     "BackgroundFactoryCeiling": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the runaway guard for a detached background factory after a soft timeout. Defaults to Timeout.InfiniteTimeSpan (no ceiling): a detached factory runs to completion, matching the behavior of comparable caches. Provide a finite, positive value to bound how long a detached factory may hold the per-key lock; when the ceiling fires, the coordinator cancels the internal token, releases the lock, and makes a best-effort restamp of the stale reserve. Must be finite when IsFailSafeEnabled is set together with a finite FactorySoftTimeout: that is the only combination that detaches the factory, so an infinite ceiling would let a hung factory hold the per-key lock indefinitely. Validation rejects that combination.",
                       "default": "-00:00:00.0010000"
                     },
                     "Duration": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the cache entry duration. A positive value sets the entry's lifetime. A non-positive value (zero or negative, for example a BCL absolute expiration already in the past) is treated as \"expire immediately\": the write becomes an immediate eviction across every provider rather than throwing.",
                       "default": "00:00:00"
                     },
@@ -262,25 +262,25 @@
                     },
                     "FactoryHardTimeout": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the absolute factory timeout. When this timeout fires, the coordinator cancels the factory and either serves a stale value or throws CacheFactoryTimeoutException.",
                       "default": "-00:00:00.0010000"
                     },
                     "FactorySoftTimeout": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets how long a factory-backed read waits before returning a stale value and letting the factory continue in the background. Applies only when fail-safe is enabled and a stale reserve exists.",
                       "default": "-00:00:00.0010000"
                     },
                     "FailSafeMaxDuration": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the maximum duration from entry creation for which a stale value can be served when fail-safe activates. The coordinator applies max(Duration, FailSafeMaxDuration) so physical retention never ends before logical freshness.",
                       "default": "1.00:00:00"
                     },
                     "FailSafeThrottleDuration": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the throttle window applied after fail-safe activates. The coordinator restamps the stale reserve with a fresh logical lifetime of this duration, clamped to the entry's remaining physical lifetime (the earlier of now + FailSafeThrottleDuration and the physical expiry), so the throttle never extends physical retention. Within that window reads are served the last-known-good value as fresh, so the failing factory is not re-invoked until the window lapses.",
                       "default": "00:00:30"
                     },
@@ -291,13 +291,13 @@
                     },
                     "JitterMaxDuration": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the maximum random duration added to Duration on each write to desynchronize the expiry of entries created together (anti-stampede): without it, a batch of entries written in the same burst all expire at the same instant and trigger a synchronized factory stampede on the next read wave. The actual offset is sampled uniformly in [0, JitterMaxDuration) per write and is applied to the entry's logical, physical, and eager spans alike, so it never breaks the physical >= logical invariant the engine relies on. Defaults to TimeSpan.Zero (no jitter). Must be zero or positive.",
                       "default": "00:00:00"
                     },
                     "LockTimeout": {
                       "type": "string",
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets how long a factory-backed read waits to acquire the per-key factory lock when no stale reserve is available to serve. Defaults to Timeout.InfiniteTimeSpan (wait until the in-flight factory releases the lock, matching the behavior of comparable caches). Provide a finite, positive value so a caller that cannot acquire the lock in time degrades to a miss (NoValue) instead of blocking, bounding tail latency when an in-flight factory is slow and no fail-safe reserve exists. When a stale reserve does exist and FactorySoftTimeout is finite, that soft timeout governs the wait instead and the caller is served the stale value on elapse.",
                       "default": "-00:00:00.0010000"
                     },
@@ -331,7 +331,7 @@
                         "string",
                         "null"
                       ],
-                      "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                      "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                       "description": "Gets the optional idle window for sliding expiration. When set, value-returning reads push the logical expiration to the earlier of now + SlidingExpiration and createdAt + Duration; values greater than or equal to Duration therefore behave like a fixed duration. Sliding expiration and fail-safe are not supported together in this version and are rejected by the factory coordinator."
                     },
                     "Tags": {
@@ -364,7 +364,7 @@
                 },
                 "MaintenanceInterval": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets the interval between background maintenance passes that reap physically-expired entries and enforce capacity limits. Shorter intervals reduce peak memory at the cost of more background CPU. Default: 250 ms.",
                   "default": "00:00:00.2500000"
                 },

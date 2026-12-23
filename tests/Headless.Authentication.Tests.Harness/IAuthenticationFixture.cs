@@ -1,6 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless.Authentication;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
@@ -40,4 +42,51 @@ public interface IAuthenticationFixture
     /// Provisions schema objects when the provider uses <c>SchemaRunner</c> (no-op for in-memory).
     /// </summary>
     Task ProvisionSchemaAsync(IServiceProvider services, CancellationToken cancellationToken);
+
+    /// <summary>Begins an owned unit the provider's stores can join.</summary>
+    Task<TestUnit> BeginUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Begins an owned unit the provider's stores must refuse: one on another database of the same server, or one on a
+    /// database transaction for a provider that has no database.
+    /// </summary>
+    Task<TestUnit> BeginIncompatibleUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken);
+
+    /// <summary>Enlists a transaction the test commits itself, in a unit the provider's stores can join.</summary>
+    Task<TestUnit> EnlistObservedUnitAsync(IUnitOfWorkFactory factory, CancellationToken cancellationToken);
+}
+
+/// <summary>
+/// A unit of work with the connection it runs on and, for an observed unit, the transaction its caller commits.
+/// </summary>
+public sealed class TestUnit(IUnitOfWork unit, DbConnection? connection = null, DbTransaction? transaction = null)
+    : IAsyncDisposable
+{
+    public IUnitOfWork Unit { get; } = unit;
+
+    /// <summary>Commits the caller's transaction when there is one, then completes the unit.</summary>
+    public async Task CommitAsync(CancellationToken cancellationToken)
+    {
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        await Unit.CompleteAsync(cancellationToken);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Unit.DisposeAsync();
+
+        if (transaction is not null)
+        {
+            await transaction.DisposeAsync();
+        }
+
+        if (connection is not null)
+        {
+            await connection.DisposeAsync();
+        }
+    }
 }

@@ -82,6 +82,7 @@ Headless.Emails.Azure
 Headless.Emails.Dev
 Headless.Emails.Mailkit
 Headless.Emails.Resend
+Headless.Emails.Testing
 Headless.Encryption
 Headless.Encryption.Abstractions
 Headless.Encryption.AzureKeyVault
@@ -90,7 +91,9 @@ Headless.Encryption.PostgreSql
 Headless.Encryption.SqlServer
 Headless.EntityFramework
 Headless.EntityFramework.Messaging
+Headless.EntityFramework.PostgreSql
 Headless.EntityFramework.Primitives
+Headless.EntityFramework.SqlServer
 Headless.EntityFramework.Testing
 Headless.Extensions
 Headless.Features
@@ -232,6 +235,7 @@ Headless.Sms.Cequens
 Headless.Sms.Connekio
 Headless.Sms.Dev
 Headless.Sms.Infobip
+Headless.Sms.Testing
 Headless.Sms.Twilio
 Headless.Sms.VictoryLink
 Headless.Sms.Vodafone

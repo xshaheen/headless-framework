@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Idempotency module of the Headless dashboard: the idempotency store's settings and a read-only lookup of one key's record metadata.</Description>
     <PackageTags>headless;idempotency;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RootNamespace>Headless.Idempotency</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

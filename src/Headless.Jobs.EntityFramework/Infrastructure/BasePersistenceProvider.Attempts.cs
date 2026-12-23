@@ -104,22 +104,18 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         return _GetAttemptsAsync<CronJobOccurrenceAttemptEntity>(occurrenceId, cancellationToken);
     }
 
-    private async Task<IReadOnlyList<TAttempt>> _GetAttemptsAsync<TAttempt>(
-        Guid runId,
-        CancellationToken cancellationToken
-    )
+    private Task<IReadOnlyList<TAttempt>> _GetAttemptsAsync<TAttempt>(Guid runId, CancellationToken cancellationToken)
         where TAttempt : JobAttemptEntity
     {
         if (!AttemptsMapped<TAttempt>())
         {
-            return [];
+            return Task.FromResult<IReadOnlyList<TAttempt>>([]);
         }
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
-        return await JobsAttemptLedger.ReadAsync<TAttempt>(dbContext, runId, cancellationToken).ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync(
+            (dbContext, ct) => JobsAttemptLedger.ReadAsync<TAttempt>(dbContext, runId, ct),
+            cancellationToken
+        );
     }
 
     private async Task<bool> _OpenAttemptAsync<TAttempt>(

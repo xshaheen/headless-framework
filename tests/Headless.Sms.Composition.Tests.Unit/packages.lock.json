@@ -1313,6 +1313,13 @@
           "Microsoft.Extensions.Http.Resilience": "[10.11.1, )"
         }
       },
+      "headless.sms.testing": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Sms.Abstractions": "[1.0.0, )"
+        }
+      },
       "headless.sms.tests.harness": {
         "type": "Project",
         "dependencies": {

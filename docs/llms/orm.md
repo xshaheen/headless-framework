@@ -1,6 +1,6 @@
 ---
 domain: ORM
-packages: EntityFramework.Primitives, EntityFramework, EntityFramework.Messaging, Couchbase
+packages: EntityFramework.Primitives, EntityFramework, EntityFramework.PostgreSql, EntityFramework.SqlServer, EntityFramework.Messaging, Couchbase
 ---
 
 # ORM
@@ -14,6 +14,7 @@ Choose by storage model:
 - `Headless.EntityFramework`: the default for any relational store (PostgreSQL, SQL Server, SQLite). It provides `HeadlessDbContext` with audit fields, EF model-driven audit-log capture, soft delete, tenant filters, domain and integration events, and a save pipeline that joins the unit of work. Unit-of-work support is built in: `IUnitOfWorkFactory.BeginAsync(db)`, `Enlist(db, transaction)`, and `RunAsync(db, …)` work with no extra package. [Unit of Work](unit-of-work.md) owns that contract.
 - `Headless.EntityFramework.Primitives`: provider-neutral EF Core converters, primitive mappings, and query helpers, with no `HeadlessDbContext` and no save pipeline. Reference it alone when you need only those helpers.
 - `Headless.EntityFramework.Messaging`: an add-on to `Headless.EntityFramework`, never an alternative. It supplies `IHeadlessOutboxDispatcher`, so integration events that entities emit are written to the messaging outbox in the same transaction as the business rows. Add it when entities emit integration events.
+- `Headless.EntityFramework.PostgreSql` or `Headless.EntityFramework.SqlServer`: an add-on for any EF Core context on that engine. It enables `ForUpdate` and `ForShare` row-lock queries. Add it when a transaction must read rows and hold them against other writers.
 - `Headless.Couchbase`: document storage through `CouchbaseBucketContext`, `IBucketContextProvider`, `ICouchbaseClustersProvider`, `DocumentSetExtensions`, and `ICouchbaseManager`. It has no global filters, no auditing, and no events.
 
 For raw SQL connection factories and Dapper-style access, use the [SQL](sql.md) packages.
@@ -60,6 +61,7 @@ Neither tier is registered by default. No startup check covers them: a save thro
 - Write your own migrations for tenant columns, keys, and indexes. Headless supplies no backfill and no default tenant. See [Tenant schema rollout](#tenant-schema-rollout).
 - Leave `ConcurrencyStamp` on ASP.NET Identity entities to Identity. Do not add framework concurrency stamping to them.
 - Map concurrency versions natively: a `uint` property to `xmin` with `IsRowVersion()` on PostgreSQL, and a `byte[]` property to `rowversion` on SQL Server. Derive HTTP entity tags at the API boundary. Do not model a provider-neutral `byte[]` as a database-generated row version.
+- Lock rows with `query.ForUpdate()`, not `FromSql` with a hand-written `FOR UPDATE` or `UPDLOCK`, which drops the lock from composed queries and needs its own tenant predicate. Enable it with `UsePostgreSqlRowLocks()` or `UseSqlServerRowLocks()`, and run it inside a transaction. See [Row-lock queries](#row-lock-queries).
 - Map feature storage tables with the `ModelBuilder` extensions inside `OnModelCreating`: `ConfigureHeadlessAuditLog(...)`, `ConfigureHeadlessFeatures(...)`, `ConfigureHeadlessPermissions(...)`, and `ConfigureHeadlessSettings(...)`.
 - Query `LocalizedText` columns in SQL with `LocalizedTextFunctions.Value(e.Name, culture)`, `LocalizedTextFunctions.PickExpression(...)`, `OrderByLocalized`, `ThenByLocalized`, `WhereHasTranslation`, `WhereLocalizedEquals`, and `WhereLocalizedContains` instead of pulling rows into memory to call `.Pick(...)`. On a plain `DbContext` that does not derive from `HeadlessDbContext`, call `configurationBuilder.AddHeadlessLocalizedText(Database.ProviderName)` in `ConfigureConventions` (or call `modelBuilder.HasHeadlessLocalizedText(Database.ProviderName)` in `OnModelCreating` after all entity, owned-type, and complex-type configurations) and add `LocalizedSearchSaveChangesInterceptor` if you use `HasLocalizedSearchColumn`. Pass canonical culture tags (or normalize via `LocalizedText.NormalizeCultureKey`) when calling `LocalizedTextFunctions.Value` with a runtime variable; compile-time constant culture strings are normalized automatically.
 - Keep values queried with `LocalizedTextFunctions.Value` under 4,000 characters on SQL Server. SQL Server's `JSON_VALUE` returns `nvarchar(4000)` and yields `NULL` for longer strings; full `LocalizedText` materialization through `LocalizedTextValueConverter` reads the complete `nvarchar(max)` JSON document.
@@ -216,6 +218,51 @@ These rules apply when the execution strategy retries (for example, SQL Server `
 - **A caller-owned save that dispatched events ends replay of its `RunAsync` block.** The save clears the emitters, so a replayed block would have nothing to dispatch.
 - **Save completion is not commit.** A pipeline-owned save accepts changes only after commit succeeds. Inside a caller-owned transaction, each successful save clears its own event batch before the caller commits, and later saves capture only new events. After a known rollback of the caller's transaction, dispose the context, drop its aggregate graph, and recover through a fresh unit and your own idempotency. Replaying a command can create new event IDs.
 - **Delivery stays at-least-once.** The outbox commits atomically with your rows, but broker delivery and external effects can repeat. Make handlers idempotent.
+
+### Row-lock queries
+
+`ForUpdate()` and `ForShare()` lock the rows an EF Core query reads until the current transaction ends. Any statement of another transaction respects them, including raw SQL and other applications. The operators work on any `DbContext` once a provider package enables them: [`Headless.EntityFramework.PostgreSql`](#headlessentityframeworkpostgresql) or [`Headless.EntityFramework.SqlServer`](#headlessentityframeworksqlserver).
+
+```csharp
+await factory.RunAsync(db, async (unit, ct) =>
+{
+    var wallet = await db.Wallets.Where(x => x.Id == id).ForUpdate().SingleAsync(ct);
+    wallet.Withdraw(amount);
+    await db.SaveChangesAsync(ct);
+}, cancellationToken: ct);
+```
+
+| Operator | Other transactions cannot | Other transactions can |
+| --- | --- | --- |
+| `ForUpdate()` | update, delete, or `ForUpdate` the row | read it without a lock; on SQL Server, also `ForShare` it |
+| `ForNoKeyUpdate()` (PostgreSQL only) | the same as `ForUpdate()` | also insert rows whose foreign key references the row |
+| `ForShare()` | update or delete the row | `ForShare` it |
+
+"Read it without a lock" has one exception: on SQL Server with `READ_COMMITTED_SNAPSHOT` off, a plain read waits for a row that has an uncommitted change.
+
+Each operator takes a `RowLockWait` that decides what happens to a row another transaction holds:
+
+- `RowLockWait.Wait` (the default) waits until that transaction ends. There is no timeout argument: the wait ends with the engine's lock timeout or the command timeout.
+- `RowLockWait.SkipLocked` leaves the row out of the result. Use it to claim queue work, never to read a complete set.
+- `RowLockWait.NoWait` fails the query at once. Recognize the failure with `RelationalFaults.IsLockNotAvailable(exception)` in `Headless.Extensions`. The unit of work and the retrying EF Core strategies classify it as transient, so with retries on, the operation runs again before the failure reaches you. On PostgreSQL the failure also aborts the transaction.
+
+```csharp
+var batch = await db.Jobs.Where(x => x.Status == JobStatus.Pending)
+    .OrderBy(x => x.CreatedAt).ForUpdate(RowLockWait.SkipLocked).Take(20).ToListAsync(ct);
+
+var exists = await db.Orders.Where(x => x.Id == id).ForUpdate().Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
+```
+
+- **Only the table the query starts from is locked.** Rows of joined and included tables are read without a lock, and so are owned types in their own table. Lock a joined entity with its own query. EF Core cannot query an owned type directly, so lock its owner everywhere you change it. The lock keeps the query's tenant and other filters, its order, and its concurrency column.
+- **Rows that `Skip` or `ElementAt` passes over are locked too.** `OrderBy(...).Skip(2).Take(2)` locks at least the first four rows, not two. When a `Take` comes before the lock and another after it, every row of the first `Take` is locked. Page by key (`Where(x => x.Id > lastId)`) to leave earlier rows out of the query.
+- **A missing row locks nothing.** Another transaction can insert it. Protect an absent row with a unique index or `unit.TransactionLocks`.
+- **An entity the context already tracks keeps its old values.** EF Core returns the tracked instance, not the values the lock read. Lock before the first read of the entity, or call `await db.Entry(entity).ReloadAsync(ct)` after the lock.
+- **Lock rows in one order everywhere.** When one query locks several rows, add `OrderBy` on the key, because two transactions that lock the same rows in opposite orders deadlock. Never take `ForShare` on a row you will update: two holders that both update deadlock.
+- **A query that cannot lock its rows throws `InvalidOperationException`** when it runs, and never runs unlocked. That covers a call without a transaction, a context that did not enable row locks, SQLite and every other engine, set operations, `Distinct`, `GroupBy`, aggregates and `Any`, `AsSplitQuery`, `ExecuteUpdate` and `ExecuteDelete`, raw SQL, views, temporal history, a lock inside a subquery or on the inner side of a join, and an entity stored in several tables (TPT, TPC, or entity splitting). For an aggregate, lock and load the rows, then compute. A context that splits queries by default still runs a row-lock query as one command.
+- **A `TransactionScope` counts when the connection enlists in it.** With `Enlist=false` in a PostgreSQL connection string it does not, and the query throws. `db.Database.EnlistTransaction(...)` counts too.
+- **In a compiled query, write the `RowLockWait` as a constant.** `EF.CompileAsyncQuery` with the wait as a parameter throws.
+
+Choose the lock by what you protect. Use a row lock when the protected state is rows that exist in this database, because it also stops writers that know nothing about your locking. Use [`unit.TransactionLocks`](distributed-locks.md#locks-inside-a-unit-of-work) when the state is a name, an absent row, or a rule across many rows; it is cooperative, so it stops only code that asks for the same name.
 
 ## Choosing a Provider
 
@@ -644,6 +691,70 @@ await db.SaveChangesOrConflictAsync("IX_Members_Email", MemberErrors.EmailTaken(
 - Registers `ICurrentTenant` as `CurrentTenant`, replacing only the framework fallback `NullCurrentTenant` and keeping your own implementation.
 - Registers `IAmbientDbTransactionAccessor` and `IAuditChangeCapture`, which reads the audit policy from the finalized EF model.
 - One compiled query plan serves every tenant; the tenant filter passes the current tenant as a query parameter.
+
+---
+
+## Headless.EntityFramework.PostgreSql
+
+Enables [row-lock queries](#row-lock-queries) for an EF Core context on PostgreSQL.
+
+### Setup
+
+```bash
+dotnet add package Headless.EntityFramework.PostgreSql
+```
+
+```csharp
+builder.Services.AddHeadlessDbContext<AppDbContext>(options =>
+    options.UseNpgsql(connectionString).UsePostgreSqlRowLocks()
+);
+```
+
+A plain `DbContext` registered with `AddDbContext` takes the same call.
+
+**Verify:** no startup signal. Assert the SQL in a test: `db.Orders.ForUpdate().ToQueryString()` ends with `FOR UPDATE OF` and the table alias. A context without the call throws `InvalidOperationException` ("could not be translated") from the same line.
+
+### Design and runtime behavior
+
+- `ForUpdate`, `ForNoKeyUpdate`, and `ForShare` add `FOR UPDATE`, `FOR NO KEY UPDATE`, and `FOR SHARE` with `OF` the queried table.
+- Prefer `ForNoKeyUpdate()` for a parent row. `ForUpdate()` blocks every insert of a child row, because the foreign-key check takes a key-share lock on the parent.
+- `ForUpdate()` and `ForShare()` block each other.
+- After a wait, PostgreSQL checks the filter again on the new row version, so a row that no longer matches is left out. It does not sort again, so a row whose `OrderBy` column changed during the wait can come back out of order.
+- The call replaces EF Core's `IQuerySqlGeneratorFactory` with one derived from an Npgsql internal type. Upgrade `Npgsql.EntityFrameworkCore.PostgreSQL` only to a version this package was released for. When another package replaces the same service, the row-lock query throws.
+
+---
+
+## Headless.EntityFramework.SqlServer
+
+Enables [row-lock queries](#row-lock-queries) for an EF Core context on SQL Server.
+
+### Setup
+
+```bash
+dotnet add package Headless.EntityFramework.SqlServer
+```
+
+```csharp
+builder.Services.AddHeadlessDbContext<AppDbContext>(options =>
+    options.UseSqlServer(connectionString).UseSqlServerRowLocks()
+);
+```
+
+A plain `DbContext` registered with `AddDbContext` takes the same call.
+
+**Verify:** no startup signal. Assert the SQL in a test: `db.Orders.ForUpdate().ToQueryString()` contains `WITH (UPDLOCK, ROWLOCK)`. A context without the call throws `InvalidOperationException` ("could not be translated") from the same line.
+
+### Design and runtime behavior
+
+- `ForUpdate` adds `UPDLOCK, ROWLOCK` and `ForShare` adds `REPEATABLEREAD, ROWLOCK` to the queried table. It also joins the table to its own clustered index on the primary key with the same hints, because SQL Server otherwise locks only the entry of a nonclustered index that covers the query, and an `UPDATE` of the row goes through. `SkipLocked` adds `READPAST` (with `REPEATABLEREAD` for `ForUpdate`), and `NoWait` adds `NOWAIT`. `ForNoKeyUpdate` throws: use `ForUpdate`.
+- `ForUpdate` admits `ForShare` readers. When readers must wait for the writer, have them use `ForUpdate` too.
+- Lock tables whose primary key is the clustered index, the EF Core default. With another clustered index, the lock scans that index. A table with no clustered index fails with SQL error 307, and an entity without a key throws `InvalidOperationException`.
+- Index the columns the lock query filters and orders by. SQL Server locks rows as it reads them, before a sort or `Take`, so without the index the query can lock, or wait for, rows it does not return.
+- A lock query that seeks a nonclustered index can deadlock (error `1205`) with an `UPDATE` that changes a column of that index. Run the operation through `RunAsync` with retries, or look the row up by its primary key.
+- A transaction that holds about 5,000 locks on one table can escalate to a table lock, which blocks every other writer. Lock in small batches.
+- The locks add no range lock, so another transaction can insert a new row that matches the filter. `ForShare` and `SkipLocked` name their own isolation level for the locked table, so that holds in a `Serializable` transaction too, which is the `TransactionScope` default. `ForUpdate()` and `ForUpdate(RowLockWait.NoWait)` keep the transaction's level and its range locks.
+- In a `Snapshot` transaction, `ForShare` and `SkipLocked` return the last committed values, not the snapshot's. `ForUpdate()` fails with error `3960` when the row changed after the snapshot began. `RelationalFaults.IsConcurrencyConflict` recognizes it.
+- The call replaces EF Core's `IQuerySqlGeneratorFactory` with one derived from an internal type of the SQL Server provider. Upgrade `Microsoft.EntityFrameworkCore.SqlServer` only to a version this package was released for. When another package replaces the same service, the row-lock query throws.
 
 ---
 

@@ -308,4 +308,54 @@ internal interface IInternalJobManager
     /// Bounded sweep finishing skip cascades interrupted by a crash, returning the number of rows skipped.
     /// </summary>
     Task<int> FinishInterruptedSkipCascadesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Durably registers an armed dynamic compensation descriptor under the step's active lease fence.
+    /// Returns <see langword="false"/> when the fence is lost; throws <see cref="InvalidOperationException"/> on
+    /// conflict or limit exhaustion.
+    /// </summary>
+    Task<bool> RegisterCompensationAsync(
+        Guid workflowId,
+        Guid stepId,
+        long claimGeneration,
+        Type? payloadType,
+        object? payload,
+        Type? jobType,
+        JobCompensationOptions? options,
+        string? stepCulture,
+        string? stepUICulture,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Durably arms the static compensation descriptor of <paramref name="context"/> immediately before handler
+    /// invocation under its active lease fence and <c>!CancelRequested</c>. Returns <see langword="false"/> when
+    /// refused, in which case the handler must not run.
+    /// </summary>
+    Task<bool> ArmStaticCompensationAsync(JobExecutionState context, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Releases a claimed workflow member whose handler is not registered on this host, stamping
+    /// <c>IncompatibleBackoffUntil</c> without modifying <c>EligibleAt</c> or charging retry count.
+    /// </summary>
+    Task<bool> BackoffIncompatibleWorkflowMemberAsync(
+        JobExecutionState context,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Runs one bounded pass of the workflow dispatch-grace expiry sweep, failing unclaimed unleased workflow members
+    /// past <c>EligibleAt + WorkflowDispatchGrace</c> and reconciling their parents, joins, and workflow completions.
+    /// </summary>
+    Task<int> SweepExpiredDispatchGraceAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs one bounded pass deleting finished runs older than their retention window. A <see langword="null"/> window
+    /// keeps the runs it covers.
+    /// </summary>
+    Task<FinishedJobPurgeResult> PurgeFinishedJobsAsync(
+        TimeSpan? succeededRetention,
+        TimeSpan? failedRetention,
+        CancellationToken cancellationToken = default
+    );
 }

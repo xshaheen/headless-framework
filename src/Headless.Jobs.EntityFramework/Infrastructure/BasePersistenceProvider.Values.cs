@@ -1,11 +1,9 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Data.Common;
 using System.Globalization;
 using Headless.Checks;
 using Headless.Fencing;
 using Headless.Jobs.Internal;
-using Headless.Sql;
 using Microsoft.EntityFrameworkCore;
 
 namespace Headless.Jobs.Infrastructure;
@@ -14,7 +12,6 @@ namespace Headless.Jobs.Infrastructure;
 internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TCronJob>
 {
     private const int _ValueDeleteBatchSize = 1000;
-    private const int _MaxValueReadDeadlockAttempts = 5;
 
     private int _jobValuesMapping = _MappingUnknown;
 
@@ -34,7 +31,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return Task.FromResult(JobStoredStepResult.Unauthorized);
         }
 
-        return _ExecuteValueReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
@@ -49,6 +46,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         x.JoinId,
                         x.ResultName,
                         x.Status,
+                        x.CompensationForStepId,
                     })
                     .FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
@@ -61,12 +59,49 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     return JobStoredStepResult.Unauthorized;
                 }
 
-                // A branch of a typed FanOut(key, ...) may read its own row via scalar GetStepResultAsync(key).
-                // Future undo-step authorization (allowing an undo to read the step it compensates and that step's
-                // predecessors) will hook into this resolution once compensation metadata is added.
-                if (reader.JoinId is not null && string.Equals(reader.ResultName, resultName, StringComparison.Ordinal))
+                // An undo job's read scope is the step it compensates and that step's ancestor chain (plus its own
+                // typed fan-out branch value when compensating a branch).
+                var anchorId = reader.Id;
+                var anchorParentId = reader.ParentId;
+                var anchorJoinId = reader.JoinId;
+                var anchorResultName = reader.ResultName;
+                var anchorStatus = reader.Status;
+                var isUndo = reader.CompensationForStepId is not null;
+
+                if (reader.CompensationForStepId is { } compensatedStepId)
                 {
-                    return await _ReadStepValueForProducerAsync(dbContext, reader.Id, reader.Status, resultName, ct)
+                    var compensatedStep = await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x => x.Id == compensatedStepId && x.WorkflowId != null && x.WorkflowId == workflowId)
+                        .Select(x => new
+                        {
+                            x.Id,
+                            x.ParentId,
+                            x.JoinId,
+                            x.ResultName,
+                            x.Status,
+                        })
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (compensatedStep is null)
+                    {
+                        return JobStoredStepResult.Unauthorized;
+                    }
+
+                    anchorId = compensatedStep.Id;
+                    anchorParentId = compensatedStep.ParentId;
+                    anchorJoinId = compensatedStep.JoinId;
+                    anchorResultName = compensatedStep.ResultName;
+                    anchorStatus = compensatedStep.Status;
+                }
+
+                // A branch of a typed FanOut(key, ...) — or an undo compensating that branch — may read its own row
+                // via scalar GetStepResultAsync(key).
+                if (anchorJoinId is not null && string.Equals(anchorResultName, resultName, StringComparison.Ordinal))
+                {
+                    return await _ReadStepValueForProducerAsync(dbContext, anchorId, anchorStatus, resultName, ct)
                         .ConfigureAwait(false);
                 }
 
@@ -98,11 +133,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 }
 
                 var producer = producers[0];
-                if (
-                    reader.Id == producer.Id
-                    || !await _IsStrictPredecessorAsync(dbContext, workflowId, reader.ParentId, producer.Id, ct)
-                        .ConfigureAwait(false)
-                )
+                var allowed =
+                    (isUndo && producer.Id == anchorId)
+                    || (
+                        producer.Id != anchorId
+                        && await _IsStrictPredecessorAsync(dbContext, workflowId, anchorParentId, producer.Id, ct)
+                            .ConfigureAwait(false)
+                    );
+                if (!allowed)
                 {
                     return JobStoredStepResult.Unauthorized;
                 }
@@ -132,7 +170,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return Task.FromResult<IReadOnlyList<JobStoredJoinBranchResult>>([]);
         }
 
-        return _ExecuteValueReadWithDeadlockRetryAsync<IReadOnlyList<JobStoredJoinBranchResult>>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobStoredJoinBranchResult>>(
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
@@ -144,6 +182,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         x.Id,
                         x.ParentId,
                         x.TenantId,
+                        x.CompensationForStepId,
                     })
                     .FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
@@ -154,6 +193,27 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 )
                 {
                     return [];
+                }
+
+                var anchorId = reader.Id;
+                var anchorParentId = reader.ParentId;
+                if (reader.CompensationForStepId is { } compensatedStepId)
+                {
+                    var compensatedStep = await dbContext
+                        .Set<TTimeJob>()
+                        .AsNoTracking()
+                        .Where(x => x.Id == compensatedStepId && x.WorkflowId != null && x.WorkflowId == workflowId)
+                        .Select(x => new { x.Id, x.ParentId })
+                        .FirstOrDefaultAsync(ct)
+                        .ConfigureAwait(false);
+
+                    if (compensatedStep is null)
+                    {
+                        return [];
+                    }
+
+                    anchorId = compensatedStep.Id;
+                    anchorParentId = compensatedStep.ParentId;
                 }
 
                 var targetJoinId = await dbContext
@@ -176,10 +236,10 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     return [];
                 }
 
-                // Authorized for the join itself and any strict descendant of the join (undo hook added with compensation).
+                // Authorized for the join itself, any strict descendant of the join, or an undo for either.
                 if (
-                    reader.Id != joinId
-                    && !await _IsStrictPredecessorAsync(dbContext, workflowId, reader.ParentId, joinId, ct)
+                    anchorId != joinId
+                    && !await _IsStrictPredecessorAsync(dbContext, workflowId, anchorParentId, joinId, ct)
                         .ConfigureAwait(false)
                 )
                 {
@@ -274,7 +334,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             return Task.FromResult<JobStoredCheckpoint?>(null);
         }
 
-        return _ExecuteValueReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 var stored = await dbContext
@@ -633,48 +693,6 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             if (!parentById.TryGetValue(currentId, out current))
             {
                 return false;
-            }
-        }
-
-        return false;
-    }
-
-    private async Task<TResult> _ExecuteValueReadWithDeadlockRetryAsync<TResult>(
-        Func<TDbContext, CancellationToken, Task<TResult>> read,
-        CancellationToken cancellationToken
-    )
-    {
-        for (var retry = 0; ; retry++)
-        {
-            ISqlDialect? dialect = null;
-            try
-            {
-                await using var dbContext = await DbContextFactory
-                    .CreateDbContextAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                dialect = JobsSqlDialects.Resolve(dbContext);
-                return await read(dbContext, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-                when (retry + 1 < _MaxValueReadDeadlockAttempts
-                    && !cancellationToken.IsCancellationRequested
-                    && dialect is not null
-                    && _IsValueReadDeadlock(dialect, ex)
-                )
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
-    }
-
-    private static bool _IsValueReadDeadlock(ISqlDialect dialect, Exception exception)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is DbException dbException && dialect.Classify(dbException) == SqlErrorKind.Deadlock)
-            {
-                return true;
             }
         }
 

@@ -52,6 +52,65 @@ internal static class AcquirePredicateSql
         return $"NOT ({lease.State} = {_ActiveLiteral} AND {lease.ExpiresAt} > {SqlDialectTokens.Now})";
     }
 
+    /// <summary>
+    /// A clause that holds when a workflow member is not currently in an incompatibility backoff window on the
+    /// database clock. Standalone jobs and non-backed-off rows have a null <paramref name="incompatibleBackoffUntil"/>.
+    /// </summary>
+    public static string NotIncompatibleBackedOff(string incompatibleBackoffUntil)
+    {
+        return $"({incompatibleBackoffUntil} IS NULL OR {incompatibleBackoffUntil} <= {SqlDialectTokens.Now})";
+    }
+
+    /// <summary>
+    /// A clause that prevents any claim or fallback re-claim from taking a workflow member whose durable cancellation
+    /// was already requested, so an expired queued lease cannot reopen the cancellation grace window.
+    /// </summary>
+    public static string NotWorkflowCancelRequested(string workflowId, string cancelRequested, string? providerName)
+    {
+        var trueLiteral = string.Equals(providerName, JobsSqlDialects.PostgreSql, StringComparison.Ordinal)
+            ? "TRUE"
+            : "1";
+        return $"NOT ({workflowId} IS NOT NULL AND {cancelRequested} = {trueLiteral})";
+    }
+
+    /// <summary>
+    /// Returns a lease-expiry SQL expression that caps an undo job's claimed lease at
+    /// <c>NOW + CompensationAttemptTimeoutTicks</c> so even a hung worker that never renews is reclaimed at the
+    /// configured attempt timeout.
+    /// </summary>
+    public static string ClampedUndoDeadline(
+        string compensationForStepIdColumn,
+        string compensationAttemptTimeoutTicksColumn,
+        string baseDeadlineSql,
+        string? providerName
+    )
+    {
+        if (string.Equals(providerName, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
+        {
+            var undoCutoff =
+                $"({SqlDialectTokens.Now} + ({compensationAttemptTimeoutTicksColumn} / 10.0) * INTERVAL '1 microsecond')";
+            return $"CASE WHEN {compensationForStepIdColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} > 0 THEN LEAST({baseDeadlineSql}, {undoCutoff}) ELSE {baseDeadlineSql} END";
+        }
+
+        if (string.Equals(providerName, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
+        {
+            var undoCutoff =
+                $"DATEADD(nanosecond, CAST(({compensationAttemptTimeoutTicksColumn} % 10000) * 100 AS int), "
+                + $"DATEADD(millisecond, CAST(({compensationAttemptTimeoutTicksColumn} % 864000000000) / 10000 AS int), "
+                + $"DATEADD(day, CAST({compensationAttemptTimeoutTicksColumn} / 864000000000 AS int), {SqlDialectTokens.Now})))";
+            return $"CASE WHEN {compensationForStepIdColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} > 0 AND {undoCutoff} < {baseDeadlineSql} THEN {undoCutoff} ELSE {baseDeadlineSql} END";
+        }
+
+        if (string.Equals(providerName, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+        {
+            var undoCutoff =
+                $"(strftime('%Y-%m-%d %H:%M:%f', 'now', printf('+%f seconds', {compensationAttemptTimeoutTicksColumn} / 10000000.0)) || '000+00:00')";
+            return $"CASE WHEN {compensationForStepIdColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} IS NOT NULL AND {compensationAttemptTimeoutTicksColumn} > 0 THEN MIN({baseDeadlineSql}, {undoCutoff}) ELSE {baseDeadlineSql} END";
+        }
+
+        return baseDeadlineSql;
+    }
+
     private static string _HeldByOwner(JobsLeaseColumns lease)
     {
         return $"({lease.State} = {_ActiveLiteral} AND {lease.Holder} = @owner)";

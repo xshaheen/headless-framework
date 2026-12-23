@@ -1,8 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Buffers;
+using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Web;
 using Amazon.S3;
 using Amazon.S3.Model;
 using Amazon.Util;
@@ -1485,6 +1487,22 @@ internal class S3BlobStorage(
     }
 
     /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="expiry"/> is not positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the S3 client returns a URL that carries no signed expiry.</exception>
+    public async ValueTask<PresignedBlobUrl> GetPresignedDownloadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedDownloadOptions? options = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var url = await GetPresignedDownloadUrlAsync(location, expiry, options, cancellationToken)
+            .ConfigureAwait(false);
+
+        return new PresignedBlobUrl(url, _ReadSignedExpiry(url));
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// A <see cref="PresignedUploadConstraints.ContentType"/> is signed into the URL, so the upload must send that exact
     /// <c>Content-Type</c> header or S3 rejects the signature. S3 cannot bound the size of a presigned PUT, so a
@@ -1506,6 +1524,22 @@ internal class S3BlobStorage(
             downloadOptions: null,
             cancellationToken
         );
+    }
+
+    /// <inheritdoc />
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="expiry"/> is not positive.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when the S3 client returns a URL that carries no signed expiry.</exception>
+    public async ValueTask<PresignedBlobUrl> GetPresignedUploadUrlWithExpiryAsync(
+        BlobLocation location,
+        TimeSpan expiry,
+        PresignedUploadConstraints? constraints = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var url = await GetPresignedUploadUrlAsync(location, expiry, constraints, cancellationToken)
+            .ConfigureAwait(false);
+
+        return new PresignedBlobUrl(url, _ReadSignedExpiry(url));
     }
 
     private async ValueTask<Uri> _GetPresignedUrlAsync(
@@ -1568,6 +1602,48 @@ internal class S3BlobStorage(
         var url = await s3.GetPreSignedURLAsync(request).ConfigureAwait(false);
 
         return new Uri(url);
+    }
+
+    // The SDK reads its clock again when it signs, so an expiry computed before the call can differ from the signed one
+    // by a second. Only the URL says what was signed.
+    private static DateTimeOffset _ReadSignedExpiry(Uri url)
+    {
+        var query = HttpUtility.ParseQueryString(url.Query);
+
+        // SigV4 and SigV4a sign a start and a lifetime.
+        if (
+            DateTimeOffset.TryParseExact(
+                query["X-Amz-Date"],
+                "yyyyMMdd'T'HHmmss'Z'",
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal,
+                out var signedAt
+            )
+            && long.TryParse(
+                query["X-Amz-Expires"],
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var lifetimeSeconds
+            )
+            && lifetimeSeconds <= (DateTimeOffset.MaxValue - signedAt).Ticks / TimeSpan.TicksPerSecond
+        )
+        {
+            return signedAt.AddSeconds(lifetimeSeconds);
+        }
+
+        // SigV2 signs an absolute instant. The SDK still picks it for lifetimes over 7 days where the region allows it.
+        if (
+            long.TryParse(query["Expires"], NumberStyles.None, CultureInfo.InvariantCulture, out var expiresUnixSeconds)
+            && expiresUnixSeconds <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+        )
+        {
+            return DateTimeOffset.FromUnixTimeSeconds(expiresUnixSeconds);
+        }
+
+        // The URL is a credential, so the message leaves it out.
+        throw new InvalidOperationException(
+            "The S3 client returned a presigned URL without a readable signed expiry (X-Amz-Date and X-Amz-Expires, or Expires)."
+        );
     }
 
     #endregion

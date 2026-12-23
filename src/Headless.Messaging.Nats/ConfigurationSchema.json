@@ -19,13 +19,13 @@
                 },
                 "DefaultDuplicateWindow": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a stream Headless owns remembers a published message ID when its declaration sets no duplicate window of its own. Every publish carries the Headless message ID as Nats-Msg-Id, and the stream drops a repeat of an ID it still remembers. Capped at the stream's MaxAge. Defaults to 2 minutes, the NATS server default.",
                   "default": "00:02:00"
                 },
                 "DefaultStreamMaxAge": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "How long a stream Headless owns keeps a message when its declaration sets no MaxAge, so no stream grows without limit by default. TimeSpan.Zero keeps messages without an age limit. Defaults to 7 days.",
                   "default": "7.00:00:00"
                 },
@@ -41,7 +41,7 @@
                 },
                 "StreamCreateTimeout": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "The maximum time to wait for one JetStream stream create-or-update, during resources provision or when a runtime subscription creates the streams it reads. Defaults to 30 seconds.",
                   "default": "00:00:30"
                 }

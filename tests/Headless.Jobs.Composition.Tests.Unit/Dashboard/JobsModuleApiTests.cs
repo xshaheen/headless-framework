@@ -817,6 +817,7 @@ public sealed class JobsModuleApiTests : TestBase
                 Function = JobContract.WorkflowCompletionFunction,
                 Status = JobStatus.Idle,
             },
+            [],
             seeder: null,
             AbortToken
         );

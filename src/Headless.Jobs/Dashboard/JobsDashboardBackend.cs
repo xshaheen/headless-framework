@@ -138,6 +138,55 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public Task<JobWorkflowStatus?> GetWorkflowStatusAsync(Guid workflowId, CancellationToken cancellationToken) =>
         Store.GetWorkflowStatusAsync(workflowId, cancellationToken);
 
+    public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken) =>
+        Store.GetWorkflowAsync(workflowId, cancellationToken);
+
+    public Task<IReadOnlyList<JobWorkflowListItem>> ListWorkflowsAsync(
+        JobWorkflowStatus? status,
+        int limit,
+        DateTimeOffset? afterCreatedAt,
+        Guid? afterId,
+        CancellationToken cancellationToken
+    ) => Store.GetWorkflowsAsync(status, limit, afterCreatedAt, afterId, cancellationToken);
+
+    public Task<JobRunCount> CountWorkflowsByStatusAsync(
+        JobWorkflowStatus status,
+        int cap,
+        CancellationToken cancellationToken
+    ) => Store.CountWorkflowsByStatusAsync(status, cap, cancellationToken);
+
+    public Task<IReadOnlyList<JobWorkflowCompensationItem>> GetWorkflowCompensationsAsync(
+        Guid workflowId,
+        bool failedOnly,
+        int limit,
+        Guid? afterStepId,
+        int? afterOrdinal,
+        CancellationToken cancellationToken
+    ) =>
+        Store.GetWorkflowCompensationsAsync(
+            workflowId,
+            failedOnly,
+            limit,
+            afterStepId,
+            afterOrdinal,
+            cancellationToken
+        );
+
+    public Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
+        Guid workflowId,
+        long? afterRevision,
+        int limit,
+        CancellationToken cancellationToken
+    ) =>
+        Store.GetWorkflowEventsAsync(
+            workflowId,
+            afterRevision,
+            limit,
+            callerTenantId: null,
+            rejectCrossTenant: false,
+            cancellationToken
+        );
+
     public Task<IReadOnlyList<JobUnmatchedSignalReply>> GetUnmatchedSignalRepliesAsync(
         int limit,
         JobUnmatchedSignalCursor? after,
@@ -411,6 +460,80 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
     public Task<bool> CancelAsync(Guid id, CancellationToken cancellationToken)
     {
         return Scheduling.CancelAsync(id, cancellationToken);
+    }
+
+    public async Task<bool> ResumeWorkflowCompensationAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .ResumeWorkflowCompensationAsync(
+                workflowId,
+                repair,
+                callerTenantId: null,
+                rejectCrossTenant: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.Accepted && result.WakeScheduler)
+        {
+            HostScheduler.Restart();
+        }
+
+        return result.Accepted;
+    }
+
+    public async Task<bool> SkipWorkflowCompensationAsync(
+        Guid workflowId,
+        Guid compensationJobId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .SkipWorkflowCompensationAsync(
+                workflowId,
+                compensationJobId,
+                repair,
+                callerTenantId: null,
+                rejectCrossTenant: false,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        if (result.Accepted && result.WakeScheduler)
+        {
+            HostScheduler.Restart();
+        }
+
+        return result.Accepted;
+    }
+
+    public async Task<bool> ResolveWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .ResolveWorkflowAsync(workflowId, repair, callerTenantId: null, rejectCrossTenant: false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (
+            result.Accepted
+            && result.FinalStatus is { } finalStatus
+            && result.RootFunction is { } rootFunction
+            && _services.GetService<JobsMetrics>() is { } metrics
+            && _services.GetService<JobsFunctionTagBound>() is { } tagBound
+        )
+        {
+            metrics.WorkflowCompleted(tagBound, rootFunction, finalStatus);
+        }
+
+        return result.Accepted;
     }
 
     public async Task<bool> DeleteAsync(

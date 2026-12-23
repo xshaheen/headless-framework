@@ -7,7 +7,7 @@
       "properties": {
         "DefaultTimeToLive": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets the default RFC 8030 TTL header applied when a PushNotificationRequest leaves TimeToLivenull. Defaults to 24 hours. Valid range: 0 to 28 days.",
           "default": "1.00:00:00"
         },
@@ -44,7 +44,7 @@
         },
         "TokenLifetime": {
           "type": "string",
-          "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+          "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
           "description": "Gets or sets the lifetime of minted VAPID JWT tokens (exp claim). Defaults to 12 hours. Valid range: 1 minute to 24 hours (RFC 8292 Section 2 caps VAPID token lifetimes at 24 hours).",
           "default": "12:00:00"
         }
@@ -66,7 +66,7 @@
               "properties": {
                 "DefaultTimeToLive": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets the default RFC 8030 TTL header applied when a PushNotificationRequest leaves TimeToLivenull. Defaults to 24 hours. Valid range: 0 to 28 days.",
                   "default": "1.00:00:00"
                 },
@@ -103,7 +103,7 @@
                 },
                 "TokenLifetime": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets the lifetime of minted VAPID JWT tokens (exp claim). Defaults to 12 hours. Valid range: 1 minute to 24 hours (RFC 8292 Section 2 caps VAPID token lifetimes at 24 hours).",
                   "default": "12:00:00"
                 }

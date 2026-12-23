@@ -209,6 +209,22 @@ public static class SetupJobs
             schedulerOptionsBuilder.MaxUnmatchedSignalReplies >= 1,
             "SchedulerOptionsBuilder.MaxUnmatchedSignalReplies must be at least 1."
         );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxCompensationsPerStep >= 1,
+            "SchedulerOptionsBuilder.MaxCompensationsPerStep must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxCompensationsPerWorkflow >= 1,
+            "SchedulerOptionsBuilder.MaxCompensationsPerWorkflow must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxCompensationPayloadBytes >= 1,
+            "SchedulerOptionsBuilder.MaxCompensationPayloadBytes must be at least 1."
+        );
+        Ensure.True(
+            schedulerOptionsBuilder.MaxWorkflowCompensationBytes >= 1,
+            "SchedulerOptionsBuilder.MaxWorkflowCompensationBytes must be at least 1."
+        );
         JobContract.ValidateWaitTimeout(
             schedulerOptionsBuilder.SignalEarlyReplyLifetime,
             nameof(schedulerOptionsBuilder.SignalEarlyReplyLifetime)
@@ -216,6 +232,18 @@ public static class SetupJobs
         JobContract.ValidateWaitTimeout(
             schedulerOptionsBuilder.SignalTombstoneRetention,
             nameof(schedulerOptionsBuilder.SignalTombstoneRetention)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.DefaultCompensationAttemptTimeout,
+            nameof(schedulerOptionsBuilder.DefaultCompensationAttemptTimeout)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.WorkflowCancellationGrace,
+            nameof(schedulerOptionsBuilder.WorkflowCancellationGrace)
+        );
+        JobContract.ValidateWaitTimeout(
+            schedulerOptionsBuilder.WorkflowDispatchGrace,
+            nameof(schedulerOptionsBuilder.WorkflowDispatchGrace)
         );
         Ensure.True(
             schedulerOptionsBuilder.MaxJobValueBytes >= 1,
@@ -227,6 +255,9 @@ public static class SetupJobs
             configured.OnExhausted = retryOptions.OnExhausted;
             configured.OnExhaustedTimeout = retryOptions.OnExhaustedTimeout;
         });
+
+        // The builder's ConfigureRetention calls registered their callbacks already; this adds the validation.
+        services.AddOptions<JobsRetentionOptions, JobsRetentionOptionsValidator>();
 
         // The soft lease/fallback ordering warning (LeaseDuration < FallbackIntervalChecker) is emitted at startup by
         // JobsInitializationHostedService, where an ILogger is available.

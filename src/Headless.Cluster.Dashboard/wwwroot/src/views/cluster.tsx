@@ -20,6 +20,7 @@ import {
   Timestamp,
   usePageFrame,
   type HistoryItem,
+  type PageFrameState,
 } from '@headless/dashboard-sdk/components'
 import { DashboardApiError } from '@headless/dashboard-sdk/data'
 import { NodeIcon } from '@headless/dashboard-sdk/icons'
@@ -31,11 +32,14 @@ import {
   nodeStates,
   parseFilter,
   queryKeys,
+  useDuties,
   useMetadataAgreement,
   useNodeDetail,
   useNodes,
   useSummary,
+  type ClusterDuty,
   type ClusterNode,
+  type DutyNode,
   type MembershipEvent,
   type NodeAgreement,
   type ValueGroup,
@@ -52,11 +56,9 @@ export default function ClusterView() {
   const state = parseFilter(nodeStates, params.get('state'))
   const coordination = summary.data?.coordination
   const hasCoordination = coordination != null
-  const nodes = useNodes(
-    state,
-    hasCoordination,
-    coordination ? Math.max(MIN_REFRESH_MS, coordination.heartbeatIntervalMilliseconds) : false,
-  )
+  const interval = coordination ? Math.max(MIN_REFRESH_MS, coordination.heartbeatIntervalMilliseconds) : false
+  const nodes = useNodes(state, hasCoordination, interval)
+  const duties = useDuties(hasCoordination, interval)
   const agreement = useMetadataAgreement(hasCoordination)
   const openId = params.get('open')
   // The panel's own read, shared through the cache: its 404 says the open node is gone, not merely filtered out.
@@ -65,7 +67,16 @@ export default function ClusterView() {
     isFiltered: state !== undefined,
     isGone: isNotFound(openDetail.error),
   })
-  const frame = usePageFrame({ viewId: 'cluster.nodes', rows: kept.rows })
+  const nodesFrame = usePageFrame({ viewId: 'cluster.nodes', rows: kept.rows })
+  // Both lists share the page's one panel, which shows a node: a duty's row opens the node the duty points to. Without
+  // the frame, the second list would also take `J` and `K` from the nodes.
+  const frame: PageFrameState = {
+    ...nodesFrame,
+    open: (id, replace) => {
+      const duty = duties.data?.find((item) => item.id === id)
+      nodesFrame.open(duty ? (duty.holder ?? duty.lastProgressNode) : id, replace)
+    },
+  }
   // Only the unfiltered list holds every incarnation, so only it can tell this node is missing.
   const localMissing =
     coordination?.localNode != null &&
@@ -112,13 +123,16 @@ export default function ClusterView() {
       }
       panel={
         frame.openId ? (
-          <NodePanel id={frame.openId} listed={nodes.data?.find((row) => row.id === frame.openId)} />
+          <NodePanel id={frame.openId} listed={nodes.data?.find((row) => row.id === frame.openId)} duties={duties} />
         ) : undefined
       }
     >
       <StaleNotice
         what="these nodes"
-        onRefresh={() => void nodes.refetch()}
+        onRefresh={() => {
+          void nodes.refetch()
+          void duties.refetch()
+        }}
         failed={nodes.isError || summary.isError}
       />
       {localMissing ? (
@@ -189,6 +203,17 @@ export default function ClusterView() {
           </QueryState>
         )}
       </QueryState>
+      {hasCoordination ? (
+        <Section
+          label="Duties"
+          caption={duties.data ? format.number(duties.data.length) : undefined}
+          description="Maintenance one elected node, the holder, runs for the cluster. Progress that stays with another node means the holder is stalled."
+        >
+          <QueryState query={duties} label="Loading duties" rows={3} shape="table">
+            {(rows) => <DutiesTable duties={rows} frame={frame} />}
+          </QueryState>
+        </Section>
+      ) : null}
       {agreement.isError ? (
         <LoadError
           message={`The metadata agreement did not load: ${agreement.error.message}`}
@@ -208,6 +233,96 @@ export default function ClusterView() {
         </Section>
       ) : null}
     </PageFrame>
+  )
+}
+
+/** Whether the latest progress is the holder's; the word stays on a phone, where the two node columns drop out. */
+function holderMark(duty: ClusterDuty) {
+  if (duty.holder === null) {
+    return { tone: 'off', label: 'No alive node' } as const
+  }
+
+  return duty.holder === duty.lastProgressNode
+    ? ({ tone: 'ok', label: 'On the holder' } as const)
+    : ({ tone: 'proc', label: 'Not the holder' } as const)
+}
+
+function DutiesTable({ duties, frame }: { duties: readonly ClusterDuty[]; frame: PageFrameState }) {
+  return (
+    <DataTable
+      label="Duties"
+      frame={frame}
+      rows={duties}
+      emptyTitle="No duties"
+      emptyState="A duty appears here once a node that runs one, such as a Jobs or Messaging host, sends a heartbeat."
+      columns={[
+        {
+          id: 'duty',
+          header: 'duty',
+          cell: (row) => (
+            <CellText title={row.name}>
+              <Mono>{row.name}</Mono>
+            </CellText>
+          ),
+          isRowHeader: true,
+          kind: 'id',
+          width: '1.5fr',
+        },
+        {
+          id: 'state',
+          header: 'state',
+          cell: (row) => (
+            <CellText>
+              <StatusMark {...holderMark(row)} />
+            </CellText>
+          ),
+          kind: 'status',
+          width: 140,
+        },
+        {
+          id: 'holder',
+          header: 'holder',
+          cell: (row) => (row.holder === null ? null : <NodeLink id={row.holder} />),
+          kind: 'id',
+          priority: 2,
+          width: '1.5fr',
+        },
+        {
+          id: 'lastProgressNode',
+          header: 'last progress by',
+          cell: (row) => <NodeLink id={row.lastProgressNode} />,
+          kind: 'id',
+          priority: 2,
+          width: '1.5fr',
+        },
+        {
+          id: 'lastProgress',
+          header: 'last progress',
+          cell: (row) => (
+            <CellText>
+              <Timestamp value={row.lastProgressAt} />
+            </CellText>
+          ),
+          kind: 'time',
+          width: 140,
+        },
+      ]}
+    />
+  )
+}
+
+/** Opens the node in the panel and, as opening a row does, keeps the list's filter. */
+function NodeLink({ id }: { id: string }) {
+  const [params] = useSearchParams()
+  const search = new URLSearchParams(params)
+  search.set('open', id)
+
+  return (
+    <CellText title={id}>
+      <Link to={`/cluster?${search}`}>
+        <Mono>{id}</Mono>
+      </Link>
+    </CellText>
   )
 }
 
@@ -288,7 +403,15 @@ function isNotFound(error: unknown) {
 }
 
 /** `listed` is the open node's row in the polled list, when the list holds it: its heartbeat is the current one. */
-function NodePanel({ id, listed }: { id: string; listed: ClusterNode | undefined }) {
+function NodePanel({
+  id,
+  listed,
+  duties,
+}: {
+  id: string
+  listed: ClusterNode | undefined
+  duties: ReturnType<typeof useDuties>
+}) {
   const detail = useNodeDetail(id)
   const summary = useSummary()
   const gone = isNotFound(detail.error)
@@ -302,6 +425,7 @@ function NodePanel({ id, listed }: { id: string; listed: ClusterNode | undefined
   }
 
   const node = detail.data?.node
+  const declaresDuty = duties.data?.some((duty) => duty.nodes.some((entry) => entry.id === id)) ?? false
 
   return (
     <DetailPanel
@@ -317,6 +441,19 @@ function NodePanel({ id, listed }: { id: string; listed: ClusterNode | undefined
               {(data) => <NodeOverview node={data.node} lastHeartbeatAt={listed?.lastHeartbeatAt} />}
             </QueryState>
           ),
+        },
+        {
+          id: 'duties',
+          label: 'Duties',
+          content:
+            // A failed refresh still knows which nodes declare a duty, so only a first read that failed shows the tab.
+            declaresDuty || duties.isLoadingError ? (
+              <div>
+                <QueryState query={duties} label="Loading the node's duties" rows={3} shape="fields">
+                  {(all) => <NodeDuties id={id} duties={all} />}
+                </QueryState>
+              </div>
+            ) : null,
         },
         {
           id: 'metadata',
@@ -361,6 +498,37 @@ function NodeOverview({ node, lastHeartbeatAt }: { node: ClusterNode; lastHeartb
       <GridField label="Owner tag" span={2}>
         <Mono>{node.ownerTag}</Mono>
       </GridField>
+    </FieldGrid>
+  )
+}
+
+/** Only an alive node holds a duty or stands by to take it over, so any other shows its state instead. */
+function dutyMark(node: DutyNode) {
+  if (node.isHolder) {
+    return { tone: 'ok', label: 'Holder' } as const
+  }
+
+  return node.state === 'Alive' ? ({ tone: 'off', label: 'Standby' } as const) : nodeMark(node.state)
+}
+
+/** The duties the node declares: a standby's progress ages for as long as the holder runs, which is not a fault. */
+function NodeDuties({ id, duties }: { id: string; duties: readonly ClusterDuty[] }) {
+  return (
+    <FieldGrid
+      label="Declared duties"
+      columns={3}
+      footnote="Times are the node's last progress. A standby does not run while the holder does, and one that never ran shows a starting age, not a run."
+    >
+      {duties.flatMap((duty) =>
+        duty.nodes
+          .filter((node) => node.id === id)
+          .map((node) => (
+            <GridField key={duty.name} label={duty.name}>
+              <StatusMark {...dutyMark(node)} />
+              <Timestamp value={node.lastProgressAt} />
+            </GridField>
+          )),
+      )}
     </FieldGrid>
   )
 }

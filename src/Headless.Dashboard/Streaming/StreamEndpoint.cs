@@ -46,11 +46,12 @@ internal static class StreamEndpoint
     /// <summary>Maps the endpoint on <paramref name="dashboard"/>, the group at the dashboard's base path.</summary>
     internal static void Map(IEndpointRouteBuilder dashboard)
     {
-        // Typed as a result-returning handler: a lambda over HttpContext alone binds as a RequestDelegate, which
-        // would discard the IResult.
-        Func<HttpContext, Task<IResult>> handler = static context => _OpenAsync(context);
-
-        dashboard.MapGet("/api/stream", handler).RequireDashboardShellAccess(moduleId: null).ExcludeFromDescription();
+        // The explicit return type keeps this a result-returning handler: a lambda over HttpContext alone otherwise binds
+        // as a RequestDelegate, which would discard the IResult.
+        dashboard
+            .MapGet("/api/stream", static Task<IResult> (HttpContext context) => _OpenAsync(context))
+            .RequireDashboardShellAccess(moduleId: null)
+            .ExcludeFromDescription();
     }
 
     private static async Task<IResult> _OpenAsync(HttpContext context)

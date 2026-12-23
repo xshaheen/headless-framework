@@ -1,6 +1,6 @@
 ---
 domain: Email
-packages: Emails.Abstractions, Emails, Emails.Aws, Emails.Azure, Emails.Dev, Emails.Mailkit, Emails.Resend
+packages: Emails.Abstractions, Emails, Emails.Aws, Emails.Azure, Emails.Dev, Emails.Mailkit, Emails.Resend, Emails.Testing
 ---
 
 # Email
@@ -44,7 +44,7 @@ builder.Services.AddHeadlessEmails(setup =>
 - Resolve `IBatchEmailSender` (or check `sender is IBatchEmailSender`) only when batch sending is needed. Only `UseResend`, `UseMailkit`, `UseDevelopment`, and `UseNoop` register `IBatchEmailSender` (unkeyed for default, keyed for named). `UseAwsSes` and `UseAzure` do not register it; loop `IEmailSender.SendAsync` for those providers.
 - Give each named sender a non-empty name that is unique in the call, and exactly one provider. A blank name throws `ArgumentException`. A duplicate name, or zero or several providers in one named instance, throws `InvalidOperationException`.
 - Resolve a named sender with `IEmailSenderProvider.GetSender(name)`, which throws `InvalidOperationException` for an unregistered name, or `GetSenderOrNull(name)`, which returns `null`. To validate a name from outside input, check `IEmailSenderProvider.RegisteredNames` first. `IEmailSenderProvider` never returns the default sender, and `RegisteredNames` does not list it.
-- Use `UseDevelopment` or `UseNoop` in development and in tests, gated on `builder.Environment.IsDevelopment()`, so no real email leaves the machine.
+- Gate `UseDevelopment` (inbox) and `UseNoop` (discard) on `builder.Environment.IsDevelopment()`. To test refusals and retries, inject [RecordingEmailSender](#headlessemailstesting) directly.
 - Read development captures through `IEmailCaptureStore`. Use `WaitForEmailAsync` for one matching email and `WaitForChangeAsync` for a live feed. Avoid polling `Query` or parsing the file.
 - Set both `From` and `Destination` on `SendSingleEmailRequest`; they are `required`. Set `MessageHtml`, `MessageText`, or both. A request with neither body throws `InvalidOperationException`, and invalid headers, tags, `IdempotencyKey`, or attachment `ContentId` values (blank or containing CR/LF) throw `ArgumentException` from every sender except `UseNoop`.
 - Set `EmailRequestAttachment.ContentId` to the bare CID (for example `"logo"`, referenced in HTML as `<img src="cid:logo">`) for inline embedded images. Enclosing angle brackets (`<logo>`) are normalized automatically.
@@ -701,3 +701,29 @@ switch (webhookEvent.EventType)
 ```
 
 Use `ResendWebhookVerifier.ComputeSignature(...)` in tests to generate valid `svix-signature` headers. Types: `ResendWebhookEvent`, `ResendEmailEventData`, `ResendWebhookHeader`, `ResendWebhookAttachment`, `ResendBounceEvent`, `ResendClickEvent`, `ResendOpenEvent`, `ResendFailedEvent`, `ResendSuppressedEvent`, `ResendWebhookEventTypes`, and `ResendWebhookVerifier`.
+
+---
+
+## Headless.Emails.Testing
+
+Install `Headless.Emails.Testing` in the test project. Pass one recorder to the code under test or register that instance for both interfaces in the test host. It never delivers email.
+
+```csharp
+using Headless.Emails;
+using Headless.Emails.Testing;
+using Microsoft.Extensions.DependencyInjection;
+
+var sender = new RecordingEmailSender();
+sender.EnqueueResponse("a@example.org", SendSingleEmailResponse.Failed("Busy", EmailFailureKind.Transient));
+sender.EnqueueResponse("a@example.org", SendSingleEmailResponse.Succeeded("retry"));
+services.AddSingleton<IEmailSender>(sender);
+services.AddSingleton<IBatchEmailSender>(sender);
+```
+
+**Verify:** Send twice to `a@example.org`. Expect two entries in `sender.Attempts` and one in `sender.Accepted` with `Response.ProviderMessageId` equal to `"retry"`.
+
+Each `RecordedEmailAttempt` pairs the captured `Request` with its `Response`. A batch validates all messages before recording one attempt per email in request order. The recorder copies address lists, headers, tags and attachment bytes.
+
+Each distinct address consumes its next queued response in To, Cc, Bcc order, even after a refusal. Matching uses the exact, case-sensitive address without the display name. The first refusal decides the message outcome. Otherwise the first scripted success wins. When no script has a response left for the message, each additional send succeeds and still counts.
+
+`await sender.WaitForAttemptAsync(a => a.Response.Success, cancellationToken)` returns the first matching past or future attempt without polling. A throwing predicate fails only that wait. Use a fresh recorder per test or call `Reset()` to cancel pending waits and clear records and scripts. Previously read snapshots stay unchanged.

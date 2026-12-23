@@ -629,7 +629,7 @@ public static class JobsDecisionScenarios
             Status = JobWorkflowStatus.Running,
         };
 
-        await store.AddWorkflowAsync(wfInstance, root, completion, seeder: null, ct);
+        await store.AddWorkflowAsync(wfInstance, root, completion, [], seeder: null, ct);
 
         // SkipStrandedTimedChildrenAsync and all-parents ApplyParentTerminalRunConditionsAsync must leave workflow
         // children of already-Skipped parents to the bounded recovery pass instead of expanding an unbounded cascade.
@@ -715,7 +715,7 @@ public static class JobsDecisionScenarios
             WorkflowId = badWfId,
             Function = JobContract.WorkflowCompletionFunction,
         };
-        var addBad = () => store.AddWorkflowAsync(badInstance, badRoot, badCompletion, seeder: null, ct);
+        var addBad = () => store.AddWorkflowAsync(badInstance, badRoot, badCompletion, [], seeder: null, ct);
         await addBad.Should().ThrowAsync<InvalidOperationException>();
 
         // Verify ungated timed children (RunCondition null or InProgress) and live-leased children under a Skipped

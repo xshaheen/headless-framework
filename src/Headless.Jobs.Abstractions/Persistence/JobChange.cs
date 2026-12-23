@@ -39,6 +39,9 @@ public enum JobChangeKind
 
     /// <summary>One occurrence (run) of a cron job.</summary>
     CronJobOccurrence = 3,
+
+    /// <summary>A workflow instance row whose status, revision, or audit timeline changed.</summary>
+    Workflow = 4,
 }
 #pragma warning restore CA1008
 
@@ -106,6 +109,11 @@ public sealed record JobChangeCursor
     public JobChangePosition? CronJobOccurrences { get; init; }
 
     /// <summary>
+    /// Gets the last workflow instance the current pass returned, or <see langword="null"/> before the first.
+    /// </summary>
+    public JobChangePosition? Workflows { get; init; }
+
+    /// <summary>
     /// Returns a cursor at <paramref name="latestChangedAt"/>, so its first read returns the rows stamped after it and
     /// the rows its overlap window reads again.
     /// </summary>
@@ -126,6 +134,7 @@ public sealed record JobChangeCursor
             JobChangeKind.TimeJob => TimeJobs,
             JobChangeKind.CronJob => CronJobs,
             JobChangeKind.CronJobOccurrence => CronJobOccurrences,
+            JobChangeKind.Workflow => Workflows,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
     }
@@ -139,6 +148,7 @@ public sealed record JobChangeCursor
             JobChangeKind.TimeJob => this with { TimeJobs = position },
             JobChangeKind.CronJob => this with { CronJobs = position },
             JobChangeKind.CronJobOccurrence => this with { CronJobOccurrences = position },
+            JobChangeKind.Workflow => this with { Workflows = position },
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
     }
@@ -177,7 +187,8 @@ public sealed record JobChangeCursor
             PassThrough.Ticks.ToString(CultureInfo.InvariantCulture),
             _Format(TimeJobs),
             _Format(CronJobs),
-            _Format(CronJobOccurrences)
+            _Format(CronJobOccurrences),
+            _Format(Workflows)
         );
     }
 
@@ -191,7 +202,7 @@ public sealed record JobChangeCursor
         var parts = value?.Split(_Separator);
 
         if (
-            parts is not { Length: 6 }
+            parts is not { Length: 6 or 7 }
             || !string.Equals(parts[0], _FormatVersion, StringComparison.Ordinal)
             || !_TryParseTicks(parts[1], out var after)
             || !_TryParseTicks(parts[2], out var through)
@@ -203,6 +214,12 @@ public sealed record JobChangeCursor
             return false;
         }
 
+        JobChangePosition? workflows = null;
+        if (parts.Length == 7 && !_TryParsePosition(parts[6], out workflows))
+        {
+            return false;
+        }
+
         cursor = new JobChangeCursor
         {
             PassAfter = after,
@@ -210,6 +227,7 @@ public sealed record JobChangeCursor
             TimeJobs = timeJobs,
             CronJobs = cronJobs,
             CronJobOccurrences = occurrences,
+            Workflows = workflows,
         };
 
         return true;

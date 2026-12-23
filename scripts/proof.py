@@ -44,6 +44,8 @@ DIAGNOSTIC = re.compile(
     r"^(?P<file>[^(\s][^(]*)\((?P<line>\d+)(?:,\d+)?\): (?P<severity>warning|error) (?P<id>[A-Za-z]+\d+): (?P<message>.*?)(?: \[(?P<project>[^\]]+)\])?$"
 )
 MAX_LISTED = 50
+# The summary names the slowest modules from here up, so a suite worth splitting or speeding up is visible in every proof.
+SLOW_MODULE_SECONDS = 10
 
 
 @dataclass
@@ -64,6 +66,8 @@ class TestModule:
     failed: int = 0
     skipped: int = 0
     failures: list[dict[str, str]] = field(default_factory=list)
+    # Wall-clock time of the run; 0 for a module reused from an earlier bundle, which took no time in this one.
+    seconds: float = 0.0
 
 
 _ROOT_PREFIX = REPO_ROOT.as_posix() + "/"
@@ -168,11 +172,28 @@ def analyzer_findings(directory: Path, project_dirs: list[str]) -> list[dict[str
     return findings
 
 
+def trx_seconds(root: ET.Element) -> float:
+    times = root.find("t:Times", TRX_NS)
+    if times is None:
+        return 0.0
+    try:
+        # Before Python 3.11 datetime reads neither a seventh fractional digit nor a trailing Z, and TRX files have both.
+        start, finish = (
+            datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", times.get(name, "")).replace("Z", "+00:00"))
+            for name in ("start", "finish")
+        )
+        return round(max((finish - start).total_seconds(), 0.0), 1)
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def test_modules(directory: Path) -> list[TestModule]:
     modules: list[TestModule] = []
     for trx in sorted(directory.rglob("*.trx")):
         root = ET.parse(trx).getroot()
         module = TestModule(module=re.sub(r"_net[\d.]+_\w+$", "", trx.stem))
+        if trx.parent.name != REUSED_TESTS:
+            module.seconds = trx_seconds(root)
         for result in root.iterfind(".//t:Results/t:UnitTestResult", TRX_NS):
             outcome = result.get("outcome", "")
             if outcome == "Passed":
@@ -744,6 +765,11 @@ def render_markdown(summary: dict) -> str:
     for file, packages in affected.get("package_version_changes", {}).items():
         lines.append(f"Package versions changed in `{file}`; selected by lock file: {', '.join(f'`{p}`' for p in packages)}.")
 
+    slowest = sorted((m for m in tests["modules"] if m.get("seconds", 0) >= SLOW_MODULE_SECONDS), key=lambda m: -m["seconds"])[:3]
+    if slowest:
+        names = ", ".join(f"`{m['module']}` {m['seconds']}s" for m in slowest)
+        lines.append(f"Slowest test modules: {names}.")
+
     noteworthy = [m for m in tests["modules"] if m["failed"] or m["skipped"]]
     if noteworthy:
         clean = len(tests["modules"]) - len(noteworthy)
@@ -846,9 +872,10 @@ def render_gate(gate: dict | None) -> list[str]:
 
 # What to run to repeat a failed non-test stage on its own; the module rerun covers only unit-tests.
 STAGE_RERUN = {
-    "format": "make format-check-changed (make format writes the fix)",
+    "format": "make format-check-changed (make format-changed writes the fix)",
+    "locks": "make check-locks (make restore writes the fix)",
     "test-discipline": "make test-discipline (its message names each file, rule, and fix)",
-    "restore": "make build-affected",
+    "restore": "make restore, then make build-affected",
     "build": "make build-affected",
     "analyzers": "make quality-analyzers-affected",
     "coverage-merge": "make verify-affected",

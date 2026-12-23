@@ -2,6 +2,7 @@
 
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -90,7 +91,60 @@ public sealed class PostgresConnectionDeathTests(PostgreSqlDistributedLockFixtur
         await teardown.Should().NotThrowAsync();
     }
 
+    [Fact]
+    public async Task should_leave_the_session_idle_between_probes_when_a_lock_is_monitored()
+    {
+        // given
+        await using var provider = _CreateProvider();
+        var locks = provider.GetRequiredService<IDistributedLock>();
+        var resource = Faker.Random.AlphaNumeric(12);
+        await using var handle = await locks.AcquireAsync(
+            resource,
+            new DistributedLockAcquireOptions { Monitoring = LockMonitoringMode.Monitor },
+            AbortToken
+        );
+
+        // then (the monitor probed the session and left it idle. A monitor that parks the session in a long statement
+        // has to cancel it on every release; a cancel that reaches the server too early is lost, which breaks the
+        // connection and leaves the session running with the lock still held)
+        await Eventually.UntilAsync(
+            _ => _GetHoldingSessionAsync(resource),
+            session => session is { State: "idle" } && session.Query.StartsWith("SELECT 0", StringComparison.Ordinal),
+            TimeSpan.FromSeconds(15),
+            TimeSpan.FromMilliseconds(100),
+            cancellationToken: AbortToken
+        );
+        handle.LostToken.IsCancellationRequested.Should().BeFalse();
+    }
+
     private const string _KeyPrefix = "death:";
+
+    private async Task<(string State, string Query)> _GetHoldingSessionAsync(string resource)
+    {
+        var (key1, key2) = PostgreSqlAdvisoryLockKey.FromString(_KeyPrefix + resource, allowHashing: true).Keys;
+
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT a.state, a.query
+            FROM pg_catalog.pg_locks l
+            JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+            WHERE l.locktype = 'advisory'
+              AND l.granted
+              AND a.datname = pg_catalog.current_database()
+              AND l.classid = @classId
+              AND l.objid = @objId
+            """;
+        command.Parameters.AddWithValue("classId", key1);
+        command.Parameters.AddWithValue("objId", key2);
+
+        await using var reader = await command.ExecuteReaderAsync(AbortToken);
+        (await reader.ReadAsync(AbortToken)).Should().BeTrue("one session must hold the lock");
+
+        return (reader.GetString(0), reader.GetString(1));
+    }
 
     private async Task _TerminateLockHoldingBackendAsync(string resource)
     {

@@ -39,6 +39,19 @@ export default defineModule({
       ],
     },
     {
+      label: 'Workflows',
+      entries: [
+        {
+          id: 'jobs.nav.workflows-repair',
+          label: 'Needs repair',
+          route: 'workflows?status=CompensationFailed',
+          state: 'fail',
+          countKey: 'WorkflowsCompensationFailed',
+        },
+        { id: 'jobs.nav.workflows', label: 'All workflows', route: 'workflows', icon: 'runs' },
+      ],
+    },
+    {
       label: 'Definitions',
       entries: [
         { id: 'jobs.nav.cron-jobs', label: 'Recurring jobs', route: 'cron-jobs', icon: 'recurring' },
@@ -57,10 +70,16 @@ export default defineModule({
     { path: 'functions', lazy: () => import('./views/functions.tsx') },
     { path: 'functions/:name', lazy: () => import('./views/function-page.tsx') },
     { path: 'signals/unmatched', lazy: () => import('./views/unmatched-signals.tsx') },
+    { path: 'workflows', lazy: () => import('./views/workflows.tsx') },
+    { path: 'workflows/:workflowId', lazy: () => import('./views/workflow-page.tsx') },
     { path: 'nodes', lazy: () => import('./views/nodes.tsx') },
   ],
   objectKinds: {
     run: { route: (id: string) => `runs/${encodeURIComponent(id)}` },
+    workflow: {
+      route: (id: string) =>
+        id === 'compensation-failed' ? 'workflows?status=CompensationFailed' : `workflows/${encodeURIComponent(id)}`,
+    },
     'cron-job': { route: (id: string) => `cron-jobs/${encodeURIComponent(id)}` },
     function: { route: (id: string) => `functions/${encodeURIComponent(id)}` },
     node: { route: (id: string) => `nodes?open=${encodeURIComponent(id)}` },
@@ -70,6 +89,11 @@ export default defineModule({
       id: 'jobs.go-runs',
       label: 'Go to runs',
       run: ({ navigate }) => navigate('runs'),
+    },
+    {
+      id: 'jobs.go-workflows',
+      label: 'Go to workflows',
+      run: ({ navigate }) => navigate('workflows'),
     },
     {
       id: 'jobs.requeue-failed',

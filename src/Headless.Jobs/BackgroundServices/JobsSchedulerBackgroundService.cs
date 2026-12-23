@@ -51,6 +51,24 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
     private long _sleepStartedAt;
     private TimeSpan? _plannedSleep;
 
+    // The earliest due instant a wake asked for that no poll has looked for yet, or _NothingOwed. Written by
+    // RestartIfNeeded and Restart on any thread and taken by the loop just before each poll. Kept as a timestamp of the
+    // scheduling clock, not as a store instant, so a later correction of the store clock estimate cannot move it.
+    private long _requestedDueAt = _NothingOwed;
+
+    // The earliest due instant the loop still owes a completed poll, in the same form. It outlives a poll that failed or
+    // was cancelled, so the time those attempts took counts towards lateness. Only the loop touches it.
+    private long _owedSince = _NothingOwed;
+
+    private const long _NothingOwed = long.MaxValue;
+
+    // Polls in a row that a restart cancelled and that ended with an error of the store's own. Only the loop touches it.
+    private int _cancelledPollErrors;
+
+    // A store that reports a cancelled command as its own error looks the same as one that is failing, so this many in
+    // a row are taken as cancellations before the loop reports the error and backs off.
+    private const int _MaxCancelledPollErrors = 3;
+
     // Store clock minus node clock, as observed on the last poll that reached the store. Zero until the first such
     // poll, which is exactly the assumption the loop made unconditionally before. Written by the loop, read by
     // RestartIfNeeded on arbitrary caller threads, so it moves through Interlocked/Volatile rather than a plain field.
@@ -192,9 +210,22 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             {
                 await _RunJobsSchedulerAsync(loopToken, iterationSource.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-                when (iterationSource.Token.IsCancellationRequested && !loopToken.IsCancellationRequested)
+            catch (Exception ex)
+                when (iterationSource.Token.IsCancellationRequested
+                    && !loopToken.IsCancellationRequested
+                    && _IsCancelledPoll(ex)
+                )
             {
+                if (ex is not OperationCanceledException)
+                {
+                    _cancelledPollErrors++;
+                }
+
+                // Any exception type, because a store can report the poll this restart cancelled as its own error: SQL
+                // Server throws a SqlException for a command cancelled in flight. The error arm's longer delay would
+                // let the row the restart was for age out of the peek.
+                _OweWakeForHeldClaims();
+
                 // This is a restart request - release this wake's claims and continue loop. Explicit ids only,
                 // and only when the context actually holds claims: the empty form releases every Queued row this
                 // owner holds, including rows whose admissions from earlier ticks are still parked in the pool.
@@ -229,6 +260,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             }
             catch (Exception ex)
             {
+                _OweWakeForHeldClaims();
                 await _ReleaseAllResourcesAsync(ex).ConfigureAwait(false);
                 // Continue running - don't exit the scheduler loop on exceptions. The delay keeps a persistent error
                 // from spinning, and ends early without throwing when the loop token fires: a store outage that keeps
@@ -338,6 +370,18 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 _executionContext.ClearFunctions();
             }
 
+            // Taken before the poll, so a request that arrives while it runs is left for the next one. The first poll follows no sleep, so its lateness counts from now.
+            _owedSince = Math.Min(_owedSince, Interlocked.Exchange(ref _requestedDueAt, _NothingOwed));
+
+            if (_plannedSleep is null)
+            {
+                _plannedSleep = TimeSpan.Zero;
+                _sleepStartedAt = _timeProvider.GetTimestamp();
+            }
+
+            // Read before the poll, so a slow poll makes the store clock estimate run ahead instead of behind. Ahead
+            // costs a spare poll or fallback pass; behind would make due work look like future work.
+            var pollStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
             var (wake, functions) = await _internalJobsManager.GetNextJobs(cancellationToken).ConfigureAwait(false);
 
             _executionContext.SetFunctions(functions, _functionRegistry);
@@ -349,24 +393,26 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             // zero.
             if (wake.StoreUtcNow is { } observedStoreUtcNow)
             {
-                Interlocked.Exchange(
-                    ref _storeClockOffsetTicks,
-                    (observedStoreUtcNow - _timeProvider.GetUtcNow().UtcDateTime).Ticks
-                );
+                Interlocked.Exchange(ref _storeClockOffsetTicks, (observedStoreUtcNow - pollStartedAt).Ticks);
             }
 
             // A poll that returns more than the peek window after the end of the sleep this loop planned (a late
             // timer, a starved thread pool, a dispatch that waited for a worker, a slow poll) may have missed what that
             // sleep was for: those rows are now older than the peek reaches, and only the fallback sweep claims them.
-            // Start its pass now rather than leave them waiting up to a whole fallback period. A sleep a restart cut
-            // short is never late.
+            // Start its pass now rather than leave them waiting up to a whole fallback period. The same goes for work a
+            // restart was asked for: its wake can arrive late, or its poll can fail or be cancelled first.
             if (
-                _plannedSleep is { } plannedSleep
-                && _timeProvider.GetElapsedTime(_sleepStartedAt) - plannedSleep > _PeekWindow
+                (
+                    _plannedSleep is { } plannedSleep
+                    && _timeProvider.GetElapsedTime(_sleepStartedAt) - plannedSleep >= _PeekWindow
+                ) || (_owedSince != _NothingOwed && _timeProvider.GetElapsedTime(_owedSince) >= _PeekWindow)
             )
             {
                 _fallbackWake?.Request();
             }
+
+            _owedSince = _NothingOwed;
+            _cancelledPollErrors = 0;
 
             var timeRemaining = wake.Remaining;
 
@@ -387,6 +433,21 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
                 _executionContext.SetNextPlannedOccurrence(_StoreUtcNow().Add(sleepDuration));
             }
 
+            // A job that arrived while the poll ran may have been missed by it, and RestartIfNeeded could only compare it
+            // with the wake planned before that poll. Read after the new wake is published: a request recorded later than
+            // this read sees the new wake and interrupts the sleep itself.
+            Interlocked.MemoryBarrier();
+            var requestedDueAt = Interlocked.Read(ref _requestedDueAt);
+            if (requestedDueAt != _NothingOwed)
+            {
+                var untilRequested = -_timeProvider.GetElapsedTime(requestedDueAt);
+                if (untilRequested < sleepDuration)
+                {
+                    sleepDuration = untilRequested <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(1) : untilRequested;
+                    _executionContext.SetNextPlannedOccurrence(_StoreUtcNow().Add(sleepDuration));
+                }
+            }
+
             _executionContext.NotifyCoreAction?.Invoke(
                 _executionContext.GetNextPlannedOccurrence(),
                 CoreNotifyActionType.NotifyNextOccurence
@@ -403,6 +464,44 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // instead of dropping them in finally with an active Queued lease.
         cancellationToken.ThrowIfCancellationRequested();
         stoppingToken.ThrowIfCancellationRequested();
+    }
+
+    private bool _IsCancelledPoll(Exception exception)
+    {
+        return exception is OperationCanceledException || _cancelledPollErrors < _MaxCancelledPollErrors;
+    }
+
+    // Claims the loop still holds are released with the due time they already had, so the wake is owed from the oldest.
+    private void _OweWakeForHeldClaims()
+    {
+        foreach (var function in _executionContext.Functions)
+        {
+            _owedSince = Math.Min(_owedSince, _ToTimestamp(function.ExecutionTime));
+        }
+    }
+
+    private void _RecordRequestedDue(long dueAt)
+    {
+        var current = Interlocked.Read(ref _requestedDueAt);
+        while (dueAt < current)
+        {
+            var seen = Interlocked.CompareExchange(ref _requestedDueAt, dueAt, current);
+            if (seen == current)
+            {
+                return;
+            }
+
+            current = seen;
+        }
+    }
+
+    // The scheduling clock's timestamp at which the store clock reads dueUtc. A day either way is as far as the loop
+    // ever sleeps or needs to know, and the clamp keeps a far due time from overflowing the timestamp.
+    private long _ToTimestamp(DateTime dueUtc)
+    {
+        var untilDue = Math.Clamp((dueUtc - _StoreUtcNow()).TotalSeconds, -86_400, 86_400);
+
+        return _timeProvider.GetTimestamp() + (long)(untilDue * _timeProvider.TimestampFrequency);
     }
 
     private async Task _ReleaseAllResourcesAsync(Exception ex)
@@ -429,6 +528,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
             return;
         }
 
+        _RecordRequestedDue(_ToTimestamp(dueAtStoreUtc.Value));
+
         // Every value in this comparison is a STORE instant: the incoming due time, the planned wake the loop
         // recorded, and this node's estimate of store now. Comparing a store-domain due time against a node-domain
         // wake is what let a skewed node sleep past work that was brought forward (#818) — the conversion happens
@@ -440,6 +541,8 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
         // 1. No tasks are currently planned, OR
         // 2. The new task should execute at least 500ms earlier than the currently planned task, OR
         // 3. The new task is already due/overdue (due time <= store now)
+        // A later task never cancels a poll that is running, or steady enqueues could keep a slow poll from ever
+        // finishing. The loop reads the recorded due time when that poll returns instead.
         if (nextPlannedOccurrence == null)
         {
             _restartThrottle.RequestRestart();
@@ -458,6 +561,7 @@ internal sealed class JobsSchedulerBackgroundService : BackgroundService, IJobsH
 
     public void Restart()
     {
+        _RecordRequestedDue(_timeProvider.GetTimestamp());
         _restartThrottle.RequestRestart();
     }
 

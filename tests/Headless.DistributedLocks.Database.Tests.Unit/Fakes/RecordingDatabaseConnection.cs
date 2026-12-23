@@ -67,11 +67,7 @@ internal sealed class RecordingDatabaseConnection : DatabaseConnection
         return exception is OperationCanceledException;
     }
 
-    public override Task SleepAsync(
-        TimeSpan sleepTime,
-        Func<DatabaseCommand, CancellationToken, ValueTask<int>> executor,
-        CancellationToken cancellationToken
-    )
+    public override Task WaitWhileIdleAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
         return Task.CompletedTask;
     }

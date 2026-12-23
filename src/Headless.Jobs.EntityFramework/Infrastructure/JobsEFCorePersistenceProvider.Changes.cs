@@ -12,40 +12,36 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
-    public async Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
+    public Task<DateTime?> GetLatestChangeMarkerAsync(CancellationToken cancellationToken = default)
     {
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
+        return ExecuteReadWithDeadlockRetryAsync(
+            async (dbContext, ct) =>
+            {
+                // Index seeks on (ChangedAt, Id); the nullable casts make an empty table read as null.
+                DateTime?[] latest =
+                [
+                    await dbContext.Set<TTimeJob>().MaxAsync(x => (DateTime?)x.ChangedAt, ct).ConfigureAwait(false),
+                    await dbContext.Set<TCronJob>().MaxAsync(x => (DateTime?)x.ChangedAt, ct).ConfigureAwait(false),
+                    await dbContext
+                        .Set<CronJobOccurrenceEntity<TCronJob>>()
+                        .MaxAsync(x => (DateTime?)x.ChangedAt, ct)
+                        .ConfigureAwait(false),
+                    _IsWorkflowInstanceMapped(dbContext)
+                        ? await dbContext
+                            .Set<JobWorkflowInstanceEntity>()
+                            .MaxAsync(x => (DateTime?)x.ChangedAt, ct)
+                            .ConfigureAwait(false)
+                        : null,
+                ];
 
-        // Index seeks on (ChangedAt, Id); the nullable casts make an empty table read as null.
-        DateTime?[] latest =
-        [
-            await dbContext
-                .Set<TTimeJob>()
-                .MaxAsync(x => (DateTime?)x.ChangedAt, cancellationToken)
-                .ConfigureAwait(false),
-            await dbContext
-                .Set<TCronJob>()
-                .MaxAsync(x => (DateTime?)x.ChangedAt, cancellationToken)
-                .ConfigureAwait(false),
-            await dbContext
-                .Set<CronJobOccurrenceEntity<TCronJob>>()
-                .MaxAsync(x => (DateTime?)x.ChangedAt, cancellationToken)
-                .ConfigureAwait(false),
-            _IsWorkflowInstanceMapped(dbContext)
-                ? await dbContext
-                    .Set<JobWorkflowInstanceEntity>()
-                    .MaxAsync(x => (DateTime?)x.ChangedAt, cancellationToken)
-                    .ConfigureAwait(false)
-                : null,
-        ];
-
-        // An aggregate bypasses the column's value converter, so the kind is restored here.
-        return latest.Max() is { } value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : null;
+                // An aggregate bypasses the column's value converter, so the kind is restored here.
+                return latest.Max() is { } value ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : (DateTime?)null;
+            },
+            cancellationToken
+        );
     }
 
-    public async Task<IReadOnlyList<JobChange>> ReadChangedRowsAsync(
+    public Task<IReadOnlyList<JobChange>> ReadChangedRowsAsync(
         JobChangeKind kind,
         DateTime after,
         DateTime through,
@@ -56,10 +52,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         Argument.IsPositive(maxCount);
 
-        await using var dbContext = await DbContextFactory
-            .CreateDbContextAsync(cancellationToken)
-            .ConfigureAwait(false);
-
         var lower = DateTime.SpecifyKind(after, DateTimeKind.Utc);
         var upper = DateTime.SpecifyKind(through, DateTimeKind.Utc);
         // The keyset arm is added only when the pass has a position, so a pass's first page is a plain range seek.
@@ -67,60 +59,88 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var positionAt = DateTime.SpecifyKind(resumeAfter?.ChangedAt ?? default, DateTimeKind.Utc);
         var positionId = resumeAfter?.Id ?? Guid.Empty;
 
-        return kind switch
-        {
-            JobChangeKind.TimeJob => await _PageAsync(
-                    _Range(
-                            dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob(),
-                            lower,
-                            upper,
-                            hasPosition,
-                            positionAt,
-                            positionId
+        return ExecuteReadWithDeadlockRetryAsync(
+            (dbContext, ct) =>
+                kind switch
+                {
+                    JobChangeKind.TimeJob => _PageAsync(
+                        _Range(
+                                dbContext.Set<TTimeJob>().AsNoTracking().WhereVisibleTimeJob(),
+                                lower,
+                                upper,
+                                hasPosition,
+                                positionAt,
+                                positionId
+                            )
+                            .Select(x => new JobChange
+                            {
+                                Kind = JobChangeKind.TimeJob,
+                                Id = x.Id,
+                                ChangedAt = x.ChangedAt,
+                            }),
+                        maxCount,
+                        ct
+                    ),
+                    JobChangeKind.CronJob => _PageAsync(
+                        _Range(
+                                dbContext.Set<TCronJob>().AsNoTracking(),
+                                lower,
+                                upper,
+                                hasPosition,
+                                positionAt,
+                                positionId
+                            )
+                            .Select(x => new JobChange
+                            {
+                                Kind = JobChangeKind.CronJob,
+                                Id = x.Id,
+                                ChangedAt = x.ChangedAt,
+                            }),
+                        maxCount,
+                        ct
+                    ),
+                    JobChangeKind.CronJobOccurrence => _PageAsync(
+                        _OccurrenceRange(
+                                dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking(),
+                                lower,
+                                upper,
+                                hasPosition,
+                                positionAt,
+                                positionId
+                            )
+                            .Select(x => new JobChange
+                            {
+                                Kind = JobChangeKind.CronJobOccurrence,
+                                Id = x.Id,
+                                ChangedAt = x.ChangedAt,
+                            }),
+                        maxCount,
+                        ct
+                    ),
+                    JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)
+                        ? _PageAsync(
+                            _WorkflowRange(
+                                    dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking(),
+                                    lower,
+                                    upper,
+                                    hasPosition,
+                                    positionAt,
+                                    positionId
+                                )
+                                .Select(x => new JobChange
+                                {
+                                    Kind = JobChangeKind.Workflow,
+                                    Id = x.Id,
+                                    ChangedAt = x.ChangedAt,
+                                }),
+                            maxCount,
+                            ct
                         )
-                        .Select(x => new JobChange
-                        {
-                            Kind = JobChangeKind.TimeJob,
-                            Id = x.Id,
-                            ChangedAt = x.ChangedAt,
-                        }),
-                    maxCount,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            JobChangeKind.CronJob => await _PageAsync(
-                    _Range(dbContext.Set<TCronJob>().AsNoTracking(), lower, upper, hasPosition, positionAt, positionId)
-                        .Select(x => new JobChange
-                        {
-                            Kind = JobChangeKind.CronJob,
-                            Id = x.Id,
-                            ChangedAt = x.ChangedAt,
-                        }),
-                    maxCount,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            JobChangeKind.CronJobOccurrence => await _PageAsync(
-                    _OccurrenceRange(
-                            dbContext.Set<CronJobOccurrenceEntity<TCronJob>>().AsNoTracking(),
-                            lower,
-                            upper,
-                            hasPosition,
-                            positionAt,
-                            positionId
-                        )
-                        .Select(x => new JobChange
-                        {
-                            Kind = JobChangeKind.CronJobOccurrence,
-                            Id = x.Id,
-                            ChangedAt = x.ChangedAt,
-                        }),
-                    maxCount,
-                    cancellationToken
-                )
-                .ConfigureAwait(false),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
-        };
+                        : Task.FromResult<IReadOnlyList<JobChange>>([]),
+                    _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
+                },
+            cancellationToken
+        );
     }
 
     private static IQueryable<TRow> _Range<TRow>(
@@ -147,6 +167,27 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     private static IQueryable<CronJobOccurrenceEntity<TCronJob>> _OccurrenceRange(
         IQueryable<CronJobOccurrenceEntity<TCronJob>> rows,
+        DateTime lower,
+        DateTime upper,
+        bool hasPosition,
+        DateTime positionAt,
+        Guid positionId
+    )
+    {
+        var query = rows.Where(x => x.ChangedAt > lower && x.ChangedAt <= upper);
+
+        if (hasPosition)
+        {
+            query = query.Where(x =>
+                x.ChangedAt > positionAt || (x.ChangedAt == positionAt && x.Id.CompareTo(positionId) > 0)
+            );
+        }
+
+        return query.OrderBy(x => x.ChangedAt).ThenBy(x => x.Id);
+    }
+
+    private static IQueryable<JobWorkflowInstanceEntity> _WorkflowRange(
+        IQueryable<JobWorkflowInstanceEntity> rows,
         DateTime lower,
         DateTime upper,
         bool hasPosition,
@@ -210,6 +251,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .Where(x => ids.Contains(x.Id))
                 .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
                 .ConfigureAwait(false),
+            JobChangeKind.Workflow => _IsWorkflowInstanceMapped(dbContext)
+                ? await dbContext
+                    .Set<JobWorkflowInstanceEntity>()
+                    .Where(x => ids.Contains(x.Id))
+                    .ExecuteUpdateAsync(setters => setters.SetChangedAt(), cancellationToken)
+                    .ConfigureAwait(false)
+                : 0,
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown change kind."),
         };
     }

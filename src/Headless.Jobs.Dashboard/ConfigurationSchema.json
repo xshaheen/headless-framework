@@ -14,7 +14,7 @@
               "properties": {
                 "ChangeOverlapWindow": {
                   "type": "string",
-                  "pattern": "^-?(\\d{1,7}|(\\d{1,7}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
+                  "pattern": "^-?(\\d{1,8}|(\\d{1,8}\\.)?([01]?\\d|2[0-3]):[0-5]?\\d(:[0-5]?\\d(\\.\\d{1,7})?)?)$",
                   "description": "Gets or sets how far back each change read reads again, so a write that committed after a later one is still seen. Defaults to 5 seconds; make it longer than the commit delay of the Jobs store's slowest single write.",
                   "default": "00:00:05"
                 },
