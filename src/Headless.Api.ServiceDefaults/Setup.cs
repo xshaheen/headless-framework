@@ -36,6 +36,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Validation;
 using OpenTelemetry;
 using OpenTelemetry.Instrumentation.AspNetCore;
 using OpenTelemetry.Metrics;
@@ -170,6 +171,8 @@ public static class SetupApi
             }
 
             builder.Services.AddValidation();
+            builder.Services.PostConfigure<ValidationOptions>(IdleValidationResolver.Wrap);
+
             if (options.EnumNaming is { } enumNaming)
             {
                 builder.Services.AddHeadlessEnumNaming(enumNaming.Policy, enumNaming.Storage);
@@ -428,7 +431,7 @@ public static class SetupApi
     /// <remarks>
     /// <para>
     /// The steps run in a fixed order as the outer block of the pipeline: forwarded headers, response compression,
-    /// status-code pages with the status-codes rewriter, the exception handler, HTTPS redirection, HSTS, the no-cache
+    /// the status-codes rewriter, the exception handler, HTTPS redirection, HSTS, the no-cache
     /// header, and the security headers (<c>X-Content-Type-Options</c>, <c>Referrer-Policy</c>, and
     /// <c>X-Frame-Options</c>, each only when the response does not set it). HTTPS redirection and HSTS never run in
     /// the Development or Test environment. Call it first,
@@ -491,7 +494,6 @@ public static class SetupApi
 
         if (options.UseStatusCodePages)
         {
-            app.UseStatusCodePages();
             app.UseStatusCodesRewriter();
         }
 
