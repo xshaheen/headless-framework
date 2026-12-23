@@ -585,142 +585,145 @@ public static class JobsCompensationScenarios
     }
 
     // -------------------------------------------------------------------------
-    // 5. Undo failure, attempt timeout, and dispatch grace (with incompatibility
+    // 5. Undo failure and attempt timeout; dispatch grace (with incompatibility
     //    backoff; waits and standalone jobs exempt)
     // -------------------------------------------------------------------------
 
-    public static async Task UndoFailureAttemptTimeoutAndDispatchGraceAsync(
-        IServiceProvider services,
-        CancellationToken ct
-    )
+    public static async Task UndoFailureAndAttemptTimeoutAsync(IServiceProvider services, CancellationToken ct)
     {
         var scheduler = services.GetRequiredService<IJobScheduler>();
         var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
 
-        // 5a. Undo hangs past AttemptTimeout -> lease renewal refused & reclaimed -> CompensationFailed.
+        // Undo hangs past AttemptTimeout -> lease renewal refused & reclaimed -> CompensationFailed.
+
+        // Long enough for the first claim and dispatch of an undo in a fresh process on a loaded machine: with no
+        // retries, a timeout that passes before the handler starts fails the undo and the gate never opens.
+        var attemptTimeout = TimeSpan.FromSeconds(5);
+        var correlation = Guid.NewGuid().ToString("N");
+        var gate = CompensationTestModule.RegisterGate(correlation);
+
+        var builder = JobWorkflow
+            .Named("comp-undo-timeout")
+            .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
+        builder
+            .Root.Named("s1")
+            .CompensateWith(
+                new CompUndoArgs(correlation, "hang-undo"),
+                new JobCompensationOptions { Retries = 0, AttemptTimeout = attemptTimeout }
+            )
+            .Then(new CompStepArgs(correlation, "s2", "fail"), _NoRetries);
+
+        var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
+        await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
+        try
         {
-            var correlation = Guid.NewGuid().ToString("N");
-            var gate = CompensationTestModule.RegisterGate(correlation);
-
-            var builder = JobWorkflow
-                .Named("comp-undo-timeout")
-                .Start(new CompStepArgs(correlation, "s1", "ok"), _NoRetries);
-            builder
-                .Root.Named("s1")
-                .CompensateWith(
-                    new CompUndoArgs(correlation, "hang-undo"),
-                    new JobCompensationOptions { Retries = 0, AttemptTimeout = TimeSpan.FromSeconds(1) }
-                )
-                .Then(new CompStepArgs(correlation, "s2", "fail"), _NoRetries);
-
-            var wfId = await scheduler.EnqueueAsync(builder.Build(), ct);
-            await gate.Entered.Task.WaitAsync(_WaitBudget, ct);
-            try
+            // Verify the undo's stored lease expiry was capped at AttemptStartedAt + AttemptTimeout (well below 30s lease).
+            var compItems = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: ct);
+            var undoId = compItems.Should().ContainSingle().Subject.UndoJobId!.Value;
+            var undoRow = await store.GetTimeJobByIdAsync(undoId, ct);
+            undoRow.Should().NotBeNull();
+            if (undoRow!.AttemptStartedAt is { } startedAt && undoRow.Lease.ExpiresAt is { } undoExp)
             {
-                // Verify the undo's stored lease expiry was capped at AttemptStartedAt + 1s AttemptTimeout (well below 30s lease).
-                var compItems = await store.GetWorkflowCompensationsAsync(wfId, false, 10, cancellationToken: ct);
-                var undoId = compItems.Should().ContainSingle().Subject.UndoJobId!.Value;
-                var undoRow = await store.GetTimeJobByIdAsync(undoId, ct);
-                undoRow.Should().NotBeNull();
-                if (undoRow!.AttemptStartedAt is { } startedAt && undoRow.Lease.ExpiresAt is { } undoExp)
-                {
-                    (undoExp - startedAt).Should().BeLessThanOrEqualTo(TimeSpan.FromSeconds(2));
-                }
-
-                var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.CompensationFailed, ct);
-                failed.TotalFailedCompensationCount.Should().Be(1);
-                failed.FailedCompensationJobIds.Should().ContainSingle();
-
-                // Verify all three required dashboard workflow reads reflect the failed undo accurately.
-                var listed = await store.GetWorkflowsAsync(
-                    JobWorkflowStatus.CompensationFailed,
-                    limit: 50,
-                    cancellationToken: ct
-                );
-                listed.Should().Contain(w => w.Id == wfId && w.FailedCompensationCount == 1);
-                var count = await store.CountWorkflowsByStatusAsync(
-                    JobWorkflowStatus.CompensationFailed,
-                    cap: 100,
-                    cancellationToken: ct
-                );
-                count.Count.Should().BeGreaterThanOrEqualTo(1);
-                var failedComps = await store.GetWorkflowCompensationsAsync(
-                    wfId,
-                    failedOnly: true,
-                    limit: 10,
-                    cancellationToken: ct
-                );
-                failedComps.Should().ContainSingle(c => c.UndoJobId == undoId);
+                (undoExp - startedAt).Should().BeLessThanOrEqualTo(attemptTimeout + TimeSpan.FromSeconds(1));
             }
-            finally
-            {
-                gate.Release.TrySetResult();
-            }
+
+            var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.CompensationFailed, ct);
+            failed.TotalFailedCompensationCount.Should().Be(1);
+            failed.FailedCompensationJobIds.Should().ContainSingle();
+
+            // Verify all three required dashboard workflow reads reflect the failed undo accurately.
+            var listed = await store.GetWorkflowsAsync(
+                JobWorkflowStatus.CompensationFailed,
+                limit: 50,
+                cancellationToken: ct
+            );
+            listed.Should().Contain(w => w.Id == wfId && w.FailedCompensationCount == 1);
+            var count = await store.CountWorkflowsByStatusAsync(
+                JobWorkflowStatus.CompensationFailed,
+                cap: 100,
+                cancellationToken: ct
+            );
+            count.Count.Should().BeGreaterThanOrEqualTo(1);
+            var failedComps = await store.GetWorkflowCompensationsAsync(
+                wfId,
+                failedOnly: true,
+                limit: 10,
+                cancellationToken: ct
+            );
+            failedComps.Should().ContainSingle(c => c.UndoJobId == undoId);
         }
-
-        // 5b. Dispatch grace expires a workflow step whose function has no compatible host,
-        //     while a standalone job with an unknown function stays exempt.
+        finally
         {
-            var now = services.GetRequiredService<TimeProvider>().GetUtcNow();
-            var standaloneId = Guid.NewGuid();
-            var standalone = new TimeJobEntity
-            {
-                Id = standaloneId,
-                Function = "tests.unregistered.standalone",
-                ContractVersion = JobContract.InitialVersion,
-                ExecutionTime = now.UtcDateTime,
-                Status = JobStatus.Idle,
-                CreatedAt = now,
-                UpdatedAt = now,
-            };
-            await store.AddTimeJobsAsync([standalone], ct);
-
-            // Workflow whose step targets an unregistered function (incompatible on this host).
-            var wfId = Guid.NewGuid();
-            var completionId = Guid.NewGuid();
-            var root = new TimeJobEntity
-            {
-                Id = wfId,
-                WorkflowId = wfId,
-                Function = "tests.unregistered.workflow-step",
-                ContractVersion = JobContract.InitialVersion,
-                ExecutionTime = now.UtcDateTime,
-                EligibleAt = now,
-                Status = JobStatus.Idle,
-                CreatedAt = now,
-                UpdatedAt = now,
-            };
-            var completion = new TimeJobEntity
-            {
-                Id = completionId,
-                WorkflowId = wfId,
-                Function = JobContract.WorkflowCompletionFunction,
-                ExecutionTime = now.UtcDateTime,
-                Status = JobStatus.Idle,
-                OnNodeDeath = NodeDeathPolicy.Retry,
-                CreatedAt = now,
-                UpdatedAt = now,
-            };
-            var instance = new JobWorkflowInstanceEntity
-            {
-                Id = wfId,
-                Name = "dispatch-grace-unregistered",
-                RootFunction = root.Function,
-                Status = JobWorkflowStatus.Running,
-                CreatedAt = now,
-                ChangedAt = now.UtcDateTime,
-            };
-            await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
-
-            var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Failed, ct);
-            failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
-
-            // Standalone job is never failed by workflow dispatch grace (it may be momentarily claimed & released by the live worker).
-            var standaloneRow = await store.GetTimeJobByIdAsync(standaloneId, ct);
-            standaloneRow.Should().NotBeNull();
-            standaloneRow!.Status.Should().NotBe(JobStatus.Failed);
-            standaloneRow.FailureFingerprint.Should().BeNull();
+            gate.Release.TrySetResult();
         }
+    }
+
+    public static async Task DispatchGraceAsync(IServiceProvider services, CancellationToken ct)
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        // Dispatch grace expires a workflow step whose function has no compatible host,
+        // while a standalone job with an unknown function stays exempt.
+        var now = services.GetRequiredService<TimeProvider>().GetUtcNow();
+        var standaloneId = Guid.NewGuid();
+        var standalone = new TimeJobEntity
+        {
+            Id = standaloneId,
+            Function = "tests.unregistered.standalone",
+            ContractVersion = JobContract.InitialVersion,
+            ExecutionTime = now.UtcDateTime,
+            Status = JobStatus.Idle,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        await store.AddTimeJobsAsync([standalone], ct);
+
+        // Workflow whose step targets an unregistered function (incompatible on this host).
+        var wfId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var root = new TimeJobEntity
+        {
+            Id = wfId,
+            WorkflowId = wfId,
+            Function = "tests.unregistered.workflow-step",
+            ContractVersion = JobContract.InitialVersion,
+            ExecutionTime = now.UtcDateTime,
+            EligibleAt = now,
+            Status = JobStatus.Idle,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = wfId,
+            Function = JobContract.WorkflowCompletionFunction,
+            ExecutionTime = now.UtcDateTime,
+            Status = JobStatus.Idle,
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = wfId,
+            Name = "dispatch-grace-unregistered",
+            RootFunction = root.Function,
+            Status = JobWorkflowStatus.Running,
+            CreatedAt = now,
+            ChangedAt = now.UtcDateTime,
+        };
+        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
+
+        var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Failed, ct);
+        failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
+
+        // Standalone job is never failed by workflow dispatch grace (it may be momentarily claimed & released by the live worker).
+        var standaloneRow = await store.GetTimeJobByIdAsync(standaloneId, ct);
+        standaloneRow.Should().NotBeNull();
+        standaloneRow!.Status.Should().NotBe(JobStatus.Failed);
+        standaloneRow.FailureFingerprint.Should().BeNull();
     }
 
     // -------------------------------------------------------------------------

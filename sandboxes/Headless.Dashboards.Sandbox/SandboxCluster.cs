@@ -31,10 +31,21 @@ public sealed class SandboxScenarioUnavailableException(string message) : Except
 /// </summary>
 /// <remarks>
 /// The peers own no work, so their eventual dead and left events reach the Jobs and Messaging dead-owner bridges
-/// harmlessly. The beat loop is the sandbox's own task, stopped with the host; it is not a framework service.
+/// harmlessly. The duties they publish carry names of their own: under a Jobs or Messaging duty's name a peer could win
+/// the election and leave the sandbox's real sweep waiting for a takeover. The beat loop is the sandbox's own task,
+/// stopped with the host; it is not a framework service.
 /// </remarks>
 public static class SandboxCluster
 {
+    /// <summary>A duty its holder, the steady peer, runs on every beat.</summary>
+    public const string HealthyDuty = "orders.invoice-export";
+
+    /// <summary>A duty its holder never runs: the last progress on it is the stopping peer's one run.</summary>
+    public const string StalledDuty = "orders.report-cleanup";
+
+    /// <summary>What a host publishes for a duty it never ran: one takeover window, for a 30-second duty.</summary>
+    private static readonly TimeSpan _StalledStartingAge = TimeSpan.FromSeconds(90);
+
     public static async Task<IReadOnlyList<string>> AddPeersAsync(
         IServiceProvider services,
         CancellationToken cancellationToken
@@ -106,14 +117,24 @@ public static class SandboxCluster
         try
         {
             using var timer = new PeriodicTimer(interval);
+            var started = TimeProvider.System.GetTimestamp();
             var beats = 0;
 
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
                 // A later seed superseded these peers and runs its own loop, so this one stops instead of beating for
                 // an identity the store refuses until the host stops.
+                var stalledFor = _StalledStartingAge + TimeProvider.System.GetElapsedTime(started);
+
                 if (
-                    !await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = steady }, cancellationToken)
+                    !await store.HeartbeatAsync(
+                        new MembershipHeartbeatRequest
+                        {
+                            Identity = steady,
+                            DutyAges = _Ages((HealthyDuty, TimeSpan.Zero), (StalledDuty, stalledFor)),
+                        },
+                        cancellationToken
+                    )
                 )
                 {
                     return;
@@ -123,7 +144,11 @@ public static class SandboxCluster
                 if (beats++ == 0)
                 {
                     await store.HeartbeatAsync(
-                        new MembershipHeartbeatRequest { Identity = stopping },
+                        new MembershipHeartbeatRequest
+                        {
+                            Identity = stopping,
+                            DutyAges = _Ages((HealthyDuty, _StalledStartingAge), (StalledDuty, TimeSpan.Zero)),
+                        },
                         cancellationToken
                     );
                 }
@@ -131,4 +156,7 @@ public static class SandboxCluster
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
+
+    private static Dictionary<string, TimeSpan> _Ages(params (string Name, TimeSpan Age)[] duties) =>
+        duties.ToDictionary(static duty => duty.Name, static duty => duty.Age, StringComparer.Ordinal);
 }

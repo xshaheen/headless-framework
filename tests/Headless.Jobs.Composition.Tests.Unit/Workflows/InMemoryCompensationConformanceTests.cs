@@ -35,9 +35,16 @@ public sealed class InMemoryCompensationConformanceTests : TestBase
         );
 
     [Fact]
-    public Task undo_failure_attempt_timeout_and_dispatch_grace() =>
+    public Task undo_failure_and_attempt_timeout() =>
         _RunLiveAsync(
-            JobsCompensationScenarios.UndoFailureAttemptTimeoutAndDispatchGraceAsync,
+            JobsCompensationScenarios.UndoFailureAndAttemptTimeoutAsync,
+            leaseDuration: TimeSpan.FromSeconds(30)
+        );
+
+    [Fact]
+    public Task dispatch_grace_fails_an_unclaimable_step_and_exempts_standalone_jobs() =>
+        _RunLiveAsync(
+            JobsCompensationScenarios.DispatchGraceAsync,
             dispatchGrace: TimeSpan.FromSeconds(1),
             leaseDuration: TimeSpan.FromSeconds(30)
         );

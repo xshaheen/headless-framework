@@ -62,7 +62,20 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
     }
 
     [Fact]
-    public virtual async Task undo_failure_attempt_timeout_and_dispatch_grace()
+    public virtual async Task undo_failure_and_attempt_timeout()
+    {
+        await using var host = await _StartLiveHostAsync(
+            "comp-timeout",
+            AbortToken,
+            leaseDuration: TimeSpan.FromSeconds(30)
+        );
+        await JobsCompensationScenarios.UndoFailureAndAttemptTimeoutAsync(host.Services, AbortToken);
+    }
+
+    // On its own host: the grace also ends a compatible step no worker claims in time, so a scenario that needs its
+    // steps to run cannot share a grace this short.
+    [Fact]
+    public virtual async Task dispatch_grace_fails_an_unclaimable_step_and_exempts_standalone_jobs()
     {
         await using var host = await _StartLiveHostAsync(
             "comp-grace",
@@ -70,7 +83,7 @@ public abstract class JobsCompensationConformanceTests<TFixture>(TFixture fixtur
             dispatchGrace: TimeSpan.FromSeconds(1),
             leaseDuration: TimeSpan.FromSeconds(30)
         );
-        await JobsCompensationScenarios.UndoFailureAttemptTimeoutAndDispatchGraceAsync(host.Services, AbortToken);
+        await JobsCompensationScenarios.DispatchGraceAsync(host.Services, AbortToken);
     }
 
     [Fact]

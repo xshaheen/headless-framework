@@ -115,13 +115,9 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
             configureJobs: static jobs =>
             {
                 jobs.AddModule<SignalTestModule>();
-                jobs.SetSignalEarlyReplyLifetime(TimeSpan.FromMilliseconds(1500));
+                jobs.SetSignalEarlyReplyLifetime(JobsSignalScenarios.EarlyReplyLifetime);
                 jobs.SetSignalTombstoneRetention(TimeSpan.FromMilliseconds(1500));
-                jobs.ConfigureScheduler(scheduler =>
-                {
-                    scheduler.MaxUnmatchedSignalReplies = 3;
-                    scheduler.LeaseDuration = TimeSpan.FromSeconds(1);
-                });
+                jobs.ConfigureScheduler(scheduler => scheduler.MaxUnmatchedSignalReplies = 3);
             },
             runBackgroundServices: false,
             cancellationToken: ct
@@ -857,11 +853,7 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
     private Task<StartedJobsHost> _StartStoppedHostAsync(string nodeId, CancellationToken ct) =>
         fixture.StartHostAsync(
             nodeId,
-            configureJobs: static jobs =>
-            {
-                jobs.AddModule<SignalTestModule>();
-                jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = TimeSpan.FromSeconds(1));
-            },
+            configureJobs: static jobs => jobs.AddModule<SignalTestModule>(),
             runBackgroundServices: false,
             cancellationToken: ct
         );
