@@ -128,6 +128,10 @@ public sealed class TenantModelPolicyTests : TestBase
     public void should_reject_non_string_tenant_properties() => _AssertInvalid<WrongTypePolicy>("*must be a string*");
 
     [Fact]
+    public void should_reject_unmapped_typed_tenant_properties() =>
+        _AssertInvalid<UnmappedTypePolicy>("*is not mapped*value converter that stores a string*");
+
+    [Fact]
     public void should_reject_keyless_tenant_roots() => _AssertInvalid<KeylessPolicy>("*requires a keyed*");
 
     [Fact]
@@ -258,6 +262,12 @@ public sealed class TenantModelPolicyTests : TestBase
         public static void Configure(ModelBuilder builder) => builder.Entity<LegacyRow>().IsTenantOwned("Id");
     }
 
+    private sealed class UnmappedTypePolicy : IPolicy
+    {
+        public static void Configure(ModelBuilder builder) =>
+            builder.Entity<UnmappedKeyRow>().IsTenantOwned(nameof(UnmappedKeyRow.Key));
+    }
+
     private sealed class KeylessPolicy : IPolicy
     {
         public static void Configure(ModelBuilder builder) => builder.Entity<LegacyRow>().HasNoKey();
@@ -314,4 +324,12 @@ public sealed class TenantModelPolicyTests : TestBase
     }
 
     private sealed class DerivedRow : LegacyRow;
+
+    private readonly record struct UnmappedKey(string Value);
+
+    private sealed class UnmappedKeyRow
+    {
+        public int Id { get; set; }
+        public UnmappedKey Key { get; set; }
+    }
 }

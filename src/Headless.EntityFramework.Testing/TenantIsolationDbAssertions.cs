@@ -362,7 +362,11 @@ public static class TenantIsolationDbAssertions
                 parameter,
                 Expression.Constant(tenantName)
             );
-            body = Expression.AndAlso(body, Expression.Equal(tenant, Expression.Constant(owner, tenantType)));
+            var ownerKey = Expression.Constant(
+                HeadlessTenantPlan.For(entityType).TenantKey!.ToKey(owner),
+                HeadlessTenantKey.GetNullableKeyType(tenantProperty)
+            );
+            body = Expression.AndAlso(body, HeadlessTenantKey.CreateEquality(tenant, ownerKey));
         }
 
         var predicate = Expression.Lambda<Func<TEntity, bool>>(body, parameter);

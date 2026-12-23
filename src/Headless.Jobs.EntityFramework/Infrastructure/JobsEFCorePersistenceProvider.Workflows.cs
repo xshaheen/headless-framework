@@ -18,8 +18,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
     where TCronJob : CronJobEntity, new()
 {
-    private const int _MaxCancelWorkflowDeadlockAttempts = 5;
-
     // Test seam: invoked on each CancelWorkflowAsync attempt after locking the workflow instance and before locking
     // unfinished members, so tests can deterministically interleave concurrent writers and deadlocks. Null in prod.
     internal Func<int, Task>? OnCancelWorkflowBeforeMemberLock { get; set; }
@@ -301,7 +299,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
     public Task<JobWorkflowRun?> GetWorkflowAsync(Guid workflowId, CancellationToken cancellationToken = default)
     {
-        return _ExecuteReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 if (!_IsWorkflowInstanceMapped(dbContext))
@@ -546,56 +544,23 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         CancellationToken cancellationToken = default
     )
     {
-        return _ExecuteReadWithDeadlockRetryAsync(
-            async (dbContext, ct) =>
+        return ExecuteReadWithDeadlockRetryAsync(
+            (dbContext, ct) =>
             {
                 if (!_IsWorkflowInstanceMapped(dbContext))
                 {
-                    return null;
+                    return Task.FromResult<JobWorkflowStatus?>(null);
                 }
 
-                return await dbContext
+                return dbContext
                     .Set<JobWorkflowInstanceEntity>()
                     .AsNoTracking()
                     .Where(x => x.Id == workflowId)
                     .Select(x => (JobWorkflowStatus?)x.Status)
-                    .FirstOrDefaultAsync(ct)
-                    .ConfigureAwait(false);
+                    .FirstOrDefaultAsync(ct);
             },
             cancellationToken
         );
-    }
-
-    // Under SQL Server default Read Committed (without RCSI), a concurrent reader scanning TimeJobs by Status or Id
-    // while steps transition status can be chosen as a transient deadlock victim (1205). Pure AsNoTracking reads have
-    // no side effects, so retry them cleanly on a database deadlock.
-    private async Task<TResult> _ExecuteReadWithDeadlockRetryAsync<TResult>(
-        Func<TDbContext, CancellationToken, Task<TResult>> read,
-        CancellationToken cancellationToken
-    )
-    {
-        for (var retry = 0; ; retry++)
-        {
-            ISqlDialect? dialect = null;
-            try
-            {
-                await using var dbContext = await DbContextFactory
-                    .CreateDbContextAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                dialect = JobsSqlDialects.Resolve(dbContext);
-                return await read(dbContext, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-                when (retry + 1 < _MaxCancelWorkflowDeadlockAttempts
-                    && !cancellationToken.IsCancellationRequested
-                    && dialect is not null
-                    && _IsDeadlockOrSerializationFailure(dialect, ex)
-                )
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-        }
     }
 
     public async Task<WorkflowCancellationResult> CancelWorkflowAsync(
@@ -1442,24 +1407,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     }
 
     private static bool _IsDeadlock(ISqlDialect dialect, Exception exception) =>
-        _IsDeadlockOrSerializationFailure(dialect, exception);
-
-    private static bool _IsDeadlockOrSerializationFailure(ISqlDialect dialect, Exception exception)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is DbException dbEx)
-            {
-                var kind = dialect.Classify(dbEx);
-                if (kind is SqlErrorKind.Deadlock or SqlErrorKind.SerializationConflict)
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
+        IsDeadlock(dialect, exception, includeSerializationConflict: true);
 
     private async Task<TResult> _ExecuteWorkflowTxWithRetryAsync<TResult>(
         Func<JobsStoreTransactionAttempt<TDbContext>, Action, int, CancellationToken, Task<TResult>> body,
@@ -1487,13 +1435,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             }
             catch (Exception ex)
                 when (!commitStarted
-                    && retry + 1 < _MaxCancelWorkflowDeadlockAttempts
+                    && retry + 1 < MaxDeadlockRetryAttempts
                     && !cancellationToken.IsCancellationRequested
                     && dialect is not null
-                    && _IsDeadlockOrSerializationFailure(dialect, ex)
+                    && _IsDeadlock(dialect, ex)
                 )
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider, cancellationToken)
+                await Task.Delay(TimeSpan.FromMilliseconds(10 * (retry + 1)), TimeProvider.System, cancellationToken)
                     .ConfigureAwait(false);
             }
         }

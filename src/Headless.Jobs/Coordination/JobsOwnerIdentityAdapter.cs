@@ -28,4 +28,46 @@ internal sealed class JobsOwnerIdentityAdapter(INodeMembership membership, Sched
     }
 
     public CancellationToken MembershipLostToken => membership.LocalMembershipLostToken;
+
+    public CancellationToken GetMembershipLostToken(string? claimOwner)
+    {
+        if (claimOwner is null)
+        {
+            return membership.LocalMembershipLostToken;
+        }
+
+        // Incarnations only move forward, so a token read between two reads of the claim's own identity is that
+        // incarnation's token and not the one of a rejoin that landed in between.
+        if (_IsLive(claimOwner))
+        {
+            var token = membership.LocalMembershipLostToken;
+
+            if (_IsLive(claimOwner))
+            {
+                return token;
+            }
+        }
+
+        return new CancellationToken(canceled: true);
+    }
+
+    public async ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await membership.WaitForRegistrationAsync(cancellationToken).ConfigureAwait(false);
+
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            // The contract's answer for a membership lost for good.
+            return false;
+        }
+    }
+
+    private bool _IsLive(string claimOwner)
+    {
+        return string.Equals(membership.GetOwnerTag(), claimOwner, StringComparison.Ordinal);
+    }
 }

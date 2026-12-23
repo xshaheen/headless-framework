@@ -85,8 +85,8 @@ internal static class NodeChangeCursor
     }
 
     /// <summary>
-    /// The version of what the dashboard shows of a node: its state, role, and metadata. The heartbeat time is left
-    /// out, or every beat would count as a change.
+    /// The version of what the dashboard shows of a node: its state, role, and metadata. The heartbeat time and the
+    /// duty ages are left out, or every beat would count as a change.
     /// </summary>
     public static string Version(NodeLivenessSnapshot node)
     {

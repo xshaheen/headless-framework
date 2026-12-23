@@ -25,6 +25,13 @@ public static class JobsSignalScenarios
 {
     private static readonly TimeSpan _WaitBudget = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Early-reply lifetime of the host that runs <see cref="HeldReplyOutlivesEarlyReplyLifetimeCapAndBoundedSweepAsync" />.
+    /// A reply that expires before the enqueue attaches it is discarded by design, so the lifetime leaves room for a
+    /// slow database between the two calls.
+    /// </summary>
+    public static readonly TimeSpan EarlyReplyLifetime = TimeSpan.FromSeconds(5);
+
     public static readonly JobSignalKey<PaymentReceipt> PaymentKeyV1 = new("tests.payment.captured", "v1");
     public static readonly JobSignalKey<PaymentReceipt> PaymentKeyV2 = new("tests.payment.captured", "v2");
     public static readonly JobSignalKey<ShipmentReceipt> ShipmentKeyV1 = new("tests.shipment.confirmed", "v1");
@@ -1076,7 +1083,7 @@ public static class JobsSignalScenarios
         var heldOcc = $"held-long-{corr}";
         var heldReceipt = new PaymentReceipt("held-survives", 33m);
 
-        // Note: test host configures SignalEarlyReplyLifetime = 200ms, SignalTombstoneRetention = 200ms,
+        // Note: test host configures SignalEarlyReplyLifetime = EarlyReplyLifetime, SignalTombstoneRetention = 1.5s,
         // MaxUnmatchedSignalReplies = 3, background services stopped.
 
         // 1. Send an early reply and immediately attach it to a Reserved wait (workflow root parked).
@@ -1108,8 +1115,8 @@ public static class JobsSignalScenarios
         var exceedCap = () => scheduler.SignalAsync(PaymentKeyV1, capOcc4, new PaymentReceipt("u4", 4m), ct);
         await exceedCap.Should().ThrowAsync<InvalidOperationException>().WithMessage("*unmatched*");
 
-        // real-wait: lets the real database clock advance past the 1.5s early-reply lifetime.
-        await Task.Delay(TimeSpan.FromMilliseconds(1800), ct);
+        // real-wait: lets the real database clock advance past the early-reply lifetime.
+        await Task.Delay(EarlyReplyLifetime + TimeSpan.FromMilliseconds(300), ct);
 
         // Expired unmatched replies do not count toward the cap and can be overwritten in place.
         (await scheduler.SignalAsync(PaymentKeyV1, capOcc1, new PaymentReceipt("u1-fresh", 10m), ct))
@@ -1163,7 +1170,7 @@ public static class JobsSignalScenarios
         storedSignal.Authorized.Should().BeTrue();
         storedSignal.Payload.Should().NotBeNull();
 
-        // 6. Detached tombstone sweep: finish and delete the workflow, wait past 200ms TombstoneRetention, sweep removes it.
+        // 6. Detached tombstone sweep: finish and delete the workflow, wait past the 1.5s TombstoneRetention, sweep removes it.
         var claimedAfter = (await store.AcquireImmediateTimeJobsAsync([afterStep.Id], ct)).Single();
         await SettleSucceededAsync(store, claimedAfter, timeProvider, ct);
         await store.ReleaseWorkflowCompletionAsync(wfId, ct);

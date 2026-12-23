@@ -4,8 +4,10 @@ import { renderModule, type RenderModuleOptions } from '@headless/dashboard-sdk/
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import type {
+  ClusterDuty,
   ClusterNode,
   ClusterSummary,
+  DutyNode,
   HealthCheck,
   HostHealth,
   MembershipEvent,
@@ -29,6 +31,24 @@ export function node(overrides: Partial<ClusterNode> & Pick<ClusterNode, 'id'>):
     ownerTag: `orders/${overrides.id}`,
     metadata: {},
     ...overrides,
+  }
+}
+
+/** A duty as the server derives it: its nodes in the given order, the latest progress first found among them. */
+export function duty(
+  name: string,
+  nodes: readonly (Pick<DutyNode, 'id' | 'lastProgressAt'> & Partial<DutyNode>)[],
+): ClusterDuty {
+  const declaring = nodes.map((item): DutyNode => ({ state: 'Alive', isHolder: false, ...item }))
+  const latest = declaring.reduce((best, item) => (item.lastProgressAt > best.lastProgressAt ? item : best))
+
+  return {
+    id: name,
+    name,
+    holder: declaring.find((item) => item.isHolder)?.id ?? null,
+    lastProgressNode: latest.id,
+    lastProgressAt: latest.lastProgressAt,
+    nodes: declaring,
   }
 }
 
@@ -127,6 +147,7 @@ export interface FakeServer {
   details?: Readonly<Record<string, { agreement?: NodeAgreement[]; events?: MembershipEvent[] }>>
   /** Node ids whose detail read answers 404, as for a node that left the membership store. */
   goneNodes?: readonly string[]
+  duties?: ClusterDuty[]
   agreement?: { key: string; isUnanimous: boolean; groups: { value: string | null; nodes: string[] }[] }[]
   checks?: HealthCheck[]
   /** Per check name, up to 30 results newest first; the check's latest only by default. */
@@ -174,6 +195,10 @@ export function server(fake: FakeServer) {
 
     if (request.path === 'cluster/nodes') {
       return { items: nodes.filter((item) => !query.state || item.state === query.state) }
+    }
+
+    if (request.path === 'cluster/duties') {
+      return { items: fake.duties ?? [] }
     }
 
     if (request.path === 'cluster/metadata-agreement') {

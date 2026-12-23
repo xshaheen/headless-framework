@@ -85,6 +85,12 @@ public sealed class ControlledNodeMembership : INodeMembership
         return ValueTask.FromResult(Identity ?? SetIdentity("local-node"));
     }
 
+    /// <summary>Behaves as <see cref="RegisterAsync"/>: this double is always a member.</summary>
+    public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
+    {
+        return RegisterAsync(cancellationToken);
+    }
+
     public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

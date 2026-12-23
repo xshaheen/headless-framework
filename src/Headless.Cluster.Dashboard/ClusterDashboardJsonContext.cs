@@ -15,6 +15,7 @@ namespace Headless.Cluster;
 [JsonSerializable(typeof(ClusterSummaryView))]
 [JsonSerializable(typeof(ClusterNodeList))]
 [JsonSerializable(typeof(ClusterNodeDetail))]
+[JsonSerializable(typeof(ClusterDutyList))]
 [JsonSerializable(typeof(ClusterAgreementList))]
 [JsonSerializable(typeof(ClusterEventList))]
 [JsonSerializable(typeof(ClusterHealthView))]
@@ -101,6 +102,69 @@ internal sealed record ClusterNodeDetail(
     ClusterNodeView Node,
     IReadOnlyList<ClusterNodeAgreementView> Agreement,
     IReadOnlyList<ClusterEventView> Events
+);
+
+internal sealed record ClusterDutyList(IReadOnlyList<ClusterDutyView> Items);
+
+/// <summary>One maintenance duty, the node the election picks for it, and the node that last made progress on it.</summary>
+/// <param name="Holder">The elected node, or <see langword="null"/> when no alive node declares the duty.</param>
+/// <param name="LastProgressNode">
+/// The node whose progress is the latest. It can differ from the holder after a start or a change of holder, until the
+/// holder runs, and it stays another node while the holder is stalled.
+/// </param>
+/// <param name="Nodes">Every node that declares the duty, dead ones included, by node id, then incarnation.</param>
+internal sealed record ClusterDutyView(
+    string Name,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Holder,
+    string LastProgressNode,
+    DateTimeOffset LastProgressAt,
+    IReadOnlyList<ClusterDutyNodeView> Nodes
+)
+{
+    /// <param name="name">A duty at least one node in <paramref name="snapshot"/> declares.</param>
+    /// <param name="snapshot">The liveness snapshot, unfiltered.</param>
+    public static ClusterDutyView From(string name, IReadOnlyList<NodeLivenessSnapshot> snapshot)
+    {
+        var holder = ClusterDutyRank.Holder(name, snapshot);
+        var nodes = ClusterEndpoints
+            .Order(snapshot.Where(node => node.DutyAges.ContainsKey(name)))
+            .Select(node => new ClusterDutyNodeView(
+                node.Identity.ToString(),
+                node.State,
+                holder == node.Identity,
+                _LastProgressAt(node.LastHeartbeatAt, node.DutyAges[name])
+            ))
+            .ToList();
+        // The holder wins a tie, or a healthy duty would read as run by another node.
+        var latest = nodes.MaxBy(static node => (node.LastProgressAt, node.IsHolder))!;
+
+        return new ClusterDutyView(name, holder?.ToString(), latest.Id, latest.LastProgressAt, nodes);
+    }
+
+    // The node measured the age when it sent this beat, so the beat's store-clock instant less the age is an instant
+    // every node's progress can be compared on. A custom store may return an age no built-in one does: a negative one
+    // would put the progress in the future, and one older than the calendar has no instant.
+    private static DateTimeOffset _LastProgressAt(DateTimeOffset heartbeatAt, TimeSpan age)
+    {
+        if (age <= TimeSpan.Zero)
+        {
+            return heartbeatAt;
+        }
+
+        return age < heartbeatAt - DateTimeOffset.MinValue ? heartbeatAt - age : DateTimeOffset.MinValue;
+    }
+}
+
+/// <summary>One node that declares a duty.</summary>
+/// <param name="LastProgressAt">
+/// When the node last made progress on the duty, on the store clock. A node that never did publishes a starting age of
+/// at least one takeover window, which the snapshot does not tell apart from real progress.
+/// </param>
+internal sealed record ClusterDutyNodeView(
+    string Id,
+    NodeLivenessState State,
+    bool IsHolder,
+    DateTimeOffset LastProgressAt
 );
 
 /// <summary>How the live nodes agree on one key the node carries.</summary>

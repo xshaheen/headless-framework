@@ -120,7 +120,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return Task.FromResult(JobStoredSignalValue.Missing);
         }
 
-        return _ExecuteReadWithDeadlockRetryAsync(
+        return ExecuteReadWithDeadlockRetryAsync(
             async (dbContext, ct) =>
             {
                 var reader = await dbContext
@@ -288,7 +288,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             return Task.FromResult<IReadOnlyList<JobUnmatchedSignalReply>>([]);
         }
 
-        return _ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobUnmatchedSignalReply>>(
+        return ExecuteReadWithDeadlockRetryAsync<IReadOnlyList<JobUnmatchedSignalReply>>(
             async (dbContext, ct) =>
             {
                 if (!_IsSignalKeysMapped(dbContext))
@@ -1918,23 +1918,21 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         // Only run the fallback probe when a caller constructed JobExecutionState manually without hydrating the hint.
         if (functionContexts.HasDirectWaitChild is null)
         {
-            await using var probeContext = await DbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (!_IsSignalKeysMapped(probeContext))
-            {
-                return null;
-            }
-
-            var hasUnarmedWaitChild = await probeContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .AnyAsync(
-                    x =>
-                        x.ParentId == row.Key
-                        && x.Function == JobContract.WorkflowWaitFunction
-                        && x.Status == JobStatus.Idle
-                        && x.ExecutionTime == null,
+            var hasUnarmedWaitChild = await ExecuteReadWithDeadlockRetryAsync(
+                    (probeContext, ct) =>
+                        !_IsSignalKeysMapped(probeContext)
+                            ? Task.FromResult(false)
+                            : probeContext
+                                .Set<TTimeJob>()
+                                .AsNoTracking()
+                                .AnyAsync(
+                                    x =>
+                                        x.ParentId == row.Key
+                                        && x.Function == JobContract.WorkflowWaitFunction
+                                        && x.Status == JobStatus.Idle
+                                        && x.ExecutionTime == null,
+                                    ct
+                                ),
                     cancellationToken
                 )
                 .ConfigureAwait(false);

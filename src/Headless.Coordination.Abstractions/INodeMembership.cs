@@ -15,11 +15,11 @@ namespace Headless.Coordination;
 /// <see cref="GetLivenessSnapshotAsync"/> and ensure recovery logic is idempotent.
 /// </para>
 /// <para>
-/// Each process registers once using <see cref="RegisterAsync"/> to obtain a node and incarnation identity,
+/// Each process registers using <see cref="RegisterAsync"/> to obtain a node and incarnation identity,
 /// then runs the heartbeat loop, typically through the internal heartbeat background service. Failing to
 /// heartbeat within <see cref="CoordinationOptions.DeadThreshold"/> transitions the incarnation to
-/// <see cref="NodeLivenessState.Dead"/>, triggering dead-owner recovery for held resources. The process
-/// must then restart with a fresh incarnation.
+/// <see cref="NodeLivenessState.Dead"/>, triggering dead-owner recovery for held resources. A dead incarnation never
+/// comes back: the process restarts, or under <see cref="MembershipLostBehavior.Rejoin"/> registers a higher one.
 /// </para>
 /// </remarks>
 [PublicAPI]
@@ -41,14 +41,20 @@ public interface INodeMembership : IMembershipEventSource
     string ClusterName { get; }
 
     /// <summary>
-    /// Gets a cancellation token cancelled when the local membership is lost: through a superseded
-    /// incarnation, store eviction, explicit call to <see cref="LeaveAsync"/>, or a heartbeat write that
-    /// could not be confirmed within the remaining <see cref="CoordinationOptions.DeadThreshold"/> budget.
-    /// A hung or continuously failing store call therefore self-fences the node even when the store never
-    /// rejects the write. Use this token to stop ownership-sensitive background work without polling.
-    /// The configured <see cref="CoordinationOptions.MembershipLostBehavior"/> determines whether the host
-    /// process also stops.
+    /// Gets a cancellation token cancelled when the current incarnation's membership is lost: through a superseded
+    /// incarnation, store eviction, or a heartbeat write that could not be confirmed within the remaining
+    /// <see cref="CoordinationOptions.DeadThreshold"/> budget. A hung or continuously failing store call therefore
+    /// self-fences the node even when the store never rejects the write. Use this token to stop ownership-sensitive
+    /// background work without polling. The configured <see cref="CoordinationOptions.MembershipLostBehavior"/>
+    /// determines whether the host process also stops.
     /// </summary>
+    /// <remarks>
+    /// Each token belongs to one incarnation and never resets. Under <see cref="MembershipLostBehavior.Rejoin"/> this
+    /// property returns the cancelled token until the node registers again, then a new token for the new incarnation.
+    /// Read it once when the work starts and keep that value: reading the property again later can return the token of
+    /// an incarnation the work does not belong to. A callback registered on it must not block: the next incarnation is
+    /// not registered until every callback has returned.
+    /// </remarks>
     CancellationToken LocalMembershipLostToken { get; }
 
     /// <summary>
@@ -65,9 +71,25 @@ public interface INodeMembership : IMembershipEventSource
     /// The store refused the registration because a newer incarnation of the same node id was allocated first.
     /// </exception>
     /// <exception cref="InvalidOperationException">
-    /// Local membership was already lost in this process; the process must restart to register again.
+    /// Local membership was already lost in this process, and <see cref="CoordinationOptions.MembershipLostBehavior"/>
+    /// is not <see cref="MembershipLostBehavior.Rejoin"/>; the process must restart to register again.
     /// </exception>
     ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Waits until this process holds a membership, without registering one itself, and returns its identity. Completes
+    /// at once while the node is registered. After a loss under <see cref="MembershipLostBehavior.Rejoin"/> it completes
+    /// when the next incarnation is registered, so a worker that stopped on <see cref="LocalMembershipLostToken"/>
+    /// awaits it, reads the new token, and starts again.
+    /// </summary>
+    /// <param name="cancellationToken">A token to cancel the wait.</param>
+    /// <returns>The <see cref="NodeIdentity"/> of the registered incarnation.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Local membership was lost, and <see cref="CoordinationOptions.MembershipLostBehavior"/> is not
+    /// <see cref="MembershipLostBehavior.Rejoin"/>, so this process never registers again.
+    /// </exception>
+    ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Writes a heartbeat timestamp to the backing store, resetting the liveness timer of the node.

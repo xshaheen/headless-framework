@@ -3,8 +3,8 @@
 namespace Headless.Coordination;
 
 /// <summary>
-/// Emitted when the local process loses its own membership identity because another node
-/// superseded the incarnation or the backing store evicted the heartbeat.
+/// Emitted when the local process loses its own membership identity: another node superseded the incarnation,
+/// the backing store evicted the heartbeat, or no beat was accepted for long enough that peers may declare it dead.
 /// </summary>
 /// <remarks>
 /// Handled before other events. See <see cref="CoordinationOptions.MembershipLostBehavior"/> for the configured response.

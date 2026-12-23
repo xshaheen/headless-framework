@@ -69,6 +69,9 @@ internal sealed class FakeMembership : INodeMembership, IMembershipEventLog
     public ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
+    public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException();
+
     public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default) =>
         throw new NotSupportedException();
 
@@ -103,6 +106,16 @@ internal sealed class FakeMembership : INodeMembership, IMembershipEventLog
             metadata.ToDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal),
             lastHeartbeatAt ?? new DateTimeOffset(2026, 11, 27, 10, 0, 0, TimeSpan.Zero)
         );
+
+    /// <summary>The node with the duty ages its last heartbeat published.</summary>
+    public static NodeLivenessSnapshot WithDuties(
+        NodeLivenessSnapshot node,
+        params (string Name, TimeSpan Age)[] duties
+    ) =>
+        node with
+        {
+            DutyAges = duties.ToDictionary(static duty => duty.Name, static duty => duty.Age, StringComparer.Ordinal),
+        };
 
     /// <summary>The coordination settings a real provider would register, for a host the fake stands in for.</summary>
     public static CoordinationClusterSummary Summary(string clusterName = "orders") =>

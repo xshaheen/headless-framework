@@ -222,9 +222,9 @@ public sealed class MessagingModuleHostTests : TestBase
     [Fact]
     public async Task should_report_no_value_for_the_seconds_before_the_listener_started()
     {
-        // given
-        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken);
+        // given: the clock starts before the host, because the listener starts inside StartAsync
         var started = Stopwatch.StartNew();
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken);
         using var client = app.GetTestClient();
 
         // when

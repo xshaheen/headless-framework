@@ -280,6 +280,7 @@ public sealed class ForwardingStartupTests : TestBase
                     .ConfigureForwarding(forwarding =>
                     {
                         forwarding.Key = ForwardingHost.Key;
+                        forwarding.ReadTimeout = ForwardingHost.ReadTimeout;
                         configure?.Invoke(forwarding);
                     })
                     .AddMessagingStandalone(options =>

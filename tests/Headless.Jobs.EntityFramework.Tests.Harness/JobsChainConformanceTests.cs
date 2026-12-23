@@ -597,7 +597,8 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             fastMembership: true,
             cancellationToken: ct
         );
-        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddSeconds(1));
+        // Due well ahead: the reclaim keeps the due time, and the peek drops a row more than a second overdue.
+        var builder = JobWorkflow.Start(_Payload("root"), executionTime: DateTimeOffset.UtcNow.AddMinutes(1));
         builder.Root.Then(_Payload("child")).Then(_Payload("grandchild"));
         var rootId = await host.Scheduler.EnqueueAsync(builder.Build(), ct);
         var childId = (await _ChildrenAsync(rootId, ct)).Single().Id;

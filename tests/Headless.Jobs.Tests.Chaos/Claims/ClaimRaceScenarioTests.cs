@@ -205,19 +205,7 @@ public abstract class ClaimRaceScenarioTests<TFixture>(TFixture fixture) : TestB
                 // are the ones nodes are claiming and starting right now.
                 var frontier = ledger.StartCount;
                 var id = ids[random.Next(Math.Max(0, frontier - 16), Math.Min(ids.Length, frontier + 48))];
-                TimeJobEntity? row;
-
-                try
-                {
-                    row = await store.GetTimeJobByIdAsync(id, ct);
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested && _IsSqlServerDeadlock(ex))
-                {
-                    // Under SQL Server's default pessimistic READ COMMITTED (READ_COMMITTED_SNAPSHOT off), a read
-                    // racing sixteen concurrent claimers can be chosen as deadlock victim (1205). Move on to the next
-                    // frontier row just as UpdateAsync turns a write deadlock into a non-succeeded result.
-                    continue;
-                }
+                var row = await store.GetTimeJobByIdAsync(id, ct);
 
                 if (row is null)
                 {

@@ -22,8 +22,8 @@ namespace Tests;
 /// </summary>
 public sealed class LocalizedTextDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync() =>
-        OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder =>
             {
                 builder.Services.AddScoped<IValidator<CatalogItemView>, CatalogItemViewValidator>();
@@ -53,9 +53,12 @@ public sealed class LocalizedTextDocumentTests : TestBase
                     )
                     .AllowAnonymous();
             },
-            "v1",
-            AbortToken
-        );
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Fact]
     public async Task should_publish_localized_text_component_as_object_map_of_strings_with_xml_summary()

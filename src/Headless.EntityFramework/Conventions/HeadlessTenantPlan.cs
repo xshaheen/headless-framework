@@ -26,6 +26,12 @@ internal sealed class HeadlessTenantPlan(bool isTenantOwned, bool isOwnedType, I
     /// <summary>The tenant property on the owning root; <see langword="null"/> when the type is not tenant-owned.</summary>
     public IProperty? TenantProperty { get; } = tenantProperty;
 
+    /// <summary>
+    /// Converts between <see cref="TenantProperty"/> values and tenant ids; <see langword="null"/> when the type is not
+    /// tenant-owned.
+    /// </summary>
+    public HeadlessTenantKey? TenantKey { get; } = tenantProperty is null ? null : new(tenantProperty);
+
     public static HeadlessTenantPlan For(IEntityType entityType)
     {
         return entityType.GetOrAddRuntimeAnnotationValue(_PlanAnnotation, static type => _Create(type!), entityType);

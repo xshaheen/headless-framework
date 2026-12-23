@@ -323,6 +323,10 @@ public sealed class IdentityTenantModelTests : TestBase
     public void should_reject_ambiguous_identity_relationships() =>
         _AssertInvalid<AmbiguousRelationship>("*ambiguous*");
 
+    [Fact]
+    public void should_reject_typed_tenant_keys_that_store_a_string() =>
+        _AssertInvalid<TypedTenantKey>("Identity tenant property*must be a string*");
+
     [SuppressMessage(
         "Usage",
         "MA0045",
@@ -469,6 +473,12 @@ public sealed class IdentityTenantModelTests : TestBase
     {
         public static void Configure(ModelBuilder builder) =>
             builder.Entity<UserClaim>().HasOne<User>().WithMany().HasForeignKey("OtherUserId");
+    }
+
+    private sealed class TypedTenantKey : IPolicy
+    {
+        public static void Configure(ModelBuilder builder) =>
+            builder.Entity<User>().Property<Guid>("TenantId").HasConversion<string>();
     }
 
     private sealed class User : IdentityUser<string>

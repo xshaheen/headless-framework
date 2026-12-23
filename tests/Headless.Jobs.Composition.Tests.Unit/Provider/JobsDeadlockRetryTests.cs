@@ -1,0 +1,712 @@
+// Copyright (c) Mahmoud Shaheen. All rights reserved.
+
+using System.Data.Common;
+using System.Reflection;
+using System.Transactions;
+using Headless;
+using Headless.Fencing;
+using Headless.Jobs;
+using Headless.Jobs.Infrastructure;
+using Headless.Sql;
+using Headless.Sql.PostgreSql;
+using Headless.Sql.Sqlite;
+using Headless.Sql.SqlServer;
+using Headless.Testing.Tests;
+using Microsoft.Data.SqlClient;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
+using Npgsql;
+
+namespace Tests.Provider;
+
+public sealed class JobsDeadlockRetryTests : TestBase
+{
+    private static readonly DateTimeOffset _Now = new(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task should_retry_deadlock_on_time_job_renewal_and_report_lost_when_owner_drops_between_attempts()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var owner = harness.Owner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner.DisplayOwner, AbortToken);
+
+        var attempts = 0;
+        harness.OnConnectionOpening = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                // Ownership drops before the retry attempt runs.
+                owner.IsLive = false;
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var result = await harness.Store.RenewTimeJobLeaseAsync(
+            JobsLeaseTables.TimeJob(jobId, 1),
+            owner.DisplayOwner,
+            slideDescendants: false,
+            AbortToken
+        );
+
+        attempts.Should().Be(1);
+        result.Should().Be(JobLeaseRenewalResult.Lost);
+    }
+
+    [Fact]
+    public async Task should_retry_deadlock_on_cron_occurrence_renewal_and_extend_lease()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var owner = harness.Owner.DisplayOwner;
+        var cronId = Guid.NewGuid();
+        var occurrenceId = Guid.NewGuid();
+        await harness.SeedRunningCronOccurrenceAsync(cronId, occurrenceId, owner, AbortToken);
+
+        var attempts = 0;
+        harness.OnConnectionOpening = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var result = await harness.Store.RenewCronJobOccurrenceLeaseAsync(
+            JobsLeaseTables.CronOccurrence(occurrenceId, 1),
+            owner,
+            AbortToken
+        );
+
+        attempts.Should().Be(2);
+        result.Should().Be(JobLeaseRenewalResult.Active);
+    }
+
+    [Fact]
+    public async Task should_not_retry_time_job_renewal_inside_ambient_transaction_scope()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        harness.OnConnectionOpening = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new _FakeDeadlockException();
+        };
+
+        using var scope = new TransactionScope(
+            TransactionScopeOption.Required,
+            TransactionScopeAsyncFlowOption.Enabled
+        );
+
+        var act = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(1, "a deadlock inside a caller's ambient transaction must not retry on its own");
+    }
+
+    [Fact]
+    public async Task should_not_retry_read_inside_caller_db_transaction()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var attempts = 0;
+        harness.OnReaderExecuting = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new _FakeDeadlockException();
+        };
+
+        await using var callerContext = harness.CreateRawContext();
+        await using var tx = await callerContext.Database.BeginTransactionAsync(AbortToken);
+        harness.PinnedCallerContext = callerContext;
+
+        var act = () => harness.Store.GetJoinBranchesAsync(Guid.NewGuid(), AbortToken);
+
+        await act.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(1, "a deadlock inside a caller's EF transaction must not retry on its own");
+    }
+
+    [Fact]
+    public async Task should_not_retry_time_job_renewal_inside_caller_db_transaction()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        await using var callerContext = harness.CreateRawContext();
+        await using var tx = await callerContext.Database.BeginTransactionAsync(AbortToken);
+        var attempts = 0;
+        // Inject a SQLite trigger failure on UPDATE while the caller's transaction is open; the dialect classifies
+        // SQLITE_ABORT (4) from RAISE(ABORT, 'simulated_deadlock') as SqlErrorKind.Deadlock.
+        await callerContext.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TEMP TRIGGER trg_sim_deadlock
+            BEFORE UPDATE ON TimeJobs
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated_deadlock');
+            END;
+            """,
+            AbortToken
+        );
+        harness.OnDeadlockClassified = () => Interlocked.Increment(ref attempts);
+        harness.PinnedCallerContext = callerContext;
+
+        var act = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<SqliteException>();
+        attempts.Should().Be(0, "inCallerTransaction short-circuits retry before classifying the deadlock");
+    }
+
+    [Fact]
+    public async Task should_stop_retrying_renewal_once_renewal_interval_elapses()
+    {
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
+        };
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        harness.OnConnectionOpeningAsync = async ct =>
+        {
+            Interlocked.Increment(ref attempts);
+            // real-wait: exercises the monotonic LeaseRenewalInterval retry budget on TimeProvider.System.
+            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
+            throw new _FakeDeadlockException();
+        };
+
+        var act = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        await act.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(1, "once LeaseRenewalInterval has elapsed on attempt 0, no further retry should start");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_surface_original_deadlock_when_retry_attempt_hits_renewal_interval_deadline(
+        bool throwProviderExceptionOnCancel
+    )
+    {
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromSeconds(1),
+        };
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        var firstDeadlock = new _FakeDeadlockException();
+        harness.OnConnectionOpeningAsync = async ct =>
+        {
+            var attempt = Interlocked.Increment(ref attempts);
+            if (attempt == 1)
+            {
+                throw firstDeadlock;
+            }
+
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException) when (throwProviderExceptionOnCancel)
+            {
+                // Simulates drivers (e.g., SqlClient) that wrap statement cancellation in a provider DbException.
+                throw new _FakeCancelledCommandException();
+            }
+        };
+
+        var act = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        var thrown = (await act.Should().ThrowAsync<_FakeDeadlockException>()).Which;
+        thrown.Should().BeSameAs(firstDeadlock);
+        attempts.Should().Be(2, "attempt 0 deadlocked immediately and attempt 1 was cut off by the renewal deadline");
+    }
+
+    [Fact]
+    public async Task should_not_retry_read_after_execution_strategy_exhausts_its_retry_limit()
+    {
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken);
+        var attempts = 0;
+        harness.OnReaderExecuting = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw new RetryLimitExceededException("strategy exhausted", new _FakeDeadlockException());
+        };
+
+        var act = () => harness.Store.GetJoinBranchesAsync(Guid.NewGuid(), AbortToken);
+
+        await act.Should().ThrowAsync<RetryLimitExceededException>();
+        attempts.Should().Be(1, "the store must not multiply retries after EF's execution strategy already exhausted");
+    }
+
+    [Fact]
+    public void should_classify_sql_server_1205_and_postgresql_40P01_as_deadlock()
+    {
+        var pgDeadlock = new PostgresException(
+            "deadlock detected",
+            "ERROR",
+            "ERROR",
+            PostgresErrorCodes.DeadlockDetected
+        );
+        var pgSerialization = new PostgresException(
+            "could not serialize access",
+            "ERROR",
+            "ERROR",
+            PostgresErrorCodes.SerializationFailure
+        );
+        var sqlServerDeadlock = _CreateSqlServerDeadlockException();
+
+        PostgreSqlDialect.Instance.Classify(pgDeadlock).Should().Be(SqlErrorKind.Deadlock);
+        PostgreSqlDialect.Instance.Classify(pgSerialization).Should().Be(SqlErrorKind.SerializationConflict);
+        SqlServerDialect.Instance.Classify(sqlServerDeadlock).Should().Be(SqlErrorKind.Deadlock);
+    }
+
+    private static SqlException _CreateSqlServerDeadlockException()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var errorCtor = typeof(SqlError)
+            .GetConstructors(flags)
+            .First(c =>
+            {
+                var p = c.GetParameters();
+                return p.Length == 9 && p[7].ParameterType == typeof(int) && p[8].ParameterType == typeof(Exception);
+            });
+        var error = errorCtor.Invoke([
+            1205,
+            (byte)51,
+            (byte)13,
+            "unit-test",
+            "Deadlock victim",
+            string.Empty,
+            1,
+            0,
+            null,
+        ]);
+        var errors = (SqlErrorCollection)Activator.CreateInstance(typeof(SqlErrorCollection), flags, null, null, null)!;
+        typeof(SqlErrorCollection).GetMethod("Add", flags)!.Invoke(errors, [error]);
+        var create = typeof(SqlException).GetMethod(
+            "CreateException",
+            BindingFlags.Static | BindingFlags.NonPublic,
+            null,
+            [typeof(SqlErrorCollection), typeof(string)],
+            null
+        )!;
+        return (SqlException)create.Invoke(null, [errors, "10.0.0"])!;
+    }
+
+    private sealed class _FakeDeadlockException() : DbException("simulated deadlock");
+
+    private sealed class _FakeCancelledCommandException() : DbException("Operation cancelled by user.");
+
+    private sealed class _MutableOwnerIdentity : IJobsOwnerIdentity
+    {
+        public string DisplayOwner => "deadlock-unit-node@1";
+
+        public bool IsLive { get; set; } = true;
+
+        public CancellationToken MembershipLostToken => CancellationToken.None;
+
+        public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
+
+        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+
+        public bool TryGetStampOwner([NotNullWhen(true)] out string? owner)
+        {
+            if (IsLive)
+            {
+                owner = DisplayOwner;
+                return true;
+            }
+
+            owner = null;
+            return false;
+        }
+    }
+
+    private sealed class _SqliteHarness : IAsyncDisposable
+    {
+        private readonly string _dbPath;
+        private readonly ServiceProvider _services;
+        private readonly DbContextOptions<JobsDbContext> _options;
+        private readonly _FaultingInterceptor _interceptor;
+        private readonly _DeadlockDialect _dialect;
+        private readonly _ContextFactory _factory;
+
+        private _SqliteHarness(
+            string dbPath,
+            ServiceProvider services,
+            DbContextOptions<JobsDbContext> options,
+            _FaultingInterceptor interceptor,
+            _DeadlockDialect dialect,
+            _ContextFactory factory,
+            _MutableOwnerIdentity owner,
+            JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> store
+        )
+        {
+            _dbPath = dbPath;
+            _services = services;
+            _options = options;
+            _interceptor = interceptor;
+            _dialect = dialect;
+            _factory = factory;
+            Owner = owner;
+            Store = store;
+        }
+
+        public _MutableOwnerIdentity Owner { get; }
+
+        public JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity> Store { get; }
+
+        public Action? OnConnectionOpening
+        {
+            set => _interceptor.OnConnectionOpening = value;
+        }
+
+        public Func<CancellationToken, Task>? OnConnectionOpeningAsync
+        {
+            set => _interceptor.OnConnectionOpeningAsync = value;
+        }
+
+        public Action? OnReaderExecuting
+        {
+            set => _interceptor.OnReaderExecuting = value;
+        }
+
+        public Action? OnDeadlockClassified
+        {
+            set => _dialect.OnDeadlockClassified = value;
+        }
+
+        public JobsDbContext? PinnedCallerContext
+        {
+            set => _factory.PinnedContext = value;
+        }
+
+        public JobsDbContext CreateRawContext() => new(_options);
+
+        public static async Task<_SqliteHarness> CreateAsync(
+            CancellationToken ct,
+            SchedulerOptionsBuilder? schedulerOptions = null
+        )
+        {
+            var dbPath = Path.Combine(Path.GetTempPath(), $"headless-jobs-deadlock-{Guid.NewGuid():N}.db");
+            var dialect = new _DeadlockDialect(SqliteDialect.Instance);
+            var interceptor = new _FaultingInterceptor();
+            var services = new ServiceCollection()
+                .AddEntityFrameworkSqlite()
+                .AddSingleton(new JobsEfCoreOptionBuilder<TimeJobEntity, CronJobEntity>())
+                .AddSingleton(new JobsStorageOptions())
+                .AddSingleton(new JobsSqlDialect(dialect))
+                .BuildServiceProvider();
+
+            var options = new DbContextOptionsBuilder<JobsDbContext>()
+                .UseSqlite($"Data Source={dbPath};Pooling=False")
+                .UseApplicationServiceProvider(services)
+                .AddInterceptors(interceptor)
+                .Options;
+
+            await using (var schema = new JobsDbContext(options))
+            {
+                await schema.Database.EnsureCreatedAsync(ct);
+            }
+
+            var clock = new FakeTimeProvider(_Now);
+            var owner = new _MutableOwnerIdentity();
+            var opts = schedulerOptions ?? new SchedulerOptionsBuilder();
+            var guids = new SequentialGuidGenerator(SequentialGuidType.Version7);
+            var factory = new _ContextFactory(options);
+            var store = new JobsEfCorePersistenceProvider<JobsDbContext, TimeJobEntity, CronJobEntity>(
+                factory,
+                options,
+                clock,
+                guids,
+                owner,
+                opts,
+                cache: null,
+                new EfCoreCasJobsClaimStrategy<JobsDbContext, TimeJobEntity, CronJobEntity>(
+                    factory,
+                    clock,
+                    guids,
+                    owner,
+                    opts
+                ),
+                NullLogger.Instance
+            );
+
+            return new _SqliteHarness(dbPath, services, options, interceptor, dialect, factory, owner, store);
+        }
+
+        public async Task SeedRunningTimeJobAsync(Guid id, string owner, CancellationToken ct)
+        {
+            await using var ctx = new JobsDbContext(_options);
+            // wall-clock: SQLite lease SQL evaluates strftime against the host UTC clock.
+            var now = DateTimeOffset.UtcNow;
+            var expiresAt = now.AddMinutes(5);
+            await ctx.Database.ExecuteSqlRawAsync(
+                """
+                INSERT INTO TimeJobs (
+                    Id, Function, Description, Status, CreatedAt, UpdatedAt, ChangedAt,
+                    Retries, RetryCount, ElapsedTime, OnNodeDeath,
+                    LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
+                    ContractVersion, CancelRequested
+                ) VALUES (
+                    {0}, 'unit-fn', 'unit-fn', 'InProgress', {1}, {1}, {1},
+                    0, 0, 0, 'Retry',
+                    1, 1, {2}, {3}, 0,
+                    '1', 0
+                );
+                """,
+                [id, now.UtcDateTime, expiresAt, owner],
+                ct
+            );
+        }
+
+        public async Task SeedRunningCronOccurrenceAsync(
+            Guid cronId,
+            Guid occurrenceId,
+            string owner,
+            CancellationToken ct
+        )
+        {
+            await using var ctx = new JobsDbContext(_options);
+            // wall-clock: SQLite lease SQL evaluates strftime against the host UTC clock.
+            var now = DateTimeOffset.UtcNow;
+            var expiresAt = now.AddMinutes(5);
+            await ctx.Database.ExecuteSqlRawAsync(
+                """
+                INSERT INTO CronJobs (
+                    Id, Function, Description, Expression, IsPaused, ScheduleRevision, Retries,
+                    CreatedAt, UpdatedAt, ChangedAt, OnNodeDeath, ReconciledThroughUtc, NextDueUtc,
+                    MissedRunGraceSeconds, OnMissedRun, ContractVersion, OnOverlap
+                ) VALUES (
+                    {0}, 'unit-cron', 'unit-cron', '* * * * *', 0, 0, 0,
+                    {1}, {1}, {1}, 'Retry', {1}, {1},
+                    0, 'Coalesce', '1', 'Allow'
+                );
+                INSERT INTO CronJobOccurrences (
+                    Id, CronJobId, Function, ExecutionTime, Status, CreatedAt, UpdatedAt, ChangedAt,
+                    RetryCount, ElapsedTime, OnNodeDeath,
+                    LeaseGeneration, LeaseState, LeaseExpiresAt, LeaseHolder, LeaseTakeoverCount,
+                    ContractVersion, Disposition
+                ) VALUES (
+                    {2}, {0}, 'unit-cron', {1}, 'InProgress', {1}, {1}, {1},
+                    0, 0, 'Retry',
+                    1, 1, {3}, {4}, 0,
+                    '1', 'Accounted'
+                );
+                """,
+                [cronId, now.UtcDateTime, occurrenceId, expiresAt, owner],
+                ct
+            );
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _services.DisposeAsync();
+            if (File.Exists(_dbPath))
+            {
+                File.Delete(_dbPath);
+            }
+        }
+    }
+
+    private sealed class _ContextFactory(DbContextOptions<JobsDbContext> options) : IDbContextFactory<JobsDbContext>
+    {
+        public JobsDbContext? PinnedContext { get; set; }
+
+        public JobsDbContext CreateDbContext() => PinnedContext ?? new JobsDbContext(options);
+    }
+
+    private sealed class _FaultingInterceptor : DbCommandInterceptor, IDbConnectionInterceptor
+    {
+        public Action? OnConnectionOpening { get; set; }
+
+        public Func<CancellationToken, Task>? OnConnectionOpeningAsync { get; set; }
+
+        public Action? OnReaderExecuting { get; set; }
+
+        public async ValueTask<InterceptionResult> ConnectionOpeningAsync(
+            DbConnection connection,
+            ConnectionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            OnConnectionOpening?.Invoke();
+            if (OnConnectionOpeningAsync is { } asyncHook)
+            {
+                await asyncHook(cancellationToken).ConfigureAwait(false);
+            }
+
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            OnReaderExecuting?.Invoke();
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class _DeadlockDialect(ISqlDialect inner) : ISqlDialect
+    {
+        public Action? OnDeadlockClassified { get; set; }
+
+        public string DisplayName => inner.DisplayName;
+        public TimeSpan TimestampPrecision => inner.TimestampPrecision;
+        public Type ConnectionType => inner.ConnectionType;
+        public Type TransactionType => inner.TransactionType;
+
+        public DbConnection CreateConnection(string connectionString) => inner.CreateConnection(connectionString);
+
+        public string Name(string pascalName) => inner.Name(pascalName);
+
+        public string Quote(string identifier) => inner.Quote(identifier);
+
+        public string Qualify(string schema, string identifier) => inner.Qualify(schema, identifier);
+
+        public string NextSequenceValue(string qualifiedSequence) => inner.NextSequenceValue(qualifiedSequence);
+
+        public string BooleanLiteral(bool value) => inner.BooleanLiteral(value);
+
+        public string NewGuid() => inner.NewGuid();
+
+        public string ShiftBySeconds(string instant, string seconds) => inner.ShiftBySeconds(instant, seconds);
+
+        public string NextChangeMarker(string previous) => inner.NextChangeMarker(previous);
+
+        public string Limit(string limitParameter, string? offsetParameter = null) =>
+            inner.Limit(limitParameter, offsetParameter);
+
+        public string LikeIgnoringCase(string expression, string patternParameter) =>
+            inner.LikeIgnoringCase(expression, patternParameter);
+
+        public string JsonText(string jsonExpression, string keyParameter) =>
+            inner.JsonText(jsonExpression, keyParameter);
+
+        public string ReadWithoutWaiting(string table) => inner.ReadWithoutWaiting(table);
+
+        public string ShiftByDuration(string instant, string parameter, bool subtract = false) =>
+            inner.ShiftByDuration(instant, parameter, subtract);
+
+        public void AddDuration(DbCommand command, string parameter, TimeSpan duration) =>
+            inner.AddDuration(command, parameter, duration);
+
+        public void AddParameter(DbCommand command, string parameter, SqlColumnType type, object? value) =>
+            inner.AddParameter(command, parameter, type, value);
+
+        public string KeysetAfter(IReadOnlyList<string> columns, IReadOnlyList<string> parameters) =>
+            inner.KeysetAfter(columns, parameters);
+
+        public string InList(string expression, string parameter, SqlColumnType elementType) =>
+            inner.InList(expression, parameter, elementType);
+
+        public void AddListParameter<T>(
+            DbCommand command,
+            string parameter,
+            SqlColumnType elementType,
+            IReadOnlyCollection<T> values
+        ) => inner.AddListParameter(command, parameter, elementType, values);
+
+        public DbParameter CreateListParameter<T>(
+            string parameter,
+            SqlColumnType elementType,
+            IReadOnlyCollection<T> values
+        ) => inner.CreateListParameter(parameter, elementType, values);
+
+        public string InTuples(
+            IReadOnlyList<string> expressions,
+            string parameter,
+            IReadOnlyList<SqlColumnType> elementTypes
+        ) => inner.InTuples(expressions, parameter, elementTypes);
+
+        public IReadOnlyList<DbParameter> CreateTupleListParameters(
+            string parameter,
+            IReadOnlyList<SqlColumnType> elementTypes,
+            IReadOnlyCollection<IReadOnlyList<object>> rows
+        ) => inner.CreateTupleListParameters(parameter, elementTypes, rows);
+
+        public string Render(SqlLockedRead statement) => inner.Render(statement);
+
+        public string Render(SqlFencedTransition statement) => inner.Render(statement);
+
+        public string Render(SqlInsertIfAbsent statement) => inner.Render(statement);
+
+        public string Render(SqlClaimNext statement) => inner.Render(statement);
+
+        public string Render(SqlDeleteBatch statement) => inner.Render(statement);
+
+        public string Render(SqlUpsert statement) => inner.Render(statement);
+
+        public string Render(SqlClockedStatement statement) => inner.Render(statement);
+
+        public string Render(SqlInsert statement) => inner.Render(statement);
+
+        public string Render(SqlLockBatch statement) => inner.Render(statement);
+
+        public string Render(SqlTransactionLock statement) => inner.Render(statement);
+
+        public SqlErrorKind Classify(Exception exception)
+        {
+            if (
+                exception is _FakeDeadlockException
+                || (
+                    exception is SqliteException sqlite
+                    && sqlite.Message.Contains("simulated_deadlock", StringComparison.Ordinal)
+                )
+            )
+            {
+                OnDeadlockClassified?.Invoke();
+                return SqlErrorKind.Deadlock;
+            }
+
+            return inner.Classify(exception);
+        }
+    }
+}
