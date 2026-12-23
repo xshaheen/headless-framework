@@ -17,15 +17,27 @@ public sealed class PostgreSqlTemplatedFixture
 {
     public const string Key = "headless-testing-template-self-test";
 
-    public int ProvisionCount { get; private set; }
+    private int _provisionCount;
+
+    /// <summary>
+    /// How often the fixture's own start built the template. A later clone can build it again, because another test
+    /// evicts it.
+    /// </summary>
+    public int ProvisionCountAtStart { get; private set; }
 
     protected override bool ShareContainer => false;
 
     protected override string TemplateKey => Key;
 
+    protected override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        ProvisionCountAtStart = _provisionCount;
+    }
+
     protected override async Task ProvisionTemplateAsync(string connectionString, CancellationToken cancellationToken)
     {
-        ProvisionCount++;
+        _provisionCount++;
         await PostgreSqlTemplateDatabaseTests.CreateSchemaAsync(connectionString, cancellationToken);
 
         // A pooled connection left open by the provisioning must not block the clone.
@@ -41,7 +53,7 @@ public sealed class PostgreSqlTemplateDatabaseTests(PostgreSqlTemplatedFixture f
     public async Task should_clone_the_fixture_database_with_the_template_schema_and_seed_data()
     {
         // then
-        fixture.ProvisionCount.Should().Be(1);
+        fixture.ProvisionCountAtStart.Should().Be(1);
         fixture.DatabaseName.Should().MatchRegex("^hf_[0-9a-f]{12}$");
         (await _ScalarAsync(fixture.ConnectionString, "SELECT count(*) FROM app.widgets;")).Should().Be(3L);
         (await _ScalarAsync(fixture.ConnectionString, "SELECT name FROM app.widgets WHERE id = 2;"))
