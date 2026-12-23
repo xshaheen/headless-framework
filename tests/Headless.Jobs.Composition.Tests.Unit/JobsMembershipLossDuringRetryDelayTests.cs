@@ -24,6 +24,9 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
 {
     private const int _SchedulerStoppedOnMembershipLossEventId = 3220;
     private const int _FallbackStoppedOnMembershipLossEventId = 3201;
+    private const int _SchedulerResumedOnRejoinEventId = 3225;
+    private const int _SchedulerReleaseFailedEventId = 3227;
+    private const int _FallbackResumedOnRejoinEventId = 3207;
 
     private static readonly TimeSpan _IdleSleep = TimeSpan.FromDays(1);
     private static readonly TimeSpan _RestartDebounce = TimeSpan.FromMilliseconds(50);
@@ -143,6 +146,133 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         await service.StopAsync(AbortToken);
     }
 
+    [Fact]
+    public async Task should_poll_again_under_the_new_incarnation_once_the_node_rejoins()
+    {
+        // given: a scheduler that lost its membership
+        var manager = Substitute.For<IInternalJobManager>();
+        manager.GetNextJobs(Arg.Any<CancellationToken>()).Returns(_Idle());
+        await using var fixture = new SchedulerFixture(manager);
+        using var secondLost = new CancellationTokenSource();
+        var rejoin = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = fixture.WaitForRejoinOn(rejoin.Task);
+        await fixture.Service.StartAsync(AbortToken);
+        await fixture.Clock.WaitForTimerAsync(_IdleSleep, AbortToken);
+        await fixture.MembershipLost.CancelAsync();
+        await waiting.Bounded();
+        manager
+            .ReceivedCalls()
+            .Count(call =>
+                string.Equals(call.GetMethodInfo().Name, nameof(manager.GetNextJobs), StringComparison.Ordinal)
+            )
+            .Should()
+            .Be(1);
+
+        // when
+        fixture.OwnerIdentity.MembershipLostToken.Returns(secondLost.Token);
+        rejoin.SetResult(true);
+
+        // then: it schedules again, and the next loss stops it again
+        await fixture.Clock.WaitForTimerAsync(_IdleSleep, AbortToken);
+        fixture.Logger.Entries.Should().ContainSingle(entry => entry.EventId == _SchedulerResumedOnRejoinEventId);
+        fixture.OwnerIdentity.WaitForMembershipAsync(Arg.Any<CancellationToken>()).Returns(false);
+        await secondLost.CancelAsync();
+        await _AssertCompletedAsync(fixture.Service.ExecuteTask);
+        fixture.Logger.Entries.Count(entry => entry.EventId == _SchedulerStoppedOnMembershipLossEventId).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_end_the_scheduler_cleanly_when_the_host_stops_while_it_waits_to_rejoin()
+    {
+        var manager = Substitute.For<IInternalJobManager>();
+        manager.GetNextJobs(Arg.Any<CancellationToken>()).Returns(_Idle());
+        await using var fixture = new SchedulerFixture(manager);
+        var waiting = fixture.WaitForRejoinOn(new TaskCompletionSource<bool>().Task);
+        await fixture.Service.StartAsync(AbortToken);
+        await fixture.Clock.WaitForTimerAsync(_IdleSleep, AbortToken);
+        await fixture.MembershipLost.CancelAsync();
+        await waiting.Bounded();
+
+        await fixture.Service.StopAsync(AbortToken);
+
+        await _AssertCompletedAsync(fixture.Service.ExecuteTask);
+    }
+
+    [Fact]
+    public async Task should_keep_the_scheduler_alive_when_releasing_its_claims_fails()
+    {
+        // given: the store that cost the node its membership also refuses the release
+        var manager = Substitute.For<IInternalJobManager>();
+        manager
+            .GetNextJobs(Arg.Any<CancellationToken>())
+            .Returns(_Idle([new JobExecutionState { FunctionName = "membership-probe" }]));
+        manager
+            .ReleaseAcquiredResources(Arg.Any<JobExecutionState[]?>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("store unavailable")));
+        await using var fixture = new SchedulerFixture(manager);
+        await fixture.Service.StartAsync(AbortToken);
+        await fixture.Clock.WaitForTimerAsync(_IdleSleep, AbortToken);
+
+        // when
+        await fixture.MembershipLost.CancelAsync();
+
+        // then
+        await fixture.AssertStoppedOnMembershipLossOnlyAsync();
+        fixture.Logger.Entries.Should().ContainSingle(entry => entry.EventId == _SchedulerReleaseFailedEventId);
+    }
+
+    [Fact]
+    public async Task should_sweep_again_under_the_new_incarnation_once_the_node_rejoins()
+    {
+        // given
+        var fallbackPeriod = TimeSpan.FromSeconds(7);
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        using var firstLost = new CancellationTokenSource();
+        using var secondLost = new CancellationTokenSource();
+        var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
+        ownerIdentity.MembershipLostToken.Returns(firstLost.Token);
+        ownerIdentity
+            .WaitForMembershipAsync(Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                ownerIdentity.MembershipLostToken.Returns(secondLost.Token);
+
+                return ValueTask.FromResult(true);
+            });
+        var manager = Substitute.For<IInternalJobManager>();
+        manager
+            .RunTimedOutTickers(Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Array.Empty<JobExecutionState>()));
+        var logger = new CapturingLogger<JobsFallbackBackgroundService>();
+        await using var serviceProvider = _ServiceProvider(manager);
+        await using var taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
+        using var service = new JobsFallbackBackgroundService(
+            manager,
+            new SchedulerOptionsBuilder { FallbackIntervalChecker = fallbackPeriod },
+            _Handler(serviceProvider, manager),
+            taskScheduler,
+            new JobFunctionConcurrencyGate(),
+            JobFunctionRegistryBuilder.Build([], [], []),
+            clock,
+            ownerIdentity,
+            TestActivationBarrier.Opened(),
+            logger
+        );
+        await service.StartAsync(AbortToken);
+        await clock.WaitForTimerAsync(fallbackPeriod, AbortToken);
+
+        // when
+        await firstLost.CancelAsync();
+
+        // then
+        await clock.WaitForTimerAsync(fallbackPeriod, AbortToken);
+        logger.Entries.Should().ContainSingle(entry => entry.EventId == _FallbackResumedOnRejoinEventId);
+        service.ExecuteTask!.IsCompleted.Should().BeFalse();
+
+        await service.StopAsync(AbortToken);
+        await _AssertCompletedAsync(service.ExecuteTask);
+    }
+
     private static Task<(JobsWakeSchedule, JobExecutionState[])> _Idle(JobExecutionState[]? functions = null)
     {
         // No next wake: the loop sleeps its one-day idle period until a restart cuts it short.
@@ -197,8 +327,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
         public SchedulerFixture(IInternalJobManager manager)
         {
             Manager = manager;
-            var ownerIdentity = Substitute.For<IJobsOwnerIdentity>();
-            ownerIdentity.MembershipLostToken.Returns(MembershipLost.Token);
+            OwnerIdentity.MembershipLostToken.Returns(MembershipLost.Token);
 
             _serviceProvider = _ServiceProvider(Manager);
             _taskScheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
@@ -210,7 +339,7 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
                 Manager,
                 new JobFunctionConcurrencyGate(),
                 Clock,
-                ownerIdentity,
+                OwnerIdentity,
                 new SchedulerOptionsBuilder(),
                 TestActivationBarrier.Opened(),
                 Logger
@@ -221,6 +350,8 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
             new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
 
         public CancellationTokenSource MembershipLost { get; } = new();
+
+        public IJobsOwnerIdentity OwnerIdentity { get; } = Substitute.For<IJobsOwnerIdentity>();
 
         public IInternalJobManager Manager { get; }
 
@@ -238,6 +369,24 @@ public sealed class JobsMembershipLossDuringRetryDelayTests : TestBase
             Service.Restart();
             await Clock.WaitForTimerAsync(_RestartDebounce, cancellationToken);
             Clock.Advance(_RestartDebounce);
+        }
+
+        /// <summary>
+        /// Makes the loop wait on <paramref name="rejoin"/> after a loss, and returns a task that completes once it does.
+        /// </summary>
+        public Task WaitForRejoinOn(Task<bool> rejoin)
+        {
+            var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            OwnerIdentity
+                .WaitForMembershipAsync(Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    waiting.TrySetResult();
+
+                    return new ValueTask<bool>(rejoin.WaitAsync(call.Arg<CancellationToken>()));
+                });
+
+            return waiting.Task;
         }
 
         public async Task AssertStoppedOnMembershipLossOnlyAsync()

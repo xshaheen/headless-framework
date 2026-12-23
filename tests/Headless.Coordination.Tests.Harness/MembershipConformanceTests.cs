@@ -435,6 +435,40 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
+    public virtual async Task should_register_a_higher_incarnation_after_a_loss_when_configured_to_rejoin()
+    {
+        var cluster = _Cluster();
+        await using var node = await fixture.CreateNodeAsync(
+            cluster,
+            "node-a",
+            MembershipLostBehavior.Rejoin,
+            cancellationToken: AbortToken
+        );
+        var lost = await node.Membership.RegisterAsync(AbortToken);
+        var lostToken = node.Membership.LocalMembershipLostToken;
+
+        await using var other = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        var otherIdentity = await other.Membership.RegisterAsync(AbortToken);
+        var accepted = await node.Membership.HeartbeatAsync(AbortToken);
+        await other.Membership.LeaveAsync(AbortToken);
+
+        var rejoined = await node.Membership.RegisterAsync(AbortToken);
+
+        var store = node.Services.GetRequiredService<IMembershipStore>();
+        var lostBeat = await store.HeartbeatAsync(new MembershipHeartbeatRequest { Identity = lost }, AbortToken);
+        var live = await node.Membership.GetLiveNodesAsync(AbortToken);
+
+        accepted.Should().BeFalse();
+        lostToken.IsCancellationRequested.Should().BeTrue();
+        rejoined.Incarnation.Value.Should().BeGreaterThan(otherIdentity.Incarnation.Value);
+        node.Membership.Identity.Should().Be(rejoined);
+        node.Membership.LocalMembershipLostToken.IsCancellationRequested.Should().BeFalse();
+        node.Lifetime.StopApplicationCalled.Should().BeFalse();
+        lostBeat.Should().BeFalse();
+        live.Should().Equal([rejoined]);
+    }
+
+    [Fact]
     public virtual async Task should_stop_application_when_self_heartbeat_is_rejected()
     {
         var cluster = _Cluster();

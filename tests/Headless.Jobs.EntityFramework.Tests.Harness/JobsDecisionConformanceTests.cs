@@ -82,7 +82,11 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
     [Fact]
     public virtual async Task stranded_untimed_decision_children_recover_after_lease_lapse()
     {
-        await using var host = await _StartStoppedHostAsync("dec-stranded", AbortToken);
+        await using var host = await _StartStoppedHostAsync(
+            "dec-stranded",
+            AbortToken,
+            leaseDuration: TimeSpan.FromSeconds(5)
+        );
         await JobsDecisionScenarios.StrandedUntimedDecisionChildrenRecoverAfterLeaseLapseAsync(
             host.Services,
             AbortToken
@@ -438,14 +442,20 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
             cancellationToken: ct
         );
 
-    private Task<StartedJobsHost> _StartStoppedHostAsync(string nodeId, CancellationToken ct) =>
+    // The default lease outlasts any stall between a claim and its completion; only a test that waits for the lapse
+    // passes a short one.
+    private Task<StartedJobsHost> _StartStoppedHostAsync(
+        string nodeId,
+        CancellationToken ct,
+        TimeSpan? leaseDuration = null
+    ) =>
         fixture.StartHostAsync(
             nodeId,
             configureJobs: static jobs =>
             {
                 jobs.AddModule<DecisionTestModule>();
-                jobs.ConfigureScheduler(scheduler => scheduler.LeaseDuration = TimeSpan.FromSeconds(1));
             },
+            leaseDuration: leaseDuration,
             runBackgroundServices: false,
             cancellationToken: ct
         );

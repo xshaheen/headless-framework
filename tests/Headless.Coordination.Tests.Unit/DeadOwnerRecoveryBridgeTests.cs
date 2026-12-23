@@ -341,6 +341,11 @@ public sealed class DeadOwnerRecoveryBridgeTests : TestBase
             return ValueTask.FromResult(default(NodeIdentity));
         }
 
+        public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
+        {
+            return ValueTask.FromResult(default(NodeIdentity));
+        }
+
         public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default)
         {
             return ValueTask.FromResult(true);

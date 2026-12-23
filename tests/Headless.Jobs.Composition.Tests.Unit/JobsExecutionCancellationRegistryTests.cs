@@ -11,6 +11,8 @@ namespace Tests;
 
 public sealed class JobsExecutionCancellationRegistryTests : TestBase
 {
+    private const string _NodeId = "shared-node";
+
     [Fact]
     public void registries_are_isolated_per_host()
     {
@@ -50,7 +52,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
     [Fact]
     public async Task one_host_observes_another_hosts_durable_cancellation_without_shared_runtime_state()
     {
-        const string owner = "shared-node";
+        const string owner = _NodeId;
         var storeServices = new ServiceCollection();
         storeServices.AddSingleton(TimeProvider.System);
         storeServices.AddHeadlessGuidGenerator();
@@ -251,6 +253,7 @@ public sealed class JobsExecutionCancellationRegistryTests : TestBase
                 {
                     options.ConfigureScheduler(scheduler =>
                     {
+                        scheduler.NodeId = _NodeId;
                         scheduler.LeaseDuration = TimeSpan.FromSeconds(3);
                         scheduler.LeaseRenewalInterval = TimeSpan.FromSeconds(1);
                         scheduler.CancellationObservationInterval = TimeSpan.FromMilliseconds(25);

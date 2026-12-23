@@ -26,6 +26,22 @@ public sealed class NodeMembershipContractTests : TestBase
     }
 
     [Fact]
+    public async Task should_complete_the_null_registration_wait_once_registered()
+    {
+        // given
+        var sut = new NullNodeMembership();
+        var wait = sut.WaitForRegistrationAsync(AbortToken).AsTask();
+        wait.IsCompleted.Should().BeFalse();
+
+        // when
+        var identity = await sut.RegisterAsync(AbortToken);
+
+        // then
+        (await wait.Bounded()).Should().Be(identity);
+        sut.Identity.Should().Be(identity);
+    }
+
+    [Fact]
     public async Task should_cancel_null_event_stream_when_requested()
     {
         // given
@@ -67,6 +83,7 @@ public sealed class NodeMembershipContractTests : TestBase
         // then
         ((int)MembershipLostBehavior.StopApplication).Should().Be(0);
         ((int)MembershipLostBehavior.StopMembershipOnly).Should().Be(1);
+        ((int)MembershipLostBehavior.Rejoin).Should().Be(2);
         new CoordinationOptions().MembershipLostBehavior.Should().Be(MembershipLostBehavior.StopApplication);
     }
 }

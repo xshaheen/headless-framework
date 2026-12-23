@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Checks;
+using Headless.Threading;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -43,6 +44,10 @@ internal sealed class MembershipHeartbeatBackgroundService(
     private static readonly TimeSpan _LeaveBudget = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _loopCts = new();
+
+    // Cancelled as soon as a stop begins, before the drain, which the beat loop outlives: a node that lost its
+    // membership has nothing left to drain under a new incarnation.
+    private readonly CancellationTokenSource _rejoinCts = new();
     private readonly SemaphoreSlim _cycleSemaphore = new(1, 1);
     private readonly Lock _cycleGate = new();
     private TaskCompletionSource _nextCycleTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -108,7 +113,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
         // The host calls StoppedAsync after every StopAsync, so the leave can wait for it.
         Volatile.Write(ref _lifecycleStop, 1);
 
-        return Task.CompletedTask;
+        return _StopRejoiningAsync();
     }
 
     public Task StoppedAsync(CancellationToken cancellationToken)
@@ -121,8 +126,8 @@ internal sealed class MembershipHeartbeatBackgroundService(
         // A host that never calls the lifecycle hooks (or a test driving StartAsync alone) still gets the loop.
         _StartLoop();
 
-        // Register-if-null for hosts without the Jobs startup gate. A membership already lost in this process is
-        // never re-registered: the INodeMembership contract is that the process restarts with a new incarnation.
+        // Register-if-null for hosts without the Jobs startup gate. A membership already lost in this process is not
+        // registered here: the beat loop rejoins under MembershipLostBehavior.Rejoin, and nothing does otherwise.
         if (membership.Identity is null && !membership.LocalMembershipLostToken.IsCancellationRequested)
         {
             if (!await _TryRegisterWithRetryAsync(stoppingToken).ConfigureAwait(false))
@@ -156,8 +161,17 @@ internal sealed class MembershipHeartbeatBackgroundService(
         await _DrainAndLeaveAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    private Task _StopRejoiningAsync()
+    {
+        membership.StopRegistering();
+
+        return Volatile.Read(ref _disposed) == 0 ? _rejoinCts.CancelAsync() : Task.CompletedTask;
+    }
+
     private async Task _DrainAndLeaveAsync(CancellationToken cancellationToken)
     {
+        await _StopRejoiningAsync().ConfigureAwait(false);
+
         // Keep beating while the participants drain: a node that leaves, or stops beating until it self-fences, is
         // dead to its peers, which then reclaim the rows its in-flight work is still settling.
         await _WaitForDrainParticipantsAsync(cancellationToken).ConfigureAwait(false);
@@ -177,6 +191,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
         try
         {
+            await membership.WaitForStoppedRegistrationAsync(timeoutCts.Token).ConfigureAwait(false);
             await membership.LeaveAsync(timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -245,6 +260,8 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
         _loopCts.Cancel();
         _loopCts.Dispose();
+        _rejoinCts.Cancel();
+        _rejoinCts.Dispose();
         _cycleSemaphore.Dispose();
         base.Dispose();
     }
@@ -265,14 +282,82 @@ internal sealed class MembershipHeartbeatBackgroundService(
     {
         try
         {
-            await membership.WaitForRegistrationAsync(stoppingToken).ConfigureAwait(false);
+            await membership.WaitForFirstRegistrationAsync(stoppingToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             return;
         }
 
-        // Stop issuing heartbeats once local membership is lost (StopMembershipOnly) as well as on host stop.
+        // Kept across rejoins and reset only by an accepted beat, so a store that takes registrations but rejects beats
+        // is retried ever more slowly.
+        var backoff = new ReconnectBackoff(realTimeProvider);
+
+        do
+        {
+            await _BeatUntilLostAsync(backoff, stoppingToken).ConfigureAwait(false);
+        } while (
+            !stoppingToken.IsCancellationRequested
+            && options.MembershipLostBehavior == MembershipLostBehavior.Rejoin
+            && await _RejoinAsync(backoff, isFirstRegistration: false).ConfigureAwait(false)
+        );
+    }
+
+    /// <summary>
+    /// Registers an incarnation, retrying until the store takes it. Returns <see langword="false"/> once the host
+    /// stops.
+    /// </summary>
+    private async Task<bool> _RejoinAsync(ReconnectBackoff backoff, bool isFirstRegistration)
+    {
+        CancellationToken cancellationToken;
+
+        try
+        {
+            cancellationToken = _rejoinCts.Token;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+
+        while (await backoff.WaitAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (isFirstRegistration && membership.HasRegistered)
+            {
+                // Another caller registered the node during the wait, and the beat loop owns every rejoin after that.
+                return true;
+            }
+
+            try
+            {
+                if (await membership.TryRejoinAsync(cancellationToken).ConfigureAwait(false) is { } identity)
+                {
+                    if (!isFirstRegistration)
+                    {
+                        logger.MembershipRejoined(identity);
+                    }
+
+                    return true;
+                }
+
+                logger.MembershipRejoinBlocked(backoff.Delay);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                logger.MembershipRejoinFailed(ex, backoff.Delay);
+            }
+        }
+
+        return false;
+    }
+
+    private async Task _BeatUntilLostAsync(ReconnectBackoff backoff, CancellationToken stoppingToken)
+    {
+        // Stop issuing heartbeats once this incarnation is lost as well as on host stop.
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(
             stoppingToken,
             membership.LocalMembershipLostToken
@@ -283,7 +368,11 @@ internal sealed class MembershipHeartbeatBackgroundService(
         {
             try
             {
-                await RunOnceAsync(loopToken).ConfigureAwait(false);
+                if (await _RunCycleAsync(loopToken).ConfigureAwait(false))
+                {
+                    backoff.Reset();
+                }
+
                 await realTimeProvider.Delay(_NextBeatDelay(), loopToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -312,6 +401,11 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
         for (var attempt = 1; ; attempt++)
         {
+            if (_IsRejoinOwnedByBeatLoop())
+            {
+                return true;
+            }
+
             try
             {
                 await membership.RegisterAsync(cancellationToken).ConfigureAwait(false);
@@ -328,7 +422,8 @@ internal sealed class MembershipHeartbeatBackgroundService(
                 // race the other process for the generation again.
                 throw;
             }
-            catch (Exception ex) when (membership.LocalMembershipLostToken.IsCancellationRequested)
+            catch (Exception ex)
+                when (membership.LocalMembershipLostToken.IsCancellationRequested && !_IsRejoinOwnedByBeatLoop())
             {
                 // The service refuses to register again in this process after a loss, so every further attempt would
                 // fail the same way. The loss already enacted MembershipLostBehavior (it stops the host under
@@ -349,10 +444,32 @@ internal sealed class MembershipHeartbeatBackgroundService(
 
                 return false;
             }
+            catch (Exception ex) when (options.MembershipLostBehavior == MembershipLostBehavior.Rejoin)
+            {
+                // A host set to outlive a store outage also outlives one that is there when it starts.
+                logger.MembershipRegistrationRetry(ex, attempt, maxAttempts);
+
+                return await _RejoinAsync(new ReconnectBackoff(realTimeProvider), isFirstRegistration: true)
+                    .ConfigureAwait(false);
+            }
         }
     }
 
-    internal async Task RunOnceAsync(CancellationToken cancellationToken = default)
+    // Another caller registered this node while the startup attempts were failing. Should that registration be lost, the
+    // beat loop rejoins, with a back-off and a check that no other process holds the node id; a startup attempt has
+    // neither, and could supersede that process.
+    private bool _IsRejoinOwnedByBeatLoop()
+    {
+        return options.MembershipLostBehavior == MembershipLostBehavior.Rejoin && membership.HasRegistered;
+    }
+
+    internal Task RunOnceAsync(CancellationToken cancellationToken = default)
+    {
+        return _RunCycleAsync(cancellationToken);
+    }
+
+    /// <summary>Runs one cycle and returns whether the store accepted this node's beat in it.</summary>
+    private async Task<bool> _RunCycleAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -360,8 +477,10 @@ internal sealed class MembershipHeartbeatBackgroundService(
         var completed = false;
         try
         {
-            await _RunOnceCoreAsync(cancellationToken).ConfigureAwait(false);
+            var accepted = await _RunOnceCoreAsync(cancellationToken).ConfigureAwait(false);
             completed = true;
+
+            return accepted;
         }
         finally
         {
@@ -397,14 +516,16 @@ internal sealed class MembershipHeartbeatBackgroundService(
         toComplete.TrySetResult();
     }
 
-    private async Task _RunOnceCoreAsync(CancellationToken cancellationToken)
+    private async Task<bool> _RunOnceCoreAsync(CancellationToken cancellationToken)
     {
+        var beatAccepted = false;
+
         if (membership.TryGetFence(out var identity, out var remaining))
         {
             if (remaining <= TimeSpan.Zero)
             {
                 await membership.FailStopAsync(identity).ConfigureAwait(false);
-                return;
+                return false;
             }
 
             // Bound the beat by the fence budget left: a hung store call must not outlive the instant the node stops
@@ -424,8 +545,10 @@ internal sealed class MembershipHeartbeatBackgroundService(
                     .ConfigureAwait(false);
                 if (!accepted)
                 {
-                    return;
+                    return false;
                 }
+
+                beatAccepted = true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -435,7 +558,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
             {
                 logger.HeartbeatFailed(ex, identity, TimeSpan.Zero, membership.FenceBudget);
                 await membership.FailStopAsync(identity).ConfigureAwait(false);
-                return;
+                return false;
             }
             catch (Exception ex)
             {
@@ -447,7 +570,7 @@ internal sealed class MembershipHeartbeatBackgroundService(
                     await membership.FailStopAsync(identity).ConfigureAwait(false);
                 }
 
-                return;
+                return false;
             }
         }
 
@@ -464,6 +587,8 @@ internal sealed class MembershipHeartbeatBackgroundService(
         {
             logger.LivenessReadFailed(ex);
         }
+
+        return beatAccepted;
     }
 
     private void _PublishDiff(IReadOnlyList<NodeLivenessSnapshot> snapshots)

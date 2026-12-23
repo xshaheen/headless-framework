@@ -86,6 +86,7 @@ public sealed class JobsLeaseLossLoggingTests : TestBase
 
         var identity = Substitute.For<IJobsOwnerIdentity>();
         identity.MembershipLostToken.Returns(membershipLost);
+        identity.GetMembershipLostToken(Arg.Any<string?>()).Returns(membershipLost);
         identity
             .TryGetStampOwner(out Arg.Any<string?>())
             .Returns(call =>

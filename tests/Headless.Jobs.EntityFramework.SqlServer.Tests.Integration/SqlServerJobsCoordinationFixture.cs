@@ -28,7 +28,8 @@ namespace Tests;
 public class SqlServerJobsCoordinationFixture
     : HeadlessSqlServerFixture,
         ICollectionFixture<SqlServerJobsCoordinationFixture>,
-        IJobsApplicationConfigurationFixture
+        IJobsApplicationConfigurationFixture,
+        IJobsStoreOutageFixture
 {
     public StorageNamingStyle NamingStyle => StorageNamingStyle.PascalCase;
 
@@ -161,6 +162,16 @@ public class SqlServerJobsCoordinationFixture
     public DbConnection CreateConnection()
     {
         return new SqlConnection(ConnectionString);
+    }
+
+    public async Task SetStoreOnlineAsync(bool online, CancellationToken cancellationToken)
+    {
+        await using var connection = new SqlConnection(AdminConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText =
+            $"ALTER DATABASE [{DatabaseName}] SET {(online ? "ONLINE" : "OFFLINE WITH ROLLBACK IMMEDIATE")}";
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public void ConfigureUnitOfWork(IServiceCollection services)

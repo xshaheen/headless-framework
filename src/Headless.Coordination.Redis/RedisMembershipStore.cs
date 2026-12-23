@@ -112,8 +112,23 @@ internal sealed partial class RedisMembershipStore(
         _descriptors[descriptor.Identity] = descriptor;
         _metadataJson[descriptor.Identity] = metadataJson;
         _endpointsJson[descriptor.Identity] = endpointsJson;
+        _ForgetSupersededIncarnations(descriptor.Identity);
 
         return true;
+    }
+
+    // A process that rejoins registers a new incarnation each time, and the store refuses every beat of the ones before.
+    private void _ForgetSupersededIncarnations(NodeIdentity current)
+    {
+        foreach (var (identity, _) in _descriptors)
+        {
+            if (identity.NodeId == current.NodeId && identity.Incarnation < current.Incarnation)
+            {
+                _descriptors.TryRemove(identity, out _);
+                _metadataJson.TryRemove(identity, out _);
+                _endpointsJson.TryRemove(identity, out _);
+            }
+        }
     }
 
     public async ValueTask<bool> HeartbeatAsync(

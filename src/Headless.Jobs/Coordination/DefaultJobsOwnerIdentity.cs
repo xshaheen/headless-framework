@@ -23,4 +23,14 @@ internal sealed class DefaultJobsOwnerIdentity(SchedulerOptionsBuilder optionsBu
     }
 
     public CancellationToken MembershipLostToken => CancellationToken.None;
+
+    public CancellationToken GetMembershipLostToken(string? claimOwner)
+    {
+        return CancellationToken.None;
+    }
+
+    public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken)
+    {
+        return ValueTask.FromResult(true);
+    }
 }

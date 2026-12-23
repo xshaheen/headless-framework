@@ -28,7 +28,8 @@ namespace Tests;
 public class PostgreSqlJobsCoordinationFixture
     : HeadlessPostgreSqlFixture,
         ICollectionFixture<PostgreSqlJobsCoordinationFixture>,
-        IJobsApplicationConfigurationFixture
+        IJobsApplicationConfigurationFixture,
+        IJobsStoreOutageFixture
 {
     public StorageNamingStyle NamingStyle => StorageNamingStyle.SnakeCase;
 
@@ -95,6 +96,26 @@ public class PostgreSqlJobsCoordinationFixture
     public DbConnection CreateConnection()
     {
         return new NpgsqlConnection(ConnectionString);
+    }
+
+    public async Task SetStoreOnlineAsync(bool online, CancellationToken cancellationToken)
+    {
+        await using var connection = new NpgsqlConnection(AdminConnectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        await using var allow = connection.CreateCommand();
+        allow.CommandText = $"ALTER DATABASE \"{DatabaseName}\" ALLOW_CONNECTIONS {(online ? "true" : "false")}";
+        await allow.ExecuteNonQueryAsync(cancellationToken);
+        if (online)
+        {
+            return;
+        }
+
+        // A separate command, so the refusal is committed before the open connections drop and none can come back.
+        await using var terminate = connection.CreateCommand();
+        terminate.CommandText = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1";
+        terminate.Parameters.Add(new NpgsqlParameter { Value = DatabaseName });
+        await terminate.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public void ConfigureUnitOfWork(IServiceCollection services)
