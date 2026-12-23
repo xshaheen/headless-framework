@@ -282,8 +282,12 @@ public static class JobsRetentionScenarios
     )
     {
         var cron = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
-        var job = _Job(backend, JobStatus.Succeeded, _PastFailed);
-        await backend.Store.AddTimeJobsAsync([job], cancellationToken);
+        TimeJobEntity[] jobs =
+        [
+            _Job(backend, JobStatus.Succeeded, _PastFailed),
+            _Job(backend, JobStatus.Failed, _PastFailed),
+        ];
+        await backend.Store.AddTimeJobsAsync(jobs, cancellationToken);
         var succeeded = _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(48));
         var failed = _Occurrence(backend, cron, JobStatus.Failed, _PastFailed);
         var last = _Occurrence(backend, cron, JobStatus.Succeeded, TimeSpan.FromHours(1));
@@ -300,7 +304,7 @@ public static class JobsRetentionScenarios
         );
 
         cronOnly.Should().Be(new FinishedJobPurgeResult { PurgedCronJobOccurrences = 1 });
-        await _AssertOnlyRemainAsync(backend, [], [job], cancellationToken);
+        await _AssertOnlyRemainAsync(backend, [], jobs, cancellationToken);
         await _AssertOnlyOccurrencesRemainAsync(backend, [cron], [succeeded, last], cancellationToken);
 
         var general = await backend.Store.PurgeFinishedJobsAsync(
@@ -311,8 +315,25 @@ public static class JobsRetentionScenarios
             cancellationToken
         );
 
-        general.Should().Be(new FinishedJobPurgeResult { PurgedTimeJobs = 1, PurgedCronJobOccurrences = 1 });
+        general.Should().Be(new FinishedJobPurgeResult { PurgedTimeJobs = 2, PurgedCronJobOccurrences = 1 });
         await _AssertOnlyOccurrencesRemainAsync(backend, [cron], [last], cancellationToken);
+
+        var otherCron = await backend.AddCronJobAsync(TimeSpan.FromMinutes(1), cancellationToken);
+        var otherFailed = _Occurrence(backend, otherCron, JobStatus.Failed, _PastFailed);
+        var otherKept = _Occurrence(backend, otherCron, JobStatus.Skipped, _PastFailed);
+        var otherLast = _Occurrence(backend, otherCron, JobStatus.Succeeded, TimeSpan.FromHours(1));
+        await backend.Store.InsertCronJobOccurrencesAsync([otherFailed, otherKept, otherLast], cancellationToken);
+
+        var failedFollowsGeneral = await backend.Store.PurgeFinishedJobsAsync(
+            _Request with
+            {
+                CronOccurrenceSucceededRetention = TimeSpan.FromDays(30),
+            },
+            cancellationToken
+        );
+
+        failedFollowsGeneral.Should().Be(new FinishedJobPurgeResult { PurgedCronJobOccurrences = 1 });
+        await _AssertOnlyOccurrencesRemainAsync(backend, [otherCron], [otherKept, otherLast], cancellationToken);
     }
 
     /// <summary>Occurrences are bounded by the same batch size, oldest first.</summary>
