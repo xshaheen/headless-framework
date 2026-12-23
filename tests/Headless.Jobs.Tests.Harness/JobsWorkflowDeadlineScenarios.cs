@@ -365,7 +365,7 @@ public static class JobsWorkflowDeadlineScenarios
             (await scheduler.GetWorkflowAsync(idRes, ct))!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
         }
 
-        // 2d. Deadline racing ArmStaticCompensationAsync and RegisterWorkflowCompensationAsync -> FenceLost.
+        // 2d. Deadline racing ArmStaticCompensationAsync and RegisterWorkflowCompensationAsync -> DeadlineExpired.
         {
             var corrArm = Guid.NewGuid().ToString("N");
             var wfArm = JobWorkflow
@@ -381,7 +381,9 @@ public static class JobsWorkflowDeadlineScenarios
             await _WaitForStoreClockPastAsync(store, runArm.DeadlineAt!.Value, ct);
 
             var token = JobsLeaseTables.TimeJob(claimedStep.Id, claimedStep.Lease.Generation);
-            (await store.ArmStaticCompensationAsync(token, idArm, ct)).Should().Be(JobCompensationArmOutcome.FenceLost);
+            (await store.ArmStaticCompensationAsync(token, idArm, ct))
+                .Should()
+                .Be(JobCompensationArmOutcome.DeadlineExpired);
 
             var regReq = JobsCompensationScenarios.MakeRegistrationRequest(
                 idArm,
@@ -391,7 +393,7 @@ public static class JobsWorkflowDeadlineScenarios
             );
             (await store.RegisterWorkflowCompensationAsync(regReq, ct))
                 .Outcome.Should()
-                .Be(JobCompensationRegistrationOutcome.FenceLost);
+                .Be(JobCompensationRegistrationOutcome.DeadlineExpired);
 
             // Settle step Cancelled and finalize workflow cleanly.
             await _SetStatusAsync(store, claimedStep, JobStatus.Cancelled, ct);
@@ -439,6 +441,51 @@ public static class JobsWorkflowDeadlineScenarios
             var finalLate = (await scheduler.GetWorkflowAsync(idLate, ct))!;
             finalLate.Status.Should().Be(JobWorkflowStatus.Failed);
             finalLate.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+
+            // Subcase iii: root succeeds BEFORE deadline while an untaken Catch branch is still Idle (or pruned AFTER
+            // deadline) -> completion prunes the dead branch and workflow stands as Succeeded with EndReason = null.
+            var corrCatchIdle = Guid.NewGuid().ToString("N");
+            var wfCatchIdle = JobWorkflow
+                .Named("dl-untaken-catch-idle")
+                .Deadline(TimeSpan.FromMilliseconds(450))
+                .Start(new CompStepArgs(corrCatchIdle, "s1", "ok"), _NoRetries);
+            wfCatchIdle.Root.Catch(new CompStepArgs(corrCatchIdle, "catch", "ok"), _NoRetries);
+            var idCatchIdle = await scheduler.EnqueueAsync(wfCatchIdle.Build(), ct);
+
+            var claimedCatchRoot = await _ClaimWorkflowStepAsync(store, idCatchIdle, ct);
+            await _SetStatusAsync(store, claimedCatchRoot, JobStatus.InProgress, ct);
+            await _SetStatusAsync(store, claimedCatchRoot, JobStatus.Succeeded, ct);
+
+            var runCatchIdle = (await scheduler.GetWorkflowAsync(idCatchIdle, ct))!;
+            await _WaitForStoreClockPastAsync(store, runCatchIdle.DeadlineAt!.Value, ct);
+
+            await _ClaimAndCompleteExpiredAsync(store, idCatchIdle, ct);
+            var finalCatchIdle = (await scheduler.GetWorkflowAsync(idCatchIdle, ct))!;
+            finalCatchIdle.Status.Should().Be(JobWorkflowStatus.Succeeded);
+            finalCatchIdle.EndReason.Should().BeNull();
+
+            // Subcase iv: untaken Catch branch skipped via parent reconcile AFTER deadline -> still Succeeded.
+            var corrCatchPruned = Guid.NewGuid().ToString("N");
+            var wfCatchPruned = JobWorkflow
+                .Named("dl-untaken-catch-pruned")
+                .Deadline(TimeSpan.FromMilliseconds(450))
+                .Start(new CompStepArgs(corrCatchPruned, "s1", "ok"), _NoRetries);
+            wfCatchPruned.Root.Catch(new CompStepArgs(corrCatchPruned, "catch", "ok"), _NoRetries);
+            var idCatchPruned = await scheduler.EnqueueAsync(wfCatchPruned.Build(), ct);
+
+            var claimedPrunedRoot = await _ClaimWorkflowStepAsync(store, idCatchPruned, ct);
+            await _SetStatusAsync(store, claimedPrunedRoot, JobStatus.InProgress, ct);
+            await _SetStatusAsync(store, claimedPrunedRoot, JobStatus.Succeeded, ct);
+
+            var runCatchPruned = (await scheduler.GetWorkflowAsync(idCatchPruned, ct))!;
+            await _WaitForStoreClockPastAsync(store, runCatchPruned.DeadlineAt!.Value, ct);
+
+            // Reconcile runs AFTER deadline, stamping the dead Catch branch Skipped with ExecutedAt >= DeadlineAt.
+            await store.ApplyParentTerminalRunConditionsAsync(claimedPrunedRoot.Id, ct);
+            await _ClaimAndCompleteExpiredAsync(store, idCatchPruned, ct);
+            var finalCatchPruned = (await scheduler.GetWorkflowAsync(idCatchPruned, ct))!;
+            finalCatchPruned.Status.Should().Be(JobWorkflowStatus.Succeeded);
+            finalCatchPruned.EndReason.Should().BeNull();
         }
 
         // 2f. Crash after recording DeadlineExceeded cause -> later completion finishes cleanly without duplicating cause.
@@ -509,7 +556,7 @@ public static class JobsWorkflowDeadlineScenarios
             pass2.Should().HaveCount(2);
 
             var pass3 = await store.ClaimExpiredWorkflowCompletionsAsync(maxBatchSize: 2, ct).ToArrayAsync(ct);
-            pass3.Should().HaveCount(1);
+            pass3.Should().ContainSingle();
 
             var allClaimed = pass1.Concat(pass2).Concat(pass3).ToArray();
             allClaimed.Select(static c => c.WorkflowId!.Value).Should().Equal(ids);

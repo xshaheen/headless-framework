@@ -89,12 +89,17 @@ internal static class WorkflowInstanceConfigurations
         var endReasonCol = JobsStorageNaming.QuotedColumn(style, nameof(JobWorkflowInstanceEntity.EndReason));
         var deadlineCol = JobsStorageNaming.QuotedColumn(style, nameof(JobWorkflowInstanceEntity.DeadlineAt));
 
-        entity
+        var deadlineIndex = entity
             .HasIndex("DeadlineAt", "Id")
             .HasFilter(
                 $"{statusCol} = '{nameof(JobWorkflowStatus.Running)}' AND {endReasonCol} IS NULL AND {deadlineCol} IS NOT NULL"
             )
             .HasDatabaseName(HeadlessStorageNaming.IndexName(style, table, "DeadlineAt", "Id"));
+
+        if (string.Equals(providerName, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
+        {
+            deadlineIndex.HasAnnotation("SqlServer:Include", new[] { nameof(JobWorkflowInstanceEntity.EndReason) });
+        }
 
         // Filtered to final workflows with retention configured, ordered by (PurgeAfter, Id), so the background
         // retention sweep serves candidate reads from the index with no sort and never scans live or unretained rows.

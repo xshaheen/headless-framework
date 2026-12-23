@@ -91,10 +91,13 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         Action postBuild = () => built.Deadline(TimeSpan.FromMinutes(1));
         postBuild.Should().Throw<InvalidOperationException>();
 
-        // 7. Overflow helper rejects durations that overflow DateTimeOffset.MaxValue.
+        // 7. Overflow helper and dual-deadline validator reject overflow and simultaneous relative+absolute deadlines.
         Action overflow = () =>
             JobContract.SafeAddOffsetStrict(DateTimeOffset.MaxValue.AddSeconds(-5), TimeSpan.FromSeconds(10), "d");
         overflow.Should().Throw<ArgumentOutOfRangeException>();
+
+        Action dualPair = () => JobContract.ValidateWorkflowDeadlinePair(TimeSpan.FromMinutes(1), start);
+        dualPair.Should().Throw<InvalidOperationException>();
     }
 
     [Fact]
@@ -227,12 +230,41 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         );
         recDlStatus.Should().Be(JobWorkflowStatus.Failed);
         recDlReason.Should().Be(JobWorkflowEndReason.Deadline);
+
+        // 8. Pruned untaken Catch/Decision branch skipped at/after DeadlineAt does NOT fail an already-succeeded run.
+        var prunedDeadBranchMembers = new[]
+        {
+            new WorkflowMemberProjection
+            {
+                Id = rootId,
+                Status = JobStatus.Succeeded,
+                ExecutedAt = deadline.AddSeconds(-1),
+            },
+            new WorkflowMemberProjection
+            {
+                Id = catchId,
+                ParentId = rootId,
+                RunCondition = RunCondition.OnFailure,
+                Status = JobStatus.Skipped,
+                SkippedReason = ChainRunConditionRules.RunConditionMismatchReason,
+                ExecutedAt = deadline.AddSeconds(2),
+            },
+        };
+        var (prunedStatus, prunedReason) = JobWorkflowOutcomeEvaluator.EvaluateOutcome(
+            recordedEndReason: null,
+            deadlineAt: deadline,
+            prunedDeadBranchMembers
+        );
+        prunedStatus.Should().Be(JobWorkflowStatus.Succeeded);
+        prunedReason.Should().BeNull();
     }
 
     [Fact]
     public async Task sqlite_ef_core_provider_translates_all_workflow_deadline_queries_and_gates()
     {
-        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock for portable SQLite translation.
+        // Starts FakeTimeProvider at SQLite's 'now' so FencedRows leases stay live, then advances FakeTimeProvider
+        // +6 minutes ahead to prove every SQLite deadline predicate binds TimeProvider instead of julianday('now').
+        // wall-clock: aligns FakeTimeProvider with SQLite's built-in 'now' clock before advancing past it.
         var time = new FakeTimeProvider(TimeProvider.System.GetUtcNow());
         await using var connection = new SqliteConnection("DataSource=:memory:");
         await connection.OpenAsync(AbortToken);
@@ -344,19 +376,9 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         activeRenewal.Renewed.Should().BeTrue();
         activeRenewal.DeadlineExpired.Should().BeFalse();
 
-        // Advance FakeTimeProvider past deadline and set DeadlineAt in the past via SQL to match SQLite's julianday('now').
-        await using (
-            var db = await host
-                .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
-                .CreateDbContextAsync(AbortToken)
-        )
-        {
-            var pastTicks = time.GetUtcNow().AddSeconds(-5).UtcTicks;
-            await db.Database.ExecuteSqlInterpolatedAsync(
-                $"UPDATE WorkflowInstances SET DeadlineAt = {pastTicks} WHERE Id = {renewId}",
-                AbortToken
-            );
-        }
+        // Advance FakeTimeProvider +6 minutes ahead of SQLite's 'now' — no raw SQL mutation needed because SQLite
+        // binds TimeProvider across deadline claim gates, renewal, expired completion claims, and settlement.
+        time.Advance(TimeSpan.FromMinutes(6));
 
         var expiredRenewal = await store.RenewTimeJobLeaseAsync(
             stepToken,
@@ -370,6 +392,22 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         var settled = await store.SettleDeadlineExpiredMemberAsync(stepToken, [], renewId, AbortToken);
         settled.Should().Equal(claimedStep.Id);
         (await store.GetTimeJobByIdAsync(claimedStep.Id, AbortToken))!.Status.Should().Be(JobStatus.Cancelled);
+
+        // Even though SQLite's julianday('now') is still 6 minutes behind FakeTimeProvider, a newly enqueued workflow
+        // whose DeadlineAt is between julianday('now') and FakeTimeProvider is already refused by the claim gate.
+        var skewWf = JobWorkflow
+            .Named("sqlite-dl-skew-gate")
+            .Deadline(time.GetUtcNow().AddSeconds(-30))
+            .Start(
+                new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"),
+                time.GetUtcNow().AddMinutes(-10),
+                new JobOptions { Retries = 0 }
+            );
+        var skewId = await scheduler.EnqueueAsync(skewWf.Build(), AbortToken);
+        (await store.AcquireImmediateTimeJobsAsync([skewId], AbortToken)).Should().BeEmpty();
+        (await store.ClaimExpiredWorkflowCompletionsAsync(10, AbortToken).ToArrayAsync(AbortToken))
+            .Should()
+            .Contain(j => j.WorkflowId == skewId);
 
         // Clean reference to futureId so compiler is happy.
         (await scheduler.GetWorkflowAsync(futureId, AbortToken))!.Status.Should().Be(JobWorkflowStatus.Running);

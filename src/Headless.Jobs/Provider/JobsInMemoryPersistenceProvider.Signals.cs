@@ -203,34 +203,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         )
                         {
                             var expiredChanged = new List<Guid>();
-                            if (
+                            while (
                                 existing.OwnerJobId is { } expiredWaitId
                                 && _timeJobs.TryGetValue(expiredWaitId, out var expiredWait)
-                                && !ChainRunConditionRules.IsTerminal(expiredWait.Status)
                             )
                             {
-                                var cancelled = _CloneTicker(expiredWait);
-                                cancelled.Status = JobStatus.Cancelled;
-                                cancelled.CancelRequested = true;
-                                cancelled.CancelRequestedAt = expiredWait.CancelRequestedAt ?? now;
-                                cancelled.ExecutedAt = now;
-                                cancelled.Lease = _Revoked(expiredWait.Lease);
-                                cancelled.UpdatedAt = now;
-                                cancelled.ChangedAt = _NextChangeMarker();
-                                if (_TryUpdateTimeJob(expiredWait.Id, cancelled, expiredWait))
+                                if (
+                                    _TryCancelExpiredWaitAndReleaseCompletionLocked(
+                                        expiredWait,
+                                        existing,
+                                        now,
+                                        expiredChanged
+                                    )
+                                )
                                 {
-                                    _SyncReconcileCandidate(cancelled);
-                                    expiredChanged.Add(expiredWait.Id);
-                                    foreach (var childId in _GetChildrenIds(expiredWait.Id))
-                                    {
-                                        _SkipRejectedBranch(
-                                            childId,
-                                            now,
-                                            ChainRunConditionRules.ParentCancelledSkipReason,
-                                            ChainRunConditionRules.ParentCancelledCascadeSkipReason,
-                                            closeSignalKeys: true
-                                        );
-                                    }
+                                    return Task.FromResult(
+                                        new JobSignalSendResult
+                                        {
+                                            Outcome = JobSignalOutcome.Closed,
+                                            EarliestWakeUtc = now.UtcDateTime,
+                                            ChangedJobIds = expiredChanged,
+                                        }
+                                    );
                                 }
                             }
 
@@ -391,6 +385,56 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    // Cancels an expired/cancelled wait row via CAS before closing its signal key, skipping its children, and
+    // waking workflow completion. Returns false on a CAS miss so callers retry from a fresh snapshot.
+    private bool _TryCancelExpiredWaitAndReleaseCompletionLocked(
+        TTimeJob waitJob,
+        JobSignalKeyEntity keyRow,
+        DateTimeOffset now,
+        List<Guid>? changedIds
+    )
+    {
+        if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
+        {
+            var cancelled = _CloneTicker(waitJob);
+            cancelled.Status = JobStatus.Cancelled;
+            cancelled.CancelRequested = true;
+            cancelled.CancelRequestedAt = waitJob.CancelRequestedAt ?? now;
+            cancelled.ExecutedAt = now;
+            cancelled.Lease = _Revoked(waitJob.Lease);
+            cancelled.UpdatedAt = now;
+            cancelled.ChangedAt = _NextChangeMarker();
+            if (!_TryUpdateTimeJob(waitJob.Id, cancelled, waitJob))
+            {
+                return false;
+            }
+
+            _SyncReconcileCandidate(cancelled);
+            changedIds?.Add(waitJob.Id);
+
+            foreach (var childId in _GetChildrenIds(waitJob.Id))
+            {
+                _SkipRejectedBranch(
+                    childId,
+                    now,
+                    ChainRunConditionRules.ParentCancelledSkipReason,
+                    ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+                    closeSignalKeys: true
+                );
+            }
+        }
+
+        _CloseSignalKeyLocked(keyRow, now);
+
+        if (waitJob.WorkflowId is { } wfId)
+        {
+            _BringFutureWorkflowCompletionForward(wfId, now);
+            _ReleaseReadyWorkflowCompletion(wfId, now);
+        }
+
+        return true;
+    }
+
     // Handles signal delivery/timeout/cancel for an Armed wait under _keyedOperations, retrying on any concurrent
     // non-signal CAS mutation (such as CancelRequested) so key state, payloads, and children are never published unless
     // the wait row transition actually succeeded.
@@ -416,42 +460,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (waitJob.CancelRequested || workflowExpired)
             {
                 var cancelChanged = new List<Guid>();
-                if (!ChainRunConditionRules.IsTerminal(waitJob.Status))
+                if (!_TryCancelExpiredWaitAndReleaseCompletionLocked(waitJob, existing, now, cancelChanged))
                 {
-                    var cancelled = _CloneTicker(waitJob);
-                    cancelled.Status = JobStatus.Cancelled;
-                    cancelled.CancelRequested = true;
-                    cancelled.CancelRequestedAt = waitJob.CancelRequestedAt ?? now;
-                    cancelled.ExecutedAt = now;
-                    cancelled.Lease = _Revoked(waitJob.Lease);
-                    cancelled.UpdatedAt = now;
-                    cancelled.ChangedAt = _NextChangeMarker();
-                    if (!_TryUpdateTimeJob(waitJob.Id, cancelled, waitJob))
-                    {
-                        continue;
-                    }
-
-                    _SyncReconcileCandidate(cancelled);
-                    cancelChanged.Add(waitJob.Id);
-
-                    foreach (var childId in _GetChildrenIds(waitJob.Id))
-                    {
-                        _SkipRejectedBranch(
-                            childId,
-                            now,
-                            ChainRunConditionRules.ParentCancelledSkipReason,
-                            ChainRunConditionRules.ParentCancelledCascadeSkipReason,
-                            closeSignalKeys: true
-                        );
-                    }
-                }
-
-                _CloseSignalKeyLocked(existing, now);
-
-                if (waitJob.WorkflowId is { } cancelWfId)
-                {
-                    _BringFutureWorkflowCompletionForward(cancelWfId, now);
-                    _ReleaseReadyWorkflowCompletion(cancelWfId, now);
+                    continue;
                 }
 
                 return new JobSignalSendResult
@@ -1174,35 +1185,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             if (waitJob.WorkflowId is { } armWfId && _IsWorkflowDeadlineExpiredLocked(armWfId, now))
             {
-                var cancelled = _CloneTicker(waitJob);
-                cancelled.Status = JobStatus.Cancelled;
-                cancelled.CancelRequested = true;
-                cancelled.CancelRequestedAt = waitJob.CancelRequestedAt ?? now;
-                cancelled.ExecutedAt = now;
-                cancelled.Lease = _Revoked(waitJob.Lease);
-                cancelled.UpdatedAt = now;
-                cancelled.ChangedAt = _NextChangeMarker();
-                if (!_TryUpdateTimeJob(waitJob.Id, cancelled, waitJob))
+                if (!_TryCancelExpiredWaitAndReleaseCompletionLocked(waitJob, keyRow, now, changedIds))
                 {
                     continue;
                 }
 
-                _SyncReconcileCandidate(cancelled);
-                changedIds?.Add(waitJob.Id);
-                foreach (var childId in _GetChildrenIds(waitJob.Id))
-                {
-                    _SkipRejectedBranch(
-                        childId,
-                        now,
-                        ChainRunConditionRules.ParentCancelledSkipReason,
-                        ChainRunConditionRules.ParentCancelledCascadeSkipReason,
-                        closeSignalKeys: true
-                    );
-                }
-
-                _CloseSignalKeyLocked(keyRow, now);
-                _BringFutureWorkflowCompletionForward(armWfId, now);
-                _ReleaseReadyWorkflowCompletion(armWfId, now);
                 return now.UtcDateTime;
             }
 

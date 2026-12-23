@@ -781,7 +781,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
                     ("@past", DateTimeOffset.UtcNow.AddMinutes(-5)),
                     ("@id", fencedRoot.Id)
                 ),
-            ct
+            cancellationToken: ct
         );
 
         claimedIdsByRoot[healthyRoot.Id]

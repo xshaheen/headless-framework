@@ -70,9 +70,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return null;
         }
 
+        const int maxScanEntries = 256;
         DateTimeOffset? earliest = null;
+        var scanned = 0;
+
         foreach (var (deadlineAt, workflowId) in _deadlineByDeadlineAt)
         {
+            if (++scanned > maxScanEntries)
+            {
+                break;
+            }
+
             if (earliest is { } currentBest && deadlineAt >= currentBest)
             {
                 break;
@@ -102,6 +110,50 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             if (candidate > now && (earliest is null || candidate < earliest.Value))
             {
                 earliest = candidate;
+            }
+        }
+
+        if (scanned > maxScanEntries && now < DateTimeOffset.MaxValue)
+        {
+            const int maxFutureProbe = 64;
+            var futureScanned = 0;
+            foreach (
+                var (futureDeadline, futureWorkflowId) in _deadlineByDeadlineAt.GetViewBetween(
+                    (now.AddTicks(1), Guid.Empty),
+                    (DateTimeOffset.MaxValue, Guid.AllBitsSet)
+                )
+            )
+            {
+                if (++futureScanned > maxFutureProbe || (earliest is { } best && futureDeadline >= best))
+                {
+                    break;
+                }
+
+                if (
+                    !_workflowInstances.TryGetValue(futureWorkflowId, out var futureInstance)
+                    || futureInstance.Status != JobWorkflowStatus.Running
+                    || futureInstance.EndReason is not null
+                    || futureInstance.DeadlineAt != futureDeadline
+                )
+                {
+                    continue;
+                }
+
+                var candidate = futureDeadline;
+                var completion = _FindWorkflowCompletionLocked(futureWorkflowId);
+                if (
+                    completion is { RetryCount: > 0, ExecutionTime: { } retryDue }
+                    && new DateTimeOffset(DateTime.SpecifyKind(retryDue, DateTimeKind.Utc)) is var retryOffset
+                    && retryOffset > candidate
+                )
+                {
+                    candidate = retryOffset;
+                }
+
+                if (candidate > now && (earliest is null || candidate < earliest.Value))
+                {
+                    earliest = candidate;
+                }
             }
         }
 
@@ -294,12 +346,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 return Task.FromResult(JobCompensationArmOutcome.FenceLost);
             }
 
+            if (!_workflowInstances.TryGetValue(workflowId, out var instance))
+            {
+                return Task.FromResult(JobCompensationArmOutcome.FenceLost);
+            }
+
             if (
-                !_workflowInstances.TryGetValue(workflowId, out var instance)
-                || instance.Status != JobWorkflowStatus.Running
-                || instance.EndReason is not null
-                || (instance.DeadlineAt is { } deadlineAt && now >= deadlineAt)
+                instance.EndReason == JobWorkflowEndReason.Deadline
+                || (
+                    instance.Status == JobWorkflowStatus.Running
+                    && instance.EndReason is null
+                    && instance.DeadlineAt is { } deadlineAt
+                    && now >= deadlineAt
+                )
             )
+            {
+                return Task.FromResult(JobCompensationArmOutcome.DeadlineExpired);
+            }
+
+            if (instance.Status != JobWorkflowStatus.Running || instance.EndReason is not null)
             {
                 return Task.FromResult(JobCompensationArmOutcome.FenceLost);
             }
@@ -342,18 +407,6 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             var now = _timeProvider.GetUtcNow();
 
             if (
-                !_workflowInstances.TryGetValue(request.WorkflowId, out var instance)
-                || instance.Status != JobWorkflowStatus.Running
-                || instance.EndReason is not null
-                || (instance.DeadlineAt is { } deadlineAt && now >= deadlineAt)
-            )
-            {
-                return Task.FromResult(
-                    new JobCompensationRegistrationResult { Outcome = JobCompensationRegistrationOutcome.FenceLost }
-                );
-            }
-
-            if (
                 !_timeJobs.TryGetValue(request.StepId, out var step)
                 || step.WorkflowId != request.WorkflowId
                 || step.IsCompensationJob
@@ -361,6 +414,38 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 || !_IsCurrentRun(step.Status, step.Lease, request.ClaimGeneration, now)
                 || (request.ClaimOwner is not null && !_IsHeldBy(step.Lease, request.ClaimOwner))
             )
+            {
+                return Task.FromResult(
+                    new JobCompensationRegistrationResult { Outcome = JobCompensationRegistrationOutcome.FenceLost }
+                );
+            }
+
+            if (!_workflowInstances.TryGetValue(request.WorkflowId, out var instance))
+            {
+                return Task.FromResult(
+                    new JobCompensationRegistrationResult { Outcome = JobCompensationRegistrationOutcome.FenceLost }
+                );
+            }
+
+            if (
+                instance.EndReason == JobWorkflowEndReason.Deadline
+                || (
+                    instance.Status == JobWorkflowStatus.Running
+                    && instance.EndReason is null
+                    && instance.DeadlineAt is { } deadlineAt
+                    && now >= deadlineAt
+                )
+            )
+            {
+                return Task.FromResult(
+                    new JobCompensationRegistrationResult
+                    {
+                        Outcome = JobCompensationRegistrationOutcome.DeadlineExpired,
+                    }
+                );
+            }
+
+            if (instance.Status != JobWorkflowStatus.Running || instance.EndReason is not null)
             {
                 return Task.FromResult(
                     new JobCompensationRegistrationResult { Outcome = JobCompensationRegistrationOutcome.FenceLost }
@@ -564,98 +649,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return WorkflowCancellationResult.Refused;
         }
 
-        var unfinishedCount = 0;
-        var activeRemaining = 0;
-        List<Guid> cancelledIds = [];
-        List<(Guid MemberId, TTimeJob Original, TTimeJob Updated)> stagedMemberWrites = [];
-        TTimeJob? completionJob = null;
-        var forwardProjections = new List<WorkflowMemberProjection>();
-
-        if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
-        {
-            var orderedIds = memberIds.Keys.Order().ToArray();
-
-            foreach (var memberId in orderedIds)
-            {
-                if (!_timeJobs.TryGetValue(memberId, out var member))
-                {
-                    continue;
-                }
-
-                if (JobContract.IsWorkflowCompletionFunction(member.Function))
-                {
-                    completionJob = member;
-                    continue;
-                }
-
-                if (member.IsCompensationJob)
-                {
-                    continue;
-                }
-
-                if (member.Status == JobStatus.Idle)
-                {
-                    var updated = _CloneTicker(member);
-                    updated.CancelRequested = true;
-                    updated.CancelRequestedAt = member.CancelRequestedAt ?? now;
-                    updated.Status = JobStatus.Cancelled;
-                    updated.ExecutedAt = now;
-                    updated.AttemptStartedAt = null;
-                    updated.Lease = _Revoked(member.Lease);
-                    updated.UpdatedAt = now;
-                    updated.ChangedAt = _NextChangeMarker();
-
-                    stagedMemberWrites.Add((memberId, member, updated));
-                    unfinishedCount++;
-                    cancelledIds.Add(memberId);
-                    member = updated;
-                }
-                else if (member.Status is JobStatus.Queued or JobStatus.InProgress)
-                {
-                    var cancelAt = member.CancelRequestedAt ?? now;
-                    var cancelCutoff = JobContract.SafeAddOffset(cancelAt, _workflowCancellationGrace);
-                    var updated = _CloneTicker(member);
-                    updated.CancelRequested = true;
-                    updated.CancelRequestedAt = cancelAt;
-                    if (
-                        member.Lease.State == RowLeaseState.Active
-                        && (member.Lease.ExpiresAt is null || member.Lease.ExpiresAt > cancelCutoff)
-                    )
-                    {
-                        updated.Lease = member.Lease with { ExpiresAt = cancelCutoff };
-                    }
-
-                    updated.UpdatedAt = now;
-                    updated.ChangedAt = _NextChangeMarker();
-
-                    stagedMemberWrites.Add((memberId, member, updated));
-                    unfinishedCount++;
-                    activeRemaining++;
-                    member = updated;
-                }
-
-                forwardProjections.Add(
-                    new WorkflowMemberProjection
-                    {
-                        Id = member.Id,
-                        ParentId = member.ParentId,
-                        RunCondition = member.RunCondition,
-                        JoinId = member.JoinId,
-                        JoinPolicy = member.JoinPolicy,
-                        Status = member.Status,
-                        ExecutedAt = member.ExecutedAt,
-                    }
-                );
-            }
-        }
-
-        if (unfinishedCount == 0)
-        {
-            return WorkflowCancellationResult.Refused;
-        }
-
-        // Verify the completion fence BEFORE publishing any member or instance mutation when driven from
+        // Verify the completion fence BEFORE mutating any member or instance row when driven from
         // CompleteWorkflowAsync so a lost fence leaves the store untouched.
+        var completionJob = _FindWorkflowCompletionLocked(workflowId);
         if (fencedCompletionRow is { } fencedRow)
         {
             if (
@@ -668,11 +664,105 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
-        // Publish staged member writes atomically under _keyedOperations.
-        foreach (var (memberId, _, updated) in stagedMemberWrites)
+        var unfinishedCount = 0;
+        var activeRemaining = 0;
+        List<Guid> cancelledIds = [];
+        var forwardProjections = new List<WorkflowMemberProjection>();
+
+        if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
         {
-            _timeJobs[memberId] = updated;
-            _SyncReconcileCandidate(updated);
+            var orderedIds = memberIds.Keys.Order().ToArray();
+
+            foreach (var memberId in orderedIds)
+            {
+                // Re-read and compare-and-swap each member through _TryUpdateTimeJob so concurrent non-keyed writers
+                // (retry reschedule, graceful release, interrupted settle, skip) are never overwritten and cluster-slot
+                // indexes stay consistent.
+                while (_timeJobs.TryGetValue(memberId, out var member))
+                {
+                    if (JobContract.IsWorkflowCompletionFunction(member.Function))
+                    {
+                        completionJob = member;
+                        break;
+                    }
+
+                    if (member.IsCompensationJob)
+                    {
+                        break;
+                    }
+
+                    if (member.Status == JobStatus.Idle)
+                    {
+                        var updated = _CloneTicker(member);
+                        updated.CancelRequested = true;
+                        updated.CancelRequestedAt = member.CancelRequestedAt ?? now;
+                        updated.Status = JobStatus.Cancelled;
+                        updated.ExecutedAt = now;
+                        updated.AttemptStartedAt = null;
+                        updated.Lease = _Revoked(member.Lease);
+                        updated.UpdatedAt = now;
+                        updated.ChangedAt = _NextChangeMarker();
+
+                        if (!_TryUpdateTimeJob(memberId, updated, member))
+                        {
+                            continue;
+                        }
+
+                        _SyncReconcileCandidate(updated);
+                        unfinishedCount++;
+                        cancelledIds.Add(memberId);
+                        member = updated;
+                    }
+                    else if (member.Status is JobStatus.Queued or JobStatus.InProgress)
+                    {
+                        var cancelAt = member.CancelRequestedAt ?? now;
+                        var cancelCutoff = JobContract.SafeAddOffset(cancelAt, _workflowCancellationGrace);
+                        var updated = _CloneTicker(member);
+                        updated.CancelRequested = true;
+                        updated.CancelRequestedAt = cancelAt;
+                        if (
+                            member.Lease.State == RowLeaseState.Active
+                            && (member.Lease.ExpiresAt is null || member.Lease.ExpiresAt > cancelCutoff)
+                        )
+                        {
+                            updated.Lease = member.Lease with { ExpiresAt = cancelCutoff };
+                        }
+
+                        updated.UpdatedAt = now;
+                        updated.ChangedAt = _NextChangeMarker();
+
+                        if (!_TryUpdateTimeJob(memberId, updated, member))
+                        {
+                            continue;
+                        }
+
+                        _SyncReconcileCandidate(updated);
+                        unfinishedCount++;
+                        activeRemaining++;
+                        member = updated;
+                    }
+
+                    forwardProjections.Add(
+                        new WorkflowMemberProjection
+                        {
+                            Id = member.Id,
+                            ParentId = member.ParentId,
+                            RunCondition = member.RunCondition,
+                            JoinId = member.JoinId,
+                            JoinPolicy = member.JoinPolicy,
+                            Status = member.Status,
+                            SkippedReason = member.SkippedReason,
+                            ExecutedAt = member.ExecutedAt,
+                        }
+                    );
+                    break;
+                }
+            }
+        }
+
+        if (unfinishedCount == 0)
+        {
+            return WorkflowCancellationResult.Refused;
         }
 
         // Close all open signal keys atomically with the drain.
@@ -699,26 +789,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 now
             );
 
-            if (fencedCompletionRow is { } fencedActiveRow && completionJob is not null)
-            {
-                var released = RowLeaseRules.Release(completionJob.Lease, fencedActiveRow.Generation, now);
-                if (released.Wrote)
-                {
-                    var waitingRow = _CloneTicker(completionJob);
-                    waitingRow.Lease = released.Next;
-                    waitingRow.Status = JobStatus.Idle;
-                    waitingRow.ExecutionTime = now.UtcDateTime;
-                    waitingRow.RetryCount = 0;
-                    waitingRow.UpdatedAt = now;
-                    waitingRow.ChangedAt = _NextChangeMarker();
-                    _timeJobs[completionJob.Id] = waitingRow;
-                    _SyncReconcileCandidate(waitingRow);
-                }
-            }
-            else
-            {
-                _BringFutureWorkflowCompletionForward(workflowId, now);
-            }
+            _ReleaseCompletionForDrainLocked(
+                completionJob,
+                workflowId,
+                fencedCompletionRow,
+                rearmForCompensation: false,
+                now
+            );
 
             return new WorkflowCancellationResult { Accepted = true, CancelledIds = cancelledIds };
         }
@@ -738,15 +815,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 updatedInstance.Revision = instance.Revision + 1;
                 _workflowInstances[workflowId] = updatedInstance;
                 _SyncDeadlineIndex(updatedInstance, workflowId);
-                if (fencedCompletionRow is { } fencedIncRow && completionJob is not null)
-                {
-                    var settledInc = RowLeaseRules.Settle(completionJob.Lease, fencedIncRow.Generation, now);
-                    _WriteSettledCompletionRowLocked(completionJob, settledInc.Next, now);
-                }
-                else
-                {
-                    _SettleCompletionRowDirectLocked(completionJob, now);
-                }
+                _SettleCompletionForDrainLocked(completionJob, fencedCompletionRow, now);
 
                 _RecordWorkflowEventLocked(
                     workflowId,
@@ -773,23 +842,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             _SyncDeadlineIndex(updatedInstance, workflowId);
 
             _PublishCompensationRoundJobsLocked(updatedInstance, plan.ReadyDescriptors, round: 1, now);
-            if (fencedCompletionRow is { } fencedCompRow && completionJob is not null)
-            {
-                var releasedComp = RowLeaseRules.Release(completionJob.Lease, fencedCompRow.Generation, now);
-                var rearmedComp = _CloneTicker(completionJob);
-                rearmedComp.Lease = releasedComp.Next;
-                rearmedComp.Status = JobStatus.Idle;
-                rearmedComp.ExecutionTime = now.UtcDateTime;
-                rearmedComp.RetryCount = 0;
-                rearmedComp.UpdatedAt = now;
-                rearmedComp.ChangedAt = _NextChangeMarker();
-                _timeJobs[completionJob.Id] = rearmedComp;
-                _SyncReconcileCandidate(rearmedComp);
-            }
-            else
-            {
-                _RearmCompletionRowLocked(completionJob, now);
-            }
+            _ReleaseCompletionForDrainLocked(
+                completionJob,
+                workflowId,
+                fencedCompletionRow,
+                rearmForCompensation: true,
+                now
+            );
 
             _RecordWorkflowEventLocked(
                 workflowId,
@@ -821,15 +880,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         _workflowInstances[workflowId] = updatedInstance;
         _SyncDeadlineIndex(updatedInstance, workflowId);
         _SyncPurgeIndex(updatedInstance, workflowId);
-        if (fencedCompletionRow is { } fencedFinalRow && completionJob is not null)
-        {
-            var settledFinal = RowLeaseRules.Settle(completionJob.Lease, fencedFinalRow.Generation, now);
-            _WriteSettledCompletionRowLocked(completionJob, settledFinal.Next, now);
-        }
-        else
-        {
-            _SettleCompletionRowDirectLocked(completionJob, now);
-        }
+        _SettleCompletionForDrainLocked(completionJob, fencedCompletionRow, now);
 
         _RecordWorkflowEventLocked(
             workflowId,
@@ -898,6 +949,64 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             descriptor.State = JobCompensationDescriptorState.Scheduled;
             descriptor.UndoJobId = undoJobId;
+        }
+    }
+
+    private void _ReleaseCompletionForDrainLocked(
+        TTimeJob? completionJob,
+        Guid workflowId,
+        FencedRow<Guid>? fencedCompletionRow,
+        bool rearmForCompensation,
+        DateTimeOffset now
+    )
+    {
+        if (fencedCompletionRow is { } fencedRow && completionJob is not null)
+        {
+            var released = RowLeaseRules.Release(completionJob.Lease, fencedRow.Generation, now);
+            if (!released.Wrote)
+            {
+                return;
+            }
+
+            var waitingRow = _CloneTicker(completionJob);
+            waitingRow.Lease = released.Next;
+            waitingRow.Status = JobStatus.Idle;
+            waitingRow.ExecutionTime = now.UtcDateTime;
+            waitingRow.RetryCount = 0;
+            waitingRow.UpdatedAt = now;
+            waitingRow.ChangedAt = _NextChangeMarker();
+            if (_TryUpdateTimeJob(completionJob.Id, waitingRow, completionJob))
+            {
+                _SyncReconcileCandidate(waitingRow);
+            }
+        }
+        else if (rearmForCompensation)
+        {
+            _RearmCompletionRowLocked(completionJob, now);
+        }
+        else
+        {
+            _BringFutureWorkflowCompletionForward(workflowId, now);
+        }
+    }
+
+    private void _SettleCompletionForDrainLocked(
+        TTimeJob? completionJob,
+        FencedRow<Guid>? fencedCompletionRow,
+        DateTimeOffset now
+    )
+    {
+        if (fencedCompletionRow is { } fencedRow && completionJob is not null)
+        {
+            var settled = RowLeaseRules.Settle(completionJob.Lease, fencedRow.Generation, now);
+            if (settled.Wrote)
+            {
+                _WriteSettledCompletionRowLocked(completionJob, settled.Next, now);
+            }
+        }
+        else
+        {
+            _SettleCompletionRowDirectLocked(completionJob, now);
         }
     }
 

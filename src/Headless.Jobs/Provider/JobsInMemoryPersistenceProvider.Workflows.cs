@@ -82,17 +82,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(root);
         Argument.IsNotNull(completionJob);
         Argument.IsNotNull(staticCompensations);
-        if (deadlineDuration is not null && instance.DeadlineAt is not null)
-        {
-            throw new InvalidOperationException(
-                "A workflow cannot specify both a relative deadline duration and an absolute deadline instant."
-            );
-        }
-
-        if (deadlineDuration is { } validatedDuration)
-        {
-            JobContract.ValidateWorkflowDeadline(validatedDuration, nameof(deadlineDuration));
-        }
+        JobContract.ValidateWorkflowDeadlinePair(deadlineDuration, instance.DeadlineAt);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -141,9 +131,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             var now = _timeProvider.GetUtcNow();
-            DateTimeOffset? persistedDeadlineAt = deadlineDuration is { } duration
-                ? JobContract.SafeAddOffsetStrict(now, duration, nameof(deadlineDuration))
-                : instance.DeadlineAt?.ToUniversalTime();
+            var persistedDeadlineAt = JobContract.ResolveWorkflowDeadlineAt(deadlineDuration, instance.DeadlineAt, now);
             instance.DeadlineAt = persistedDeadlineAt;
 
             DateTime? storeUtcNow = null;
@@ -429,9 +417,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
 
             var now = _timeProvider.GetUtcNow();
+            var forwardMembers = new List<TTimeJob>();
             var forwardProjections = new List<WorkflowMemberProjection>();
             var hasUnfinished = false;
             var hasUnfinishedForward = false;
+            var hasUnfinishedCompensation = false;
 
             if (_workflowMembers.TryGetValue(workflowId, out var memberIds))
             {
@@ -446,10 +436,19 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         continue;
                     }
 
+                    if (!member.IsCompensationJob)
+                    {
+                        forwardMembers.Add(member);
+                    }
+
                     if (!ChainRunConditionRules.IsTerminal(member.Status))
                     {
                         hasUnfinished = true;
-                        if (!member.IsCompensationJob)
+                        if (member.IsCompensationJob)
+                        {
+                            hasUnfinishedCompensation = true;
+                        }
+                        else
                         {
                             hasUnfinishedForward = true;
                         }
@@ -468,6 +467,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 JoinId = member.JoinId,
                                 JoinPolicy = member.JoinPolicy,
                                 Status = member.Status,
+                                SkippedReason = member.SkippedReason,
                                 ExecutedAt = member.ExecutedAt,
                             }
                         );
@@ -493,53 +493,134 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         return Task.FromResult(WorkflowCompletionResult.Lost);
                     }
 
-                    var drained = _DrainWorkflowForTerminationLocked(
-                        workflowId,
-                        JobWorkflowEndReason.Deadline,
-                        now,
-                        fencedCompletionRow: completionRow
-                    );
+                    // If every remaining non-terminal forward member is an unreachable Idle dead branch (e.g., an
+                    // untaken Catch or Decision branch whose parent already finished cleanly before the deadline),
+                    // prune those dead branches as Skipped and evaluate the real forward work instead of failing
+                    // an already-succeeded workflow as Deadline.
+                    var unreachableDeadBranches = !hasUnfinishedCompensation
+                        ? JobWorkflowOutcomeEvaluator.FindAllUnreachableIdleForwardMembers(
+                            forwardMembers,
+                            static m => m.Id,
+                            static m => m.ParentId,
+                            static m => m.RunCondition,
+                            static m => m.DecisionPath,
+                            static m => m.SelectedDecisionPath,
+                            static m => m.Status
+                        )
+                        : null;
 
-                    if (!drained.Accepted)
+                    if (unreachableDeadBranches is not null)
+                    {
+                        var prunedAll = true;
+                        foreach (var (deadId, skipReason) in unreachableDeadBranches)
+                        {
+                            if (!_timeJobs.TryGetValue(deadId, out var deadMember))
+                            {
+                                continue;
+                            }
+
+                            if (deadMember.Status == JobStatus.Idle)
+                            {
+                                var skipped = _CloneTicker(deadMember);
+                                skipped.Status = JobStatus.Skipped;
+                                skipped.SkippedReason = skipReason;
+                                skipped.ExecutedAt = now;
+                                skipped.AttemptStartedAt = null;
+                                skipped.Lease = _Revoked(deadMember.Lease);
+                                skipped.UpdatedAt = now;
+                                skipped.ChangedAt = _NextChangeMarker();
+                                if (!_TryUpdateTimeJob(deadId, skipped, deadMember))
+                                {
+                                    prunedAll = false;
+                                    break;
+                                }
+
+                                _SyncReconcileCandidate(skipped);
+                                if (JobContract.IsWorkflowWaitFunction(skipped.Function))
+                                {
+                                    _CloseSignalKeysForJobsLocked([deadId], now);
+                                }
+
+                                forwardProjections.Add(
+                                    new WorkflowMemberProjection
+                                    {
+                                        Id = skipped.Id,
+                                        ParentId = skipped.ParentId,
+                                        RunCondition = skipped.RunCondition,
+                                        JoinId = skipped.JoinId,
+                                        JoinPolicy = skipped.JoinPolicy,
+                                        Status = skipped.Status,
+                                        SkippedReason = skipped.SkippedReason,
+                                        ExecutedAt = skipped.ExecutedAt,
+                                    }
+                                );
+                            }
+                            else if (!ChainRunConditionRules.IsTerminal(deadMember.Status))
+                            {
+                                prunedAll = false;
+                                break;
+                            }
+                        }
+
+                        if (prunedAll)
+                        {
+                            hasUnfinished = false;
+                        }
+                    }
+
+                    if (hasUnfinished)
+                    {
+                        var drained = _DrainWorkflowForTerminationLocked(
+                            workflowId,
+                            JobWorkflowEndReason.Deadline,
+                            now,
+                            fencedCompletionRow: completionRow
+                        );
+
+                        if (!drained.Accepted)
+                        {
+                            return Task.FromResult(WorkflowCompletionResult.Lost);
+                        }
+
+                        return Task.FromResult(
+                            new WorkflowCompletionResult
+                            {
+                                InstanceTransitioned = drained.InstanceTransitioned && drained.FinalStatus is not null,
+                                Settled = drained.InstanceTransitioned && drained.PublishedCompensationRound is null,
+                                ReleasedWaiting = !drained.InstanceTransitioned,
+                                FinalStatus = drained.FinalStatus,
+                                RootFunction = drained.RootFunction,
+                                PublishedCompensationRound = drained.PublishedCompensationRound,
+                                WakeScheduler = drained.WakeScheduler,
+                                WorkflowChanged = true,
+                                CancelledMemberIds = drained.CancelledIds,
+                            }
+                        );
+                    }
+                }
+
+                if (hasUnfinished)
+                {
+                    var released = RowLeaseRules.Release(completionJob.Lease, completionRow.Generation, now);
+                    if (!released.Wrote)
                     {
                         return Task.FromResult(WorkflowCompletionResult.Lost);
                     }
 
-                    return Task.FromResult(
-                        new WorkflowCompletionResult
-                        {
-                            InstanceTransitioned = drained.InstanceTransitioned && drained.FinalStatus is not null,
-                            Settled = drained.InstanceTransitioned && drained.PublishedCompensationRound is null,
-                            ReleasedWaiting = !drained.InstanceTransitioned,
-                            FinalStatus = drained.FinalStatus,
-                            RootFunction = drained.RootFunction,
-                            PublishedCompensationRound = drained.PublishedCompensationRound,
-                            WakeScheduler = drained.WakeScheduler,
-                            WorkflowChanged = true,
-                            CancelledMemberIds = drained.CancelledIds,
-                        }
-                    );
+                    var waitingRow = _CloneTicker(completionJob);
+                    waitingRow.Lease = released.Next;
+                    waitingRow.Status = JobStatus.Idle;
+                    waitingRow.UpdatedAt = now;
+                    waitingRow.ChangedAt = _NextChangeMarker();
+
+                    if (!_TryUpdateTimeJob(completionRow.Key, waitingRow, completionJob))
+                    {
+                        return Task.FromResult(WorkflowCompletionResult.Lost);
+                    }
+
+                    _SyncReconcileCandidate(waitingRow);
+                    return Task.FromResult(WorkflowCompletionResult.Waiting);
                 }
-
-                var released = RowLeaseRules.Release(completionJob.Lease, completionRow.Generation, now);
-                if (!released.Wrote)
-                {
-                    return Task.FromResult(WorkflowCompletionResult.Lost);
-                }
-
-                var waitingRow = _CloneTicker(completionJob);
-                waitingRow.Lease = released.Next;
-                waitingRow.Status = JobStatus.Idle;
-                waitingRow.UpdatedAt = now;
-                waitingRow.ChangedAt = _NextChangeMarker();
-
-                if (!_TryUpdateTimeJob(completionRow.Key, waitingRow, completionJob))
-                {
-                    return Task.FromResult(WorkflowCompletionResult.Lost);
-                }
-
-                _SyncReconcileCandidate(waitingRow);
-                return Task.FromResult(WorkflowCompletionResult.Waiting);
             }
 
             if (instance.Status == JobWorkflowStatus.Running)
@@ -1197,6 +1278,64 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (earliestWakeUtc is null || effectiveUtc < earliestWakeUtc.Value)
                 {
                     earliestWakeUtc = effectiveUtc;
+                }
+            }
+
+            // If the bounded prefix scan stopped behind backed-off or active-leased past-due entries, probe the first
+            // future deadline directly via SortedSet.GetViewBetween so backed-off peers cannot hide a nearer wake.
+            if (scanned > maxScanEntries && now < DateTimeOffset.MaxValue)
+            {
+                const int maxFutureProbe = 64;
+                var futureScanned = 0;
+                foreach (
+                    var (futureDeadline, futureWorkflowId) in _deadlineByDeadlineAt.GetViewBetween(
+                        (now.AddTicks(1), Guid.Empty),
+                        (DateTimeOffset.MaxValue, Guid.AllBitsSet)
+                    )
+                )
+                {
+                    if (++futureScanned > maxFutureProbe)
+                    {
+                        break;
+                    }
+
+                    if (earliestWakeUtc is { } currentBest && futureDeadline.UtcDateTime >= currentBest)
+                    {
+                        break;
+                    }
+
+                    if (
+                        !_workflowInstances.TryGetValue(futureWorkflowId, out var futureInstance)
+                        || futureInstance.Status != JobWorkflowStatus.Running
+                        || futureInstance.EndReason is not null
+                        || futureInstance.DeadlineAt != futureDeadline
+                    )
+                    {
+                        continue;
+                    }
+
+                    var futureComp = _FindWorkflowCompletionLocked(futureWorkflowId);
+                    if (futureComp is null || !_CanClaimExpiredCompletion(futureComp, now))
+                    {
+                        continue;
+                    }
+
+                    var futureEffective =
+                        futureComp.RetryCount > 0
+                        && futureComp.ExecutionTime is { } futureRetryDue
+                        && futureRetryDue > futureDeadline.UtcDateTime
+                            ? futureRetryDue
+                            : futureDeadline.UtcDateTime;
+
+                    if (earliestWakeUtc is null || futureEffective < earliestWakeUtc.Value)
+                    {
+                        earliestWakeUtc = futureEffective;
+                    }
+
+                    if (futureEffective == futureDeadline.UtcDateTime)
+                    {
+                        break;
+                    }
                 }
             }
 

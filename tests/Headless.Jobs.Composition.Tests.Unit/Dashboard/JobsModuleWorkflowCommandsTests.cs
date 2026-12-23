@@ -283,6 +283,69 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
         bulkScope.Sample.Should().NotContain(row => row.Target.Id == rootId.ToString());
     }
 
+    [Fact]
+    public async Task should_expose_workflow_deadline_and_hide_cancel_action_after_deadline()
+    {
+        await using var node = JobsModuleNode.Create(_time);
+        var now = _time.GetUtcNow();
+        var rootId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+        var deadlineAt = now.AddMinutes(5);
+
+        var root = new TimeJobEntity
+        {
+            Id = rootId,
+            WorkflowId = rootId,
+            Function = "orders.charge",
+            ExecutionTime = now.UtcDateTime.AddMinutes(30),
+            Status = JobStatus.Idle,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = completionId,
+            WorkflowId = rootId,
+            Function = JobContract.WorkflowCompletionFunction,
+            ExecutionTime = now.UtcDateTime.AddMinutes(30),
+            Status = JobStatus.Idle,
+            OnNodeDeath = NodeDeathPolicy.Retry,
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = rootId,
+            Name = "dashboard-deadline-workflow",
+            RootFunction = "orders.charge",
+            Status = JobWorkflowStatus.Running,
+            DeadlineAt = deadlineAt,
+            CreatedAt = now,
+        };
+
+        await node.Store.AddWorkflowAsync(
+            instance,
+            root,
+            completion,
+            [],
+            deadlineDuration: null,
+            seeder: null,
+            AbortToken
+        );
+
+        var beforeDeadline = await node.Store.GetWorkflowAsync(rootId, AbortToken);
+        beforeDeadline.Should().NotBeNull();
+        beforeDeadline!.DeadlineAt.Should().Be(deadlineAt);
+        beforeDeadline.AvailableActions.HasFlag(JobWorkflowActions.Cancel).Should().BeTrue();
+
+        _time.Advance(TimeSpan.FromMinutes(6));
+
+        var afterDeadline = await node.Store.GetWorkflowAsync(rootId, AbortToken);
+        afterDeadline.Should().NotBeNull();
+        afterDeadline!.DeadlineAt.Should().Be(deadlineAt);
+        afterDeadline.AvailableActions.HasFlag(JobWorkflowActions.Cancel).Should().BeFalse();
+    }
+
     private async Task<(Guid WorkflowId, Guid RootId, Guid ChildId, Guid CompletionId)> _AddWorkflowAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         bool failed

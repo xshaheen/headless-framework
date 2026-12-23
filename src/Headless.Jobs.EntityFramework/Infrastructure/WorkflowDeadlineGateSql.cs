@@ -60,7 +60,7 @@ internal static class WorkflowDeadlineGateSql
     /// condition built against <paramref name="set"/>, or <see langword="null"/> when
     /// <see cref="JobWorkflowInstanceEntity"/> is not mapped in <paramref name="dbContext"/>.
     /// </summary>
-    public static string? BuildForRowSet(JobsRowSet set, DbContext dbContext)
+    public static string? BuildForRowSet(JobsRowSet set, DbContext dbContext, DateTimeOffset? sqliteStoreNow = null)
     {
         var wfMapping = WorkflowInstanceRelationalMapping.TryCreate(dbContext);
         if (wfMapping is null)
@@ -74,11 +74,18 @@ internal static class WorkflowDeadlineGateSql
         var fnCol = set.Column(nameof(TimeJobEntity.Function));
         var completionParam = set.Parameter(nameof(TimeJobEntity.Function), JobContract.WorkflowCompletionFunction);
 
-        var nowSql = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
-            ? JobsRowSet
+        var nowSql =
+            !string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal) ? SqlDialectTokens.Now
+            : sqliteStoreNow is { } boundNow
+                ? set.Parameter<JobWorkflowInstanceEntity>(
+                    dbContext,
+                    nameof(JobWorkflowInstanceEntity.DeadlineAt),
+                    boundNow
+                )
+            : JobsRowSet
                 .For<JobWorkflowInstanceEntity>(dbContext)
-                .DatabaseNowSql(nameof(JobWorkflowInstanceEntity.DeadlineAt))
-            : SqlDialectTokens.Now;
+                .DatabaseNowSql(nameof(JobWorkflowInstanceEntity.DeadlineAt));
+
         var tableHint = string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
             ? "WITH (NOLOCK)"
             : string.Empty;

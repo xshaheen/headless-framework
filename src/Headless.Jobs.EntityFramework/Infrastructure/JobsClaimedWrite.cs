@@ -375,7 +375,8 @@ internal static class JobsClaimedWrite
         TimeSpan duration,
         bool readCancellation,
         CancellationToken cancellationToken,
-        TimeSpan? workflowCancellationGrace = null
+        TimeSpan? workflowCancellationGrace = null,
+        DateTimeOffset? sqliteStoreNow = null
     )
         where TEntity : class
     {
@@ -489,8 +490,15 @@ internal static class JobsClaimedWrite
 
                 if (wfMapping is not null)
                 {
+                    var deadlineNowSql = sqliteStoreNow is { } boundNow
+                        ? set.Parameter<JobWorkflowInstanceEntity>(
+                            context,
+                            nameof(JobWorkflowInstanceEntity.DeadlineAt),
+                            boundNow
+                        )
+                        : nowTicks;
                     projected =
-                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND EXISTS (SELECT 1 FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol} AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL AND wf_dl.{wfMapping.DeadlineAt} <= {nowTicks}) THEN 1 ELSE 0 END";
+                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND EXISTS (SELECT 1 FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol} AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL AND wf_dl.{wfMapping.DeadlineAt} <= {deadlineNowSql}) THEN 1 ELSE 0 END";
                 }
             }
         }

@@ -826,7 +826,7 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
             + $" AND {_StatusIn(set, JobStatus.Idle, JobStatus.Queued)}"
             + $" AND ({backoffCol} IS NULL OR {backoffCol} <= {backoffNow})"
             + $" AND {inlineDue(set)}";
-        if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext) is { } deadlineGate)
+        if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, timeProvider.GetUtcNow()) is { } deadlineGate)
         {
             condition += $" AND {deadlineGate}";
         }
@@ -864,7 +864,8 @@ internal sealed class EfCoreCasJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 _leaseDuration,
                 _maxChainDepth,
                 OnFrontierBeforeLease,
-                cancellationToken
+                sqliteStoreNow: timeProvider.GetUtcNow(),
+                cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
 

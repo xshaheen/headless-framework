@@ -3016,7 +3016,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         );
     }
 
-    public async Task<bool> RegisterCompensationAsync(
+    public async Task<JobCompensationRegistrationOutcome> RegisterCompensationAsync(
         Guid workflowId,
         Guid stepId,
         long claimGeneration,
@@ -3106,8 +3106,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         return result.Outcome switch
         {
-            JobCompensationRegistrationOutcome.Registered or JobCompensationRegistrationOutcome.Replayed => true,
-            JobCompensationRegistrationOutcome.FenceLost => false,
+            JobCompensationRegistrationOutcome.Registered
+            or JobCompensationRegistrationOutcome.Replayed
+            or JobCompensationRegistrationOutcome.FenceLost
+            or JobCompensationRegistrationOutcome.DeadlineExpired => result.Outcome,
             JobCompensationRegistrationOutcome.Conflict => throw new InvalidOperationException(
                 result.Message
                     ?? $"Conflicting compensation registration for function '{undoDescriptor.FunctionName}': payload or frozen policy differs from the existing registration."
@@ -3115,25 +3117,23 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             JobCompensationRegistrationOutcome.LimitExceeded => throw new InvalidOperationException(
                 result.Message ?? "Workflow compensation descriptor limit exceeded."
             ),
-            _ => false,
+            _ => JobCompensationRegistrationOutcome.FenceLost,
         };
     }
 
-    public async Task<bool> ArmStaticCompensationAsync(
+    public async Task<JobCompensationArmOutcome> ArmStaticCompensationAsync(
         JobExecutionState context,
         CancellationToken cancellationToken = default
     )
     {
         if (context.ClaimedRow is not { } row || context.WorkflowId is not { } workflowId)
         {
-            return false;
+            return JobCompensationArmOutcome.FenceLost;
         }
 
-        var outcome = await persistenceProvider
+        return await persistenceProvider
             .ArmStaticCompensationAsync(row, workflowId, cancellationToken)
             .ConfigureAwait(false);
-
-        return outcome is JobCompensationArmOutcome.Armed or JobCompensationArmOutcome.AlreadyArmed;
     }
 
     public Task<bool> BackoffIncompatibleWorkflowMemberAsync(

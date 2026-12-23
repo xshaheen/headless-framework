@@ -200,6 +200,43 @@ public static class JobContract
         }
     }
 
+    /// <summary>
+    /// Rejects specifying both a relative deadline duration and an absolute deadline instant, and validates any
+    /// supplied duration before opening a workflow store transaction.
+    /// </summary>
+    internal static void ValidateWorkflowDeadlinePair(
+        TimeSpan? deadlineDuration,
+        DateTimeOffset? deadlineAt,
+        string durationParamName = "deadlineDuration"
+    )
+    {
+        if (deadlineDuration is not null && deadlineAt is not null)
+        {
+            throw new InvalidOperationException(
+                "A workflow cannot specify both a relative deadline duration and an absolute deadline instant."
+            );
+        }
+
+        if (deadlineDuration is { } validatedDuration)
+        {
+            ValidateWorkflowDeadline(validatedDuration, durationParamName);
+        }
+    }
+
+    /// <summary>
+    /// Resolves the persisted UTC workflow deadline from either a store-clock relative duration or an explicit
+    /// absolute instant, rejecting overflow.
+    /// </summary>
+    internal static DateTimeOffset? ResolveWorkflowDeadlineAt(
+        TimeSpan? deadlineDuration,
+        DateTimeOffset? absoluteDeadlineAt,
+        DateTimeOffset storeNow,
+        string durationParamName = "deadlineDuration"
+    ) =>
+        deadlineDuration is { } duration
+            ? SafeAddOffsetStrict(storeNow, duration, durationParamName)
+            : absoluteDeadlineAt?.ToUniversalTime();
+
     private static string _Validate(string value, int maximumLength, string parameterName)
     {
         if (

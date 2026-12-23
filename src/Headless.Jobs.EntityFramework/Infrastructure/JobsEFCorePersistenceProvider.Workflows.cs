@@ -35,17 +35,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(instance);
         Argument.IsNotNull(root);
         Argument.IsNotNull(completionJob);
-        if (deadlineDuration is not null && instance.DeadlineAt is not null)
-        {
-            throw new InvalidOperationException(
-                "A workflow cannot specify both a relative deadline duration and an absolute deadline instant."
-            );
-        }
-
-        if (deadlineDuration is { } validatedDuration)
-        {
-            JobContract.ValidateWorkflowDeadline(validatedDuration, nameof(deadlineDuration));
-        }
+        JobContract.ValidateWorkflowDeadlinePair(deadlineDuration, instance.DeadlineAt);
 
         JobIntentFingerprint.RejectOrdinaryMutation(root);
         _ValidateWorkflowGraphMetadata(root, completionJob);
@@ -66,9 +56,11 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
                         : await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
 
-                    DateTimeOffset? persistedDeadlineAt = deadlineDuration is { } duration
-                        ? JobContract.SafeAddOffsetStrict(now, duration, nameof(deadlineDuration))
-                        : instance.DeadlineAt?.ToUniversalTime();
+                    var persistedDeadlineAt = JobContract.ResolveWorkflowDeadlineAt(
+                        deadlineDuration,
+                        instance.DeadlineAt,
+                        now
+                    );
                     instance.DeadlineAt = persistedDeadlineAt;
 
                     _StampWorkflowEnqueueDefaults(instance, root, now);
@@ -148,17 +140,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         Argument.IsNotNull(instance);
         Argument.IsNotNull(root);
         Argument.IsNotNull(completionJob);
-        if (deadlineDuration is not null && instance.DeadlineAt is not null)
-        {
-            throw new InvalidOperationException(
-                "A workflow cannot specify both a relative deadline duration and an absolute deadline instant."
-            );
-        }
-
-        if (deadlineDuration is { } validatedDuration)
-        {
-            JobContract.ValidateWorkflowDeadline(validatedDuration, nameof(deadlineDuration));
-        }
+        JobContract.ValidateWorkflowDeadlinePair(deadlineDuration, instance.DeadlineAt);
 
         JobIntentFingerprint.RejectOrdinaryMutation(root);
         _ValidateWorkflowGraphMetadata(root, completionJob);
@@ -177,9 +159,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 ? new DateTimeOffset(DateTime.SpecifyKind(seeded, DateTimeKind.Utc))
                 : await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
 
-            DateTimeOffset? persistedDeadlineAt = deadlineDuration is { } duration
-                ? JobContract.SafeAddOffsetStrict(now, duration, nameof(deadlineDuration))
-                : instance.DeadlineAt?.ToUniversalTime();
+            var persistedDeadlineAt = JobContract.ResolveWorkflowDeadlineAt(deadlineDuration, instance.DeadlineAt, now);
             instance.DeadlineAt = persistedDeadlineAt;
 
             _StampWorkflowEnqueueDefaults(instance, root, now);
@@ -693,9 +673,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             x.Id,
                             x.ParentId,
                             x.RunCondition,
+                            x.DecisionPath,
+                            x.SelectedDecisionPath,
                             x.JoinId,
                             x.JoinPolicy,
                             x.Status,
+                            x.SkippedReason,
                             x.ExecutedAt,
                             x.Function,
                             x.StepName,
@@ -729,46 +712,149 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                             if (lockedMembers.Count > 0)
                             {
-                                var drained = await _DrainWorkflowForTerminationInTxAsync(
-                                        dbContext,
-                                        workflowId,
-                                        JobWorkflowEndReason.Deadline,
-                                        callerTenantId: null,
-                                        rejectCrossTenant: false,
-                                        retryAttempt: 0,
-                                        ct,
-                                        preLockedInstance: instance,
-                                        fencedCompletionRow: completionRow,
-                                        preLockedMembers: lockedMembers
-                                    )
-                                    .ConfigureAwait(false);
-
-                                if (!drained.Accepted)
+                                // When every locked unfinished member is Idle, re-read forward state under the Level 2
+                                // locks to see if they are all unreachable dead branches (untaken Catch/Decision/Wait
+                                // branches whose parents already finished). Prune them as Skipped so an already-succeeded
+                                // workflow is not failed as Deadline because of unpruned dead branches.
+                                var prunedDeadBranches = false;
+                                if (lockedMembers.TrueForAll(static m => m.Status == JobStatus.Idle))
                                 {
-                                    return WorkflowCompletionResult.Lost;
+                                    var lockedForward = await dbContext
+                                        .Set<TTimeJob>()
+                                        .AsNoTracking()
+                                        .Where(x =>
+                                            x.WorkflowId != null
+                                            && x.WorkflowId == workflowId
+                                            && x.Function != JobContract.WorkflowCompletionFunction
+                                            && x.CompensationForStepId == null
+                                        )
+                                        .Select(x => new
+                                        {
+                                            x.Id,
+                                            x.ParentId,
+                                            x.RunCondition,
+                                            x.DecisionPath,
+                                            x.SelectedDecisionPath,
+                                            x.Status,
+                                            x.Function,
+                                        })
+                                        .ToArrayAsync(ct)
+                                        .ConfigureAwait(false);
+
+                                    var unreachable = JobWorkflowOutcomeEvaluator.FindAllUnreachableIdleForwardMembers(
+                                        lockedForward,
+                                        static m => m.Id,
+                                        static m => m.ParentId,
+                                        static m => m.RunCondition,
+                                        static m => m.DecisionPath,
+                                        static m => m.SelectedDecisionPath,
+                                        static m => m.Status
+                                    );
+
+                                    if (unreachable is not null)
+                                    {
+                                        var deadIds = new List<Guid>(unreachable.Count);
+                                        foreach (var group in unreachable.GroupBy(static u => u.SkipReason))
+                                        {
+                                            var groupIds = group.Select(static u => u.Id).ToArray();
+                                            deadIds.AddRange(groupIds);
+                                            foreach (
+                                                var chunk in groupIds.Chunk(JobsLeaseGrant.MaxVersionTokensPerStatement)
+                                            )
+                                            {
+                                                await dbContext
+                                                    .Set<TTimeJob>()
+                                                    .Where(x =>
+                                                        ((IEnumerable<Guid>)chunk).Contains(x.Id)
+                                                        && x.Status == JobStatus.Idle
+                                                    )
+                                                    .ExecuteUpdateAsync(
+                                                        setters =>
+                                                            setters
+                                                                .SetChangedAt()
+                                                                .SetProperty(x => x.Status, JobStatus.Skipped)
+                                                                .SetProperty(x => x.SkippedReason, group.Key)
+                                                                .SetProperty(
+                                                                    x => x.AttemptStartedAt,
+                                                                    (DateTimeOffset?)null
+                                                                )
+                                                                .SetProperty(x => x.ExecutedAt, now)
+                                                                .EndLease(RowLeaseState.Revoked)
+                                                                .SetProperty(x => x.UpdatedAt, now),
+                                                        ct
+                                                    )
+                                                    .ConfigureAwait(false);
+                                            }
+                                        }
+
+                                        if (deadIds.Count > 0 && _IsSignalKeysMapped(dbContext))
+                                        {
+                                            var lockedKeys = await _LockSignalKeysByOwnersAsync(
+                                                    dbContext,
+                                                    deadIds,
+                                                    includePendingPayload: false,
+                                                    ct
+                                                )
+                                                .ConfigureAwait(false);
+                                            var openKeys = lockedKeys
+                                                .Where(static k =>
+                                                    k.State is JobSignalKeyState.Reserved or JobSignalKeyState.Armed
+                                                )
+                                                .ToList();
+                                            if (openKeys.Count > 0)
+                                            {
+                                                await _CloseSignalKeysInTxAsync(dbContext, openKeys, now, ct)
+                                                    .ConfigureAwait(false);
+                                            }
+                                        }
+
+                                        prunedDeadBranches = true;
+                                    }
                                 }
 
-                                markCommitStarted();
-                                await attempt.CommitAsync(ct).ConfigureAwait(false);
-
-                                return new WorkflowCompletionResult
+                                if (!prunedDeadBranches)
                                 {
-                                    InstanceTransitioned =
-                                        drained.InstanceTransitioned && drained.FinalStatus is not null,
-                                    Settled =
-                                        drained.InstanceTransitioned && drained.PublishedCompensationRound is null,
-                                    ReleasedWaiting = !drained.InstanceTransitioned,
-                                    FinalStatus = drained.FinalStatus,
-                                    RootFunction = drained.RootFunction,
-                                    PublishedCompensationRound = drained.PublishedCompensationRound,
-                                    WakeScheduler = drained.WakeScheduler,
-                                    WorkflowChanged = true,
-                                    CancelledMemberIds = drained.CancelledIds,
-                                };
+                                    var drained = await _DrainWorkflowForTerminationInTxAsync(
+                                            dbContext,
+                                            workflowId,
+                                            JobWorkflowEndReason.Deadline,
+                                            callerTenantId: null,
+                                            rejectCrossTenant: false,
+                                            retryAttempt: 0,
+                                            ct,
+                                            preLockedInstance: instance,
+                                            fencedCompletionRow: completionRow,
+                                            preLockedMembers: lockedMembers
+                                        )
+                                        .ConfigureAwait(false);
+
+                                    if (!drained.Accepted)
+                                    {
+                                        return WorkflowCompletionResult.Lost;
+                                    }
+
+                                    markCommitStarted();
+                                    await attempt.CommitAsync(ct).ConfigureAwait(false);
+
+                                    return new WorkflowCompletionResult
+                                    {
+                                        InstanceTransitioned =
+                                            drained.InstanceTransitioned && drained.FinalStatus is not null,
+                                        Settled =
+                                            drained.InstanceTransitioned && drained.PublishedCompensationRound is null,
+                                        ReleasedWaiting = !drained.InstanceTransitioned,
+                                        FinalStatus = drained.FinalStatus,
+                                        RootFunction = drained.RootFunction,
+                                        PublishedCompensationRound = drained.PublishedCompensationRound,
+                                        WakeScheduler = drained.WakeScheduler,
+                                        WorkflowChanged = true,
+                                        CancelledMemberIds = drained.CancelledIds,
+                                    };
+                                }
                             }
 
-                            // All forward members finished between the unlocked snapshot and Level 2 lock; re-read
-                            // their committed terminal stamps before deciding the cause below.
+                            // All forward members finished (or unreachable dead branches were pruned) under the Level 2
+                            // locks; re-read their committed terminal stamps before deciding the cause below.
                             members = await dbContext
                                 .Set<TTimeJob>()
                                 .AsNoTracking()
@@ -782,9 +868,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     x.Id,
                                     x.ParentId,
                                     x.RunCondition,
+                                    x.DecisionPath,
+                                    x.SelectedDecisionPath,
                                     x.JoinId,
                                     x.JoinPolicy,
                                     x.Status,
+                                    x.SkippedReason,
                                     x.ExecutedAt,
                                     x.Function,
                                     x.StepName,
@@ -836,6 +925,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                     JoinId = m.JoinId,
                                     JoinPolicy = m.JoinPolicy,
                                     Status = m.Status,
+                                    SkippedReason = m.SkippedReason,
                                     ExecutedAt = m.ExecutedAt,
                                 }
                             );

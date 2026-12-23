@@ -134,7 +134,17 @@ public static class JobWorkflowOutcomeEvaluator
         {
             for (var i = 0; i < members.Count; i++)
             {
-                if (members[i].ExecutedAt is { } executedAt && executedAt >= deadline)
+                var member = members[i];
+
+                // Untaken Catch, Decision, and Wait branches that the framework pruned as Skipped after a predecessor
+                // finished do not represent executed forward work; late cleanup of a dead branch must not turn an
+                // already-succeeded workflow into a deadline failure.
+                if (member.Status == JobStatus.Skipped && IsPrunedBranchSkipReason(member.SkippedReason))
+                {
+                    continue;
+                }
+
+                if (member.ExecutedAt is { } executedAt && executedAt >= deadline)
                 {
                     return (JobWorkflowStatus.Failed, JobWorkflowEndReason.Deadline);
                 }
@@ -151,6 +161,151 @@ public static class JobWorkflowOutcomeEvaluator
         };
 
         return (outcome, reason);
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="skippedReason"/> identifies an untaken workflow branch
+    /// pruned by run-condition, decision, wait, or ancestor-skip rules rather than executed or reclaim-skipped work.
+    /// </summary>
+    internal static bool IsPrunedBranchSkipReason(string? skippedReason) =>
+        string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.RunConditionMismatchReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.DecisionPathNotSelectedReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(skippedReason, Internal.ChainRunConditionRules.AncestorSkippedReason, StringComparison.Ordinal)
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.DecisionDescendantSkippedReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.WaitBranchNotTakenReason,
+            StringComparison.Ordinal
+        );
+
+    /// <summary>
+    /// Identifies every <see cref="JobStatus.Idle"/> forward member whose parent has already reached a terminal state
+    /// that mismatches its run condition or decision path (or whose ancestor is already unreachable/pruned).
+    /// Returns <see langword="null"/> when any non-terminal forward member is still reachable or active.
+    /// </summary>
+    internal static List<(Guid Id, string SkipReason)>? FindAllUnreachableIdleForwardMembers<TMember>(
+        IReadOnlyList<TMember> forwardMembers,
+        Func<TMember, Guid> getId,
+        Func<TMember, Guid?> getParentId,
+        Func<TMember, RunCondition?> getRunCondition,
+        Func<TMember, string?> getDecisionPath,
+        Func<TMember, string?> getSelectedDecisionPath,
+        Func<TMember, JobStatus> getStatus
+    )
+    {
+        var byId = new Dictionary<Guid, TMember>(forwardMembers.Count);
+        var nonTerminalCount = 0;
+
+        for (var i = 0; i < forwardMembers.Count; i++)
+        {
+            var m = forwardMembers[i];
+            byId[getId(m)] = m;
+            if (!Internal.ChainRunConditionRules.IsTerminal(getStatus(m)))
+            {
+                nonTerminalCount++;
+            }
+        }
+
+        if (nonTerminalCount == 0)
+        {
+            return null;
+        }
+
+        // Fixed-point propagation: mark Idle members whose parent is terminal with a mismatched condition/path, or
+        // whose parent is itself already Skipped or marked unreachable.
+        var unreachableReasons = new Dictionary<Guid, string>(nonTerminalCount);
+        var progressed = true;
+
+        while (progressed)
+        {
+            progressed = false;
+
+            for (var i = 0; i < forwardMembers.Count; i++)
+            {
+                var m = forwardMembers[i];
+                var id = getId(m);
+                if (getStatus(m) != JobStatus.Idle || unreachableReasons.ContainsKey(id))
+                {
+                    continue;
+                }
+
+                if (getParentId(m) is not { } parentId || !byId.TryGetValue(parentId, out var parent))
+                {
+                    continue;
+                }
+
+                if (unreachableReasons.TryGetValue(parentId, out var parentSkipReason))
+                {
+                    var cascadeReason = string.Equals(
+                        parentSkipReason,
+                        Internal.ChainRunConditionRules.DecisionPathNotSelectedReason,
+                        StringComparison.Ordinal
+                    )
+                        ? Internal.ChainRunConditionRules.DecisionDescendantSkippedReason
+                        : Internal.ChainRunConditionRules.AncestorSkippedReason;
+                    unreachableReasons[id] = cascadeReason;
+                    progressed = true;
+                    continue;
+                }
+
+                var parentStatus = getStatus(parent);
+                if (!Internal.ChainRunConditionRules.IsTerminal(parentStatus))
+                {
+                    continue;
+                }
+
+                if (parentStatus == JobStatus.Skipped)
+                {
+                    unreachableReasons[id] = Internal.ChainRunConditionRules.AncestorSkippedReason;
+                    progressed = true;
+                    continue;
+                }
+
+                var runCondition = getRunCondition(m);
+                if (
+                    runCondition is not null
+                    && !Internal.ChainRunConditionRules.ParentTerminalMatches(
+                        runCondition,
+                        parentStatus,
+                        getSelectedDecisionPath(parent),
+                        getDecisionPath(m)
+                    )
+                )
+                {
+                    unreachableReasons[id] =
+                        runCondition == RunCondition.OnDecision
+                            ? Internal.ChainRunConditionRules.DecisionPathNotSelectedReason
+                            : Internal.ChainRunConditionRules.RunConditionMismatchReason;
+                    progressed = true;
+                }
+            }
+        }
+
+        if (unreachableReasons.Count != nonTerminalCount)
+        {
+            return null;
+        }
+
+        var result = new List<(Guid Id, string SkipReason)>(unreachableReasons.Count);
+        foreach (var (id, reason) in unreachableReasons)
+        {
+            result.Add((id, reason));
+        }
+
+        result.Sort(static (a, b) => a.Id.CompareTo(b.Id));
+        return result;
     }
 
     private static bool _IsBranchCoveredByJoin(

@@ -265,11 +265,14 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             run!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
         }
 
-        // 2. Cross-process wake: worker node A sleeps while producer node B (stopped) enqueues a nearer deadline.
+        // 2. Cross-process wake: worker node A sleeps with a 4s fallback interval while producer node B (stopped)
+        // enqueues a workflow whose deadline falls at 4.8s (after fallback tick 1 at ~4s, well before tick 2 at ~8s).
+        // Tick 1 finds 0 expired rows and must update the sleeping scheduler's wake from GetNextWorkflowDeadlineAsync
+        // so the workflow finishes before tick 2.
         await using var workerNode = await _StartLiveHostAsync(
             "dl-wake-worker",
             ct,
-            fallbackInterval: TimeSpan.FromMilliseconds(150)
+            fallbackInterval: TimeSpan.FromSeconds(4)
         );
         await using var producerNode = await _StartStoppedHostAsync("dl-wake-producer", ct, resetDatabase: false);
 
@@ -286,14 +289,14 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
 
         var remoteWf = JobWorkflow
             .Named("dl-wake-other-proc")
-            .Deadline(TimeSpan.FromMilliseconds(700))
+            .Deadline(TimeSpan.FromMilliseconds(4800))
             .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), nowUtc.AddHours(1), _NoRetries);
 
         var remoteId = await producerScheduler.EnqueueAsync(remoteWf.Build(), ct);
         var remoteRun = await Eventually.UntilAsync(
             probeCt => producerScheduler.GetWorkflowAsync(remoteId, probeCt),
             r => r is not null && r.Status == JobWorkflowStatus.Failed,
-            timeout: TimeSpan.FromSeconds(10),
+            timeout: TimeSpan.FromMilliseconds(7200),
             interval: TimeSpan.FromMilliseconds(25),
             cancellationToken: ct
         );

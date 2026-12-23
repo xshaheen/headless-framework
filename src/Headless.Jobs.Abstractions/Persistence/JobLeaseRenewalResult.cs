@@ -25,8 +25,10 @@ namespace Headless.Jobs;
 public readonly record struct JobLeaseRenewalResult(bool Renewed, bool CancellationRequested, bool DeadlineExpired)
 {
     /// <summary>Creates a renewal result with <see cref="DeadlineExpired"/> set to <see langword="false"/>.</summary>
-    public JobLeaseRenewalResult(bool renewed, bool cancellationRequested)
-        : this(renewed, cancellationRequested, DeadlineExpired: false) { }
+#pragma warning disable IDE1006 // Match primary record constructor parameter names so named-argument callers keep compiling.
+    public JobLeaseRenewalResult(bool Renewed, bool CancellationRequested)
+        : this(Renewed, CancellationRequested, DeadlineExpired: false) { }
+#pragma warning restore IDE1006
 
     /// <summary>The lease was not renewed (lost, expired, reclaimed, terminal, or not owned by a live node).</summary>
     public static JobLeaseRenewalResult Lost => default;

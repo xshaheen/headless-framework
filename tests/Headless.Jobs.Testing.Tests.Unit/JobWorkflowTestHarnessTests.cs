@@ -1368,4 +1368,80 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
         doneOk!.Status.Should().Be(JobWorkflowStatus.Succeeded);
         doneOk.EndReason.Should().BeNull();
     }
+
+    [Fact]
+    public async Task executor_settles_deadline_expired_steps_before_child_execution_and_during_retry_backoff()
+    {
+        // 1. Pre-execution deadline settlement: step 1 advances the clock past the 30-second DeadlineAt (staying well
+        // inside the 2-minute lease duration) before returning, so pre-leased untimed child step 2 hits
+        // leaseVerification.DeadlineExpired and settles Cancelled without running.
+        JobWorkflowTestHarness? chainHarness = null;
+        chainHarness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                chainHarness!.Clock.Advance(TimeSpan.FromSeconds(45));
+                return ValueTask.CompletedTask;
+            })
+            .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+            .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+            .Build();
+
+        await using (chainHarness)
+        {
+            var chainWf = JobWorkflow
+                .Named("harness-dl-pre-exec")
+                .Deadline(TimeSpan.FromSeconds(30))
+                .Start(new ReserveArgs("ord-pre"), new JobOptions { Retries = 0 });
+            chainWf
+                .Root.Named("reserve")
+                .CompensateWith(new UndoReserveArgs("ord-pre"), new JobCompensationOptions { Retries = 0 })
+                .Then(new CaptureArgs("ord-pre"), new JobOptions { Retries = 0 })
+                .Named("capture");
+
+            var chainId = await chainHarness.Scheduler.EnqueueAsync(chainWf.Build(), AbortToken);
+            await chainHarness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+            chainHarness.InvocationCount("reserve").Should().Be(1);
+            chainHarness.InvocationCount("capture").Should().Be(0);
+            var chainRun = await chainHarness.GetWorkflowAsync(chainId, AbortToken);
+            chainRun!.Status.Should().Be(JobWorkflowStatus.Compensated);
+            chainRun.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+            chainHarness.GetCompensationOrder(chainId).Should().Equal("orders.release-stock");
+        }
+
+        // 2. Retry-backoff deadline settlement: attempt 1 fails and schedules an in-process retry; advancing the clock
+        // past DeadlineAt during retry backoff settles the step Cancelled without invoking attempt 2.
+        var attempts = 0;
+        JobWorkflowTestHarness? retryHarness = null;
+        retryHarness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (_, _) =>
+            {
+                attempts++;
+                // Advance past the 2-second deadline right before throwing so the retry-backoff renewal sees
+                // DeadlineExpired immediately after the 1-second retry delay without invoking attempt 2.
+                retryHarness!.Clock.Advance(TimeSpan.FromSeconds(3));
+                throw new InvalidOperationException("transient-failure");
+            })
+            .Build();
+
+        await using (retryHarness)
+        {
+            var retryWf = JobWorkflow
+                .Named("harness-dl-retry-backoff")
+                .Deadline(TimeSpan.FromSeconds(2))
+                .Start(new ReserveArgs("ord-retry"), new JobOptions { Retries = 2, RetryIntervals = [1] });
+            retryWf.Root.Named("retry-step");
+
+            var retryId = await retryHarness.Scheduler.EnqueueAsync(retryWf.Build(), AbortToken);
+            await retryHarness.RunUntilIdleAsync(cancellationToken: AbortToken);
+            await retryHarness.AdvanceClockAsync(TimeSpan.FromSeconds(2), cancellationToken: AbortToken);
+
+            attempts.Should().Be(1);
+            var retryRun = await retryHarness.GetWorkflowAsync(retryId, AbortToken);
+            retryRun!.Status.Should().Be(JobWorkflowStatus.Failed);
+            retryRun.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+        }
+    }
 }

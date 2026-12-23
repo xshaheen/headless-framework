@@ -458,29 +458,31 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             bool claimed;
             RowLeaseSnapshot granted;
             HashSet<Guid>? claimedIds = null;
+            var claimNow = now;
             if (timeJob.WorkflowId is not null || JobContract.IsWorkflowWaitFunction(timeJob.Function))
             {
                 lock (_keyedOperations)
                 {
-                    claimed = _TryQueueSingleTimeJob(timeJob, now, out granted);
+                    claimNow = _timeProvider.GetUtcNow();
+                    claimed = _TryQueueSingleTimeJob(timeJob, claimNow, out granted);
                     if (claimed)
                     {
-                        claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, now);
+                        claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, claimNow);
                     }
                 }
             }
             else
             {
-                claimed = _TryQueueSingleTimeJob(timeJob, now, out granted);
+                claimed = _TryQueueSingleTimeJob(timeJob, claimNow, out granted);
                 if (claimed)
                 {
-                    claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, now);
+                    claimedIds = _ClaimIdleDescendants(timeJob.Id, granted, claimNow);
                 }
             }
 
             if (claimed && claimedIds is not null)
             {
-                timeJob.UpdatedAt = now;
+                timeJob.UpdatedAt = claimNow;
                 timeJob.ChangedAt = _NextChangeMarker();
                 timeJob.Lease = granted;
                 timeJob.Status = JobStatus.Queued;
@@ -679,10 +681,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 lock (_keyedOperations)
                 {
-                    updatedTicker = _TryQueueTimedOutSingleTimeJob(job, fallbackThreshold, now, out granted);
+                    var claimNow = _timeProvider.GetUtcNow();
+                    updatedTicker = _TryQueueTimedOutSingleTimeJob(
+                        job,
+                        claimNow.UtcDateTime.AddSeconds(-1),
+                        claimNow,
+                        out granted
+                    );
                     if (updatedTicker is not null)
                     {
-                        claimedIds = _ClaimIdleDescendants(job.Id, granted, now);
+                        claimedIds = _ClaimIdleDescendants(job.Id, granted, claimNow);
                     }
                 }
             }
@@ -2600,10 +2608,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 lock (_keyedOperations)
                 {
-                    updatedTicker = _TryAcquireImmediateSingleTimeJob(id, status, now, out granted);
+                    var claimNow = _timeProvider.GetUtcNow();
+                    updatedTicker = _TryAcquireImmediateSingleTimeJob(id, status, claimNow, out granted);
                     if (updatedTicker is not null)
                     {
-                        claimedIds = _ClaimIdleDescendants(id, granted, now);
+                        claimedIds = _ClaimIdleDescendants(id, granted, claimNow);
                     }
                 }
             }

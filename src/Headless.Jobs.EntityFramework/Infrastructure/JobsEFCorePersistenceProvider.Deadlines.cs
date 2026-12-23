@@ -17,7 +17,6 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     where TCronJob : CronJobEntity, new()
 {
     private const int _MaxBackedOffDeadlinePeekScan = 64;
-    private const int _MaxPortableDeadlinePages = 4;
 
     private static readonly string _ActiveLeaseStateLiteral = ((short)RowLeaseState.Active).ToString(
         CultureInfo.InvariantCulture
@@ -79,36 +78,20 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     var dbContext = attempt.DbContext;
                     var provider = dbContext.Database.ProviderName;
 
-                    List<Guid> candidateIds;
-                    if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
+                    var candidateIds = provider switch
                     {
-                        candidateIds = await _SelectExpiredCompletionCandidatesPostgreSqlAsync(
+                        JobsSqlDialects.PostgreSql => await _SelectExpiredCompletionCandidatesPostgreSqlAsync(
                                 dbContext,
                                 maxBatchSize,
                                 ct
                             )
-                            .ConfigureAwait(false);
-                    }
-                    else if (
-                        string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal)
-                    )
-                    {
-                        candidateIds = await _SelectExpiredCompletionCandidatesSqlServerAsync(
-                                dbContext,
-                                maxBatchSize,
-                                ct
-                            )
-                            .ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        candidateIds = await _SelectExpiredCompletionCandidatesPortableAsync(
-                                dbContext,
-                                maxBatchSize,
-                                ct
-                            )
-                            .ConfigureAwait(false);
-                    }
+                            .ConfigureAwait(false),
+                        "Microsoft.EntityFrameworkCore.SqlServer" =>
+                            await _SelectExpiredCompletionCandidatesSqlServerAsync(dbContext, maxBatchSize, ct)
+                                .ConfigureAwait(false),
+                        _ => await _SelectExpiredCompletionCandidatesPortableAsync(dbContext, maxBatchSize, ct)
+                            .ConfigureAwait(false),
+                    };
 
                     if (candidateIds.Count == 0)
                     {
@@ -132,12 +115,23 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         JobContract.WorkflowCompletionFunction
                     );
 
-                    var execNowSql = set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime));
-                    var wfNowSql = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal)
-                        ? JobsRowSet
-                            .For<JobWorkflowInstanceEntity>(dbContext)
-                            .DatabaseNowSql(nameof(JobWorkflowInstanceEntity.DeadlineAt))
-                        : SqlDialectTokens.Now;
+                    string execNowSql;
+                    string wfNowSql;
+                    if (string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal))
+                    {
+                        var sqliteNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                        execNowSql = set.Parameter(nameof(TimeJobEntity.ExecutionTime), sqliteNow.UtcDateTime);
+                        wfNowSql = set.Parameter<JobWorkflowInstanceEntity>(
+                            dbContext,
+                            nameof(JobWorkflowInstanceEntity.DeadlineAt),
+                            sqliteNow
+                        );
+                    }
+                    else
+                    {
+                        execNowSql = set.DatabaseNowSql(nameof(TimeJobEntity.ExecutionTime));
+                        wfNowSql = SqlDialectTokens.Now;
+                    }
                     var wfHint = string.Equals(
                         provider,
                         "Microsoft.EntityFrameworkCore.SqlServer",
@@ -454,14 +448,13 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     INNER JOIN {tj.Table} AS t
                         ON t.{tj.WorkflowId} = wf.{wf.Id}
                        AND t.{tj.Function} = @completionFunction
-                    CROSS JOIN clock
                     WHERE wf.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
                       AND wf.{wf.EndReason} IS NULL
                       AND wf.{wf.DeadlineAt} IS NOT NULL
                       AND (t.{tj.Status} = '{nameof(JobStatus.Idle)}'
                            OR (t.{tj.Status} = '{nameof(JobStatus.Queued)}'
-                               AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > clock.now)))
-                      AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= clock.now)
+                               AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > (SELECT now FROM clock))))
+                      AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= (SELECT now FROM clock))
                     ORDER BY wf.{wf.DeadlineAt}, wf.{wf.Id}
                     LIMIT 1
                 ),
@@ -473,18 +466,17 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         INNER JOIN {tj.Table} AS t2
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
                            AND t2.{tj.Function} = @completionFunction
-                        CROSS JOIN clock
-                        WHERE ((SELECT due FROM ready) IS NULL OR (SELECT due FROM ready) > clock.now)
+                        WHERE ((SELECT due FROM ready) IS NULL OR (SELECT due FROM ready) > (SELECT now FROM clock))
                           AND wf2.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
                           AND wf2.{wf.EndReason} IS NULL
                           AND wf2.{wf.DeadlineAt} IS NOT NULL
                           AND ((SELECT due FROM ready) IS NULL OR wf2.{wf.DeadlineAt} < (SELECT due FROM ready))
                           AND (t2.{tj.Status} = '{nameof(JobStatus.Idle)}'
                                OR (t2.{tj.Status} = '{nameof(JobStatus.Queued)}'
-                                   AND NOT (t2.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t2.{tj.Lease.ExpiresAt} > clock.now)))
+                                   AND NOT (t2.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t2.{tj.Lease.ExpiresAt} > (SELECT now FROM clock))))
                           AND t2.{tj.RetryCount} > 0
                           AND t2.{tj.ExecutionTime} IS NOT NULL
-                          AND t2.{tj.ExecutionTime} > clock.now
+                          AND t2.{tj.ExecutionTime} > (SELECT now FROM clock)
                         ORDER BY wf2.{wf.DeadlineAt}, wf2.{wf.Id}
                         LIMIT {scanLimit}
                     ) AS sub
@@ -547,8 +539,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 DECLARE @backedOffDue datetimeoffset(7) = NULL;
 
                 SELECT TOP (1) @readyDue = wf.{wf.DeadlineAt}
-                FROM {wf.Table} AS wf
-                INNER JOIN {tj.Table} AS t
+                FROM {wf.Table} AS wf WITH (READPAST)
+                INNER JOIN {tj.Table} AS t WITH (READPAST)
                     ON t.{tj.WorkflowId} = wf.{wf.Id}
                    AND t.{tj.Function} = @completionFunction
                 WHERE wf.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
@@ -571,8 +563,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     )
                     FROM (
                         SELECT TOP ({scanLimit}) wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ExecutionTime} AS execution_time
-                        FROM {wf.Table} AS wf2
-                        INNER JOIN {tj.Table} AS t2
+                        FROM {wf.Table} AS wf2 WITH (READPAST)
+                        INNER JOIN {tj.Table} AS t2 WITH (READPAST)
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
                            AND t2.{tj.Function} = @completionFunction
                         WHERE wf2.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
@@ -625,140 +617,96 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        DateTime? earliestWakeUtc = null;
-        DateTimeOffset? cursorDeadline = null;
-        Guid? cursorId = null;
+        var nowUtc = now.UtcDateTime;
 
-        for (var page = 0; page < _MaxPortableDeadlinePages; page++)
+        // Filter ready completion rows in SQL so backed-off peers never starve ready deadlines regardless of count.
+        // Lease.ExpiresAt is an unconverted DateTimeOffset? on SQLite and cannot be compared in LINQ, so active-queued
+        // leases are filtered in C# over the small ordered slice.
+        var readyCandidates = await (
+            from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
+            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            where
+                wf.Status == JobWorkflowStatus.Running
+                && wf.EndReason == null
+                && wf.DeadlineAt != null
+                && comp.Function == JobContract.WorkflowCompletionFunction
+                && (comp.Status == JobStatus.Idle || comp.Status == JobStatus.Queued)
+                && (comp.RetryCount == 0 || comp.ExecutionTime == null || comp.ExecutionTime <= nowUtc)
+            orderby wf.DeadlineAt, wf.Id
+            select new
+            {
+                DeadlineAt = wf.DeadlineAt!.Value,
+                comp.Status,
+                LeaseState = comp.Lease.State,
+                LeaseExpiresAt = comp.Lease.ExpiresAt,
+            }
+        )
+            .Take(_MaxBackedOffDeadlinePeekScan)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        DateTimeOffset? readyDue = null;
+        foreach (var candidate in readyCandidates)
         {
-            var query = dbContext
-                .Set<JobWorkflowInstanceEntity>()
-                .AsNoTracking()
-                .Where(x => x.Status == JobWorkflowStatus.Running && x.EndReason == null && x.DeadlineAt != null);
-
-            if (cursorDeadline is { } afterDeadline && cursorId is { } afterId)
+            if (
+                candidate.Status == JobStatus.Idle
+                || !(candidate.LeaseState == RowLeaseState.Active && candidate.LeaseExpiresAt > now)
+            )
             {
-                query = query.Where(x =>
-                    x.DeadlineAt > afterDeadline || (x.DeadlineAt == afterDeadline && x.Id.CompareTo(afterId) > 0)
-                );
-            }
-
-            var candidates = await query
-                .OrderBy(x => x.DeadlineAt)
-                .ThenBy(x => x.Id)
-                .Take(_MaxBackedOffDeadlinePeekScan)
-                .Select(x => new { x.Id, DeadlineAt = x.DeadlineAt!.Value })
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            if (candidates.Length == 0)
-            {
+                readyDue = candidate.DeadlineAt;
                 break;
             }
-
-            var candidateIds = candidates.Select(static c => c.Id).ToArray();
-            var completions = await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .Where(x =>
-                    x.WorkflowId != null
-                    && ((IEnumerable<Guid>)candidateIds).Contains(x.WorkflowId.Value)
-                    && x.Function == JobContract.WorkflowCompletionFunction
-                )
-                .Select(x => new
-                {
-                    WorkflowId = x.WorkflowId!.Value,
-                    x.Status,
-                    x.RetryCount,
-                    x.ExecutionTime,
-                    LeaseState = x.Lease.State,
-                    LeaseExpiresAt = x.Lease.ExpiresAt,
-                })
-                .ToDictionaryAsync(x => x.WorkflowId, cancellationToken)
-                .ConfigureAwait(false);
-
-            foreach (var candidate in candidates)
-            {
-                if (earliestWakeUtc is { } currentBest && candidate.DeadlineAt.UtcDateTime >= currentBest)
-                {
-                    return new WorkflowDeadlinePeek
-                    {
-                        StoreUtcNow = now.UtcDateTime,
-                        NextWakeUtc = earliestWakeUtc,
-                        HasDueExpired = false,
-                    };
-                }
-
-                if (!completions.TryGetValue(candidate.Id, out var comp))
-                {
-                    continue;
-                }
-
-                var claimable =
-                    comp.Status == JobStatus.Idle
-                    || (
-                        comp.Status == JobStatus.Queued
-                        && !(comp.LeaseState == RowLeaseState.Active && comp.LeaseExpiresAt > now)
-                    );
-                if (!claimable)
-                {
-                    continue;
-                }
-
-                var backedOff = comp.RetryCount > 0 && comp.ExecutionTime is { } retryDue && retryDue > now.UtcDateTime;
-
-                if (!backedOff)
-                {
-                    if (candidate.DeadlineAt <= now)
-                    {
-                        return new WorkflowDeadlinePeek
-                        {
-                            StoreUtcNow = now.UtcDateTime,
-                            NextWakeUtc = now.UtcDateTime,
-                            HasDueExpired = true,
-                        };
-                    }
-
-                    var candidateUtc = candidate.DeadlineAt.UtcDateTime;
-                    if (earliestWakeUtc is null || candidateUtc < earliestWakeUtc.Value)
-                    {
-                        earliestWakeUtc = candidateUtc;
-                    }
-
-                    return new WorkflowDeadlinePeek
-                    {
-                        StoreUtcNow = now.UtcDateTime,
-                        NextWakeUtc = earliestWakeUtc,
-                        HasDueExpired = false,
-                    };
-                }
-
-                var effectiveUtc =
-                    comp.ExecutionTime!.Value > candidate.DeadlineAt.UtcDateTime
-                        ? comp.ExecutionTime.Value
-                        : candidate.DeadlineAt.UtcDateTime;
-                if (earliestWakeUtc is null || effectiveUtc < earliestWakeUtc.Value)
-                {
-                    earliestWakeUtc = effectiveUtc;
-                }
-            }
-
-            if (candidates.Length < _MaxBackedOffDeadlinePeekScan)
-            {
-                break;
-            }
-
-            var last = candidates[^1];
-            cursorDeadline = last.DeadlineAt;
-            cursorId = last.Id;
         }
 
-        return new WorkflowDeadlinePeek
+        if (readyDue is { } ready && ready <= now)
         {
-            StoreUtcNow = now.UtcDateTime,
-            NextWakeUtc = earliestWakeUtc,
-            HasDueExpired = false,
-        };
+            return _BuildDeadlinePeek(now, ready, backedOffDue: null);
+        }
+
+        var backedOffRows = await (
+            from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
+            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            where
+                wf.Status == JobWorkflowStatus.Running
+                && wf.EndReason == null
+                && wf.DeadlineAt != null
+                && (readyDue == null || wf.DeadlineAt < readyDue)
+                && comp.Function == JobContract.WorkflowCompletionFunction
+                && (comp.Status == JobStatus.Idle || comp.Status == JobStatus.Queued)
+                && comp.RetryCount > 0
+                && comp.ExecutionTime != null
+                && comp.ExecutionTime > nowUtc
+            orderby wf.DeadlineAt, wf.Id
+            select new
+            {
+                DeadlineAt = wf.DeadlineAt!.Value,
+                ExecutionTime = comp.ExecutionTime!.Value,
+                comp.Status,
+                LeaseState = comp.Lease.State,
+                LeaseExpiresAt = comp.Lease.ExpiresAt,
+            }
+        )
+            .Take(_MaxBackedOffDeadlinePeekScan)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        DateTimeOffset? backedOffDue = null;
+        foreach (var row in backedOffRows)
+        {
+            if (row.Status == JobStatus.Queued && row.LeaseState == RowLeaseState.Active && row.LeaseExpiresAt > now)
+            {
+                continue;
+            }
+
+            var execOffset = new DateTimeOffset(DateTime.SpecifyKind(row.ExecutionTime, DateTimeKind.Utc));
+            var effective = execOffset > row.DeadlineAt ? execOffset : row.DeadlineAt;
+            if (backedOffDue is null || effective < backedOffDue.Value)
+            {
+                backedOffDue = effective;
+            }
+        }
+
+        return _BuildDeadlinePeek(now, readyDue, backedOffDue);
     }
 
     private static WorkflowDeadlinePeek _BuildDeadlinePeek(
@@ -811,15 +759,14 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             INNER JOIN {tj.Table} AS t
                 ON t.{tj.WorkflowId} = wf.{wf.Id}
                AND t.{tj.Function} = @completionFunction
-            CROSS JOIN clock
             WHERE wf.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
               AND wf.{wf.EndReason} IS NULL
               AND wf.{wf.DeadlineAt} IS NOT NULL
-              AND wf.{wf.DeadlineAt} <= clock.now
+              AND wf.{wf.DeadlineAt} <= (SELECT now FROM clock)
               AND (t.{tj.Status} = '{nameof(JobStatus.Idle)}'
                    OR (t.{tj.Status} = '{nameof(JobStatus.Queued)}'
-                       AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > clock.now)))
-              AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= clock.now)
+                       AND NOT (t.{tj.Lease.State} = {_ActiveLeaseStateLiteral} AND t.{tj.Lease.ExpiresAt} > (SELECT now FROM clock))))
+              AND (t.{tj.RetryCount} = 0 OR t.{tj.ExecutionTime} IS NULL OR t.{tj.ExecutionTime} <= (SELECT now FROM clock))
             ORDER BY wf.{wf.DeadlineAt}, wf.{wf.Id}
             LIMIT @limit
             FOR UPDATE OF t SKIP LOCKED;
@@ -855,8 +802,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             DECLARE @now datetimeoffset(7) = TODATETIMEOFFSET(SYSUTCDATETIME(), 0);
             DECLARE @nowUtc datetime2(7) = CAST(@now AS datetime2(7));
             SELECT TOP (@limit) t.{tj.Id}
-            FROM {wf.Table} AS wf
-            INNER JOIN {tj.Table} AS t WITH (UPDLOCK, READPAST, ROWLOCK)
+            FROM {wf.Table} AS wf WITH (READPAST, READCOMMITTEDLOCK)
+            INNER JOIN {tj.Table} AS t WITH (UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK)
                 ON t.{tj.WorkflowId} = wf.{wf.Id}
                AND t.{tj.Function} = @completionFunction
             WHERE wf.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
@@ -890,104 +837,47 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     )
     {
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
-        var pageSize = Math.Max(maxBatchSize, _MaxBackedOffDeadlinePeekScan);
-        var selected = new List<Guid>(Math.Min(maxBatchSize, 64));
-        DateTimeOffset? cursorDeadline = null;
-        Guid? cursorId = null;
+        var nowUtc = now.UtcDateTime;
+        var scanLimit = Math.Max(maxBatchSize * 2, _MaxBackedOffDeadlinePeekScan);
 
-        for (var page = 0; page < _MaxPortableDeadlinePages && selected.Count < maxBatchSize; page++)
+        var rows = await (
+            from wf in dbContext.Set<JobWorkflowInstanceEntity>().AsNoTracking()
+            join comp in dbContext.Set<TTimeJob>().AsNoTracking() on (Guid?)wf.Id equals comp.WorkflowId
+            where
+                wf.Status == JobWorkflowStatus.Running
+                && wf.EndReason == null
+                && wf.DeadlineAt != null
+                && wf.DeadlineAt <= now
+                && comp.Function == JobContract.WorkflowCompletionFunction
+                && (comp.Status == JobStatus.Idle || comp.Status == JobStatus.Queued)
+                && (comp.RetryCount == 0 || comp.ExecutionTime == null || comp.ExecutionTime <= nowUtc)
+            orderby wf.DeadlineAt, wf.Id
+            select new
+            {
+                comp.Id,
+                comp.Status,
+                LeaseState = comp.Lease.State,
+                LeaseExpiresAt = comp.Lease.ExpiresAt,
+            }
+        )
+            .Take(scanLimit)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var selected = new List<Guid>(Math.Min(maxBatchSize, rows.Length));
+        foreach (var row in rows)
         {
-            var query = dbContext
-                .Set<JobWorkflowInstanceEntity>()
-                .AsNoTracking()
-                .Where(x =>
-                    x.Status == JobWorkflowStatus.Running
-                    && x.EndReason == null
-                    && x.DeadlineAt != null
-                    && x.DeadlineAt <= now
-                );
-
-            if (cursorDeadline is { } afterDeadline && cursorId is { } afterId)
-            {
-                query = query.Where(x =>
-                    x.DeadlineAt > afterDeadline || (x.DeadlineAt == afterDeadline && x.Id.CompareTo(afterId) > 0)
-                );
-            }
-
-            var candidates = await query
-                .OrderBy(x => x.DeadlineAt)
-                .ThenBy(x => x.Id)
-                .Take(pageSize)
-                .Select(x => new { x.Id, DeadlineAt = x.DeadlineAt!.Value })
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            if (candidates.Length == 0)
+            if (selected.Count >= maxBatchSize)
             {
                 break;
             }
 
-            var candidateIds = candidates.Select(static c => c.Id).ToArray();
-            var completions = await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .Where(x =>
-                    x.WorkflowId != null
-                    && ((IEnumerable<Guid>)candidateIds).Contains(x.WorkflowId.Value)
-                    && x.Function == JobContract.WorkflowCompletionFunction
-                )
-                .Select(x => new
-                {
-                    x.Id,
-                    WorkflowId = x.WorkflowId!.Value,
-                    x.Status,
-                    x.RetryCount,
-                    x.ExecutionTime,
-                    LeaseState = x.Lease.State,
-                    LeaseExpiresAt = x.Lease.ExpiresAt,
-                })
-                .ToDictionaryAsync(x => x.WorkflowId, cancellationToken)
-                .ConfigureAwait(false);
-
-            foreach (var candidate in candidates)
+            if (row.Status == JobStatus.Queued && row.LeaseState == RowLeaseState.Active && row.LeaseExpiresAt > now)
             {
-                if (selected.Count >= maxBatchSize)
-                {
-                    break;
-                }
-
-                if (!completions.TryGetValue(candidate.Id, out var comp))
-                {
-                    continue;
-                }
-
-                var claimable =
-                    comp.Status == JobStatus.Idle
-                    || (
-                        comp.Status == JobStatus.Queued
-                        && !(comp.LeaseState == RowLeaseState.Active && comp.LeaseExpiresAt > now)
-                    );
-                if (!claimable)
-                {
-                    continue;
-                }
-
-                if (comp.RetryCount > 0 && comp.ExecutionTime is { } retryDue && retryDue > now.UtcDateTime)
-                {
-                    continue;
-                }
-
-                selected.Add(comp.Id);
+                continue;
             }
 
-            if (candidates.Length < pageSize)
-            {
-                break;
-            }
-
-            var last = candidates[^1];
-            cursorDeadline = last.DeadlineAt;
-            cursorId = last.Id;
+            selected.Add(row.Id);
         }
 
         return selected;

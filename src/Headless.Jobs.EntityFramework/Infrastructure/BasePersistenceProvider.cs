@@ -1100,7 +1100,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                             x =>
                                 x.Status == JobStatus.Idle
                                 && (x.BusinessKey == null || x.Lease.State != RowLeaseState.Active)
-                                    ? DateTime.UtcNow
+                                    ? storeNow
                                     : x.ExecutedAt
                         )
                         .SetProperty(
@@ -3933,7 +3933,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 )
             );
             var tokens = $"({tokenPairs}) AND ({backoffColumn} IS NULL OR {backoffColumn} <= {backoffNow})";
-            if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext) is { } deadlineGate)
+            if (WorkflowDeadlineGateSql.BuildForRowSet(set, dbContext, TimeProvider.GetUtcNow()) is { } deadlineGate)
             {
                 tokens += $" AND {deadlineGate}";
             }
@@ -3980,6 +3980,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 owner,
                 LeaseDuration,
                 MaxChainDepth,
+                sqliteStoreNow: TimeProvider.GetUtcNow(),
                 cancellationToken: cancellationToken
             )
             .ConfigureAwait(false);
@@ -4077,7 +4078,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                 // Renewal slides a RUNNING lease only: a claimed row that has not started would read as "lease held"
                 // and suppress cancel-on-loss, so the renewal's own fence requires InProgress. Each attempt re-evaluates
-                // the generation fence, database clock, cancellation grace, and compensation attempt timeout in SQL.
+                // the generation fence, database clock, cancellation grace, compensation attempt timeout, and workflow
+                // deadline in SQL.
                 var renewed = await JobsClaimedWrite
                     .RenewRunningAsync<TTimeJob>(
                         JobsSqlDialects.Resolve(dbContext),
@@ -4086,7 +4088,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         LeaseDuration,
                         readCancellation: true,
                         ct,
-                        workflowCancellationGrace: WorkflowCancellationGrace
+                        workflowCancellationGrace: WorkflowCancellationGrace,
+                        sqliteStoreNow: TimeProvider.GetUtcNow()
                     )
                     .ConfigureAwait(false);
 

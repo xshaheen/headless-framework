@@ -1279,6 +1279,14 @@ internal sealed class JobsExecutionTaskHandler
                                                 error: null,
                                                 duration: null
                                             );
+                                            _cancellationRegistry.TrySignalDurableCancellation(
+                                                cancellationRegistration
+                                            );
+                                        }
+                                        else
+                                        {
+                                            context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
+                                            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
                                         }
 
                                         throw new OperationCanceledException(cancellationTokenSource.Token);
@@ -1318,7 +1326,9 @@ internal sealed class JobsExecutionTaskHandler
                                     _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
                                 },
                                 declaredDecisionPaths: context.DeclaredDecisionPaths,
-                                isCompensationJob: context.IsCompensationJob
+                                isCompensationJob: context.IsCompensationJob,
+                                onDeadlineExpired: () =>
+                                    _cancellationRegistry.TrySignalDurableCancellation(cancellationRegistration)
                             );
                             lastAttemptState = attemptState;
 
@@ -1382,25 +1392,72 @@ internal sealed class JobsExecutionTaskHandler
                                     }
 
                                     _lifecycleHook?.OnBeforeStaticCompensationArm(attemptContext);
-                                    var armed = await _internalJobsManager
+                                    var armOutcome = await _internalJobsManager
                                         .ArmStaticCompensationAsync(context, token)
                                         .ConfigureAwait(false);
-                                    if (!armed)
+                                    if (
+                                        armOutcome
+                                        is not (
+                                            JobCompensationArmOutcome.Armed
+                                            or JobCompensationArmOutcome.AlreadyArmed
+                                        )
+                                    )
                                     {
                                         armingRefused = true;
-                                        var cancelRequested = await _internalJobsManager
-                                            .IsTimeJobCancellationRequestedAsync(context.JobId, CancellationToken.None)
-                                            .ConfigureAwait(false);
-                                        if (cancelRequested == true)
+                                        if (armOutcome == JobCompensationArmOutcome.DeadlineExpired)
                                         {
-                                            _cancellationRegistry.TrySignalDurableCancellation(
-                                                cancellationRegistration
-                                            );
+                                            var settledArmIds = await _internalJobsManager
+                                                .SettleDeadlineExpiredMemberAsync(context, CancellationToken.None)
+                                                .ConfigureAwait(false);
+                                            context.SettledByWorkflowDeadline = true;
+                                            if (Array.IndexOf(settledArmIds, context.JobId) >= 0)
+                                            {
+                                                context.Status = JobStatus.Cancelled;
+                                                jobActivity?.SetTag(
+                                                    "headless.job.final_status",
+                                                    nameof(JobStatus.Cancelled)
+                                                );
+                                                _jobsInstrumentation.LogJobCancelled(
+                                                    context.JobId,
+                                                    context.FunctionName,
+                                                    "Workflow deadline elapsed before compensation arming."
+                                                );
+                                                _metrics.ExecutionCompleted(
+                                                    _functionTags,
+                                                    context.FunctionName,
+                                                    JobStatus.Cancelled,
+                                                    error: null,
+                                                    duration: null
+                                                );
+                                                _cancellationRegistry.TrySignalDurableCancellation(
+                                                    cancellationRegistration
+                                                );
+                                            }
+                                            else
+                                            {
+                                                context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
+                                                _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                            }
                                         }
                                         else
                                         {
-                                            context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
-                                            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                            var cancelRequested = await _internalJobsManager
+                                                .IsTimeJobCancellationRequestedAsync(
+                                                    context.JobId,
+                                                    CancellationToken.None
+                                                )
+                                                .ConfigureAwait(false);
+                                            if (cancelRequested == true)
+                                            {
+                                                _cancellationRegistry.TrySignalDurableCancellation(
+                                                    cancellationRegistration
+                                                );
+                                            }
+                                            else
+                                            {
+                                                context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                                _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                            }
                                         }
 
                                         throw new OperationCanceledException(cancellationTokenSource.Token);
@@ -1567,7 +1624,7 @@ internal sealed class JobsExecutionTaskHandler
                             }
                         },
                         cancellationTokenSource.Token,
-                        isFatal: () => lastAttemptState?.FatalVerdict is not null
+                        isFatal: () => lastAttemptState?.FatalVerdict is not null || context.SettledByWorkflowDeadline
                     )
                     .ConfigureAwait(false);
             }
@@ -1579,6 +1636,12 @@ internal sealed class JobsExecutionTaskHandler
             // is the handler's own and falls through to the failure path once the retry budget is spent.
             catch (OperationCanceledException ex) when (cancellationTokenSource.IsCancellationRequested)
             {
+                if (context.SettledByWorkflowDeadline)
+                {
+                    await stopRenewalAsync().ConfigureAwait(false);
+                    return;
+                }
+
                 if (!executionOwnsRegistration())
                 {
                     // #1/#463: lease loss leaves the row InProgress for recovery and prevents stale writes.
