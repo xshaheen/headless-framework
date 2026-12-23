@@ -209,6 +209,12 @@ public interface ISqlDialect
     /// <summary>Renders <see cref="SqlInsertIfAbsent" />.</summary>
     string Render(SqlInsertIfAbsent statement);
 
+    /// <summary>Renders <see cref="SqlInsertListIfAbsent" />.</summary>
+    /// <exception cref="ArgumentException">
+    /// The list's element type is <see cref="SqlColumnKind.Binary" /> or <see cref="SqlColumnKind.Json" />.
+    /// </exception>
+    string Render(SqlInsertListIfAbsent statement);
+
     /// <summary>Renders <see cref="SqlClaimNext" />.</summary>
     string Render(SqlClaimNext statement);
 

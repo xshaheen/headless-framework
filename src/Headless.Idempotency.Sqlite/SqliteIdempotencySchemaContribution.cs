@@ -113,7 +113,7 @@ internal static class SqliteIdempotencySchemaContribution
                 {t.TenantId} TEXT NOT NULL,
                 {t.Key} TEXT NOT NULL,
                 {t.Tag} TEXT NOT NULL,
-                CONSTRAINT {name("PK_IdempotencyRecordTags")} PRIMARY KEY ({t.TenantId}, {t.Tag}, {t.Key}),
+                CONSTRAINT {t.TagsKeyIndex.Name} PRIMARY KEY ({string.Join(", ", t.TagsKeyIndex.Columns)}),
                 CONSTRAINT {name("FK_IdempotencyRecordTags_Record")} FOREIGN KEY ({t.TenantId}, {t.Key})
                     REFERENCES {t.Table} ({t.TenantId}, {t.Key}) ON DELETE CASCADE
             );

@@ -91,7 +91,7 @@ internal static class PostgreSqlIdempotencySchemaContribution
                 {t.TenantId} varchar({IdempotencyFieldLimits.TenantIdMaxLength}) COLLATE "C" NOT NULL,
                 {t.Key} varchar({IdempotencyFieldLimits.KeyMaxLength}) COLLATE "C" NOT NULL,
                 {t.Tag} varchar({IdempotencyFieldLimits.TagMaxLength}) COLLATE "C" NOT NULL,
-                CONSTRAINT {name("PK_IdempotencyRecordTags")} PRIMARY KEY ({t.TenantId}, {t.Tag}, {t.Key}),
+                CONSTRAINT {t.TagsKeyIndex.Name} PRIMARY KEY ({string.Join(", ", t.TagsKeyIndex.Columns)}),
                 CONSTRAINT {name("FK_IdempotencyRecordTags_Record")} FOREIGN KEY ({t.TenantId}, {t.Key})
                     REFERENCES {t.Table} ({t.TenantId}, {t.Key}) ON DELETE CASCADE
             );

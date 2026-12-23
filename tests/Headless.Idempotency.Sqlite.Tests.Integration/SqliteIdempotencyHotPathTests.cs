@@ -111,6 +111,42 @@ public sealed class SqliteIdempotencyHotPathTests(SqliteIdempotencyFixture fixtu
         commands.Should().Be(1, "ReleaseAsync runs one fenced command");
     }
 
+    [Fact]
+    public async Task should_add_several_tags_in_a_single_insert_command()
+    {
+        // given
+        await using var host = await fixture.CreateHostAsync(cancellationToken: AbortToken);
+        var store = host.Services.GetRequiredService<IIdempotencyRecordStore>();
+        var factory = host.Services.GetRequiredService<IUnitOfWorkFactory>();
+        var key = $"hot-tags-{Guid.NewGuid():N}";
+        var admitted = await host.Operations.AdmitAsync(
+            key,
+            _Fingerprint,
+            leaseDuration: _Lease,
+            retention: _Retention,
+            cancellationToken: AbortToken
+        );
+
+        await using var connection = new CountingSqliteConnection(fixture.ConnectionString);
+        await connection.OpenAsync(AbortToken);
+        await using var unit = await factory.BeginAsync(connection, AbortToken);
+        connection.Reset();
+
+        // when
+        await store.AddTagsAsync(
+            unit,
+            new IdempotencyRecordKey(string.Empty, key),
+            admitted.Generation!.Value,
+            ["order:1", "customer:2", "item:3"],
+            AbortToken
+        );
+        var commands = connection.CommandsCreated;
+        await unit.CompleteAsync(AbortToken);
+
+        // then
+        commands.Should().Be(2, "one command locks and checks the record, and one inserts every tag");
+    }
+
     private sealed class CountingSqliteConnection(string connectionString) : SqliteConnection(connectionString)
     {
         private int _commandsCreated;

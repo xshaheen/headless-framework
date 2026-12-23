@@ -95,6 +95,41 @@ public sealed record SqlInsertIfAbsent(
 );
 
 /// <summary>
+/// Inserts one row per element of a list, only where no row has the key yet, without raising a duplicate-key error for
+/// a key already stored or repeated in the list. It returns no result set; its row count is the number of rows inserted.
+/// </summary>
+/// <remarks>
+/// Bind the list with <see cref="ISqlDialect.AddListParameter{T}" />: one parameter carries it whole, so the statement's
+/// text does not change with the list's length. Transactions that insert overlapping lists can deadlock, so lock what
+/// the lists belong to first, such as their parent row.
+/// </remarks>
+/// <param name="Table">The quoted, qualified table.</param>
+/// <param name="SharedKey">The key columns every inserted row has in common; their parameters supply the values.</param>
+/// <param name="ListKey">The key column that takes one list element per row, and the list parameter it reads.</param>
+/// <param name="ListType">
+/// The storage type of <see cref="ListKey" />'s column. It decides which elements repeat each other, so it must be
+/// <see cref="SqlColumnKind.KeyText" /> for a column compared ordinally.
+/// </param>
+/// <param name="KeyIndex">
+/// The unique index over exactly the shared key and list key columns. SQL Server locks key ranges in the index its
+/// existence check reads, so the statement pins this one: another index would lock keys the list does not name.
+/// </param>
+[PublicAPI]
+public sealed record SqlInsertListIfAbsent(
+    string Table,
+    IReadOnlyList<SqlKeyColumn> SharedKey,
+    SqlKeyColumn ListKey,
+    SqlColumnType ListType,
+    SqlKeyIndex KeyIndex
+);
+
+/// <summary>A unique index a statement reads a key through.</summary>
+/// <param name="Name">The index's quoted name.</param>
+/// <param name="Columns">The index's quoted key columns, in index order.</param>
+[PublicAPI]
+public sealed record SqlKeyIndex(string Name, IReadOnlyList<string> Columns);
+
+/// <summary>
 /// Claims the first row, or the first <c>@BatchSizeParameter</c> rows, matching <see cref="Filter" /> in
 /// <see cref="OrderBy" /> order, skipping rows another transaction has locked instead of waiting, and applies
 /// <see cref="Set" /> to them in the same statement. Its result set holds <see cref="Returning" /> for each claimed

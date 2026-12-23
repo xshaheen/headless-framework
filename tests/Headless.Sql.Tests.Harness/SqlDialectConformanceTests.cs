@@ -631,6 +631,51 @@ public abstract class SqlDialectConformanceTests : TestBase
     }
 
     [Fact]
+    public virtual async Task should_insert_each_absent_key_of_a_list_once_and_keep_the_transaction_usable()
+    {
+        var table = await _CreateTableAsync();
+        var index = Dialect.Quote(Dialect.Name($"UxOwnerKey{Guid.NewGuid():N}"));
+        await _ExecuteAsync($"CREATE UNIQUE INDEX {index} ON {table} ({_Column("Value")}, {_Column("Key")});", _ =>
+        { });
+        var type = SqlColumnType.KeyText(64);
+        var insert = Dialect.Render(
+            new SqlInsertListIfAbsent(
+                table,
+                [new SqlKeyColumn(_Column("Value"), "v")],
+                new SqlKeyColumn(_Column("Key"), "keys"),
+                type,
+                new SqlKeyIndex(index, [_Column("Value"), _Column("Key")])
+            )
+        );
+
+        await using (var connection = await _OpenAsync())
+        {
+            await using var transaction = await connection.BeginTransactionAsync(AbortToken);
+
+            (await insertAsync("a", "b")).Should().Be(2);
+            (await insertAsync("b", "c", "c", "B", "\u0645\"'\\")).Should().Be(3, "b is stored and c repeats");
+            (await insertAsync("a", "c")).Should().Be(0);
+            (await insertAsync()).Should().Be(0, "an empty list has nothing to insert");
+
+            await transaction.CommitAsync(AbortToken);
+
+            async Task<int> insertAsync(params string[] keys)
+            {
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = insert;
+                Dialect.AddParameter(command, "v", SqlColumnType.Int64, 7L);
+                Dialect.AddListParameter(command, "keys", type, keys);
+
+                return await command.ExecuteNonQueryAsync(AbortToken);
+            }
+        }
+
+        (await _KeysAsync(table, "", _ => { })).Should().BeEquivalentTo("a", "b", "c", "B", "\u0645\"'\\");
+        (await _ReadValueAsync(table, "c")).Should().Be(7, "every row takes the shared key");
+    }
+
+    [Fact]
     public virtual async Task should_fail_loudly_once_the_engine_has_doomed_the_callers_transaction()
     {
         var table = await _CreateTableAsync();

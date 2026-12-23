@@ -678,6 +678,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
         public string Render(SqlInsertIfAbsent statement) => inner.Render(statement);
 
+        public string Render(SqlInsertListIfAbsent statement) => inner.Render(statement);
+
         public string Render(SqlClaimNext statement) => inner.Render(statement);
 
         public string Render(SqlDeleteBatch statement) => inner.Render(statement);
