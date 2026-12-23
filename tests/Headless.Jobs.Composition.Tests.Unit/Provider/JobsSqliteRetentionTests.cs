@@ -10,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Provider;
 
@@ -79,6 +80,56 @@ public sealed class JobsSqliteRetentionTests : TestBase
     [Fact]
     public Task an_unpurgeable_workflow_does_not_block_later_expired_workflows() =>
         _RunWorkflowAsync(JobsWorkflowRetentionScenarios.UnpurgeableWorkflowDoesNotBlockLaterExpiredWorkflowsAsync);
+
+    [Fact]
+    public Task a_workflow_purge_batch_stops_when_the_pass_time_budget_elapses()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+        var onDelete = new OnWorkflowInstanceDelete(() => clock.Advance(TimeSpan.FromSeconds(6)));
+
+        return _RunWorkflowAsync(
+            async (backend, cancellationToken) =>
+            {
+                var ids = await _SeedExpiredWorkflowsAsync(backend, count: 3, cancellationToken);
+
+                var result = await backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 10, cancellationToken);
+
+                result.PurgedCount.Should().Be(1);
+                result.PurgedWorkflowIds.Should().Equal(ids[0]);
+                (await backend.Store.GetWorkflowAsync(ids[0], cancellationToken)).Should().BeNull();
+                (await backend.Store.GetWorkflowAsync(ids[1], cancellationToken)).Should().NotBeNull();
+                (await backend.Store.GetWorkflowAsync(ids[2], cancellationToken)).Should().NotBeNull();
+            },
+            interceptor: onDelete,
+            timeProvider: clock
+        );
+    }
+
+    [Fact]
+    public Task a_workflow_purge_batch_aborts_immediately_on_timeout()
+    {
+        var attempts = 0;
+        var onDelete = new OnWorkflowInstanceDelete(() =>
+        {
+            attempts++;
+            throw new TimeoutException("Simulated command timeout.");
+        });
+
+        return _RunWorkflowAsync(
+            async (backend, cancellationToken) =>
+            {
+                var ids = await _SeedExpiredWorkflowsAsync(backend, count: 3, cancellationToken);
+
+                var act = () => backend.Store.PurgeExpiredWorkflowsAsync(maxBatchSize: 10, cancellationToken);
+
+                await act.Should().ThrowAsync<TimeoutException>();
+                attempts.Should().Be(1, "a timeout must abort the pass instead of retrying every remaining candidate");
+                (await backend.Store.GetWorkflowAsync(ids[0], cancellationToken)).Should().NotBeNull();
+                (await backend.Store.GetWorkflowAsync(ids[1], cancellationToken)).Should().NotBeNull();
+            },
+            interceptor: onDelete
+        );
+    }
 
     [Fact]
     public Task a_job_that_ran_again_after_the_purge_read_it_is_kept()
@@ -186,7 +237,90 @@ public sealed class JobsSqliteRetentionTests : TestBase
         );
     }
 
-    private static async Task _RunWorkflowAsync(Func<IJobsWorkflowRetentionBackend, CancellationToken, Task> scenario)
+    private static async Task<Guid[]> _SeedExpiredWorkflowsAsync(
+        IJobsWorkflowRetentionBackend backend,
+        int count,
+        CancellationToken cancellationToken
+    )
+    {
+        var ids = new Guid[count];
+        for (var i = 0; i < count; i++)
+        {
+            var id = Guid.NewGuid();
+            ids[i] = id;
+            var root = new TimeJobEntity
+            {
+                Id = id,
+                WorkflowId = id,
+                Function = "orders.start",
+                Status = JobStatus.Succeeded,
+                ExecutedAt = backend.Now.AddHours(-3),
+                CreatedAt = backend.Now.AddHours(-3),
+                UpdatedAt = backend.Now.AddHours(-3),
+            };
+            var completion = new TimeJobEntity
+            {
+                Id = Guid.NewGuid(),
+                WorkflowId = id,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                ExecutedAt = backend.Now.AddHours(-3),
+                CreatedAt = backend.Now.AddHours(-3),
+                UpdatedAt = backend.Now.AddHours(-3),
+            };
+            await backend.Store.AddWorkflowAsync(
+                new JobWorkflowInstanceEntity
+                {
+                    Id = id,
+                    Name = $"wf-budget-{i}",
+                    RootFunction = "orders.start",
+                    Status = JobWorkflowStatus.Succeeded,
+                    RetentionSeconds = 3600,
+                    CreatedAt = backend.Now.AddHours(-3),
+                    CompletedAt = backend.Now.AddHours(-3),
+                    PurgeAfter = backend.Now.AddMinutes(-(count - i) * 10),
+                    ChangedAt = backend.Now.UtcDateTime,
+                },
+                root,
+                completion,
+                [],
+                seeder: null,
+                cancellationToken
+            );
+        }
+
+        return ids;
+    }
+
+    private sealed class OnWorkflowInstanceDelete(Action callback) : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                command.CommandText.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+                && (
+                    command.CommandText.Contains("WorkflowInstances", StringComparison.OrdinalIgnoreCase)
+                    || command.CommandText.Contains("workflow_instances", StringComparison.OrdinalIgnoreCase)
+                )
+            )
+            {
+                callback();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private static async Task _RunWorkflowAsync(
+        Func<IJobsWorkflowRetentionBackend, CancellationToken, Task> scenario,
+        IInterceptor? interceptor = null,
+        TimeProvider? timeProvider = null
+    )
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");
         await connection.OpenAsync(AbortToken);
@@ -196,9 +330,14 @@ public sealed class JobsSqliteRetentionTests : TestBase
         services.AddHeadlessJobs(jobs =>
             jobs.UseEntityFramework(ef =>
                 ef.UsePortableClaims(SqliteDialect.Instance)
-                    .UseJobsDbContext<JobsDbContext>(db => _Configure(db, connection, interceptor: null))
+                    .UseJobsDbContext<JobsDbContext>(db => _Configure(db, connection, interceptor))
             )
         );
+        if (timeProvider is not null)
+        {
+            services.AddSingleton(timeProvider);
+        }
+
         services.AddSingleton<IJobsOwnerIdentity, TestOwnerIdentity>();
         await using var provider = services.BuildServiceProvider();
         await using (
@@ -213,7 +352,8 @@ public sealed class JobsSqliteRetentionTests : TestBase
         await scenario(
             new Backend(
                 provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>(),
-                provider.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+                provider.GetRequiredService<IDbContextFactory<JobsDbContext>>(),
+                timeProvider
             ),
             AbortToken
         );
@@ -240,13 +380,14 @@ public sealed class JobsSqliteRetentionTests : TestBase
 
     private sealed class Backend(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
-        IDbContextFactory<JobsDbContext> dbContextFactory
+        IDbContextFactory<JobsDbContext> dbContextFactory,
+        TimeProvider? timeProvider = null
     ) : IJobsRetentionBackend, IJobsWorkflowRetentionBackend
     {
         public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> Store => store;
 
-        // wall-clock: SQLite's own clock decides what expired, and seeded ages are hours away from every window.
-        public DateTimeOffset Now { get; } = DateTimeOffset.UtcNow;
+        // wall-clock: SQLite's own clock decides what expired when no fake clock is supplied, and seeded ages are hours away from every window.
+        public DateTimeOffset Now { get; } = timeProvider?.GetUtcNow() ?? DateTimeOffset.UtcNow;
 
         public bool SupportsSignals => false;
 

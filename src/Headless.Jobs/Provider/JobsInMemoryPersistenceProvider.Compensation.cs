@@ -1363,7 +1363,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             };
         }
 
-        // Outside _keyedOperations: _attemptsLock is never taken while holding _keyedOperations.
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
         if (attemptsToClose is not null)
         {
             foreach (var (jobId, holder, end) in attemptsToClose)

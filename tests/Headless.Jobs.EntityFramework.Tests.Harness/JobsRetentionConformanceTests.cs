@@ -15,6 +15,8 @@ namespace Tests;
 public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
+    protected TFixture Fixture => fixture;
+
     [Fact]
     public virtual Task a_finished_job_is_deleted_past_the_window_of_its_own_status() =>
         _RunAsync(JobsRetentionScenarios.DeletesEachStatusPastItsOwnWindowAsync);

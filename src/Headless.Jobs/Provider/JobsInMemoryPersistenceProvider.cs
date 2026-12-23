@@ -3796,7 +3796,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             count = _RemoveTimeJobsLocked(jobIds, out removedIds);
         }
 
-        // Outside _keyedOperations: _attemptsLock is never taken while holding _keyedOperations.
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
         if (removedIds is not null)
         {
             for (var i = 0; i < removedIds.Count; i++)

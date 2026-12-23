@@ -2023,8 +2023,19 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         (DateTimeOffset PurgeAfter, Guid Id)? cursor = null;
         var maxScanned = (int)Math.Clamp((long)maxBatchSize * 4, 200, int.MaxValue);
         var scanned = 0;
+        var attempted = 0;
+        var passStarted = TimeProvider.GetTimestamp();
+        var budgetExceeded = false;
 
-        while (purgedIds.Count < maxBatchSize && scanned < maxScanned)
+        while (
+            purgedIds.Count < maxBatchSize
+            && scanned < maxScanned
+            && !budgetExceeded
+            && (
+                attempted == 0
+                || TimeProvider.GetElapsedTime(passStarted) < JobValueLimits.DefaultWorkflowPurgePassTimeBudget
+            )
+        )
         {
             var pageSize = Math.Min(maxBatchSize - purgedIds.Count, maxScanned - scanned);
             var candidates = await _SelectExpiredWorkflowCandidatesAsync(cursor, pageSize, cancellationToken)
@@ -2039,6 +2050,16 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
             for (var i = 0; i < candidates.Count && purgedIds.Count < maxBatchSize; i++)
             {
+                if (
+                    attempted > 0
+                    && TimeProvider.GetElapsedTime(passStarted) >= JobValueLimits.DefaultWorkflowPurgePassTimeBudget
+                )
+                {
+                    budgetExceeded = true;
+                    break;
+                }
+
+                attempted++;
                 var candidate = candidates[i];
                 try
                 {
@@ -2051,9 +2072,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 }
                 catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
                 {
-                    // Store outages and transient faults abort the pass immediately so we do not hammer a down store.
-                    // A per-workflow constraint or data fault is logged and skipped so later expired workflows still drain.
-                    if (RelationalTransientFaults.IsTransient(ex, cancellationToken))
+                    // Store outages, transient faults, and command/lock timeouts abort the pass immediately so a
+                    // slow or stalled store cannot hold the fallback loop across hundreds of candidates. A per-workflow
+                    // constraint or data fault is logged and skipped so later expired workflows still drain.
+                    if (_IsWorkflowPurgePassAbortFault(ex, cancellationToken))
                     {
                         throw;
                     }
@@ -2062,7 +2084,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 }
             }
 
-            if (candidates.Count < pageSize)
+            if (budgetExceeded || candidates.Count < pageSize)
             {
                 break;
             }
@@ -2074,6 +2096,43 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         return purgedIds.Count == 0
             ? default
             : new WorkflowPurgeResult { PurgedCount = purgedIds.Count, PurgedWorkflowIds = purgedIds };
+    }
+
+    private static bool _IsWorkflowPurgePassAbortFault(Exception exception, CancellationToken cancellationToken)
+    {
+        if (RelationalTransientFaults.IsTransient(exception, cancellationToken))
+        {
+            return true;
+        }
+
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is TimeoutException)
+            {
+                return true;
+            }
+        }
+
+        if (RelationalFaults.FindDatabaseException(exception) is { } dbException)
+        {
+            if (dbException.SqlState is "57014" or "55P03")
+            {
+                return true;
+            }
+
+            // SQL Server client command timeout (-2) is deliberately excluded from RelationalTransientFaults because a
+            // timed-out statement may still commit on the server, making replay unsafe; during workflow purge it must
+            // still end the pass immediately instead of repeating timeouts across every remaining candidate.
+            foreach (var number in RelationalFaults.GetSqlServerErrorNumbers(dbException))
+            {
+                if (number == -2)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private async Task<List<WorkflowPurgeCandidate>> _SelectExpiredWorkflowCandidatesAsync(

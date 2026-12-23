@@ -339,7 +339,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             }
         }
 
-        // Outside _keyedOperations: _attemptsLock is never taken while holding _keyedOperations.
+        // Release _keyedOperations before taking _attemptsLock so attempt cleanup stays off the keyed lock.
         _RemoveAttempts(_timeJobAttempts, jobId);
         if (removedChildIds is not null)
         {
