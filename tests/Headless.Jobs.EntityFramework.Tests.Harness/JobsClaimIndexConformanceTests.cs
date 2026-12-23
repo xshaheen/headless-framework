@@ -258,7 +258,8 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
     )
     {
         var mapping = TimeJobRelationalMapping.Create<JobsDbContext, TimeJobEntity>(db);
-        var gate = includeTimedChildGate ? $"\n  {TimedChildGateSql.Build(mapping)}" : string.Empty;
+        var parentHint = JobsSqlDialects.UsesReturning(db) ? "" : JobsSqlDialects.SqlServerSeekHint(mapping.IdIndex);
+        var gate = includeTimedChildGate ? $"\n  {TimedChildGateSql.Build(mapping, parentHint)}" : string.Empty;
         var sql = fixture.Dialect.Render(
             new SqlClaimNext(
                 mapping.Table,

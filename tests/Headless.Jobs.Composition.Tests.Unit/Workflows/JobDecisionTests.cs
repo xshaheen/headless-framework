@@ -648,6 +648,7 @@ public sealed class JobDecisionTests : TestBase
         var mapping = new Headless.Jobs.Infrastructure.TimeJobRelationalMapping(
             Table: "\"time_jobs\"",
             Id: "\"id\"",
+            IdIndex: null,
             Status: "\"status\"",
             Lease: new Headless.Jobs.Infrastructure.JobsLeaseColumns(
                 "\"lease_generation\"",
@@ -660,6 +661,7 @@ public sealed class JobDecisionTests : TestBase
             UpdatedAt: "\"updated_at\"",
             ExecutionTime: "\"execution_time\"",
             ParentId: "\"gate_id\"",
+            ParentIdIndex: null,
             RunCondition: "\"run_condition\"",
             DecisionPath: "\"gate_selected_decision_path\"",
             SelectedDecisionPath: "\"selected_decision_path\"",
@@ -679,7 +681,7 @@ public sealed class JobDecisionTests : TestBase
             CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\""
         );
 
-        var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping);
+        var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping, "");
 
         sql.Should().Contain("AS gate_id_1");
         sql.Should().Contain("AS gate_selected_decision_path_1");

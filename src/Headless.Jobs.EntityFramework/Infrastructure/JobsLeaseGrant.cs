@@ -141,9 +141,11 @@ internal static class JobsLeaseGrant
         }
 
         var dialect = table.Dialect;
+        // SQL Server takes an index hint on a FROM source only, never on the UPDATE target itself.
+        var byId = JobsSqlDialects.SqlServerSeekHint(set.KeyIndex);
         var sql = JobsSqlDialects.UsesReturning(context)
             ? $"UPDATE {columns.Table} SET {assignments} WHERE {where} RETURNING {string.Join(", ", returning)};"
-            : $"UPDATE {columns.Table} SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} WHERE {where};";
+            : $"UPDATE granted SET {assignments} OUTPUT {string.Join(", ", returning.Select(static c => "inserted." + c))} FROM {columns.Table} AS granted {byId} WHERE {where};";
 
         var connection = JobsLeaseRows.Connection(context);
         var openedHere = connection.State != ConnectionState.Open;

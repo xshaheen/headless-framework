@@ -9,6 +9,7 @@ using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -545,6 +546,125 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var acquiredOccurrences = await persistence.AcquireImmediateCronOccurrencesAsync(occurrenceIds, ct);
         acquiredOccurrences.Select(x => x.Id).Should().BeEquivalentTo(occurrenceIds);
         acquiredOccurrences.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
+    }
+
+    /// <summary>
+    /// Leasing one job tree touches only that tree's rows. Two nodes that claim different trees at once each hold locks
+    /// on the rows they changed until they commit; a claim that reads another tree's rows on the way waits for the other
+    /// node, and when both do, the database ends one of them as a deadlock victim.
+    /// </summary>
+    /// <remarks>
+    /// The claims that load the tree afterwards are held to their commit only: that load holds no lock, so it may wait
+    /// for another node's rows without ever closing a cycle.
+    /// </remarks>
+    [Fact]
+    public virtual async Task direct_claim_finishes_while_another_transaction_holds_every_other_tree()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("claim-own-rows", ct);
+        var tree = await _SeedTreeAmongOthersAsync(host, ct);
+        var candidates = await host.Persistence.GetTimeJobsAsync(x => x.Id == tree.Id, ct);
+
+        var claimed = await _WhileOtherTreesAreHeldAsync(
+            tree,
+            () => host.Persistence.QueueTimeJobsAsync(candidates, ct).ToArrayAsync(ct).AsTask(),
+            committedLease: null,
+            ct
+        );
+
+        claimed.Should().ContainSingle().Which.Id.Should().Be(tree.Id);
+        await _AssertDescendantsShareLeaseAsync(tree, ct);
+    }
+
+    /// <inheritdoc cref="direct_claim_finishes_while_another_transaction_holds_every_other_tree"/>
+    [Fact]
+    public virtual async Task fallback_claim_commits_while_another_transaction_holds_every_other_tree()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sweep-own-rows", ct);
+        var tree = await _SeedTreeAmongOthersAsync(host, ct);
+
+        var claimed = await _WhileOtherTreesAreHeldAsync(
+            tree,
+            () => host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct).AsTask(),
+            committedLease: tree.Id,
+            ct
+        );
+
+        claimed.Should().ContainSingle().Which.Id.Should().Be(tree.Id);
+        await _AssertDescendantsShareLeaseAsync(tree, ct);
+    }
+
+    /// <inheritdoc cref="direct_claim_finishes_while_another_transaction_holds_every_other_tree"/>
+    [Fact]
+    public virtual async Task timed_child_claim_commits_while_another_transaction_holds_every_other_tree()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("sweep-own-parent", ct);
+        // The claim of a timed child reads its parent's status, so the lookup of the parent has to stay in the tree too.
+        var tree = await _SeedTreeAmongOthersAsync(host, ct, childIsDue: true);
+        var child = tree.Children.Single();
+        await fixture.ExecuteSqlAsync(
+            $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"Status\" = 'Succeeded' WHERE \"Id\" = @id;",
+            ct,
+            [("@id", tree.Id)]
+        );
+
+        var claimed = await _WhileOtherTreesAreHeldAsync(
+            tree,
+            () => host.Persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct).AsTask(),
+            committedLease: child.Id,
+            ct
+        );
+
+        claimed.Should().ContainSingle().Which.Id.Should().Be(child.Id);
+        await _AssertDescendantsShareLeaseAsync(child, ct);
+    }
+
+    /// <inheritdoc cref="direct_claim_finishes_while_another_transaction_holds_every_other_tree"/>
+    [Fact]
+    public virtual async Task immediate_acquire_commits_while_another_transaction_holds_every_other_tree()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("acquire-own-rows", ct);
+        var tree = await _SeedTreeAmongOthersAsync(host, ct);
+
+        var acquired = await _WhileOtherTreesAreHeldAsync(
+            tree,
+            () => host.Persistence.AcquireImmediateTimeJobsAsync([tree.Id], ct),
+            committedLease: tree.Id,
+            ct
+        );
+
+        acquired.Should().ContainSingle().Which.Id.Should().Be(tree.Id);
+        await _AssertDescendantsShareLeaseAsync(tree, ct);
+    }
+
+    /// <inheritdoc cref="direct_claim_finishes_while_another_transaction_holds_every_other_tree"/>
+    [Fact]
+    public virtual async Task lease_renewal_finishes_while_another_transaction_holds_every_other_tree()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("renew-own-rows", ct);
+        var tree = await _SeedTreeAmongOthersAsync(host, ct);
+        var acquired = await host.Persistence.AcquireImmediateTimeJobsAsync([tree.Id], ct);
+        var lease = acquired.Should().ContainSingle().Which.Lease;
+
+        var renewal = await _WhileOtherTreesAreHeldAsync(
+            tree,
+            () =>
+                host.Persistence.RenewTimeJobLeaseAsync(
+                    JobsLeaseTables.TimeJob(tree.Id, lease.Generation),
+                    lease.Holder!,
+                    slideDescendants: true,
+                    ct
+                ),
+            committedLease: null,
+            ct
+        );
+
+        renewal.Should().Be(JobLeaseRenewalResult.Active);
+        await _AssertDescendantsShareLeaseAsync(tree, ct);
     }
 
     [Fact]
@@ -1792,6 +1912,87 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             ExecutionTime = executionTime,
             Children = [child],
         };
+    }
+
+    /// <summary>
+    /// How many trees another node holds. Few, because in a small table reading every row is the cheapest plan, so a
+    /// statement that leaves the choice to the database meets the held rows.
+    /// </summary>
+    private const int _HeldTrees = 2;
+
+    /// <summary>Stores one overdue tree and <see cref="_HeldTrees"/> later ones.</summary>
+    private static async Task<TimeJobEntity> _SeedTreeAmongOthersAsync(
+        StartedJobsHost host,
+        CancellationToken ct,
+        bool childIsDue = false
+    )
+    {
+        // wall-clock: the store compares due times with its own clock, and these lie minutes away from it.
+        var now = DateTime.UtcNow;
+        var tree = _CreateJobTree(now.AddMinutes(-1));
+        if (childIsDue)
+        {
+            tree.Children.Single().ExecutionTime = now.AddMinutes(-1);
+        }
+
+        var others = Enumerable.Range(0, _HeldTrees).Select(_ => _CreateJobTree(now.AddHours(1)));
+        await host.Persistence.AddTimeJobsAsync([tree, .. others], ct);
+
+        return tree;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="action"/> while an open transaction holds changed rows of every tree but
+    /// <paramref name="tree"/>. The rows stay held until the action ends or, with <paramref name="committedLease"/>,
+    /// until other connections see that row leased.
+    /// </summary>
+    private async Task<T> _WhileOtherTreesAreHeldAsync<T>(
+        TimeJobEntity tree,
+        Func<Task<T>> action,
+        Guid? committedLease,
+        CancellationToken ct
+    )
+    {
+        await using var connection = fixture.CreateConnection();
+        await connection.OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            // The value has to change: SQL Server lets a reader pass a locked row whose page holds no uncommitted change.
+            command.CommandText = fixture.Sql(
+                $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"RetryCount\" = \"RetryCount\" + 1 WHERE \"Id\" NOT IN (@root, @child, @grandchild);"
+            );
+            var child = tree.Children.Single();
+            JobsCoordinationFixtureExtensions.AddParameter(command, "@root", tree.Id);
+            JobsCoordinationFixtureExtensions.AddParameter(command, "@child", child.Id);
+            JobsCoordinationFixtureExtensions.AddParameter(command, "@grandchild", child.Children.Single().Id);
+            (await command.ExecuteNonQueryAsync(ct)).Should().Be(3 * _HeldTrees);
+        }
+
+        var running = action();
+        try
+        {
+            if (committedLease is { } id)
+            {
+                await Eventually.UntilAsync(
+                    async token =>
+                        running.IsFaulted
+                        || (await fixture.ReadTimeJobDetailAsync(id, token)).Lease.State == RowLeaseState.Active,
+                    cancellationToken: ct
+                );
+            }
+            else
+            {
+                await running.Bounded();
+            }
+        }
+        finally
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+
+        return await running;
     }
 
     private async Task<Guid[]> _SeedIdleCronOccurrencesAsync(
