@@ -140,6 +140,7 @@ jobs:
             tests/scripts/test-affected-probes.sh
             tests/scripts/test-affected-integration-units.sh
             tests/scripts/test-proof-analyzers.sh
+            tests/scripts/test-proof-resources.sh
             tests/scripts/test-proof-reruns.sh
             tests/scripts/test-proof-reuse.sh
             tests/scripts/test-prove.sh
