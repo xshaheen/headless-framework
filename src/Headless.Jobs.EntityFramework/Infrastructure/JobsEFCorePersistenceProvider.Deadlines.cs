@@ -336,6 +336,29 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     if (settledIds.Count > 0)
                     {
+                        // Close any open attempt row (for example when deadline expiry hits right before static
+                        // compensation arming, after _OpenAttemptAsync ran) without inventing an attempt for
+                        // pre-execution or retry-backoff settles that never opened one.
+                        if (AttemptsMapped<TimeJobAttemptEntity>())
+                        {
+                            var attemptRuns = settledIds.ConvertAll(static id => (id, (string?)null));
+                            var attemptEnd = new JobAttemptEnd
+                            {
+                                Outcome = JobAttemptOutcome.Cancelled,
+                                EndedAt = now.UtcDateTime,
+                                ExceptionMessage = "Workflow deadline elapsed.",
+                            };
+                            await JobsAttemptLedger
+                                .CloseAsync<TimeJobAttemptEntity>(
+                                    dbContext,
+                                    attemptRuns,
+                                    attemptEnd,
+                                    insertWhenMissing: false,
+                                    ct
+                                )
+                                .ConfigureAwait(false);
+                        }
+
                         // Level 3: pull future completion forward and release if ready.
                         await BringFutureWorkflowCompletionForwardAsync(dbContext, workflowId, ct)
                             .ConfigureAwait(false);

@@ -186,7 +186,7 @@ public abstract class JobsLeaseRenewalCostConformanceTests<TFixture>(TFixture fi
             noDeadlineCost.Result.Should().Be(JobLeaseRenewalResult.Active);
             noDeadlineCost.Commands.Should().Be(1);
             (noDeadlineCost.RoundTrips ?? noDeadlineCost.Commands).Should().Be(1);
-            withDeadlineCost.Result.Should().Be(JobLeaseRenewalResult.Active);
+            withDeadlineCost.Result.Should().Be(JobLeaseRenewalResult.Active with { HasWorkflowDeadline = true });
             withDeadlineCost.Commands.Should().Be(1);
             (withDeadlineCost.RoundTrips ?? withDeadlineCost.Commands).Should().Be(1);
         }

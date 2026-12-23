@@ -505,12 +505,23 @@ internal sealed class JobsExecutionTaskHandler
         )
         {
             parentStart?.TrySetResult(false);
-            var settledIds = await _internalJobsManager
-                .SettleDeadlineExpiredMemberAsync(context, CancellationToken.None)
-                .ConfigureAwait(false);
-            context.SettledByWorkflowDeadline = true;
+            Guid[] settledIds;
+            try
+            {
+                settledIds = await _internalJobsManager
+                    .SettleDeadlineExpiredMemberAsync(context, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                context.MarkLeaseLost(JobsLeaseLossReason.RenewalFailed);
+                _LogLeaseLost(context, JobsLeaseLossReason.RenewalFailed, exception);
+                return;
+            }
+
             if (Array.IndexOf(settledIds, context.JobId) >= 0)
             {
+                context.SettledByWorkflowDeadline = true;
                 context.Status = JobStatus.Cancelled;
                 jobActivity?.SetTag("headless.job.final_status", nameof(JobStatus.Cancelled));
                 _jobsInstrumentation.LogJobCancelled(
@@ -1240,55 +1251,31 @@ internal sealed class JobsExecutionTaskHandler
                                     }
                                 }
                                 else if (
-                                    context.WorkflowId is not null
+                                    leaseVerification.HasWorkflowDeadline
+                                    && context.WorkflowId is not null
+                                    && !context.IsCompensationJob
                                     && !JobContract.IsReservedWorkflowFunction(context.FunctionName)
                                 )
                                 {
-                                    var retryRenewal = await _internalJobsManager
-                                        .RenewLeaseAsync(context, attemptToken)
+                                    var retryRenewal = await _TryRenewLeaseAsync(context, attemptToken)
                                         .ConfigureAwait(false);
-                                    if (!retryRenewal.Renewed)
+                                    if (retryRenewal.Loss is { } loss)
                                     {
-                                        context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                        context.MarkLeaseLost(loss);
                                         _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        _LogLeaseLost(context, loss, retryRenewal.Error);
                                         throw new OperationCanceledException(cancellationTokenSource.Token);
                                     }
 
                                     if (retryRenewal.DeadlineExpired)
                                     {
-                                        var settledRetryIds = await _internalJobsManager
-                                            .SettleDeadlineExpiredMemberAsync(context, CancellationToken.None)
-                                            .ConfigureAwait(false);
-                                        context.SettledByWorkflowDeadline = true;
-                                        if (Array.IndexOf(settledRetryIds, context.JobId) >= 0)
-                                        {
-                                            context.Status = JobStatus.Cancelled;
-                                            jobActivity?.SetTag(
-                                                "headless.job.final_status",
-                                                nameof(JobStatus.Cancelled)
-                                            );
-                                            _jobsInstrumentation.LogJobCancelled(
-                                                context.JobId,
-                                                context.FunctionName,
+                                        await _SettleDeadlineExpiredDuringAttemptAsync(
+                                                context,
+                                                cancellationRegistration,
+                                                jobActivity,
                                                 "Workflow deadline elapsed during retry backoff."
-                                            );
-                                            _metrics.ExecutionCompleted(
-                                                _functionTags,
-                                                context.FunctionName,
-                                                JobStatus.Cancelled,
-                                                error: null,
-                                                duration: null
-                                            );
-                                            _cancellationRegistry.TrySignalDurableCancellation(
-                                                cancellationRegistration
-                                            );
-                                        }
-                                        else
-                                        {
-                                            context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
-                                            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
-                                        }
-
+                                            )
+                                            .ConfigureAwait(false);
                                         throw new OperationCanceledException(cancellationTokenSource.Token);
                                     }
 
@@ -1406,38 +1393,13 @@ internal sealed class JobsExecutionTaskHandler
                                         armingRefused = true;
                                         if (armOutcome == JobCompensationArmOutcome.DeadlineExpired)
                                         {
-                                            var settledArmIds = await _internalJobsManager
-                                                .SettleDeadlineExpiredMemberAsync(context, CancellationToken.None)
-                                                .ConfigureAwait(false);
-                                            context.SettledByWorkflowDeadline = true;
-                                            if (Array.IndexOf(settledArmIds, context.JobId) >= 0)
-                                            {
-                                                context.Status = JobStatus.Cancelled;
-                                                jobActivity?.SetTag(
-                                                    "headless.job.final_status",
-                                                    nameof(JobStatus.Cancelled)
-                                                );
-                                                _jobsInstrumentation.LogJobCancelled(
-                                                    context.JobId,
-                                                    context.FunctionName,
+                                            await _SettleDeadlineExpiredDuringAttemptAsync(
+                                                    context,
+                                                    cancellationRegistration,
+                                                    jobActivity,
                                                     "Workflow deadline elapsed before compensation arming."
-                                                );
-                                                _metrics.ExecutionCompleted(
-                                                    _functionTags,
-                                                    context.FunctionName,
-                                                    JobStatus.Cancelled,
-                                                    error: null,
-                                                    duration: null
-                                                );
-                                                _cancellationRegistry.TrySignalDurableCancellation(
-                                                    cancellationRegistration
-                                                );
-                                            }
-                                            else
-                                            {
-                                                context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
-                                                _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
-                                            }
+                                                )
+                                                .ConfigureAwait(false);
                                         }
                                         else
                                         {
@@ -2801,7 +2763,8 @@ internal sealed class JobsExecutionTaskHandler
                     Loss: null,
                     Error: null,
                     CancellationRequested: result.CancellationRequested,
-                    DeadlineExpired: result.DeadlineExpired
+                    DeadlineExpired: result.DeadlineExpired,
+                    HasWorkflowDeadline: result.HasWorkflowDeadline
                 )
                 : new(JobsLeaseLossReason.RenewalUnmatched, Error: null);
         }
@@ -2872,20 +2835,67 @@ internal sealed class JobsExecutionTaskHandler
         }
     }
 
+    private async Task _SettleDeadlineExpiredDuringAttemptAsync(
+        JobExecutionState context,
+        JobsExecutionCancellationRegistration cancellationRegistration,
+        Activity? jobActivity,
+        string reason
+    )
+    {
+        Guid[] settledIds;
+        try
+        {
+            settledIds = await _internalJobsManager
+                .SettleDeadlineExpiredMemberAsync(context, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            context.MarkLeaseLost(JobsLeaseLossReason.RenewalFailed);
+            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+            _LogLeaseLost(context, JobsLeaseLossReason.RenewalFailed, exception);
+            return;
+        }
+
+        if (Array.IndexOf(settledIds, context.JobId) >= 0)
+        {
+            context.SettledByWorkflowDeadline = true;
+            context.Status = JobStatus.Cancelled;
+            jobActivity?.SetTag("headless.job.final_status", nameof(JobStatus.Cancelled));
+            _jobsInstrumentation.LogJobCancelled(context.JobId, context.FunctionName, reason);
+            _metrics.ExecutionCompleted(
+                _functionTags,
+                context.FunctionName,
+                JobStatus.Cancelled,
+                error: null,
+                duration: null
+            );
+            _cancellationRegistry.TrySignalDurableCancellation(cancellationRegistration);
+        }
+        else
+        {
+            context.MarkLeaseLost(JobsLeaseLossReason.RenewalUnmatched);
+            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+            _LogLeaseLost(context, JobsLeaseLossReason.RenewalUnmatched, error: null);
+        }
+    }
+
     // One renewal's result: no loss while the lease is held, otherwise why it was lost and the error behind it.
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct LeaseRenewal(
         JobsLeaseLossReason? Loss,
         Exception? Error,
         bool CancellationRequested = false,
-        bool DeadlineExpired = false
+        bool DeadlineExpired = false,
+        bool HasWorkflowDeadline = false
     );
 
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct LeaseVerification(
         bool Verified,
         bool CancellationRequested = false,
-        bool DeadlineExpired = false
+        bool DeadlineExpired = false,
+        bool HasWorkflowDeadline = false
     );
 
     private async Task<LeaseVerification> _VerifyLeaseBeforeExecutionAsync(
@@ -2919,7 +2929,8 @@ internal sealed class JobsExecutionTaskHandler
             return new(
                 Verified: true,
                 CancellationRequested: renewal.CancellationRequested,
-                DeadlineExpired: renewal.DeadlineExpired
+                DeadlineExpired: renewal.DeadlineExpired,
+                HasWorkflowDeadline: renewal.HasWorkflowDeadline
             );
         }
 

@@ -684,11 +684,12 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </param>
     /// <param name="cancellationToken">Token that aborts the renewal.</param>
     /// <returns>
-    /// <see cref="JobLeaseRenewalResult.Active"/> when renewed with no cancellation requested;
-    /// <see cref="JobLeaseRenewalResult.Cancelled"/> when renewed and durable cancellation was requested;
-    /// <see cref="JobLeaseRenewalResult.Lost"/> when the lease expired or ended, a later claim replaced it, or the
-    /// node has no live identity or a different one (it left membership, passed its self-fence deadline, or restarted
-    /// as a new incarnation).
+    /// A <see cref="JobLeaseRenewalResult"/> whose <see cref="JobLeaseRenewalResult.Renewed"/> is <see langword="true"/>
+    /// when renewed, reporting <see cref="JobLeaseRenewalResult.CancellationRequested"/>,
+    /// <see cref="JobLeaseRenewalResult.DeadlineExpired"/>, and <see cref="JobLeaseRenewalResult.HasWorkflowDeadline"/>
+    /// atomically from the same store operation; or <see cref="JobLeaseRenewalResult.Lost"/> when the lease expired or
+    /// ended, a later claim replaced it, or the node has no live identity or a different one (it left membership,
+    /// passed its self-fence deadline, or restarted as a new incarnation).
     /// </returns>
     /// <remarks>
     /// Renewal slides a <b>running</b> lease only. Extending an <c>Idle</c> or <c>Queued</c> row would read as

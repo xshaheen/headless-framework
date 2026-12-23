@@ -70,53 +70,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             return null;
         }
 
-        const int maxScanEntries = 256;
         DateTimeOffset? earliest = null;
-        var scanned = 0;
 
-        foreach (var (deadlineAt, workflowId) in _deadlineByDeadlineAt)
+        // Seek future deadlines directly so past-due backed-off workflows cannot hide a nearer upcoming deadline.
+        if (now < DateTimeOffset.MaxValue)
         {
-            if (++scanned > maxScanEntries)
-            {
-                break;
-            }
-
-            if (earliest is { } currentBest && deadlineAt >= currentBest)
-            {
-                break;
-            }
-
-            if (
-                !_workflowInstances.TryGetValue(workflowId, out var instance)
-                || instance.Status != JobWorkflowStatus.Running
-                || instance.EndReason is not null
-                || instance.DeadlineAt != deadlineAt
-            )
-            {
-                continue;
-            }
-
-            var candidate = deadlineAt;
-            var completion = _FindWorkflowCompletionLocked(workflowId);
-            if (
-                completion is { RetryCount: > 0, ExecutionTime: { } retryDue }
-                && new DateTimeOffset(DateTime.SpecifyKind(retryDue, DateTimeKind.Utc)) is var retryOffset
-                && retryOffset > candidate
-            )
-            {
-                candidate = retryOffset;
-            }
-
-            if (candidate > now && (earliest is null || candidate < earliest.Value))
-            {
-                earliest = candidate;
-            }
-        }
-
-        if (scanned > maxScanEntries && now < DateTimeOffset.MaxValue)
-        {
-            const int maxFutureProbe = 64;
-            var futureScanned = 0;
             foreach (
                 var (futureDeadline, futureWorkflowId) in _deadlineByDeadlineAt.GetViewBetween(
                     (now.AddTicks(1), Guid.Empty),
@@ -124,7 +82,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 )
             )
             {
-                if (++futureScanned > maxFutureProbe || (earliest is { } best && futureDeadline >= best))
+                if (earliest is { } best && futureDeadline >= best)
                 {
                     break;
                 }
@@ -154,6 +112,36 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 {
                     earliest = candidate;
                 }
+            }
+        }
+
+        // Check past-due deadlines whose completion row is waiting in future retry backoff.
+        foreach (
+            var (deadlineAt, workflowId) in _deadlineByDeadlineAt.GetViewBetween(
+                (DateTimeOffset.MinValue, Guid.Empty),
+                (now, Guid.AllBitsSet)
+            )
+        )
+        {
+            if (
+                !_workflowInstances.TryGetValue(workflowId, out var instance)
+                || instance.Status != JobWorkflowStatus.Running
+                || instance.EndReason is not null
+                || instance.DeadlineAt != deadlineAt
+            )
+            {
+                continue;
+            }
+
+            var completion = _FindWorkflowCompletionLocked(workflowId);
+            if (
+                completion is { RetryCount: > 0, ExecutionTime: { } retryDue }
+                && new DateTimeOffset(DateTime.SpecifyKind(retryDue, DateTimeKind.Utc)) is var retryOffset
+                && retryOffset > now
+                && (earliest is null || retryOffset < earliest.Value)
+            )
+            {
+                earliest = retryOffset;
             }
         }
 

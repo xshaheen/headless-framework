@@ -6,6 +6,7 @@ using Headless.Coordination;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Jobs.Internal;
+using Headless.Jobs.Provider;
 using Headless.Sql.Sqlite;
 using Headless.Testing;
 using Headless.Testing.Tests;
@@ -567,15 +568,125 @@ public sealed class JobWorkflowDeadlineTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData("Parent cancellation did not satisfy the job run condition.")]
+    [InlineData("Ancestor job was skipped after parent cancellation.")]
+    [InlineData("Ancestor job was cancelled.")]
+    public void outcome_evaluator_ignores_late_parent_cancelled_child_skip_reasons(string childSkipReason)
+    {
+        var deadline = new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+        var parentId = Guid.NewGuid();
+        var childId = Guid.NewGuid();
+
+        var members = new[]
+        {
+            new WorkflowMemberProjection
+            {
+                Id = parentId,
+                Status = JobStatus.Cancelled,
+                ExecutedAt = deadline.AddMilliseconds(-50),
+            },
+            new WorkflowMemberProjection
+            {
+                Id = childId,
+                ParentId = parentId,
+                Status = JobStatus.Skipped,
+                SkippedReason = childSkipReason,
+                ExecutedAt = deadline.AddSeconds(2),
+            },
+        };
+
+        var (status, reason) = JobWorkflowOutcomeEvaluator.EvaluateOutcome(
+            recordedEndReason: null,
+            deadlineAt: deadline,
+            members
+        );
+        status.Should().Be(JobWorkflowStatus.Cancelled);
+        reason.Should().Be(JobWorkflowEndReason.Cancellation);
+
+        // When the parent itself cancelled at or after DeadlineAt, the deadline still wins.
+        var lateParentMembers = new[]
+        {
+            new WorkflowMemberProjection
+            {
+                Id = parentId,
+                Status = JobStatus.Cancelled,
+                ExecutedAt = deadline,
+            },
+            members[1],
+        };
+        var (lateStatus, lateReason) = JobWorkflowOutcomeEvaluator.EvaluateOutcome(
+            recordedEndReason: null,
+            deadlineAt: deadline,
+            lateParentMembers
+        );
+        lateStatus.Should().Be(JobWorkflowStatus.Failed);
+        lateReason.Should().Be(JobWorkflowEndReason.Deadline);
+    }
+
+    [Fact]
+    public async Task in_memory_earliest_pending_wake_finds_upcoming_deadline_past_more_than_256_past_due_entries()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero));
+        var owner = new _FixedOwnerIdentity("test/node-a@1");
+
+        using var host = new HostBuilder()
+            .UseEnvironment(Headless.EnvironmentNames.Test)
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<TimeProvider>(time);
+                services.AddSingleton<IJobsOwnerIdentity>(owner);
+                services.AddHeadlessJobs(jobs => jobs.AddModule<CompensationTestModule>());
+            })
+            .Build();
+
+        var scheduler = host.Services.GetRequiredService<IJobScheduler>();
+        var store = host.Services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var baseNow = time.GetUtcNow();
+
+        // Enqueue 270 workflows with short deadlines that will all be past-due once the clock advances.
+        for (var i = 0; i < 270; i++)
+        {
+            var wf = JobWorkflow
+                .Named($"past-due-{i}")
+                .Deadline(TimeSpan.FromSeconds(10))
+                .Start(
+                    new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"),
+                    baseNow.AddHours(2),
+                    new JobOptions { Retries = 0 }
+                );
+            await scheduler.EnqueueAsync(wf.Build(), AbortToken);
+        }
+
+        // Enqueue 1 workflow with an upcoming deadline beyond the past-due set.
+        var upcomingDeadline = baseNow.AddMinutes(5);
+        var upcomingWf = JobWorkflow
+            .Named("upcoming-past-270")
+            .Deadline(upcomingDeadline)
+            .Start(
+                new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"),
+                baseNow.AddHours(2),
+                new JobOptions { Retries = 0 }
+            );
+        await scheduler.EnqueueAsync(upcomingWf.Build(), AbortToken);
+
+        time.Advance(TimeSpan.FromSeconds(30));
+
+        var inMemoryStore = (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)store;
+        var earliestWake = inMemoryStore.GetNextScheduledDeadline(time.GetUtcNow());
+        earliestWake.Should().Be(upcomingDeadline);
+    }
+
     private sealed class _FixedOwnerIdentity(string owner) : IJobsOwnerIdentity
     {
-        public string? CurrentOwner => owner;
-
         public string DisplayOwner => owner;
 
         public CancellationToken MembershipLostToken => CancellationToken.None;
 
-        public bool IsLiveOwner(string candidate) => string.Equals(candidate, owner, StringComparison.Ordinal);
+        public CancellationToken GetMembershipLostToken(string? claimOwner) => CancellationToken.None;
+
+        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(true);
 
         public bool TryGetStampOwner(out string stampOwner)
         {

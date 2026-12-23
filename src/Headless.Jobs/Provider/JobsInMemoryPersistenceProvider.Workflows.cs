@@ -1412,9 +1412,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(leasedDescendants);
         cancellationToken.ThrowIfCancellationRequested();
 
+        Guid[] result;
+        DateTimeOffset settledAt;
+        List<(Guid JobId, string? Holder)>? attemptsToClose = null;
+
         lock (_keyedOperations)
         {
             var now = _timeProvider.GetUtcNow();
+            settledAt = now;
             if (
                 !_workflowInstances.TryGetValue(workflowId, out var instance)
                 || instance.DeadlineAt is not { } deadlineAt
@@ -1462,6 +1467,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 {
                     _SyncReconcileCandidate(cancelled);
                     settledIds.Add(job.Id);
+                    (attemptsToClose ??= []).Add((job.Id, job.Lease.Holder));
                     if (JobContract.IsWorkflowWaitFunction(job.Function))
                     {
                         _CloseSignalKeysForJobsLocked([job.Id], now);
@@ -1475,8 +1481,22 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 _ReleaseReadyWorkflowCompletion(workflowId, now);
             }
 
-            return Task.FromResult(settledIds.ToArray());
+            result = [.. settledIds];
         }
+
+        // Outside _keyedOperations: _attemptsLock is never taken while holding _keyedOperations.
+        // insertWhenMissing: false closes an attempt already opened (e.g. before static compensation arming) without
+        // fabricating an attempt for pre-execution or retry-backoff settles.
+        if (attemptsToClose is not null)
+        {
+            var attemptEnd = _StoreAttemptEnd(JobAttemptOutcome.Cancelled, settledAt, "Workflow deadline elapsed.");
+            foreach (var (jobId, holder) in attemptsToClose)
+            {
+                _CloseAttempt(_timeJobAttempts, jobId, holder, attemptEnd, insertWhenMissing: false);
+            }
+        }
+
+        return Task.FromResult(result);
     }
 
     private TTimeJob? _FindWorkflowCompletionLocked(Guid workflowId)

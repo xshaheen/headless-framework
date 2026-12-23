@@ -418,8 +418,20 @@ public static class JobsWorkflowDeadlineScenarios
                 .Outcome.Should()
                 .Be(JobCompensationRegistrationOutcome.DeadlineExpired);
 
-            // Settle step Cancelled and finalize workflow cleanly.
-            await _SetStatusAsync(store, claimedStep, JobStatus.Cancelled, ct);
+            // Open attempt #1 (matching JobsExecutionTaskHandler opening the attempt before ArmStaticCompensationAsync),
+            // then settle via SettleDeadlineExpiredMemberAsync and verify the open attempt closes cleanly as Cancelled.
+            var startedAt = runArm.DeadlineAt!.Value.AddMilliseconds(-50).UtcDateTime;
+            (await store.OpenTimeJobAttemptAsync(token, claimedStep.Lease.Holder!, startedAt, ct)).Should().BeTrue();
+
+            var armSettled = await store.SettleDeadlineExpiredMemberAsync(token, [], idArm, ct);
+            armSettled.Should().Equal(claimedStep.Id);
+            (await store.GetTimeJobByIdAsync(claimedStep.Id, ct))!.Status.Should().Be(JobStatus.Cancelled);
+
+            var armAttempts = await store.GetTimeJobAttemptsAsync(claimedStep.Id, ct);
+            armAttempts.Should().ContainSingle();
+            armAttempts[0].Outcome.Should().Be(JobAttemptOutcome.Cancelled);
+            armAttempts[0].EndedAt.Should().NotBeNull();
+
             await _RunReadyCompletionAsync(store, idArm, ct);
         }
 
@@ -630,6 +642,9 @@ public static class JobsWorkflowDeadlineScenarios
             settled.Should().BeEquivalentTo([claimedRoot.Id, child.Id]);
             (await store.GetTimeJobByIdAsync(claimedRoot.Id, ct))!.Status.Should().Be(JobStatus.Cancelled);
             (await store.GetTimeJobByIdAsync(child.Id, ct))!.Status.Should().Be(JobStatus.Cancelled);
+            // Pre-execution settle never opened an attempt and must not fabricate a closed attempt row.
+            (await store.GetTimeJobAttemptsAsync(claimedRoot.Id, ct)).Should().BeEmpty();
+            (await store.GetTimeJobAttemptsAsync(child.Id, ct)).Should().BeEmpty();
 
             await _RunReadyCompletionAsync(store, idPre, ct);
             (await scheduler.GetWorkflowAsync(idPre, ct))!.EndReason.Should().Be(JobWorkflowEndReason.Deadline);

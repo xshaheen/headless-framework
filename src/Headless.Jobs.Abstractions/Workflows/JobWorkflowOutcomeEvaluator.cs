@@ -193,6 +193,21 @@ public static class JobWorkflowOutcomeEvaluator
             skippedReason,
             Internal.ChainRunConditionRules.InterruptedCascadeSkippedReason,
             StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.ParentCancelledSkipReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.ParentCancelledCascadeSkipReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.CancelledAncestorSkippedReason,
+            StringComparison.Ordinal
         );
 
     /// <summary>

@@ -444,8 +444,9 @@ internal static class JobsClaimedWrite
 
                 if (wfMapping is not null)
                 {
+                    // 0 = no workflow deadline (or non-forward member), 1 = unexpired deadline, 2 = expired deadline.
                     projected =
-                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND EXISTS (SELECT 1 FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol} AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL AND wf_dl.{wfMapping.DeadlineAt} <= {SqlDialectTokens.Now}) THEN TRUE ELSE FALSE END";
+                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' THEN COALESCE((SELECT CASE WHEN wf_dl.{wfMapping.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{wfMapping.DeadlineAt} <= {SqlDialectTokens.Now} THEN 2 ELSE 1 END FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol}), 0) ELSE 0 END";
                 }
             }
             else if (string.Equals(provider, "Microsoft.EntityFrameworkCore.SqlServer", StringComparison.Ordinal))
@@ -498,7 +499,7 @@ internal static class JobsClaimedWrite
                         )
                         : nowTicks;
                     projected =
-                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND EXISTS (SELECT 1 FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol} AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL AND wf_dl.{wfMapping.DeadlineAt} <= {deadlineNowSql}) THEN 1 ELSE 0 END";
+                        $"{cancelReqCol}, CASE WHEN {workflowCol} IS NOT NULL AND {compStepCol} IS NULL AND {fnCol} <> '{JobContract.WorkflowCompletionFunction}' THEN COALESCE((SELECT CASE WHEN wf_dl.{wfMapping.DeadlineAt} IS NULL THEN 0 WHEN wf_dl.{wfMapping.DeadlineAt} <= {deadlineNowSql} THEN 2 ELSE 1 END FROM {wfMapping.Table} AS wf_dl WHERE wf_dl.{wfMapping.Id} = {workflowCol}), 0) ELSE 0 END";
                 }
             }
         }
@@ -519,7 +520,7 @@ internal static class JobsClaimedWrite
             // instance) so this Level 2 TimeJobs UPDATE never acquires a Level 1 S-lock under non-RCSI Read Committed.
             sql =
                 $"UPDATE t SET t.{columns.ExpiresAt} = {deadline}"
-                + $" OUTPUT inserted.{cancelReqCol}, CASE WHEN inserted.{workflowCol} IS NOT NULL AND inserted.{compStepCol} IS NULL AND inserted.{fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL AND wf_dl.{wfMapping.DeadlineAt} <= {SqlDialectTokens.Now} THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END"
+                + $" OUTPUT inserted.{cancelReqCol}, CASE WHEN inserted.{workflowCol} IS NOT NULL AND inserted.{compStepCol} IS NULL AND inserted.{fnCol} <> '{JobContract.WorkflowCompletionFunction}' AND wf_dl.{wfMapping.DeadlineAt} IS NOT NULL THEN CASE WHEN wf_dl.{wfMapping.DeadlineAt} <= {SqlDialectTokens.Now} THEN 2 ELSE 1 END ELSE 0 END"
                 + $" FROM {columns.Table} AS t"
                 + $" LEFT JOIN {wfMapping.Table} AS wf_dl WITH (NOLOCK) ON wf_dl.{wfMapping.Id} = t.{workflowCol}"
                 + $" WHERE {where};";
@@ -563,11 +564,12 @@ internal static class JobsClaimedWrite
             }
 
             var cancellationRequested = reader.GetBoolean(0);
-            var deadlineExpired = readDeadline && reader.GetBoolean(1);
+            var deadlineState = readDeadline ? reader.GetInt32(1) : 0;
             return new JobLeaseRenewalResult(
                 Renewed: true,
                 CancellationRequested: cancellationRequested,
-                DeadlineExpired: deadlineExpired
+                DeadlineExpired: deadlineState == 2,
+                HasWorkflowDeadline: deadlineState > 0
             );
         }
         finally

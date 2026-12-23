@@ -2784,16 +2784,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     _SlideClaimedDescendants(row.Key, claimOwner, clampedLease.ExpiresAt, now);
                 }
 
-                var deadlineExpired =
+                var hasWorkflowDeadline = false;
+                var deadlineExpired = false;
+                if (
                     updatedTicker.WorkflowId is { } wfId
                     && !updatedTicker.IsCompensationJob
                     && !JobContract.IsWorkflowCompletionFunction(updatedTicker.Function)
-                    && _IsWorkflowDeadlineExpiredLocked(wfId, now);
+                    && _workflowInstances.TryGetValue(wfId, out var instance)
+                    && instance.DeadlineAt is { } deadlineAt
+                )
+                {
+                    hasWorkflowDeadline = true;
+                    deadlineExpired = now >= deadlineAt;
+                }
 
                 return new JobLeaseRenewalResult(
                     Renewed: true,
                     CancellationRequested: updatedTicker.CancelRequested,
-                    DeadlineExpired: deadlineExpired
+                    DeadlineExpired: deadlineExpired,
+                    HasWorkflowDeadline: hasWorkflowDeadline
                 );
             }
         }
