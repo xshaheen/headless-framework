@@ -1,8 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.DistributedLocks;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.RegularLocks;
 
@@ -331,6 +334,123 @@ public sealed class CompositeDistributedLeaseTests : TestBase
         (await sut.RenewAsync(cancellationToken: AbortToken)).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task should_not_deadlock_when_lost_callback_disposes_composite(int lostChild)
+    {
+        // given - a store that answers a release asynchronously, as every networked store does
+        var provider = Substitute.For<IDistributedLock>();
+        provider
+            .ReleaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async _ => await Task.Yield());
+
+        FakeTimeProvider[] clocks = [new(), new()];
+        var children = clocks.Select((clock, i) => _CreateMonitored($"r{i}", provider, clock)).ToArray();
+        var sut = _Create(children);
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sut.LostToken.Register(() =>
+        {
+            sut.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            completed.TrySetResult();
+        });
+
+        // when - only this child's loss deadline passes
+        clocks[lostChild].Advance(TimeSpan.FromSeconds(9));
+
+        // then
+        await completed.Task.Bounded();
+        await provider.Received(1).ReleaseAsync("r0", "lease-r0", Arg.Any<CancellationToken>());
+        await provider.Received(1).ReleaseAsync("r1", "lease-r1", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task should_wait_for_a_running_lost_callback_when_disposed_from_outside_it()
+    {
+        // given
+        using var lost = new CancellationTokenSource();
+        await using var first = new TestLease("a", "lease-a", lost.Token);
+        await using var second = new TestLease("b", "lease-b", lost.Token);
+        var sut = _Create([first, second]);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowReturn = new ManualResetEventSlim();
+        sut.LostToken.Register(() =>
+        {
+            started.TrySetResult();
+            allowReturn.Wait(AbortToken);
+        });
+        await lost.CancelAsync();
+        await started.Task.Bounded();
+
+        // when
+        var dispose = sut.DisposeAsync().AsTask();
+
+        // then - everything else the dispose does here completes synchronously, so only the callback holds it
+        first.DisposeCalls.Should().Be(1);
+        dispose.IsCompleted.Should().BeFalse();
+
+        allowReturn.Set();
+        await dispose.Bounded();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_deadlock_when_lost_callback_cleans_up_during_an_outside_dispose(bool callbackDisposes)
+    {
+        // given - the callback is running and has not cleaned up yet
+        using var lost = new CancellationTokenSource();
+        await using var first = new TestLease("a", "lease-a", lost.Token);
+        await using var second = new TestLease("b", "lease-b", lost.Token);
+        var sut = _Create([first, second]);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowCleanup = new ManualResetEventSlim();
+        sut.LostToken.Register(() =>
+        {
+            started.TrySetResult();
+            allowCleanup.Wait(AbortToken);
+            var cleanup = callbackDisposes ? sut.DisposeAsync().AsTask() : sut.ReleaseAsync();
+            cleanup.GetAwaiter().GetResult();
+        });
+        await lost.CancelAsync();
+        await started.Task.Bounded();
+        var dispose = sut.DisposeAsync().AsTask();
+
+        // when - the outside dispose already waits for the callback
+        allowCleanup.Set();
+
+        // then
+        await dispose.Bounded();
+        first.ReleaseCalls.Should().Be(1);
+        second.ReleaseCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_log_a_faulted_lost_callback_and_still_dispose()
+    {
+        // given
+        using var lost = new CancellationTokenSource();
+        await using var first = new TestLease("a", "lease-a", lost.Token);
+        await using var second = new TestLease("b", "lease-b", lost.Token);
+        using var logs = new RecordingLoggerProvider();
+        var sut = _Create([first, second], logger: logs.CreateLogger("locks"));
+        var error = new InvalidOperationException("callback");
+        sut.LostToken.Register(() => throw error);
+
+        // when
+        await lost.CancelAsync();
+        await sut.DisposeAsync().AsTask().Bounded();
+
+        // then
+        var entry = await logs.WaitForEntryAsync(
+            static entry => entry.Exception is not null,
+            TimeSpan.FromSeconds(30),
+            AbortToken
+        );
+        entry.Exception.Should().BeOfType<AggregateException>().Which.Flatten().InnerExceptions.Should().Equal(error);
+        first.DisposeCalls.Should().Be(1);
+    }
+
     [Fact]
     public async Task should_fan_out_without_touching_composite_lifecycle_when_provider_extensions()
     {
@@ -420,7 +540,8 @@ public sealed class CompositeDistributedLeaseTests : TestBase
 
     private static CompositeDistributedLease _Create(
         IReadOnlyList<IDistributedLease> children,
-        bool releaseOnDispose = true
+        bool releaseOnDispose = true,
+        ILogger? logger = null
     )
     {
         return new CompositeDistributedLease(
@@ -429,8 +550,34 @@ public sealed class CompositeDistributedLeaseTests : TestBase
             _AcquiredAt,
             _Waited,
             releaseOnDispose,
+            logger ?? NullLogger.Instance
+        );
+    }
+
+    private static DisposableDistributedLock _CreateMonitored(
+        string resource,
+        IDistributedLock provider,
+        TimeProvider clock
+    )
+    {
+        var lease = new DisposableDistributedLock(
+            resource,
+            $"lease-{resource}",
+            fencingToken: null,
+            TimeSpan.FromSeconds(10),
+            TimeSpan.Zero,
+            clock.GetTimestamp(),
+            provider,
+            releaseOnDispose: true,
+            autoExtend: false,
+            new DistributedLockOptions(),
+            clock,
+            deregisterMonitor: null,
             NullLogger.Instance
         );
+        lease.AttachMonitor(new LeaseMonitor(lease, clock, NullLogger.Instance));
+
+        return lease;
     }
 
     private static TestLease _CreateOrderedLease(string resource, List<string> calls)
