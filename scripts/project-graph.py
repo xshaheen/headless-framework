@@ -74,6 +74,11 @@ class Project:
     # or tests, but no directory match finds it. Also what an imported build file links by its own directory, where a
     # wildcard is recorded as the directory it starts from.
     linked_inputs: set[str] = field(default_factory=set)
+    # The same for an item whose Include holds a wildcard, as a repository-relative pattern.
+    linked_patterns: set[str] = field(default_factory=set)
+    # The wildcard None items of a test project: files its tests only read, such as every Arabic catalog under src/. A
+    # change to one can change a test's result but not what the project compiles, so it runs the tests and no analyzer.
+    scanned_patterns: set[str] = field(default_factory=set)
     # Files that a Directory.Build.props or .targets above the project hands to every project below it as items, such as
     # eng/BannedSymbols.Clocks.txt. No project file names them, and a change to one reaches as far as the build file.
     shared_inputs: set[str] = field(default_factory=set)
@@ -128,7 +133,8 @@ def load_graph() -> dict[str, Project]:
         for element in root.iter():
             tag = element.tag.rsplit("}", 1)[-1]
             if tag in LINKED_ITEM_TAGS:
-                _add_linked_input(project, element.get("Include"))
+                scanned = tag == "None" and project.kind in ("unit", "integration")
+                _add_linked_input(project, element.get("Include"), scanned)
                 continue
             if tag == "Import" and not element.get("Sdk"):
                 _add_linked_input(project, _project_relative(element.get("Project")))
@@ -313,21 +319,48 @@ def _project_relative(path: str | None) -> str | None:
     return path
 
 
-def _add_linked_input(project: Project, include: str | None) -> None:
-    if not include or "$(" in include or "*" in include:
-        return
-    target = (REPO_ROOT / project.directory / include.replace("\\", "/")).resolve()
-    try:
-        target_key = PurePosixPath(target.relative_to(REPO_ROOT).as_posix())
-    except ValueError:
-        return
-    if project.directory not in target_key.parents:
-        project.linked_inputs.add(target_key.as_posix())
+def _add_linked_input(project: Project, include: str | None, scanned: bool = False) -> None:
+    for item in (include or "").split(";"):
+        parts = PurePosixPath(item.strip().replace("\\", "/")).parts
+        if not parts or "$(" in item:
+            continue
+        # The path up to the first wildcard resolves like any other; the rest stays a pattern below it.
+        fixed = next((index for index, part in enumerate(parts) if "*" in part or "?" in part), len(parts))
+        target = (REPO_ROOT / project.directory).joinpath(*parts[:fixed]).resolve()
+        try:
+            target_key = PurePosixPath(target.relative_to(REPO_ROOT).as_posix())
+        except ValueError:
+            continue
+        if project.directory in target_key.parents:
+            continue
+        if fixed == len(parts):
+            project.linked_inputs.add(target_key.as_posix())
+        elif target_key != project.directory:
+            patterns = project.scanned_patterns if scanned else project.linked_patterns
+            patterns.add(target_key.joinpath(*parts[fixed:]).as_posix())
+
+
+@functools.cache
+def _pattern_regex(pattern: str) -> "re.Pattern[str]":
+    """Match a linked pattern as MSBuild and git's :(glob) do: ** spans directories, * and ? stay inside one name."""
+    *directories, name = pattern.split("/")
+
+    def one_name(part: str) -> str:
+        return re.escape(part).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+
+    prefix = "".join("(?:[^/]+/)*" if part == "**" else f"{one_name(part)}/" for part in directories)
+    return re.compile(prefix + (".*" if name == "**" else one_name(name)))
+
+
+def matches_any(file: str, patterns: set[str]) -> bool:
+    return any(_pattern_regex(pattern).fullmatch(file) for pattern in patterns)
 
 
 def changed_files(base: str) -> list[str]:
     merge_base = git_lines("merge-base", base, "HEAD")[0]
-    diff = git_lines("diff", "--name-only", merge_base)
+    # Without --no-renames a file moved to another project lists only its new path, so the project it left, which no
+    # longer compiles it, is not selected.
+    diff = git_lines("diff", "--no-renames", "--name-only", merge_base)
     untracked = git_lines("ls-files", "--others", "--exclude-standard")
     return sorted(set(diff) | set(untracked))
 
@@ -439,9 +472,15 @@ def select_affected(
     for key, project in projects.items():
         for shared in project.shared_inputs:
             by_shared_input.setdefault(shared, set()).add(key)
+    linking = {key: project.linked_patterns for key, project in projects.items() if project.linked_patterns}
+    scanning = {key: project.scanned_patterns for key, project in projects.items() if project.scanned_patterns}
+    # Test projects whose tests read a changed file that their build does not compile.
+    readers: set[str] = set()
 
     for file in files:
         path = PurePosixPath(file)
+        file_readers = {key for key, patterns in scanning.items() if matches_any(file, patterns)}
+        readers.update(file_readers)
         if file in GLOBAL_FILES:
             global_triggers.append(file)
             changed.update(projects)
@@ -466,10 +505,12 @@ def select_affected(
             changed.update(sharing)
             continue
         owners = owning_projects(file, by_directory) | {key for name in inputs for key in by_linked_input.get(name, ())}
-        if owners:
-            changed.update(owners)
-            edited.update(owners)
-        else:
+        owners.update(key for key, patterns in linking.items() if matches_any(file, patterns))
+        changed.update(owners)
+        edited.update(owners)
+        # A guide is an input of the tests that read it and of nothing else. Any other file that no project owns can
+        # still reach a build in a way the graph does not see, so a test that scans it does not account for it.
+        if not owners and not (file_readers and is_documentation(file)):
             unmapped.append(file)
 
     affected = set(changed)
@@ -486,8 +527,8 @@ def select_affected(
         for key in changed:
             affected.update(projects[key].dependents)
 
-    # A test project covers the affected set when it is in it or references a member directly.
-    covering = {
+    # A test project covers the affected set when it is in it, references a member directly, or reads a changed file.
+    covering = readers | {
         key
         for key, project in projects.items()
         if project.kind in ("unit", "integration") and (key in affected or project.references & affected)
@@ -1166,12 +1207,17 @@ def closure_input_paths(closure: set[str], projects: dict[str, Project]) -> set[
     return paths
 
 
-def input_blobs(paths: set[str]) -> dict[str, str]:
+def closure_input_patterns(closure: set[str], projects: dict[str, Project]) -> set[str]:
+    """The wildcard items of CLOSURE, whose files its build or tests read beside closure_input_paths."""
+    return {pattern for key in closure for pattern in projects[key].linked_patterns | projects[key].scanned_patterns}
+
+
+def input_blobs(paths: set[str], patterns: set[str]) -> dict[str, str]:
     """file_blobs for a key: drops the files digest_shared_inputs hashes per entry, and every central package file,
     which digest_shared_inputs hashes narrowed to the packages the closure resolves."""
     return {
         file: blob
-        for file, blob in file_blobs(paths).items()
+        for file, blob in file_blobs(paths, patterns).items()
         if file not in INPUT_KEY_EXCLUDED_FILES and PurePosixPath(file).name != "Directory.Packages.props"
     }
 
@@ -1244,12 +1290,11 @@ def digest_shared_inputs(digest: "hashlib._Hash", closure: set[str], projects: d
         digest.update(f"props\0{file}\0{rest}\0{json.dumps(narrowed, sort_keys=True)}\n".encode())
 
 
-def file_blobs(paths: set[str]) -> dict[str, str]:
-    """Map every tracked or untracked-but-not-ignored file under PATHS to its content hash, or to "deleted" for a
-    tracked file missing from the worktree: its absence is part of what a proof proved."""
-    files = sorted(
-        set(git_lines("ls-files", "--cached", "--others", "--exclude-standard", "--", *(f":(literal){p}" for p in paths)))
-    )
+def file_blobs(paths: set[str], patterns: set[str] | None = None) -> dict[str, str]:
+    """Map every tracked or untracked-but-not-ignored file under PATHS, or matching one of PATTERNS, to its content
+    hash, or to "deleted" for a tracked file missing from the worktree: its absence is part of what a proof proved."""
+    specs = [*(f":(literal){path}" for path in paths), *(f":(glob){pattern}" for pattern in patterns or ())]
+    files = sorted(set(git_lines("ls-files", "--cached", "--others", "--exclude-standard", "--", *specs)))
     present = [file for file in files if (REPO_ROOT / file).is_file()]
     blobs = (
         subprocess.run(
@@ -1309,7 +1354,7 @@ def input_key(out_dir: Path, projects: dict[str, Project], salt: str, lock_files
         for item in affected.get(category, [])
     ]
     closure = build_closure(starts, projects)
-    blobs = input_blobs(closure_input_paths(closure, projects))
+    blobs = input_blobs(closure_input_paths(closure, projects), closure_input_patterns(closure, projects))
     digest = hashlib.sha256()
     digest.update(salt.encode())
     selection = {key: value for key, value in affected.items() if key != "base"}
@@ -1374,13 +1419,16 @@ def module_keys(out_dir: Path, projects: dict[str, Project], salt: str) -> dict[
     modules = sorted({m for c in MODULE_KEY_CATEGORIES for m in affected.get(c, []) if m in projects})
     closures = {module: build_closure([module], projects) for module in modules}
     paths_by_module = {module: closure_input_paths(closures[module], projects) for module in modules}
-    blobs = input_blobs(set().union(*paths_by_module.values())) if modules else {}
+    patterns_by_module = {module: closure_input_patterns(closures[module], projects) for module in modules}
+    blobs = input_blobs(set().union(*paths_by_module.values()), set().union(*patterns_by_module.values())) if modules else {}
     keys: dict[str, str] = {}
     for module, paths in paths_by_module.items():
         owned = {
             file: blob
             for file, blob in blobs.items()
-            if file in paths or any(parent.as_posix() in paths for parent in PurePosixPath(file).parents)
+            if file in paths
+            or any(parent.as_posix() in paths for parent in PurePosixPath(file).parents)
+            or matches_any(file, patterns_by_module[module])
         }
         digest = hashlib.sha256()
         digest.update(f"{salt}\0{module}\n".encode())

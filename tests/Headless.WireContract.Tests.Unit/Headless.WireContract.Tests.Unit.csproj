@@ -26,4 +26,11 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
   </ItemGroup>
+  <!--
+    ErrorCodeLiteralTests scans these files. scripts/project-graph.py reads the item to select this project when one changes.
+    The false condition keeps MSBuild from expanding the wildcard, which would walk every node_modules folder.
+  -->
+  <ItemGroup Condition="false">
+    <None Include="..\..\src\**\*.cs" />
+  </ItemGroup>
 </Project>

@@ -21,8 +21,8 @@ case "${GITHUB_EVENT_NAME:-}" in
     else
       while IFS= read -r -d '' path; do
         case "$path" in
-          # Their C# examples compile in a unit test project, so an edit to them must build and test.
-          docs/llms/messaging.md | docs/llms/jobs.md | docs/llms/dashboards.md | docs/llms/messaging/* | docs/llms/jobs/* | docs/llms/dashboards/*) dotnet=true ;;
+          # Unit tests compile their C# examples or check their text, so an edit to them must build and test.
+          docs/llms/index.md | docs/llms/messaging.md | docs/llms/jobs.md | docs/llms/dashboards.md | docs/llms/encryption.md | docs/llms/unit-of-work.md | docs/llms/messaging/* | docs/llms/jobs/* | docs/llms/dashboards/*) dotnet=true ;;
           docs/* | .github/ISSUE_TEMPLATE/* | .github/*.md) ;;
           src/Headless.Dashboard/wwwroot/* | src/Headless.DevInbox.Dashboard/* | src/Headless.Jobs.Dashboard/* | src/Headless.Messaging.Dashboard/* | src/Headless.Notifications.Dashboard/* | src/Headless.RateLimiting.Dashboard/* | src/Headless.Cluster.Dashboard/* | src/Headless.Idempotency.Dashboard/* | src/Headless.Leases.Dashboard/* | src/Headless.Sequences.Dashboard/*)
             dotnet=true

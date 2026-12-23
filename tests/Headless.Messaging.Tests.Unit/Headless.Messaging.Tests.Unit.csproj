@@ -25,4 +25,12 @@
   <ItemGroup>
     <None Include="..\..\src\Headless.Messaging\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
+  <!--
+    FastTierPolicyTests scans these files. scripts/project-graph.py reads the item to select this project when one changes.
+    The false condition keeps MSBuild from expanding the wildcard, which would walk every node_modules folder.
+  -->
+  <ItemGroup Condition="false">
+    <None Include="..\Headless.Messaging*.Tests.Unit\**\*.cs" />
+    <None Include="..\Headless.Messaging*.Tests.Unit\*.csproj" />
+  </ItemGroup>
 </Project>

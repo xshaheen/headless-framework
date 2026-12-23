@@ -248,4 +248,21 @@ key > /dev/null
 [ "$(module_key "$base_tests")" = "$base_module" ] || fail "a change outside a unit module's closure changed its key"
 [ "$(module_key "$feature_tests")" != "$feature_module" ] || fail "a change inside a unit module's closure kept its key"
 
+# A module that scans the repository through a wildcard item reads files outside its closure, so its key covers them:
+# without that, a pass from before a catalog changed would stand in for a run that fails.
+add_scan() {
+  add_unit_tests
+  sed 's|</Project>|<ItemGroup><None Include="..\\..\\src\\**\\*.ar.res.json" /></ItemGroup></Project>|' "$base_tests" > "$base_tests.new"
+  mv "$base_tests.new" "$base_tests"
+  sed -n 1p "$base_tests" | grep -q 'ar.res.json' || fail "the scan item was not written"
+}
+on_main 'scan the catalogs' add_scan
+key > /dev/null
+scan_module=$(module_key "$base_tests")
+other_module=$(module_key "$feature_tests")
+on_main 'add a catalog elsewhere' sh -c 'echo "{}" > src/Headless.Other/Other.ar.res.json'
+key > /dev/null
+[ "$(module_key "$base_tests")" != "$scan_module" ] || fail "a file a module's wildcard item matches kept its key"
+[ "$(module_key "$feature_tests")" = "$other_module" ] || fail "a file another module scans changed this module's key"
+
 echo "test-proof-reuse: all cases passed"
