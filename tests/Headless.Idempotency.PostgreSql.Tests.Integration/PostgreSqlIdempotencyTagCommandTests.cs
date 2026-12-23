@@ -49,8 +49,7 @@ public sealed class PostgreSqlIdempotencyTagCommandTests(PostgreSqlIdempotencyFi
         {
             // By name: comparing to the source itself would create it inside this callback, too late to be listened to.
             ShouldListenTo = static source => source.Name is "Npgsql" or "Tests.IdempotencyTagCommands",
-            Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
-                ActivitySamplingResult.AllDataAndRecorded,
+            Sample = static (ref _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = activity =>
             {
                 var sql = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
