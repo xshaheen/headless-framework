@@ -6,6 +6,7 @@ using Asp.Versioning;
 using FluentValidation;
 using Headless.Api;
 using Headless.Idempotency;
+using Headless.OpenApi;
 using Headless.Primitives;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -23,6 +24,21 @@ namespace Tests;
 /// <summary>A small Minimal API and MVC surface exercising every Headless enrichment.</summary>
 internal static class SampleApi
 {
+    /// <summary>The document of this API under the default Headless options.</summary>
+    public static SharedDocuments Documents { get; } =
+        new(cancellationToken =>
+            OpenApiTestHost.GetDocumentsAsync(
+                builder =>
+                {
+                    AddServices(builder);
+                    builder.Services.AddHeadlessOpenApi();
+                },
+                Map,
+                ["v1"],
+                cancellationToken
+            )
+        );
+
     public static void AddServices(WebApplicationBuilder builder)
     {
         builder

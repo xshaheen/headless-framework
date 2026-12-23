@@ -241,16 +241,7 @@ public sealed class ProblemDetailsTransformerTests : TestBase
         string expectedExample
     )
     {
-        var document = await OpenApiTestHost.GetDocumentAsync(
-            builder =>
-            {
-                SampleApi.AddServices(builder);
-                builder.Services.AddHeadlessOpenApi();
-            },
-            SampleApi.Map,
-            "v1",
-            AbortToken
-        );
+        var document = await SampleApi.Documents.ReadAsync("v1", AbortToken);
 
         var example = document.Operation(path, method)["responses"]![status]!["content"]!["application/problem+json"]![
             "example"

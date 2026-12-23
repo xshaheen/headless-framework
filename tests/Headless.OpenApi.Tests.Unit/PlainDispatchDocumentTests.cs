@@ -15,9 +15,8 @@ namespace Tests;
 /// </summary>
 public sealed class PlainDispatchDocumentTests : TestBase
 {
-    private static Task<JsonNode> _GetDocumentAsync()
-    {
-        return OpenApiTestHost.GetDocumentAsync(
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(
             builder => builder.Services.AddHeadlessOpenApi(),
             app =>
             {
@@ -27,10 +26,12 @@ public sealed class PlainDispatchDocumentTests : TestBase
                 plain.MapPostCommand<CreatePlainItemCommand, PlainItemView>("/created", item => $"/plain/{item.Id}");
                 plain.MapDeleteCommand<DeletePlainItem>("/{id}");
             },
-            "v1",
-            AbortToken
-        );
-    }
+            ["v1"],
+            cancellationToken
+        )
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     [Theory]
     [InlineData("/plain/{id}", "get", "200")]

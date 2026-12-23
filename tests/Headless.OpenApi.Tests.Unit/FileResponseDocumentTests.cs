@@ -99,8 +99,11 @@ public sealed class FileResponseDocumentTests : TestBase
             .ShouldBeJson("""{"type":"string","description":"Invoice XML"}""");
     }
 
-    private static Task<JsonNode> _GetDocumentAsync() =>
-        OpenApiTestHost.GetDocumentAsync(_Configure, _Map, "v1", AbortToken);
+    private static readonly SharedDocuments _Documents = new(cancellationToken =>
+        OpenApiTestHost.GetDocumentsAsync(_Configure, _Map, ["v1"], cancellationToken)
+    );
+
+    private static Task<JsonNode> _GetDocumentAsync() => _Documents.ReadAsync("v1", AbortToken);
 
     private static void _Configure(WebApplicationBuilder builder)
     {
