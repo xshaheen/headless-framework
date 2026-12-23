@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Jobs module of the Headless dashboard: runs, cron jobs, functions, and nodes of Headless background jobs.</Description>
     <PackageTags>headless;jobs;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RootNamespace>Headless.Jobs</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

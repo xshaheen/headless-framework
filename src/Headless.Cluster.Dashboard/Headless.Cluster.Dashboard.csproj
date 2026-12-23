@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Cluster module of the Headless dashboard: the coordination membership of a cluster, its metadata agreement, and the health checks of the serving host.</Description>
     <PackageTags>headless;cluster;coordination;health-checks;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RootNamespace>Headless.Cluster</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

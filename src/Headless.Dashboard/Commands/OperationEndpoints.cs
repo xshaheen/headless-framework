@@ -45,8 +45,12 @@ internal static class OperationEndpoints
         }
 
 #pragma warning disable ASP0018 // False positive: the handlers read commandId from the route values, not a bound parameter.
-        commands.MapPost("/{commandId}/confirm", CommandEndpoints.Handler(module, _ConfirmAsync));
-        commands.MapPost("/{commandId}/chunks", CommandEndpoints.Handler(module, _RunChunkAsync));
+        commands.MapPost("/{commandId}/confirm", (HttpContext context, CancellationToken cancellationToken) =>
+            _ConfirmAsync(context, module, cancellationToken)
+        );
+        commands.MapPost("/{commandId}/chunks", (HttpContext context, CancellationToken cancellationToken) =>
+            _RunChunkAsync(context, module, cancellationToken)
+        );
 #pragma warning restore ASP0018
     }
 

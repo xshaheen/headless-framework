@@ -37,35 +37,30 @@ internal static class DashboardAuthEndpoints
     internal static void Map(IEndpointRouteBuilder dashboard, string authenticationName)
     {
         dashboard
-            .MapGet("/api/auth/info", _Handler(_GetInfoAsync, authenticationName))
+            .MapGet("/api/auth/info", Task<IResult> (HttpContext context) => _GetInfoAsync(context, authenticationName))
             .AllowAnonymous()
             .ExcludeFromDescription();
 
         dashboard
-            .MapPost("/api/auth/session", _Handler(_ExchangeAsync, authenticationName))
+            .MapPost("/api/auth/session", Task<IResult> (HttpContext context) =>
+                _ExchangeAsync(context, authenticationName)
+            )
             .AllowAnonymous()
             .RequireDashboardRequestIntegrity()
             .ExcludeFromDescription();
 
         dashboard
-            .MapPost("/api/auth/sign-out", _Handler(_SignOutAsync, authenticationName))
+            .MapPost("/api/auth/sign-out", Task<IResult> (HttpContext context) =>
+                _SignOutAsync(context, authenticationName)
+            )
             .AllowAnonymous()
             .RequireDashboardRequestIntegrity()
             .ExcludeFromDescription();
 
         dashboard
-            .MapGet(_SignInPath, _Handler(_SignInAsync, authenticationName))
+            .MapGet(_SignInPath, Task<IResult> (HttpContext context) => _SignInAsync(context, authenticationName))
             .AllowAnonymous()
             .ExcludeFromDescription();
-    }
-
-    // A lambda returning Task<IResult> binds to the RequestDelegate overload, which discards the result.
-    private static Func<HttpContext, Task<IResult>> _Handler(
-        Func<HttpContext, string, Task<IResult>> handler,
-        string authenticationName
-    )
-    {
-        return context => handler(context, authenticationName);
     }
 
     private static async Task<IResult> _GetInfoAsync(HttpContext context, string authenticationName)

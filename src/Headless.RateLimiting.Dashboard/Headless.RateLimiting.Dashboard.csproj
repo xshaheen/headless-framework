@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>The Rate limits module of the Headless dashboard: declared attempt-limit purposes, a one-subject lookup, and a confirmed reset of a lockout.</Description>
     <PackageTags>headless;rate-limiting;attempts;dashboard;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
     <RootNamespace>Headless.RateLimiting</RootNamespace>
   </PropertyGroup>
   <ItemGroup>

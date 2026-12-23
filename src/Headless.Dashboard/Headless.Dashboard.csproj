@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Description>One operations dashboard for a Headless host, plus the authentication the Messaging dashboard uses.</Description>
     <PackageTags>headless;dashboard;operations;sse;authentication;dotnet</PackageTags>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
