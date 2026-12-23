@@ -25,7 +25,7 @@ public static class SetupMvc
     {
         services.ConfigureOptions<ConfigureMvcJsonOptions>();
         services.ConfigureOptions<ConfigureMvcApiOptions>();
-        services.AddEnumNamingBinding();
+        services.AddRequestBinding();
 
         return services;
     }

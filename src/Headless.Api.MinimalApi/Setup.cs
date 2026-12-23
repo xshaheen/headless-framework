@@ -66,7 +66,7 @@ public static class SetupMinimalApi
     public static IServiceCollection ConfigureHeadlessMinimalApi(this IServiceCollection services)
     {
         services.ConfigureOptions<ConfigureMinimalApiJsonOptions>();
-        services.AddEnumNamingBinding();
+        services.AddRequestBinding();
 
         return services;
     }

@@ -178,7 +178,7 @@ public static class SetupApi
                 builder.Services.AddHeadlessEnumNaming(enumNaming.Policy, enumNaming.Storage);
             }
 
-            builder.Services.AddEnumNamingBinding();
+            builder.Services.AddRequestBinding();
             builder
                 .Services.AddOptions<MvcJsonOptions>()
                 .Configure<IServiceProvider>(
