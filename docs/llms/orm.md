@@ -541,11 +541,48 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 - `IsTenantOwned(propertyName = "TenantId")` and `IsNotTenantOwned()` work on generic and non-generic entity builders. Explicit root configuration overrides interface defaults. The metadata readers `IsTenantOwned()`, `GetTenantPropertyName()`, and `GetTenantOwnerEntityType()` return the resolved policy.
 - Roots owned only through metadata require a tenant. `IMultiTenant` keeps its existing nullability outside tenant-owned Identity, so nullable host rows remain.
 - Configure ownership on the hierarchy root. Shared-row and JSON owned graphs inherit it and cannot declare their own.
-- Supported roots are keyed, non-shared CLR types mapped to one table, with TPH for inheritance. Model finalization rejects keyless or shared CLR types, TPT and TPC, table fragments, separate roots sharing a table, and separately stored owned entities. The tenant property must be a `string` and must not be database-generated.
+- Supported roots are keyed, non-shared CLR types mapped to one table, with TPH for inheritance. Model finalization rejects keyless or shared CLR types, TPT and TPC, table fragments, separate roots sharing a table, and separately stored owned entities. The tenant property must be a `string`, or a [strongly typed key](#strongly-typed-tenant-keys) whose value converter stores a string. It must not be database-generated.
 - `IsTenantScoped()` adds the tenant column once, ascending, to one selected unique index. It keeps the index's property order, directions, names, filters, uniqueness, and supported annotations. Other indexes, primary keys, and relationships stay unchanged. An unsupported positional provider annotation fails model validation instead of changing the index.
 - You configure tenant column types, conversions, collations, and database validation in your own model and migrations. Headless picks no collation, adds no check constraint, rejects no trailing spaces, and never trims or normalizes tenant IDs. The write guard compares IDs ordinally in memory, while queries, concurrency predicates, unique indexes, and foreign keys use database equality, so make sure distinct IDs stay distinct under that equality.
 
 **Verify:** in a test, `db.Model.FindEntityType(typeof(TenantRow))!.GetTenantPropertyName()` returns `"Owner"`.
+
+#### Strongly typed tenant keys
+
+Use a typed tenant property when tenant-owned rows reference an entity whose primary key is a strongly typed ID. EF rejects a foreign key between a `string` property and a typed key, so with a `string` tenant property it cannot model the relationship or order the inserts.
+
+Give the key a value converter that stores a string, then map the tenant property and the relationship as usual:
+
+```csharp
+protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+{
+    base.ConfigureConventions(configurationBuilder);
+    configurationBuilder.Properties<OrganizationId>().HaveConversion<OrganizationIdConverter>().HaveMaxLength(41);
+}
+
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    base.OnModelCreating(modelBuilder);
+    var member = modelBuilder.Entity<Member>();
+    member.IsTenantOwned(nameof(Member.OrganizationId));
+    member.HasOne<Organization>().WithMany().HasForeignKey(x => x.OrganizationId);
+}
+
+public sealed class OrganizationIdConverter()
+    : ValueConverter<OrganizationId, string>(id => id.Value, value => new OrganizationId(value));
+```
+
+`Organization.Id` and `Member.OrganizationId` are both of type `OrganizationId`. `Organization` defines the tenant, so leave it unowned.
+
+- `ICurrentTenant.Id` stays a string. Headless converts it to the key for the query filter and for stamping, and converts the key back for the write guard.
+- The converter must return every tenant ID unchanged: ID to key to the same string, compared ordinally. When it throws, changes the ID (for example by lowercasing it), or drops it, queries and stamping under that tenant throw `InvalidOperationException`. They never fall back to an unfiltered query or to host rows.
+- `HasConversion<string>()` works for types EF Core converts itself, such as `Guid`. EF Core writes a `Guid` in lowercase with hyphens, so `ICurrentTenant.Id` must use that format.
+- A struct key's default value means "no tenant assigned", like `null` on a string, so the struct's `Equals` must treat two default values as equal. For host rows, make the property nullable (`OrganizationId?`).
+- `IMultiTenant.TenantId` stays a string. To use the interface with a typed property, implement the member explicitly: `string? IMultiTenant.TenantId => TenantId?.Value;`. Write LINQ against the typed property: a query that compares the interface member with a string throws when it runs.
+- A property type with no converter, or one that stores anything but a string, fails the model build with `InvalidOperationException` naming the property.
+- Tenant-owned Identity accepts only `string` tenant properties.
+
+**Verify:** in a test inside `currentTenant.Change("a")`, add a `Member` before the `Organization` with ID `a`, then save once. The save succeeds, and a query inside `currentTenant.Change("b")` returns no members.
 
 #### Tenant schema rollout
 

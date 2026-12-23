@@ -12,7 +12,10 @@ namespace Microsoft.EntityFrameworkCore;
 [PublicAPI]
 public static class HeadlessTenantPolicyExtensions
 {
-    /// <summary>Includes a hierarchy in tenant isolation, using a mapped or shadow string property.</summary>
+    /// <summary>
+    /// Includes a hierarchy in tenant isolation, using a mapped or shadow property that is a string, or a strongly
+    /// typed key whose value converter stores a string.
+    /// </summary>
     /// <exception cref="ArgumentException">The property name is empty or whitespace.</exception>
     public static EntityTypeBuilder IsTenantOwned(this EntityTypeBuilder builder, string propertyName = "TenantId")
     {
@@ -21,7 +24,10 @@ public static class HeadlessTenantPolicyExtensions
         return builder.HasAnnotation(HeadlessModelAnnotations.Tenancy.PropertyName, propertyName);
     }
 
-    /// <summary>Includes a hierarchy in tenant isolation, using a mapped or shadow string property.</summary>
+    /// <summary>
+    /// Includes a hierarchy in tenant isolation, using a mapped or shadow property that is a string, or a strongly
+    /// typed key whose value converter stores a string.
+    /// </summary>
     /// <exception cref="ArgumentException">The property name is empty or whitespace.</exception>
     public static EntityTypeBuilder<TEntity> IsTenantOwned<TEntity>(
         this EntityTypeBuilder<TEntity> builder,
