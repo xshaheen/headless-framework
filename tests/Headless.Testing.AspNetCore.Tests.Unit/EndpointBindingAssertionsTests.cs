@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.AspNetCore.Tests.TestHost;
 using Headless.Testing.Tests;
@@ -130,9 +131,11 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 
         _Failure(app)
             .Should()
-            .Contain("2 declaration(s)")
+            .Contain("4 declaration(s)")
             .And.Contain("'ProfileForm.Nickname' is required and nullable")
-            .And.Contain("'ProfileAddress.City' is required and nullable");
+            .And.Contain("'ProfileAddress.City' is required and nullable")
+            .And.Contain("'ProfileContact.Phone' is required and nullable")
+            .And.Contain("'ProfileBadge.Label' is required and nullable");
     }
 
     [Fact]
@@ -255,6 +258,20 @@ public sealed class EndpointBindingAssertionsTests : TestBase
         public required string? Nickname { get; init; }
 
         public List<ProfileAddress> Addresses { get; init; } = [];
+
+        public Dictionary<string, List<ProfileContact[]>> Contacts { get; init; } = [];
+
+        public ImmutableArray<ProfileBadge>? Badges { get; init; }
+    }
+
+    private sealed class ProfileBadge
+    {
+        public required string? Label { get; init; }
+    }
+
+    private sealed class ProfileContact
+    {
+        public required string? Phone { get; init; }
     }
 
     private sealed class ProfileAddress
@@ -290,5 +307,6 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 public sealed class DefaultedPageController : ControllerBase
 {
     [HttpGet]
-    public int Get([FromQuery] EndpointBindingAssertionsTests.DefaultedPage page) => page.Size;
+    public int Get([FromQuery] EndpointBindingAssertionsTests.DefaultedPage page, IEnumerable<string> tags) =>
+        page.Size + tags.Count();
 }

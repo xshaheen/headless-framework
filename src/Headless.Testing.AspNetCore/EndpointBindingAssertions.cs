@@ -248,15 +248,9 @@ public static class EndpointBindingAssertions
 
     private static IEnumerable<string> _InspectForm(Type type, HashSet<Type> visited)
     {
-        type = Nullable.GetUnderlyingType(type) ?? type;
-
-        if (type.IsArray)
+        while (_ItemType(type) is { } item)
         {
-            type = type.GetElementType()!;
-        }
-        else if (type.IsGenericType && typeof(IEnumerable).IsAssignableFrom(type))
-        {
-            type = type.GetGenericArguments()[^1];
+            type = item;
         }
 
         if (_IsSimple(type) || typeof(IEnumerable).IsAssignableFrom(type) || !visited.Add(type))
@@ -282,6 +276,19 @@ public static class EndpointBindingAssertions
                 yield return finding;
             }
         }
+    }
+
+    // What a nullable value, a collection, or a dictionary holds.
+    private static Type? _ItemType(Type type)
+    {
+        if (type.IsArray)
+        {
+            return type.GetElementType();
+        }
+
+        return type.IsGenericType && typeof(IEnumerable).IsAssignableFrom(type)
+            ? type.GetGenericArguments()[^1]
+            : Nullable.GetUnderlyingType(type);
     }
 
     private static bool _HasDefault(object? value, Type type)
