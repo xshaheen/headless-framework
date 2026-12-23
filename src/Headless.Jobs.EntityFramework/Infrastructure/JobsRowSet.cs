@@ -141,7 +141,11 @@ internal sealed class JobsRowSet
                         + (milliseconds / 1000m).ToString("+0.###;-0.###", CultureInfo.InvariantCulture)
                         + " seconds'";
 
-            if (isDateTimeOffset && mapping.Converter?.ProviderClrType == typeof(long))
+            var providerClrType = mapping.Converter is { } converter
+                ? Nullable.GetUnderlyingType(converter.ProviderClrType) ?? converter.ProviderClrType
+                : null;
+
+            if (isDateTimeOffset && providerClrType == typeof(long))
             {
                 return $"((CAST((julianday('now'{modifier}) - 2440587.5) * 86400000 AS INTEGER) * 10000) + 621355968000000000)";
             }

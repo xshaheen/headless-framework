@@ -7222,10 +7222,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             job.SelectedDecisionPath = context.SelectedDecisionPath;
         }
 
-        // EXECUTED_AT — always stamped from the store clock so skewed worker clocks cannot flip workflow
-        // deadline or wait timeout verdicts (parity with EF MappingExtensions.DatabaseNow).
+        // EXECUTED_AT — always stamped from the store clock on terminal writes so skewed worker clocks cannot flip
+        // workflow deadline or wait timeout verdicts (parity with EF MappingExtensions.DatabaseNow).
         var storeNow = _timeProvider.GetUtcNow();
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(context.Status)
+            )
+        )
         {
             job.ExecutedAt = storeNow;
         }
@@ -7291,8 +7297,14 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             occurrence.Disposition = CronOccurrenceDisposition.Accounted;
         }
 
-        // EXECUTED_AT — stamped from the store clock for parity with the relational provider.
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        // EXECUTED_AT — stamped from the store clock on terminal writes for parity with the relational provider.
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(context.Status)
+            )
+        )
         {
             occurrence.ExecutedAt = _timeProvider.GetUtcNow();
         }

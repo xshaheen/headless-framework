@@ -492,7 +492,13 @@ internal static class MappingExtensions
     {
         var propsToUpdate = functionContext.PropertiesToUpdate;
 
-        if (propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt)))
+        if (
+            propsToUpdate.Contains(nameof(JobExecutionState.ExecutedAt))
+            || (
+                propsToUpdate.Contains(nameof(JobExecutionState.Status))
+                && ChainRunConditionRules.IsTerminal(functionContext.Status)
+            )
+        )
         {
             // Always stamp terminal completion with the database clock so worker clock skew cannot shift workflow
             // wait deadlines (WaitArmedAt + WaitTimeoutTicks) or terminal timestamps.

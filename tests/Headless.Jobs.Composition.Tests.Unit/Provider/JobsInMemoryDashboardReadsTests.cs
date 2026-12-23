@@ -236,7 +236,8 @@ public sealed class JobsInMemoryDashboardReadsTests : TestBase
             Status = JobWorkflowStatus.Running,
             CreatedAt = _Now,
         };
-        await _Store(store).AddWorkflowAsync(instance, wfRoot, hidden, [], seeder: null, AbortToken);
+        await _Store(store)
+            .AddWorkflowAsync(instance, wfRoot, hidden, [], deadlineDuration: null, seeder: null, AbortToken);
         var o1 = await _AddOccurrenceAsync(store, cron, JobStatus.Succeeded, _Base.AddMinutes(3));
         var missing = Guid.NewGuid();
 

@@ -307,17 +307,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             + $" AND {statusCol} IN ({idleParam}, {queuedParam}, {runningParam})";
 
                         var settled = await FencedRows
-                            .SettleAsync(
+                            .SettleAsync<Guid, bool>(
                                 table,
                                 connection,
                                 transaction,
                                 JobsLeaseRows.On(table, target),
                                 set.ToWrite(condition),
+                                static (_, _) => ValueTask.FromResult(true),
                                 ct
                             )
                             .ConfigureAwait(false);
 
-                        if (settled == LeaseSettlementStatus.Settled)
+                        if (settled.IsAccepted)
                         {
                             settledIds.Add(target.Key);
                         }

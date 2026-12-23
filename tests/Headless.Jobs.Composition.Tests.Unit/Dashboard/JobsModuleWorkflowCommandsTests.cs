@@ -188,7 +188,15 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
             CreatedAt = now,
         };
 
-        await node.Store.AddWorkflowAsync(instance, root, completion, [staticComp], seeder: null, AbortToken);
+        await node.Store.AddWorkflowAsync(
+            instance,
+            root,
+            completion,
+            [staticComp],
+            deadlineDuration: null,
+            seeder: null,
+            AbortToken
+        );
 
         // Claim root, arm static compensation, fail root, then complete workflow to enter Compensating and publish undo job.
         var rootClaim = (await node.Store.AcquireImmediateTimeJobsAsync([rootId], AbortToken)).Single();
@@ -328,7 +336,7 @@ public sealed class JobsModuleWorkflowCommandsTests : TestBase
             CreatedAt = now,
         };
 
-        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, AbortToken);
+        await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, AbortToken);
         return (rootId, rootId, childId, completionId);
     }
 

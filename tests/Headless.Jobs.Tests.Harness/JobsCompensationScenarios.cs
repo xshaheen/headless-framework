@@ -707,7 +707,7 @@ public static class JobsCompensationScenarios
             CreatedAt = now,
             ChangedAt = now.UtcDateTime,
         };
-        await store.AddWorkflowAsync(instance, root, completion, [], seeder: null, ct);
+        await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
 
         var failed = await _WaitForStatusAsync(scheduler, wfId, JobWorkflowStatus.Failed, ct);
         failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
@@ -1396,6 +1396,8 @@ public sealed class CompensationTestModule : IJobsModule
                             case "fail":
                                 ctx.Fail($"intentional failure in {args.StepLabel}");
                                 break;
+                            case "fail-retryable":
+                                throw new InvalidOperationException($"retryable failure in {args.StepLabel}");
                             case "register-two":
                                 await ctx.RegisterCompensationAsync(
                                         new CompUndoArgs(args.Correlation, "u3-dyn-1"),

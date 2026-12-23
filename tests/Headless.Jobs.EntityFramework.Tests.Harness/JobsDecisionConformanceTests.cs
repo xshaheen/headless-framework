@@ -403,6 +403,7 @@ public abstract class JobsDecisionConformanceTests<TFixture>(TFixture fixture) :
                 Status = JobStatus.Idle,
             },
             [],
+            deadlineDuration: null,
             seeder: null,
             ct
         );
