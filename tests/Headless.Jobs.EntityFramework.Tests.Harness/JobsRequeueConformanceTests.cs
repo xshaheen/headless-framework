@@ -15,7 +15,9 @@ namespace Tests;
 public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : TestBase
     where TFixture : class, IJobsCoordinationFixture
 {
-    private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMinutes(1);
+    // SQL Server stamps a requeue with a coarser clock than the one the fixture reads. The scheduler's peek reaches back one
+    // second, so a due time this far off is still one the peek claims.
+    private static readonly TimeSpan _ClockTolerance = TimeSpan.FromMilliseconds(500);
 
     /// <summary>A failed standalone time job returns to Idle due now and can be claimed.</summary>
     [Fact]
@@ -28,9 +30,8 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         await persistence.AddTimeJobsAsync([job], ct);
         (await persistence.GetEarliestTimeJobsAsync(ct)).Jobs.Should().BeEmpty("a failed row is not claimable");
 
-        (await persistence.RequeueTimeJobAsync(job.Id, traceParent: null, ct)).Should().Be(JobRequeueOutcome.Requeued);
+        var requeued = await _RequeueDueNowAsync(persistence, job.Id, ct);
 
-        var requeued = (await persistence.GetTimeJobByIdAsync(job.Id, ct))!;
         requeued.Status.Should().Be(JobStatus.Idle);
         requeued.RetryCount.Should().Be(0);
         requeued.ExceptionMessage.Should().BeNull();
@@ -38,7 +39,6 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         requeued.Lease.State.Should().NotBe(RowLeaseState.Active);
         requeued.ExecutedAt.Should().BeNull();
         requeued.ElapsedTime.Should().Be(0);
-        requeued.ExecutionTime.Should().BeCloseTo(DateTime.UtcNow, _ClockTolerance);
         requeued.Retries.Should().Be(3, "the stored retry budget is kept");
         requeued.RetryIntervals.Should().Equal(5, 10, 20);
 
@@ -61,11 +61,7 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
         var job = _FailedJob();
         await persistence.AddTimeJobsAsync([job], ct);
 
-        (await persistence.RequeueTimeJobAsync(job.Id, traceParent: null, ct)).Should().Be(JobRequeueOutcome.Requeued);
-
-        (await persistence.GetTimeJobByIdAsync(job.Id, ct))!
-            .ExecutionTime.Should()
-            .BeCloseTo(DateTime.UtcNow, _ClockTolerance, "the store's clock, not the skewed node clock");
+        await _RequeueDueNowAsync(persistence, job.Id, ct);
     }
 
     /// <summary>A row that is not Failed is refused and left unchanged; an unknown id is not found.</summary>
@@ -351,6 +347,28 @@ public abstract class JobsRequeueConformanceTests<TFixture>(TFixture fixture) : 
 
     private Task<StartedJobsHost> _PrepareAsync(string nodeId, CancellationToken cancellationToken) =>
         fixture.StartHostAsync(nodeId, start: false, cancellationToken: cancellationToken);
+
+    /// <summary>Requeues a failed time job and checks that its due time is the store's clock at the requeue.</summary>
+    private async Task<TimeJobEntity> _RequeueDueNowAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> persistence,
+        Guid jobId,
+        CancellationToken cancellationToken
+    )
+    {
+        var before = await fixture.ReadStoreUtcNowAsync(cancellationToken);
+        (await persistence.RequeueTimeJobAsync(jobId, traceParent: null, cancellationToken))
+            .Should()
+            .Be(JobRequeueOutcome.Requeued);
+        var after = await fixture.ReadStoreUtcNowAsync(cancellationToken);
+
+        var requeued = (await persistence.GetTimeJobByIdAsync(jobId, cancellationToken))!;
+        requeued
+            .ExecutionTime.Should()
+            .BeOnOrAfter(before - _ClockTolerance, "the scheduler's peek leaves out a job due over a second ago")
+            .And.BeOnOrBefore(after + _ClockTolerance, "a requeued job is due at once, whatever the node's clock says");
+
+        return requeued;
+    }
 
     private static async Task _AssertSingleConcurrentRequeueAsync(
         Func<Task<JobRequeueOutcome>> requeue,
