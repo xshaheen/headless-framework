@@ -47,7 +47,13 @@ internal sealed class FakeDbCommand(FakeDbConnection connection) : DbCommand
         throw new NotSupportedException("Async-only fake.");
     }
 
-    public override void Prepare() { }
+    /// <summary>Whether the command was explicitly prepared before it ran.</summary>
+    public bool IsPrepared { get; private set; }
+
+    public override void Prepare()
+    {
+        IsPrepared = true;
+    }
 
     public override void Cancel() { }
 

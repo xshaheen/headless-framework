@@ -17,7 +17,7 @@ internal sealed class TestDatabaseConnection(
 {
     public FakeDbConnection Fake { get; } = connection;
 
-    public override bool ShouldPrepareCommands => false;
+    public override bool ShouldPrepareCommands => true;
 
     protected override void ClearPool() { }
 

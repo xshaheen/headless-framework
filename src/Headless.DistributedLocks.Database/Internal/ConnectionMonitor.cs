@@ -47,7 +47,12 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
     private State _state;
     private Dictionary<MonitoringHandle, CancellationTokenSource>? _monitoringHandleRegistrations;
 
+    // Never disposed once cancelled. CancellationToken.Register returns an empty registration, and drops the callback, when
+    // the source is cancelled and disposed while the call runs. The worker would then sleep through its interrupt for a full
+    // idle wait or keepalive cadence. The source holds no timer or wait handle, so there is nothing to free.
+#pragma warning disable CA2213 // Disposing it is the defect described above.
     private CancellationTokenSource? _monitorStateChangedTokenSource;
+#pragma warning restore CA2213
 
     private Task _monitoringWorkerTask = Task.CompletedTask;
 
@@ -335,7 +340,6 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         if (stateChangedTokenSource is not null)
         {
             await stateChangedTokenSource.CancelAsync().ConfigureAwait(false);
-            stateChangedTokenSource.Dispose();
         }
 
         if (task is not null)
@@ -364,21 +368,9 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
 
             if (isCancel)
             {
-                // Cancel on a background thread in case a registered callback hangs or throws.
-                _ = Task.Run(
-                    async () =>
-                    {
-                        try
-                        {
-                            await cancellationTokenSource.CancelAsync().ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            cancellationTokenSource.Dispose();
-                        }
-                    },
-                    CancellationToken.None
-                );
+                // Cancel on a background thread in case a registered callback hangs or throws. The source is not disposed: a
+                // consumer that registers on the lost token at this moment would never be told.
+                _ = Task.Run(cancellationTokenSource.CancelAsync, CancellationToken.None);
             }
             else
             {
@@ -437,20 +429,7 @@ internal sealed class ConnectionMonitor : IAsyncDisposable
         // Cancel asynchronously: the Cancel() thread can otherwise run continuations inside the monitoring loop.
         // Setting the new source before cancelling the old one already avoids the worst of that, but doing the cancel
         // off-thread keeps this method fast and easy to reason about.
-        _ = Task.Run(
-            async () =>
-            {
-                try
-                {
-                    await monitorStateChangedTokenSource.CancelAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    monitorStateChangedTokenSource.Dispose();
-                }
-            },
-            CancellationToken.None
-        );
+        _ = Task.Run(monitorStateChangedTokenSource.CancelAsync, CancellationToken.None);
     }
 
     private async Task _MonitorWorkerLoopAsync()

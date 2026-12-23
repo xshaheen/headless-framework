@@ -163,7 +163,12 @@ internal sealed class DatabaseCommand(DbCommand command, DatabaseConnection conn
             throw new DatabaseConnectionClosedException();
         }
 
-        await _PrepareIfNeededAsync(cancellationToken).ConfigureAwait(false);
+        // A driver may bound preparation by the connection's timeout, which can be unlimited, instead of this command's.
+        // The monitor holds the connection lock during its probe, so its only round trip must be the bounded one.
+        if (!isConnectionMonitoringQuery)
+        {
+            await _PrepareIfNeededAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         try
         {

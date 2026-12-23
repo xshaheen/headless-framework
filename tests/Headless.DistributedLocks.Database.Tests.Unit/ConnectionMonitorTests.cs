@@ -167,6 +167,46 @@ public sealed class ConnectionMonitorTests : TestBase
         handle.ConnectionLostToken.IsCancellationRequested.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_not_dispose_the_interrupt_source_when_it_interrupts_the_worker(bool isStop)
+    {
+        // given (a registration that races the cancellation and disposal of its source is silently dropped, so the worker
+        // would sleep through the interrupt and the release behind it would stall for a full idle wait)
+        var (connection, _) = _CreateConnection();
+        await using var __ = connection;
+
+        var waitToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        connection.WaitWhileIdleHandler = cancellationToken =>
+        {
+            waitToken.TrySetResult(cancellationToken);
+
+            return Task.Delay(Timeout.Infinite, cancellationToken);
+        };
+
+        using var handle = connection.GetConnectionMonitoringHandle();
+        var token = await waitToken.Task.Bounded();
+
+        // when
+        if (isStop)
+        {
+            await connection.ConnectionMonitor.StopAsync().AsTask().Bounded();
+        }
+        else
+        {
+            using var releaser = await connection
+                .ConnectionMonitor.AcquireConnectionLockAsync(AbortToken)
+                .AsTask()
+                .Bounded();
+        }
+
+        // then (a disposed source throws when its wait handle is read)
+        token.IsCancellationRequested.Should().BeTrue();
+        await _DrainUntilAsync(() => _IsSourceDisposed(token), iterations: 500);
+        _IsSourceDisposed(token).Should().BeFalse();
+    }
+
     [Fact]
     public async Task should_not_pass_a_cancellable_token_to_the_monitoring_probe()
     {
@@ -187,6 +227,29 @@ public sealed class ConnectionMonitorTests : TestBase
 
         // then
         (await canBeCancelled.Task.Bounded()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_not_prepare_the_monitoring_probe()
+    {
+        // given (a provider that prepares its commands. Npgsql bounds preparation by the connection's command timeout,
+        // which can be unlimited, so a prepared probe on a silently dead connection could hold the lock forever)
+        var (connection, fake) = _CreateConnection();
+        await using var _ = connection;
+
+        var isPrepared = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        fake.ExecuteNonQueryHandler = (command, _) =>
+        {
+            isPrepared.TrySetResult(command.IsPrepared);
+
+            return Task.FromResult(0);
+        };
+
+        // when
+        using var handle = connection.GetConnectionMonitoringHandle();
+
+        // then
+        (await isPrepared.Task.Bounded()).Should().BeFalse();
     }
 
     [Fact]
@@ -291,6 +354,20 @@ public sealed class ConnectionMonitorTests : TestBase
         var connection = new TestDatabaseConnection(fake, _timeProvider, _CommandTimeoutSeconds);
 
         return (connection, fake);
+    }
+
+    private static bool _IsSourceDisposed(CancellationToken token)
+    {
+        try
+        {
+            _ = token.WaitHandle;
+
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return true;
+        }
     }
 
     /// <summary>

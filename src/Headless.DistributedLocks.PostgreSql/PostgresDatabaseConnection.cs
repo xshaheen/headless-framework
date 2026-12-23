@@ -99,9 +99,10 @@ internal sealed class PostgresDatabaseConnection : DatabaseConnection
 
     /// <summary>
     /// Waits on the socket for an asynchronous server message, so a session the server ends is seen at once. Cancelling it
-    /// only stops the local read: no cancel request goes to the server and the connection stays usable. The wait never
+    /// only stops the local read: no cancel request goes to the server and an idle connection stays usable. The wait never
     /// outlasts the connection string's <c>Keepalive</c>, because Npgsql then sends its keepalive inside the wait, and a
-    /// cancellation during that round trip breaks the connection.
+    /// cancellation during that round trip breaks the connection. Npgsql also breaks it when the cancellation lands while
+    /// part of an asynchronous server message is still in transit; that session is then reported lost.
     /// </summary>
     /// <param name="timeout">The longest time to wait.</param>
     /// <param name="cancellationToken">Token that ends the wait.</param>
