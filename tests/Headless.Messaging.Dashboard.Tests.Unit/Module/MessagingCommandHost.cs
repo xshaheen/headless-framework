@@ -44,6 +44,7 @@ internal static class MessagingCommandHost
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
         builder.Services.AddSingleton(time);
+        builder.Services.AddSingleton<StopOnDispose>();
         builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
         builder
             .Services.AddAuthentication(RoleBearerHandler.SchemeName)
@@ -92,6 +93,7 @@ internal static class MessagingCommandHost
         {
             app.MapHeadlessDashboard();
             await app.StartAsync(cancellationToken);
+            StopOnDispose.Attach(app);
         }
         catch
         {
