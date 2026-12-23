@@ -1188,6 +1188,11 @@ public sealed class JobSignalTests : TestBase
 
         public CancellationToken MembershipLostToken => CancellationToken.None;
 
+        public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
+
+        public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+
         public bool TryGetStampOwner([NotNullWhen(true)] out string? stampOwner)
         {
             stampOwner = owner;

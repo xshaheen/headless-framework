@@ -87,6 +87,51 @@ public sealed class JobsOwnerIdentityAdapterTests
         adapter.TryGetStampOwner(out var owner).Should().BeTrue();
         owner.Should().Be("machine-x");
         adapter.MembershipLostToken.Should().Be(CancellationToken.None);
+        adapter.GetMembershipLostToken("machine-x").Should().Be(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task default_owner_identity_always_holds_a_membership()
+    {
+        var adapter = new DefaultJobsOwnerIdentity(new SchedulerOptionsBuilder { NodeId = "machine-x" });
+
+        (await adapter.WaitForMembershipAsync(CancellationToken.None)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_give_a_claim_the_loss_token_of_the_incarnation_that_made_it()
+    {
+        using var current = new CancellationTokenSource();
+        var membership = new FakeNodeMembership { Identity = _Identity("node-a", 6), LostToken = current.Token };
+        var adapter = new JobsOwnerIdentityAdapter(membership, new SchedulerOptionsBuilder());
+
+        adapter.GetMembershipLostToken("orders/node-a@6").Should().Be(current.Token);
+        adapter.GetMembershipLostToken(claimOwner: null).Should().Be(current.Token);
+
+        // The node lost incarnation 5 and rejoined as 6, so a run claimed as 5 is already lost.
+        adapter.GetMembershipLostToken("orders/node-a@5").IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_report_the_claim_lost_when_the_node_rejoins_while_its_token_is_read()
+    {
+        using var next = new CancellationTokenSource();
+        var membership = new FakeNodeMembership { Identity = _Identity("node-a", 5), LostToken = next.Token };
+        membership.OnLostTokenRead = () => membership.Identity = _Identity("node-a", 6);
+        var adapter = new JobsOwnerIdentityAdapter(membership, new SchedulerOptionsBuilder());
+
+        adapter.GetMembershipLostToken("orders/node-a@5").IsCancellationRequested.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_report_whether_the_node_can_hold_a_membership_again(bool rejoins)
+    {
+        var membership = new FakeNodeMembership { Identity = _Identity("node-a", 6), LostForGood = !rejoins };
+        var adapter = new JobsOwnerIdentityAdapter(membership, new SchedulerOptionsBuilder());
+
+        (await adapter.WaitForMembershipAsync(CancellationToken.None)).Should().Be(rejoins);
     }
 
     private sealed class FakeNodeMembership : INodeMembership
@@ -97,11 +142,30 @@ public sealed class JobsOwnerIdentityAdapterTests
 
         public CancellationToken LostToken { get; set; } = CancellationToken.None;
 
-        public CancellationToken LocalMembershipLostToken => LostToken;
+        public Action? OnLostTokenRead { get; set; }
+
+        public bool LostForGood { get; init; }
+
+        public CancellationToken LocalMembershipLostToken
+        {
+            get
+            {
+                OnLostTokenRead?.Invoke();
+
+                return LostToken;
+            }
+        }
 
         public ValueTask<NodeIdentity> RegisterAsync(CancellationToken cancellationToken = default)
         {
             return ValueTask.FromResult(Identity.GetValueOrDefault());
+        }
+
+        public ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
+        {
+            return LostForGood
+                ? ValueTask.FromException<NodeIdentity>(new InvalidOperationException("membership lost"))
+                : RegisterAsync(cancellationToken);
         }
 
         public ValueTask<bool> HeartbeatAsync(CancellationToken cancellationToken = default)

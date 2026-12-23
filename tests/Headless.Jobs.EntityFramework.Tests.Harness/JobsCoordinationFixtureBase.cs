@@ -1682,6 +1682,10 @@ internal sealed class HarnessFixedOwnerIdentity(string owner) : IJobsOwnerIdenti
     }
 
     public CancellationToken MembershipLostToken => CancellationToken.None;
+
+    public CancellationToken GetMembershipLostToken(string? claimOwner) => MembershipLostToken;
+
+    public ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken) => ValueTask.FromResult(false);
 }
 
 /// <summary>

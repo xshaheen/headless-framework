@@ -28,8 +28,22 @@ internal interface IJobsOwnerIdentity
     bool TryGetStampOwner([NotNullWhen(true)] out string? owner);
 
     /// <summary>
-    /// Signalled when local membership is lost so processing loops can fail-stop. Equals
-    /// <see cref="CancellationToken.None"/> on the non-coordinated in-memory path (never fires).
+    /// Signalled when the current incarnation's membership is lost so processing loops can fail-stop. Equals
+    /// <see cref="CancellationToken.None"/> on the non-coordinated in-memory path (never fires). A node that rejoins
+    /// gets a new token, so a loop reads this once when it starts and keeps that value.
     /// </summary>
     CancellationToken MembershipLostToken { get; }
+
+    /// <summary>
+    /// Gets the loss token of the incarnation that stamped <paramref name="claimOwner"/>: already cancelled when that is
+    /// no longer the live one, so a run claimed before a loss never follows the incarnation that rejoined
+    /// after it. A run with no recorded owner gets <see cref="MembershipLostToken"/>.
+    /// </summary>
+    CancellationToken GetMembershipLostToken(string? claimOwner);
+
+    /// <summary>
+    /// Waits until the node holds a membership again after a loss. Returns <see langword="false"/> when it never will.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    ValueTask<bool> WaitForMembershipAsync(CancellationToken cancellationToken);
 }

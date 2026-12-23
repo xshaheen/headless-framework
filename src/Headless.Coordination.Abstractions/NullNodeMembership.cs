@@ -19,6 +19,8 @@ public sealed class NullNodeMembership : INodeMembership
 {
     private static readonly NodeIdentity _NullIdentity = new(new NodeId("null"), new NodeIncarnation(1));
 
+    private readonly TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <inheritdoc/>
     public NodeIdentity? Identity { get; private set; }
 
@@ -40,8 +42,20 @@ public sealed class NullNodeMembership : INodeMembership
     {
         cancellationToken.ThrowIfCancellationRequested();
         Identity ??= _NullIdentity;
+        _registered.TrySetResult();
 
-        return ValueTask.FromResult(Identity.Value);
+        return ValueTask.FromResult(_NullIdentity);
+    }
+
+    /// <summary>Waits for the first <see cref="RegisterAsync"/> call and returns the sentinel identity.</summary>
+    /// <param name="cancellationToken">A token to cancel the wait.</param>
+    /// <returns>The sentinel node identity.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public async ValueTask<NodeIdentity> WaitForRegistrationAsync(CancellationToken cancellationToken = default)
+    {
+        await _registered.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        return _NullIdentity;
     }
 
     /// <summary>Returns <see langword="false"/> because no backing store is present.</summary>

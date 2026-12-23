@@ -506,9 +506,8 @@ internal sealed class JobsExecutionTaskHandler
         await using var runTokenRegistration = cancellationToken.Register(() =>
             _SignalRunTokenCancelled(context, cancellationRegistration)
         );
-        await using var membershipLossRegistration = (
-            _ownerIdentity?.MembershipLostToken ?? CancellationToken.None
-        ).Register(() => _SignalMembershipLoss(context, cancellationRegistration));
+        await using var membershipLossRegistration = _ClaimLostToken(context)
+            .Register(() => _SignalMembershipLoss(context, cancellationRegistration));
 
         // Observational: how late this run actually started. Clamped at zero because a run can be observed to
         // start fractionally BEFORE its scheduled instant when the store's clock and this node's differ by a few
@@ -1987,12 +1986,17 @@ internal sealed class JobsExecutionTaskHandler
 
     private bool _IsDraining(bool isChild) => !isChild && _taskScheduler?.IsDraining == true;
 
+    // The loss signal of the incarnation that claimed this run. The node can lose that one and rejoin as another between
+    // the claim and the read, and the run must not follow the new incarnation: a peer may already hold its row.
+    private CancellationToken _ClaimLostToken(JobExecutionState context) =>
+        _ownerIdentity?.GetMembershipLostToken(context.ClaimOwner) ?? CancellationToken.None;
+
     // The scheduler's run token is linked to the membership-loss token, so its cancel is lease loss whenever the node
     // lost membership outside a drain: settling it as a graceful stop would hand back, uncharged, a row a peer may
     // already be reclaiming.
     private void _SignalRunTokenCancelled(JobExecutionState context, JobsExecutionCancellationRegistration registration)
     {
-        if (_ownerIdentity?.MembershipLostToken.IsCancellationRequested == true && _taskScheduler?.IsDraining != true)
+        if (_ClaimLostToken(context).IsCancellationRequested && _taskScheduler?.IsDraining != true)
         {
             _SignalMembershipLoss(context, registration);
             return;
@@ -2716,10 +2720,11 @@ internal sealed class JobsExecutionTaskHandler
         CancellationToken cancellationToken
     )
     {
-        // Without a live identity no node can vouch for this claim, so the run must not start. A root hands its row back
+        // Without the identity that claimed it, live, no node can vouch for this claim, so the run must not start; after a
+        // rejoin the node is alive again as another incarnation, which holds no claim here. A root hands its row back
         // uncharged under the claim owner, since starting nothing used no attempt. A chain child stays with its root,
         // which reclaim re-runs as a whole, because a released non-timed child has no due instant to be claimed by.
-        if (_ownerIdentity?.TryGetStampOwner(out _) == false)
+        if (_ownerIdentity is not null && !_IsClaimOwnerLive(_ownerIdentity, context))
         {
             if (!isChild)
             {
@@ -2749,6 +2754,12 @@ internal sealed class JobsExecutionTaskHandler
         _logger.LogJobLeaseLostBeforeExecution(context.JobId, context.FunctionName);
 
         return new(Verified: false);
+    }
+
+    private static bool _IsClaimOwnerLive(IJobsOwnerIdentity ownerIdentity, JobExecutionState context)
+    {
+        return ownerIdentity.TryGetStampOwner(out var liveOwner)
+            && (context.ClaimOwner is null || string.Equals(liveOwner, context.ClaimOwner, StringComparison.Ordinal));
     }
 
     private async Task _ReleaseUnstartedOnUnknownMembershipAsync(JobExecutionState context)
