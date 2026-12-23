@@ -134,6 +134,7 @@ jobs:
             tests/scripts/test-pre-push.sh
             tests/scripts/test-proof-coverage-gate.sh
             tests/scripts/test-messaging-integration.sh
+            tests/scripts/test-integration-scope.sh
             tests/scripts/test-proof-prune.sh
             tests/scripts/test-affected-package-versions.sh
             tests/scripts/test-affected-imports.sh
