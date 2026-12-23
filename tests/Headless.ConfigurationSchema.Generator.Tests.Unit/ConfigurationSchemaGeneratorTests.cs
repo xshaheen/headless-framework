@@ -619,6 +619,44 @@ public sealed class ConfigurationSchemaGeneratorTests : IDisposable
     }
 
     [Fact]
+    public void should_omit_descriptions_when_the_xml_documentation_file_is_malformed()
+    {
+        const string source = """
+            using Headless.ConfigurationSchema;
+
+            [assembly: ConfigurationSchema("Headless:Broken", typeof(BrokenDocs.BrokenDocsOptions))]
+
+            namespace BrokenDocs;
+
+            /// <summary>Options whose documentation file is truncated.</summary>
+            public sealed class BrokenDocsOptions
+            {
+                /// <summary>How many times to retry.</summary>
+                public int Retries { get; set; } = 3;
+            }
+            """;
+
+        var (dllPath, refs) = _CompileAssembly("BrokenDocsProvider", source);
+        var xmlPath = Path.ChangeExtension(dllPath, ".xml");
+        var documentation = File.ReadAllText(xmlPath);
+        File.WriteAllText(xmlPath, documentation[..documentation.IndexOf("</members>", StringComparison.Ordinal)]);
+
+        var schemaJson = ConfigurationSchemaGenerator.Generate(dllPath, refs, refs);
+
+        using var doc = JsonDocument.Parse(schemaJson!);
+        var section = doc
+            .RootElement.GetProperty("properties")
+            .GetProperty("Headless")
+            .GetProperty("properties")
+            .GetProperty("Broken");
+        var retries = section.GetProperty("properties").GetProperty("Retries");
+
+        section.TryGetProperty("description", out _).Should().BeFalse();
+        retries.TryGetProperty("description", out _).Should().BeFalse();
+        retries.GetProperty("default").GetInt32().Should().Be(3);
+    }
+
+    [Fact]
     public async Task should_emit_constructor_bound_properties_and_forbid_additional_properties_on_nested_objects()
     {
         const string source = """

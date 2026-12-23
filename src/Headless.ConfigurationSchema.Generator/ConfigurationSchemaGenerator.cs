@@ -108,53 +108,46 @@ internal static class ConfigurationSchemaGenerator
     private static PortableExecutableReference _CreateMetadataReference(string assemblyPath)
     {
         var xmlDocPath = Path.ChangeExtension(assemblyPath, ".xml");
-        DocumentationProvider? docProvider = File.Exists(xmlDocPath)
-            ? FileXmlDocumentationProvider.TryLoad(xmlDocPath)
-            : null;
+        var docProvider = File.Exists(xmlDocPath) ? new FileXmlDocumentationProvider(xmlDocPath) : null;
 
         return MetadataReference.CreateFromFile(assemblyPath, documentation: docProvider);
     }
 
-    private sealed class FileXmlDocumentationProvider : DocumentationProvider
+    /// <summary>Reads an assembly's XML documentation file.</summary>
+    /// <remarks>
+    /// The file is parsed on the first lookup: a package references over a hundred documented framework assemblies and
+    /// its schema quotes the documentation of a few, so parsing them all would dominate the run.
+    /// </remarks>
+    private sealed class FileXmlDocumentationProvider(string xmlPath) : DocumentationProvider
     {
-        private readonly string _xmlPath;
-        private readonly Dictionary<string, string> _members;
+        private readonly string _xmlPath = xmlPath;
+        private readonly Lazy<Dictionary<string, XElement>> _members = new(() => _LoadMembers(xmlPath));
 
-        private FileXmlDocumentationProvider(string xmlPath, Dictionary<string, string> members)
+        private static Dictionary<string, XElement> _LoadMembers(string xmlPath)
         {
-            _xmlPath = xmlPath;
-            _members = members;
-        }
+            var members = new Dictionary<string, XElement>(StringComparer.Ordinal);
 
-        public static FileXmlDocumentationProvider? TryLoad(string xmlPath)
-        {
             try
             {
-                var doc = XDocument.Load(xmlPath, LoadOptions.None);
-                var membersElement = doc.Root?.Element("members");
-                if (membersElement is null)
-                {
-                    return null;
-                }
+                var membersElement = XDocument.Load(xmlPath, LoadOptions.None).Root?.Element("members");
 
-                var members = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (var member in membersElement.Elements("member"))
+                foreach (var member in membersElement?.Elements("member") ?? [])
                 {
                     var name = member.Attribute("name")?.Value;
                     if (!string.IsNullOrEmpty(name))
                     {
-                        members[name] = member.ToString(SaveOptions.DisableFormatting);
+                        members[name] = member;
                     }
                 }
-
-                return new FileXmlDocumentationProvider(xmlPath, members);
             }
 #pragma warning disable ERP022 // Malformed third-party XML doc files must not fail schema generation; omit docs instead.
             catch (Exception)
             {
-                return null;
+                return members;
             }
 #pragma warning restore ERP022
+
+            return members;
         }
 
         protected override string GetDocumentationForSymbol(
@@ -163,7 +156,9 @@ internal static class ConfigurationSchemaGenerator
             CancellationToken cancellationToken = default
         )
         {
-            return _members.TryGetValue(documentationMemberID, out var xml) ? xml : string.Empty;
+            return _members.Value.TryGetValue(documentationMemberID, out var member)
+                ? member.ToString(SaveOptions.DisableFormatting)
+                : string.Empty;
         }
 
         public override bool Equals(object? obj) =>
