@@ -31,6 +31,13 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     // startup always sweeps and a host that starts with an already-stranded child does not wait out an interval.
     private long _lastStrandedSweepTicks = long.MinValue;
 
+    // Matches the one-second reach of the stores' time-job peek: a child released by one wake is claimable by the
+    // scheduler for that long.
+    private static readonly TimeSpan _PeriodicWakeInterval = TimeSpan.FromSeconds(1);
+
+    // One reference, so a pass never sees the due time of one wake with the timestamp of another.
+    private volatile PeriodicWake? _lastPeriodicWake;
+
     // Resolved from the container rather than taken as a constructor parameter: the recovery and rebase paths are the
     // only consumers, and threading a new required dependency through every construction site (including tests that
     // legitimately do not care about telemetry) would be churn for one optional signal. Null in hosts that register no
@@ -2386,7 +2393,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         // The dead-node sweep terminalizes parents in bulk (MarkFailed/Skip) and reports only counts, so a
         // per-parent reconcile cannot reach them — reconcile every terminal parent's timed children set-based here.
-        await _ReconcileAfterReclaimAsync(failures, cancellationToken).ConfigureAwait(false);
+        await _ReconcileAfterReclaimAsync(failures, shouldWake: null, cancellationToken).ConfigureAwait(false);
 
         return _CountsOrThrow(counts, failures);
     }
@@ -2408,7 +2415,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         // All owners share one set-based terminal-child reconciliation. Running it after every owner multiplies
         // an unbounded global scan during the exact fleet disruption this batch path is meant to recover from.
-        await _ReconcileAfterReclaimAsync(failures, cancellationToken).ConfigureAwait(false);
+        await _ReconcileAfterReclaimAsync(failures, shouldWake: null, cancellationToken).ConfigureAwait(false);
 
         return _CountsOrThrow(counts, failures);
     }
@@ -2452,11 +2459,32 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         // The stalled-lease sweep terminalizes parents in bulk (reporting only counts), so reconcile every
         // terminal parent's timed children set-based right after — release matching (re-stamp past-due) / skip
-        // non-matching + subtree — mirroring the dead-node path.
-        await _ReconcileAfterReclaimAsync(failures, cancellationToken).ConfigureAwait(false);
+        // non-matching + subtree — mirroring the dead-node path. A due child stays a candidate until it is claimed, so
+        // this periodic pass finds it again each time, and each wake cancels the scheduler's poll in progress. Waking
+        // for the same due time at most once per second leaves the poll time to claim the child when the period is
+        // shorter than that. Another due time means another child, so it wakes at once.
+        await _ReconcileAfterReclaimAsync(failures, _IsNewPeriodicWake, cancellationToken).ConfigureAwait(false);
 
         return _CountsOrThrow(counts, failures);
     }
+
+    private bool _IsNewPeriodicWake(DateTime due)
+    {
+        if (
+            _lastPeriodicWake is { } last
+            && last.Due == due
+            && timeProvider.GetElapsedTime(last.Timestamp) < _PeriodicWakeInterval
+        )
+        {
+            return false;
+        }
+
+        _lastPeriodicWake = new PeriodicWake(due, timeProvider.GetTimestamp());
+
+        return true;
+    }
+
+    private sealed record PeriodicWake(DateTime Due, long Timestamp);
 
     // Starts one store sweep, turning a synchronous throw into a faulted task, so both sweeps start and are awaited.
     private static Task<JobReclaimCounts> _Sweep(Func<Task<JobReclaimCounts>> sweep)
@@ -2496,11 +2524,23 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
     }
 
     // The reconcile follows rows that already moved, so its failure joins the others instead of hiding their counts.
-    private async Task _ReconcileAfterReclaimAsync(List<Exception> failures, CancellationToken cancellationToken)
+    // A caller that repeats passes shouldWake to leave out a due time it already woke the scheduler for.
+    private async Task _ReconcileAfterReclaimAsync(
+        List<Exception> failures,
+        Func<DateTime, bool>? shouldWake,
+        CancellationToken cancellationToken
+    )
     {
         try
         {
-            await _ReconcileAllTerminalTimedChildrenAsync(cancellationToken).ConfigureAwait(false);
+            var earliest = await persistenceProvider
+                .ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken)
+                .ConfigureAwait(false);
+            if (earliest is { } due && shouldWake?.Invoke(due) != false)
+            {
+                _WakeSchedulerFor(earliest);
+            }
+
             await FinishInterruptedSkipCascadesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -3059,14 +3099,8 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         return result.FailedCount;
     }
 
-    private async Task _ReconcileAllTerminalTimedChildrenAsync(CancellationToken cancellationToken)
-    {
-        await _ApplyTerminalRunConditionsAndWakeAsync(parentId: null, cancellationToken).ConfigureAwait(false);
-    }
-
-    // Runs the provider reconcile (per-parent when parentId is set, every terminal parent when null) and wakes the
-    // scheduler for the earliest released child, if any.
-    private async Task _ApplyTerminalRunConditionsAndWakeAsync(Guid? parentId, CancellationToken cancellationToken)
+    // Runs the provider's per-parent reconcile and wakes the scheduler for the earliest released child, if any.
+    private async Task _ApplyTerminalRunConditionsAndWakeAsync(Guid parentId, CancellationToken cancellationToken)
     {
         var earliest = await persistenceProvider
             .ApplyParentTerminalRunConditionsAsync(parentId, cancellationToken)

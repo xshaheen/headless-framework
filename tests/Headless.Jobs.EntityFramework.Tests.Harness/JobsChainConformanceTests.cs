@@ -1593,6 +1593,24 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
     }
 
+    [Fact]
+    public virtual async Task a_repeated_reconcile_leaves_a_released_child_claimable()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync(
+            "chain-reconcile-repeat",
+            waitForStampOwner: true,
+            cancellationToken: ct
+        );
+
+        // The database clock moves on its own between the statements.
+        await JobsChainReclaimScenarios.RepeatedReconcileLeavesAReleasedChildClaimableAsync(
+            host.Persistence,
+            static () => { },
+            ct
+        );
+    }
+
     /// <summary>
     /// The reconcile reads a terminal parent's timed children more than once. A child whose run condition matched and
     /// that a node claims between those reads must keep its subtree: only a child the parent's end rejects is skipped.

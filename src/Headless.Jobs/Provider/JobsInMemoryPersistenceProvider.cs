@@ -2285,7 +2285,23 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     continue;
                 }
 
-                var released = _ReleaseMatchingTimedChild(child.Id, now);
+                // The all-parents pass repeats, so it leaves a child written within the scheduler's one-second peek
+                // window alone: re-stamping it there would make the claim lose its UpdatedAt check and keep the child
+                // too young for the fallback sweep.
+                var peekWindowStart = now.UtcDateTime.AddSeconds(-1);
+                var released =
+                    parentId is null
+                    && child.ExecutionTime is { } due
+                    && due <= now.UtcDateTime
+                    && due > peekWindowStart
+                    && child.ChangedAt > peekWindowStart
+                    && (
+                        child.EligibleAt is not null
+                        || child.WorkflowId is null
+                        || JobContract.IsReservedWorkflowFunction(child.Function)
+                    )
+                        ? due
+                        : _ReleaseMatchingTimedChild(child.Id, now);
                 if (released is { } releasedTime && (earliest is null || releasedTime < earliest))
                 {
                     earliest = releasedTime;

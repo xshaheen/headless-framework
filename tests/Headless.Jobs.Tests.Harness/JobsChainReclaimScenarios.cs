@@ -485,6 +485,48 @@ public static class JobsChainReclaimScenarios
         return new _Chain(root.Id, child.Id, grandchild.Id, refund.Id, owner);
     }
 
+    /// <summary>
+    /// The sweep over every ended parent repeats until a released child is claimed. A pass that runs between the
+    /// scheduler's peek and its claim leaves the child as the peek saw it, so the claim wins; otherwise a sweep that
+    /// repeats faster than a claim completes keeps the child idle forever.
+    /// </summary>
+    public static async Task RepeatedReconcileLeavesAReleasedChildClaimableAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        Action letTimePass,
+        CancellationToken cancellationToken
+    )
+    {
+        // An attempt that takes over a second leaves the peek window, where the sweep rightly releases the child again.
+        for (var attempt = 1; attempt <= _PeekAttempts; attempt++)
+        {
+            // given: a succeeded parent and its long-overdue child, released by one pass and seen by the scheduler
+            var child = _NewJob("chain-repeat-child", RunCondition.OnSuccess);
+            child.ExecutionTime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var parent = _NewJob("chain-repeat-parent", runCondition: null, child);
+            parent.Status = JobStatus.Succeeded;
+            await store.AddTimeJobsAsync([parent], cancellationToken);
+            await store.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+            var peeked = Array.FindAll((await store.GetEarliestTimeJobsAsync(cancellationToken)).Jobs, x =>
+                x.Id == child.Id
+            );
+
+            // when: the pass repeats before the scheduler claims
+            letTimePass();
+            var wake = await store.ApplyParentTerminalRunConditionsAsync(parentId: null, cancellationToken);
+            var claimed = await store.QueueTimeJobsAsync(peeked, cancellationToken).ToArrayAsync(cancellationToken);
+
+            // then: the claim still wins, and the pass still reported the child as due
+            if (Array.Exists(claimed, x => x.Id == child.Id))
+            {
+                wake.Should().NotBeNull("an unclaimed due child still needs a scheduler wake");
+
+                return;
+            }
+        }
+
+        throw new InvalidOperationException("Every claim lost to a repeated reconcile of the same released child.");
+    }
+
     // The scheduler peeks the due rows and claims them; the reconcile it runs after a reclaim and after a parent
     // settles makes a past-due descendant due again, so each attempt repeats it. A peek that keeps missing a row it was
     // just handed is a defect, so the attempts are counted, not timed.

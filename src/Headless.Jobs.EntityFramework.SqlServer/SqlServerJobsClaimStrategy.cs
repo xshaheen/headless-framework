@@ -202,26 +202,38 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         else
         {
             var rootIds = claim.Roots.Keys.ToArray();
-            await using var dbContext = await dbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
+            // The claim is durable from here on, so a reload that fails strands its rows under this node's lease until
+            // the lease lapses. The reload only reads, so a transient fault runs it again.
+            var roots = await _ExecuteWithRetryAsync(
+                    JobsClaimRetry.ClaimTimedOutTimeJobs,
+                    async (_, ct) =>
+                    {
+                        await using var dbContext = await dbContextFactory
+                            .CreateDbContextAsync(ct)
+                            .ConfigureAwait(false);
 
-            // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory (a
-            // recursive .Select is not EF-translatable), then prune to the claim's leased set so deep leased nodes are
-            // returned and non-idle tails are dropped — replacing a fixed-depth nested projection.
-            var roots = await dbContext
-                .Set<TTimeJob>()
-                .AsNoTracking()
-                .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
-                .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
+                        // Reload the claimed roots flat and rebuild their non-timed subtree to MaxChainDepth in memory
+                        // (a recursive .Select is not EF-translatable), then prune to the claim's leased set so deep
+                        // leased nodes are returned and non-idle tails are dropped.
+                        var loaded = await dbContext
+                            .Set<TTimeJob>()
+                            .AsNoTracking()
+                            .Where(x => rootIds.Contains(x.Id) && x.Lease.Holder == owner)
+                            .Select(MappingExtensions.ForFlatTimeJob<TTimeJob>())
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
 
-            await MappingExtensions
-                .AttachNonTimedDescendantsAsync(
-                    dbContext.Set<TTimeJob>().AsNoTracking(),
-                    roots,
-                    _maxChainDepth,
+                        await MappingExtensions
+                            .AttachNonTimedDescendantsAsync(
+                                dbContext.Set<TTimeJob>().AsNoTracking(),
+                                loaded,
+                                _maxChainDepth,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+
+                        return loaded;
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -496,16 +508,32 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
         }
         else
         {
-            await using var dbContext = await dbContextFactory
-                .CreateDbContextAsync(cancellationToken)
-                .ConfigureAwait(false);
-            claimed = await dbContext
-                .Set<CronJobOccurrenceEntity<TCronJob>>()
-                .AsNoTracking()
-                .Where(x => wonIds.Contains(x.Id) && x.Lease.Holder == owner)
-                .Include(x => x.CronJob)
-                .Select(MappingExtensions.ForQueueCronJobOccurrence<CronJobOccurrenceEntity<TCronJob>, TCronJob>())
-                .ToArrayAsync(cancellationToken)
+            // The claim is durable from here on, so a reload that fails strands its rows under this node's lease until
+            // the lease lapses. The reload only reads, so a transient fault runs it again.
+            claimed = await _ExecuteWithRetryAsync(
+                    JobsClaimRetry.ClaimTimedOutCronJobOccurrences,
+                    async (_, ct) =>
+                    {
+                        await using var dbContext = await dbContextFactory
+                            .CreateDbContextAsync(ct)
+                            .ConfigureAwait(false);
+
+                        return await dbContext
+                            .Set<CronJobOccurrenceEntity<TCronJob>>()
+                            .AsNoTracking()
+                            .Where(x => wonIds.Contains(x.Id) && x.Lease.Holder == owner)
+                            .Include(x => x.CronJob)
+                            .Select(
+                                MappingExtensions.ForQueueCronJobOccurrence<
+                                    CronJobOccurrenceEntity<TCronJob>,
+                                    TCronJob
+                                >()
+                            )
+                            .ToArrayAsync(ct)
+                            .ConfigureAwait(false);
+                    },
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 

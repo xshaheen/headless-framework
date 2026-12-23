@@ -239,7 +239,7 @@ builder.Services.AddHeadlessJobs(jobs =>
 - Claims time jobs and cron occurrences with `UPDATE ... RETURNING` over a `FOR UPDATE SKIP LOCKED` candidate query, at most 100 winners per transaction. Skipped or excess work stays eligible for the next pass.
 - Claims a root and its descendants in one transaction, and returns work only after commit.
 - Enforces `ClusterMaxConcurrency` inside each claim with `pg_try_advisory_xact_lock` per limited job.
-- Retries a claim that failed with a transient fault before its commit (deadlock `40P01`, serialization failure `40001`, or anything Npgsql reports as transient), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried.
+- Retries a claim that failed with a transient fault before its commit (deadlock `40P01`, serialization failure `40001`, or anything Npgsql reports as transient), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried. The read that loads the claimed rows after the commit is retried the same way.
 - Keys every Jobs row with UUIDv7.
 - Inside `factory.RunAsync(db, ...)`, application writes, `unit.Outbox` publishes on the same database, and `unit.Jobs` schedules share one transaction ([atomic-enqueue.md](atomic-enqueue.md)). Job execution after the commit stays at-least-once.
 
@@ -287,6 +287,6 @@ builder.Services.AddHeadlessJobs(jobs =>
 - `READPAST` skips row locks, not page locks, so page locking or lock escalation can still block claimers. The package does not change `LOCK_ESCALATION`. Measure contention and lock memory before changing database settings.
 - Claims a root and its descendants in one transaction, and returns work only after commit.
 - Enforces `ClusterMaxConcurrency` inside each claim with a transaction-owned `sp_getapplock` per limited job.
-- Retries a claim that failed with a transient fault before its commit (deadlock victim 1205, lock timeout 1222, or a connection fault in EF Core's SQL Server retry set), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried.
+- Retries a claim that failed with a transient fault before its commit (deadlock victim 1205, lock timeout 1222, or a connection fault in EF Core's SQL Server retry set), in a fresh transaction, up to three attempts, and logs event `JobsClaimTransientRetry` (20102) per retry. A commit fault is never retried. The read that loads the claimed rows after the commit is retried the same way.
 - Keys every Jobs row with a sequential SQL Server comb GUID, so clustered primary keys do not fragment.
 - Inside `factory.RunAsync(db, ...)`, application writes, `unit.Outbox` publishes on the same database, and `unit.Jobs` schedules share one transaction. On SQL Server without `READ_COMMITTED_SNAPSHOT`, a non-enlisting call on a row the same unit inserted blocks until it times out ([atomic-enqueue.md](atomic-enqueue.md#what-enlists-and-what-does-not)).
