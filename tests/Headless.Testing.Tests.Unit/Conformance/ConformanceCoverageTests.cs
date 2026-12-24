@@ -99,21 +99,18 @@ public sealed class ConformanceCoverageTests : TestBase
 
     // The scan Roslyn-parses every test file and the tree is read-only, so one scan serves all tests in the process.
     private static readonly Lazy<Task<ConformanceScanResult>> _Scan = new(() =>
-        ConformanceCoverageScanner.ScanAsync(Path.Combine(_FindRepositoryRoot(), "tests"), CancellationToken.None)
+        ConformanceCoverageScanner.ScanAsync(_TestSources(), CancellationToken.None)
     );
 
     private static Task<ConformanceScanResult> _ScanAsync() => _Scan.Value;
 
-    private static string _FindRepositoryRoot()
+    // Each source with its project folder's name; a file directly under tests/ belongs to no project.
+    private static IEnumerable<(string Project, string Path)> _TestSources()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
+        return RepositoryFiles
+            .Scan("tests/**/*.cs")
+            .Select(file => (Segments: file.Split('/'), Path: RepositoryFiles.FullPath(file)))
+            .Where(source => source.Segments.Length > 2)
+            .Select(source => (source.Segments[1], source.Path));
     }
 }

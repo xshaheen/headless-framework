@@ -30,11 +30,10 @@
   <ItemGroup>
     <None Include="..\..\src\Headless.Api.UserAgent\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
-  <!--
-    ArabicRegionalResourcesTests scans these files. scripts/project-graph.py reads the item to select this project when one changes.
-    The false condition keeps MSBuild from expanding the wildcard, which would walk every node_modules folder.
-  -->
-  <ItemGroup Condition="false">
-    <None Include="..\..\src\**\*.ar*.res.json" />
+  <PropertyGroup Label="Files outside the project that its tests scan, relative to the repository root">
+    <RepositoryScans>src/**/*.ar*.res.json</RepositoryScans>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
   </ItemGroup>
 </Project>

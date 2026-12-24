@@ -76,8 +76,9 @@ class Project:
     linked_inputs: set[str] = field(default_factory=set)
     # The same for an item whose Include holds a wildcard, as a repository-relative pattern.
     linked_patterns: set[str] = field(default_factory=set)
-    # The wildcard None items of a test project: files its tests only read, such as every Arabic catalog under src/. A
-    # change to one can change a test's result but not what the project compiles, so it runs the tests and no analyzer.
+    # The <RepositoryScans> of a test project: repository-relative patterns of the files its tests only read, such as
+    # every Arabic catalog under src/. A change to one can change a test's result but not what the project compiles, so
+    # it runs the tests and no analyzer. tests/RepositoryFiles.cs serves a test the files these patterns match.
     scanned_patterns: set[str] = field(default_factory=set)
     # Files that a Directory.Build.props or .targets above the project hands to every project below it as items, such as
     # eng/BannedSymbols.Clocks.txt. No project file names them, and a change to one reaches as far as the build file.
@@ -133,8 +134,10 @@ def load_graph() -> dict[str, Project]:
         for element in root.iter():
             tag = element.tag.rsplit("}", 1)[-1]
             if tag in LINKED_ITEM_TAGS:
-                scanned = tag == "None" and project.kind in ("unit", "integration")
-                _add_linked_input(project, element.get("Include"), scanned)
+                _add_linked_input(project, element.get("Include"))
+                continue
+            if tag == "RepositoryScans":
+                project.scanned_patterns.update(scan for item in (element.text or "").split(";") if (scan := item.strip()))
                 continue
             if tag == "Import" and not element.get("Sdk"):
                 _add_linked_input(project, _project_relative(element.get("Project")))
@@ -319,7 +322,7 @@ def _project_relative(path: str | None) -> str | None:
     return path
 
 
-def _add_linked_input(project: Project, include: str | None, scanned: bool = False) -> None:
+def _add_linked_input(project: Project, include: str | None) -> None:
     for item in (include or "").split(";"):
         parts = PurePosixPath(item.strip().replace("\\", "/")).parts
         if not parts or "$(" in item:
@@ -336,13 +339,12 @@ def _add_linked_input(project: Project, include: str | None, scanned: bool = Fal
         if fixed == len(parts):
             project.linked_inputs.add(target_key.as_posix())
         elif target_key != project.directory:
-            patterns = project.scanned_patterns if scanned else project.linked_patterns
-            patterns.add(target_key.joinpath(*parts[fixed:]).as_posix())
+            project.linked_patterns.add(target_key.joinpath(*parts[fixed:]).as_posix())
 
 
 @functools.cache
 def _pattern_regex(pattern: str) -> "re.Pattern[str]":
-    """Match a linked pattern as MSBuild and git's :(glob) do: ** spans directories, * and ? stay inside one name."""
+    """Match a linked or scanned pattern as MSBuild and git's :(glob) do: ** spans directories, * and ? stay inside one name."""
     *directories, name = pattern.split("/")
 
     def one_name(part: str) -> str:
@@ -479,8 +481,7 @@ def select_affected(
 
     for file in files:
         path = PurePosixPath(file)
-        file_readers = {key for key, patterns in scanning.items() if matches_any(file, patterns)}
-        readers.update(file_readers)
+        readers.update(key for key, patterns in scanning.items() if matches_any(file, patterns))
         if file in GLOBAL_FILES:
             global_triggers.append(file)
             changed.update(projects)
@@ -508,9 +509,8 @@ def select_affected(
         owners.update(key for key, patterns in linking.items() if matches_any(file, patterns))
         changed.update(owners)
         edited.update(owners)
-        # A guide is an input of the tests that read it and of nothing else. Any other file that no project owns can
-        # still reach a build in a way the graph does not see, so a test that scans it does not account for it.
-        if not owners and not (file_readers and is_documentation(file)):
+        # A file no project owns can still reach a build in a way the graph does not see, so a scan does not claim it.
+        if not owners:
             unmapped.append(file)
 
     affected = set(changed)
@@ -1208,7 +1208,7 @@ def closure_input_paths(closure: set[str], projects: dict[str, Project]) -> set[
 
 
 def closure_input_patterns(closure: set[str], projects: dict[str, Project]) -> set[str]:
-    """The wildcard items of CLOSURE, whose files its build or tests read beside closure_input_paths."""
+    """The wildcard items and scans of CLOSURE, whose files its build or tests read beside closure_input_paths."""
     return {pattern for key in closure for pattern in projects[key].linked_patterns | projects[key].scanned_patterns}
 
 

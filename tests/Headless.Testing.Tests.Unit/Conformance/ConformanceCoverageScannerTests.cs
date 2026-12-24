@@ -43,7 +43,7 @@ public sealed class ConformanceCoverageScannerTests : TestBase
             """
         );
 
-        var result = await ConformanceCoverageScanner.ScanAsync(_root.FullName, AbortToken);
+        var result = await _ScanAsync();
 
         result
             .Gaps.Should()
@@ -78,7 +78,7 @@ public sealed class ConformanceCoverageScannerTests : TestBase
             """
         );
 
-        var result = await ConformanceCoverageScanner.ScanAsync(_root.FullName, AbortToken);
+        var result = await _ScanAsync();
 
         result.Gaps.Select(g => g.Case).Should().BeEquivalentTo(["should_round_trip", "should_expire"]);
     }
@@ -105,7 +105,7 @@ public sealed class ConformanceCoverageScannerTests : TestBase
             """
         );
 
-        (await ConformanceCoverageScanner.ScanAsync(_root.FullName, AbortToken)).Gaps.Should().BeEmpty();
+        (await _ScanAsync()).Gaps.Should().BeEmpty();
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public sealed class ConformanceCoverageScannerTests : TestBase
     {
         await _WriteAsync("Widgets.Tests.Harness/WidgetTestsBase.cs", _Harness);
 
-        var result = await ConformanceCoverageScanner.ScanAsync(_root.FullName, AbortToken);
+        var result = await _ScanAsync();
 
         result
             .OrphanBases.Should()
@@ -139,10 +139,19 @@ public sealed class ConformanceCoverageScannerTests : TestBase
             "public sealed class RedisWidgetDriver : WidgetDriver { }"
         );
 
-        var result = await ConformanceCoverageScanner.ScanAsync(_root.FullName, AbortToken);
+        var result = await _ScanAsync();
 
         result.Gaps.Should().BeEmpty();
         result.OrphanBases.Should().BeEmpty();
+    }
+
+    private Task<ConformanceScanResult> _ScanAsync()
+    {
+        var sources = _root
+            .EnumerateDirectories()
+            .SelectMany(project => project.EnumerateFiles("*.cs").Select(file => (project.Name, file.FullName)));
+
+        return ConformanceCoverageScanner.ScanAsync(sources, AbortToken);
     }
 
     private async Task _WriteAsync(string relativePath, string source)

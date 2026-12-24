@@ -76,7 +76,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         }
 
         // Verify ApiResultErrorProblemDetails handles every built-in error type in both Create and GetStatusCode.
-        var mapperPath = Path.Combine(RepositoryFiles.Root, "src", "Headless.Api", "ApiResultErrorProblemDetails.cs");
+        var mapperPath = RepositoryFiles.FullPath("src/Headless.Api/ApiResultErrorProblemDetails.cs");
         var mapperSource = File.ReadAllText(mapperPath);
         var getStatusCodeIndex = mapperSource.IndexOf("public static int? GetStatusCode(", StringComparison.Ordinal);
         getStatusCodeIndex.Should().BePositive();
@@ -103,13 +103,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     [Fact]
     public void should_reject_mapping_every_exception_handled_by_framework_exception_handler()
     {
-        var handlerPath = Path.Combine(
-            RepositoryFiles.Root,
-            "src",
-            "Headless.Api",
-            "Middlewares",
-            "HeadlessApiExceptionHandler.cs"
-        );
+        var handlerPath = RepositoryFiles.FullPath("src/Headless.Api/Middlewares/HeadlessApiExceptionHandler.cs");
         var handlerSource = File.ReadAllText(handlerPath);
 
         var switchMatch = _ExceptionSwitch.Match(handlerSource);

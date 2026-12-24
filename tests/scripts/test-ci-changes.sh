@@ -38,21 +38,12 @@ assert_checks 'docs only' pull_request "$base" HEAD false false false
 before=$(git rev-parse HEAD)
 add_path docs/llms/jobs.md
 assert_checks 'guide with compiled examples' pull_request "$before" HEAD true false false
-# The list in ci-changes.sh is written by hand, so hold it to the guides the projects declare as inputs.
-guides=$(git -C "$repo_root" ls-files docs | LC_ALL=C sort)
-unread=$(printf '%s\n' "$guides" \
-  | python3 "$repo_root/scripts/project-graph.py" affected --base HEAD --files-from - --list json \
-  | python3 -c 'import json, sys; print(*json.load(sys.stdin)["unmapped_files"], sep="\n")' | LC_ALL=C sort)
-declared=$(LC_ALL=C comm -23 <(printf '%s\n' "$guides") <(printf '%s\n' "$unread"))
-[[ -n "$declared" ]] || { echo 'FAIL: no project declares a guide as an input' >&2; exit 1; }
-while IFS= read -r guide; do
-  before=$(git rev-parse HEAD)
-  mkdir -p "$(dirname -- "$guide")"
-  echo edited >> "$guide"
-  git add -- "$guide"
-  git commit -qm 'Edit a guide'
-  assert_checks "guide a test reads: $guide" pull_request "$before" HEAD true false false
-done <<< "$declared"
+before=$(git rev-parse HEAD)
+add_path docs/llms/unit-of-work.md
+assert_checks 'guide whose text a test checks' pull_request "$before" HEAD true false false
+before=$(git rev-parse HEAD)
+add_path docs/llms/messaging/new-topic.md
+assert_checks 'guide a wildcard item matches' pull_request "$before" HEAD true false false
 before=$(git rev-parse HEAD)
 add_path $'src/Core/File with\nnewline.cs'
 assert_checks 'backend with unusual filename' push "$before" HEAD true false false

@@ -28,6 +28,9 @@
     <ProjectReference Include="..\..\src\Headless.UnitOfWork\Headless.UnitOfWork.csproj" />
     <ProjectReference Include="..\..\src\Headless.UnitOfWork.EntityFramework\Headless.UnitOfWork.EntityFramework.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
   <ItemGroup Label="Guide whose anchors the diagnostics' help links name">
     <None Include="..\..\docs\llms\unit-of-work.md" Link="Docs\unit-of-work.md" />
   </ItemGroup>
