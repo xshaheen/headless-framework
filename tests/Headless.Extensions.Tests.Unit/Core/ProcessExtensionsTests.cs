@@ -7,6 +7,14 @@ namespace Tests.Core;
 
 public sealed class ProcessExtensionsTests : TestBase
 {
+    private readonly string _marker = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        File.Delete(_marker);
+        await base.DisposeAsyncCore();
+    }
+
     [Fact]
     public async Task run_and_stream_yields_output_and_error_lines_then_one_exit_code()
     {
@@ -32,8 +40,7 @@ public sealed class ProcessExtensionsTests : TestBase
     public async Task run_and_stream_kills_the_process_when_the_consumer_stops_early()
     {
         // given
-        var marker = _NewMarkerPath();
-        var psi = _ShellWithBackgroundChild(marker);
+        var psi = _ShellWithBackgroundChild();
 
         // when
         ProcessStreamedOutput? first = null;
@@ -47,15 +54,14 @@ public sealed class ProcessExtensionsTests : TestBase
 
         // then
         first.Should().Be(new ProcessStreamedOutput(ProcessStreamedOutputType.StandardOutput, "ready"));
-        _AssertBackgroundChildWasKilled(marker);
+        _AssertBackgroundChildWasKilled();
     }
 
     [Fact]
     public async Task run_and_stream_throws_and_kills_the_process_when_canceled()
     {
         // given
-        var marker = _NewMarkerPath();
-        var psi = _ShellWithBackgroundChild(marker);
+        var psi = _ShellWithBackgroundChild();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
 
         // when
@@ -69,32 +75,25 @@ public sealed class ProcessExtensionsTests : TestBase
 
         // then
         await act.Should().ThrowAsync<OperationCanceledException>();
-        _AssertBackgroundChildWasKilled(marker);
-    }
-
-    private static string _NewMarkerPath()
-    {
-        return Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        _AssertBackgroundChildWasKilled();
     }
 
     /// <summary>
-    /// A shell whose background child writes <paramref name="marker"/> once its long sleep ends. The child inherits the
+    /// A shell whose background child writes the marker file once its long sleep ends. The child inherits the
     /// redirected output, and the enumeration ends only when every holder of that pipe is gone. So a child that survives
     /// the kill delays the end of the enumeration until it has written the marker: when the enumeration has ended and
     /// the marker is absent, the child was killed, not merely still asleep.
     /// </summary>
-    private static ProcessStartInfo _ShellWithBackgroundChild(string marker)
+    private ProcessStartInfo _ShellWithBackgroundChild()
     {
-        // The child starts before "ready" is printed, so it exists by the time the consumer stops.
-        return _Shell("(sleep 60; : > \"$1\") & echo ready; wait", marker);
+        // The child prints "ready" only after it has started its sleep, so the whole tree exists when the consumer
+        // stops, and no process is still being started while the tree is killed.
+        return _Shell("(sleep 60 & echo ready; wait; : > \"$1\") & wait", _marker);
     }
 
-    private static void _AssertBackgroundChildWasKilled(string marker)
+    private void _AssertBackgroundChildWasKilled()
     {
-        var childSurvived = File.Exists(marker);
-        File.Delete(marker);
-
-        childSurvived.Should().BeFalse("the whole process tree is killed, not only the shell");
+        File.Exists(_marker).Should().BeFalse("the whole process tree is killed, not only the shell");
     }
 
     private static ProcessStartInfo _Shell(string script, params ReadOnlySpan<string> arguments)
