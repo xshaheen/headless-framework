@@ -8,7 +8,9 @@ using Headless.MultiTenancy;
 using Headless.Primitives;
 using Headless.Settings;
 using Headless.Settings.Resources;
+using Headless.Testing;
 using Headless.Testing.Tests;
+using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tests.Fakes;
@@ -956,6 +958,80 @@ public sealed class SettingManagerTests : TestBase
         await _valueStore.Received(1).DeleteAsync(providerName, providerKey, AbortToken);
         await _valueStore.DidNotReceiveWithAnyArgs().GetAllProviderValuesAsync(default!, default, AbortToken);
         await _valueStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default!, default, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_delete_the_values_a_custom_provider_keeps_outside_the_store()
+    {
+        // given a writable provider with its own storage
+        var custom = new FakeSettingValueProvider { Name = "Vault" };
+        custom.SetValue("Setting1", "a", "tenant-1");
+        custom.SetValue("Setting2", "b", "tenant-1");
+        custom.SetValue("Setting1", "c", "tenant-2");
+        _valueProviderManager.Providers.Returns([custom]);
+
+        // when
+        await _sut.DeleteAsync("Vault", "tenant-1", AbortToken);
+
+        // then only that scope is gone, and the change names what the provider removed
+        var setting = new SettingDefinition("Setting1");
+        (await custom.GetOrDefaultAsync(setting, "tenant-1", AbortToken)).Should().BeNull();
+        (await custom.GetOrDefaultAsync(setting, "tenant-2", AbortToken)).Should().Be("c");
+        await _AssertPublishedAsync(static m =>
+            m.SettingNames.Count == 2 && string.Equals(m.ProviderName, "Vault", StringComparison.Ordinal)
+        );
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("tenant-1 ")]
+    public async Task should_refuse_an_invalid_delete_key_before_it_reaches_a_provider(string? providerKey)
+    {
+        // given the Tenant provider, which reads a null key as the ambient tenant
+        _valueProviderManager.Providers.Returns([
+            new TenantSettingValueProvider(_valueStore, new TestCurrentTenant { Id = "ambient" }),
+        ]);
+
+        // when
+        var autonomous = () => _sut.DeleteAsync(SettingValueProviderNames.Tenant, providerKey!, AbortToken);
+        var enlisted = () =>
+            _sut.DeleteAsync(Substitute.For<IUnitOfWork>(), SettingValueProviderNames.Tenant, providerKey!, AbortToken);
+
+        // then
+        await autonomous.Should().ThrowAsync<ArgumentException>();
+        await enlisted.Should().ThrowAsync<ArgumentException>();
+        _valueStore.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_delete_global_values_whatever_key_the_caller_names()
+    {
+        // given the Global provider, which stores every value without a key
+        _valueProviderManager.Providers.Returns([new GlobalSettingValueProvider(_valueStore)]);
+        _valueStore.DeleteAsync(SettingValueProviderNames.Global, null, AbortToken).Returns(["Setting1"]);
+
+        // when
+        await _sut.DeleteAsync(SettingValueProviderNames.Global, "ignored", AbortToken);
+
+        // then
+        await _valueStore.Received(1).DeleteAsync(SettingValueProviderNames.Global, null, AbortToken);
+        await _AssertPublishedAsync(static m => m.SettingNames.Count == 1);
+    }
+
+    [Fact]
+    public async Task should_delete_nothing_for_a_read_only_provider()
+    {
+        // given
+        var readOnly = Substitute.For<ISettingValueReadProvider>();
+        readOnly.Name.Returns("Configuration");
+        _valueProviderManager.Providers.Returns([readOnly]);
+
+        // when
+        await _sut.DeleteAsync("Configuration", "key", AbortToken);
+
+        // then
+        _valueStore.ReceivedCalls().Should().BeEmpty();
+        await _AssertNotPublishedAsync();
     }
 
     #endregion
