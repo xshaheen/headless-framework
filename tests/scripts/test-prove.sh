@@ -14,7 +14,8 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 pass() { printf 'PASS: %s\n' "$1"; }
 
 # The stand-in builds unless a test calls NewApi that src/Lib.cs lacks, and its tests pass once src/Lib.cs says fixed.
-# Its compiler error names the physical path, as MSBuild does where TMPDIR sits behind a symlink (/var -> /private/var).
+# Its compiler error names the physical path, as MSBuild does. It refuses a checkout reached through a symlink, where the
+# real build misnames embedded resources and an analyzer that reads its messages from them crashes.
 mkdir -p "$scratch/bin"
 cat > "$scratch/bin/dotnet" <<'SH'
 #!/usr/bin/env bash
@@ -22,6 +23,7 @@ set -euo pipefail
 compiles() { ! grep -q NewApi tests/Probe/ProbeTests.cs || grep -q NewApi src/Lib.cs; }
 case "$1" in
   build)
+    [[ "$PWD" == "$(pwd -P)" ]] || { echo "error AD0001: built through a symlink: $PWD"; exit 1; }
     if ! compiles; then
       here=$(pwd -P)
       printf '%s\n' "$here/tests/Probe/ProbeTests.cs(3,5): error CS0117: 'Lib' does not contain a definition for 'NewApi' [$here/tests/Probe/Probe.csproj]" "Build FAILED."
@@ -34,6 +36,10 @@ case "$1" in
 esac
 SH
 chmod +x "$scratch/bin/dotnet"
+
+# Every case keeps its base checkout behind a symlink, as macOS's $TMPDIR does (/var -> /private/var).
+mkdir "$scratch/cli"
+ln -s cli "$scratch/cli-link"
 
 # prove_case <name> <base Lib.cs> <head Lib.cs> <head ProbeTests.cs>: commits the base and the head in a fresh repository,
 # runs make prove there, and leaves its exit code in `code` and its output in "$scratch/<name>.out".
@@ -56,7 +62,7 @@ prove_case() {
   git -C "$repo" commit -qam fix
   code=0
   make --no-print-directory -C "$repo" -f "$repo_root/Makefile" prove DOTNET="$scratch/bin/dotnet" \
-    TEST='*ProbeTests' TEST_PROJECT=tests/Probe/Probe.csproj BASE=main CLI_DIR="$scratch/cli-$name" \
+    TEST='*ProbeTests' TEST_PROJECT=tests/Probe/Probe.csproj BASE=main CLI_DIR="$scratch/cli-link/$name" \
     > "$scratch/$name.out" 2>&1 || code=$?
 }
 

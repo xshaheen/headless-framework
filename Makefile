@@ -651,7 +651,10 @@ test-trait: ## Run tests matching TRAIT (MTP --filter-trait) in TEST_PROJECT; RE
 # proves nothing about the bug, so it prints the compiler errors and exits 5, a code no other outcome uses. A base run
 # can also fail for a reason that is not the bug, so the tail of its log is printed for the author to read. The base
 # checkout is a detached worktree under CLI_DIR, removed on exit; --force re-adds it over a registration whose folder
-# an earlier run lost, which a prune would otherwise clear. It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
+# an earlier run lost, which a prune would otherwise clear. It sits at its physical path: MSBuild misnames the embedded
+# resources of a checkout reached through a symlink (macOS's $TMPDIR is under /var -> /private/var), and an analyzer
+# that reads its messages from them then crashes the base build.
+# It restores and builds TEST_PROJECT's closure from cold, so expect minutes. BASE is
 # read with a fallback rather than given a default because bench-compare and messaging-integration-scope read it too.
 # The dry-run check reads only the first word of MAKEFLAGS, which holds the single-letter flags: command-line variable
 # values follow it, and a value such as 'a.cs src/Options.cs' would otherwise put an `n` in the search.
@@ -666,7 +669,7 @@ prove: ## Prove a fix: the tests TEST selects (in the project that holds them, o
 	@if [ -n "$(findstring n,$(subst -,,$(filter-out --%,$(firstword -$(MAKEFLAGS)))))" ]; then echo "prove: dry run; would run TEST="$(call sq,$(TEST))" on the merge base with BASE=$(BASE) and here"; exit 0; fi; \
 	$(call in_test_project,$(PROVE_FILTER:--filter-%=%),$(TEST)); \
 	base=$$(git merge-base "$(or $(BASE),origin/main)" HEAD) || { echo "prove: cannot resolve the merge base with BASE=$(or $(BASE),origin/main)" >&2; exit 1; }; \
-	logs='$(CLI_DIR)/prove'; dir="$$logs/base"; mkdir -p "$$logs"; \
+	logs='$(CLI_DIR)/prove'; mkdir -p "$$logs"; logs="$$(cd "$$logs" && pwd -P)"; dir="$$logs/base"; \
 	git worktree remove --force "$$dir" 2>/dev/null || true; \
 	git worktree add --force --detach --quiet "$$dir" "$$base"; \
 	trap 'git worktree remove --force "$$dir" 2>/dev/null || true' EXIT; \
@@ -683,7 +686,7 @@ prove: ## Prove a fix: the tests TEST selects (in the project that holds them, o
 	  passpass) echo "prove: the tests pass on base too, so they do not hold the fix" >&2; exit 3 ;; \
 	  'build failedpass') \
 	    echo "prove: the copied test files do not build on base, so the base run proves nothing. Narrow PROVE_PATHS to the files that build there:" >&2; \
-	    errors=$$(grep -E ': error [A-Z]+[0-9]+:' "$$logs/base-build.log" | sed -e "s|$$(cd "$$dir" && pwd -P)/||" -e "s|$$dir/||" -e 's/ \[[^]]*\]$$//' | sort -u | head -n 20 || true); \
+	    errors=$$(grep -E ': error [A-Z]+[0-9]+:' "$$logs/base-build.log" | sed -e "s|$$dir/||" -e 's/ \[[^]]*\]$$//' | sort -u | head -n 20 || true); \
 	    if [ -n "$$errors" ]; then printf '%s\n' "$$errors" >&2; else tail -n 15 "$$logs/base-build.log" >&2; fi; \
 	    exit 5 ;; \
 	  *) echo "prove: the tests fail on head" >&2; tail -n 15 "$$logs/head.log" >&2; exit 1 ;; \
@@ -1864,7 +1867,7 @@ test-package-verifier: ## Run isolated positive and negative package-verifier fi
 # repository for <name>.csproj, and the copies under .worktrees/ make that search ambiguous. The
 # working tree is captured as a throwaway commit built through a temporary index (`git add -A`), so
 # uncommitted changes and untracked, non-ignored files (a new benchmark project) are both included
-# without touching the real index or the stash list.
+# without touching the real index or the stash list. The worktree sits at its physical path, for the reason `prove` gives.
 # DOTNET_ROLL_FORWARD keeps the run on the target framework's runtime: the SDK's default for an executable is
 # LatestMajor, so a machine with a newer .NET would measure that one, or stop when BenchmarkDotNet does not know it.
 BENCH_AREA ?=
@@ -1873,7 +1876,7 @@ BENCH_JOB ?= short
 BENCH_DIR ?= $(ARTIFACTS_DIR)/benchmark-runs
 BENCH_ARGS = --filter '$(BENCH_FILTER)' --job $(BENCH_JOB) --exporters json
 BENCH_RUN = bench_run() { \
-	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")"; \
+	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")" && tree="$$(cd "$$tree" && pwd -P)" || return 1; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
 	(cd "$$tree" && $(RUNTIME_DEFAULTS) DOTNET_ROLL_FORWARD=LatestMinor $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
