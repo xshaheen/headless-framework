@@ -67,6 +67,7 @@ public class TimeJobConfigurations<TTimeJob>(
         // time; a read-then-update would then shift the instant by the scheduler zone's offset.
         var nullableUtcDateTimeConverter = new NullableNormalizeDateTimeValueConverter();
         builder.Property(x => x.ExecutionTime).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
+        builder.Property(x => x.AuthoredExecutionTime).IsRequired(false).HasConversion(nullableUtcDateTimeConverter);
 
         builder.Property(x => x.TenantId).IsRequired(false).HasMaxLength(JobsTenancyOptions.TenantIdMaxLength);
         builder.Property(x => x.Culture).IsRequired(false).HasMaxLength(JobContract.CultureMaxLength);
