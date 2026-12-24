@@ -197,13 +197,13 @@ Give every new `.csproj` a Headless MSBuild SDK, not the stock `Microsoft.NET.Sd
 | Blazor WebAssembly | `Headless.NET.Sdk.BlazorWebAssembly` |
 | WPF / Windows Forms | `Headless.NET.Sdk.WindowsDesktop` |
 
-Then add the project to [headless-framework.slnx](headless-framework.slnx). These SDKs apply a strict baseline: nullable references, current analyzers, a ban on `Newtonsoft.Json`, deterministic builds, and CI-aware warning handling. To disable a default, document why. The [Headless SDK README](https://raw.githubusercontent.com/xshaheen/headless-sdk/refs/heads/main/README.md) lists the configuration switches and `Disable*` properties.
+Then add the project to [headless-framework.slnx](headless-framework.slnx). These SDKs apply a strict baseline: nullable references, current analyzers, a ban on `Newtonsoft.Json`, deterministic builds, and CI-aware warning handling. To disable a default, document why. The [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) routes to the configuration switches and `Disable*` properties.
 
 ## Documentation
 
 | Surface | Reader | Owns |
 | --- | --- | --- |
-| `docs/llms/index.md` | A coding agent in a consumer app | Task routing and framework-wide invariants |
+| `docs/llms/index.md` | A coding agent in a consumer app | Routing for the whole Headless family, and framework-wide invariants |
 | `docs/llms/<domain>.md` and `docs/llms/<domain>/<topic>.md` | The same agent, using one domain | Package choice, setup, behavior, constraints, operations: the canonical consumer contract |
 | `src/Headless.<Package>/README.md` | A NuGet visitor | Why the package exists, how to install it, links to the root README and the domain guide |
 | `README.md`, `README.ar.md` | Evaluators | Why Headless, first setup, the package catalog |
@@ -237,6 +237,7 @@ A sentence that answers none of them goes, or moves to this file. That covers ru
 - **Keep anchors stable.** Never rename a `## Headless.<Package>` heading, because package READMEs link to it. When you rename or move another heading, update every link to it in `docs/llms/`, `src/*/README.md`, `README.md`, and `README.ar.md`.
 - **Split a guide past about 140 KB** into an entry file and topic files under `docs/llms/<domain>/`, each named by the task it serves. The entry keeps Orientation, Agent Rules, decision tables, the default setup with its Verify step, and a `## Topics` table whose **Read when** column names the task that triggers each file. A rule every task in the domain needs stays in the entry. Link into a topic from outside the domain by path and anchor; the index links to the entry only.
 - **Keep the index a router.** One row per domain guide, routed by task, framework-wide invariants only. Domain rules stay in their guide, however important.
+- **Keep one agent guide for the family.** The index also routes to the build SDK, web, and template docs, each owned by its own repository: link to them and never copy their rules here. The block that applications paste has three byte-identical copies, in `README.md`, `README.ar.md`, and `site/index.html`; change them together. An application keeps the block it pasted, so a moved `docs/llms/index.md` breaks it silently.
 
 ### Keep `docs/llms` current
 

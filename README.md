@@ -235,21 +235,21 @@ Pay particular attention to release notes covering configuration APIs, provider 
 Add this to the root `AGENTS.md` or `CLAUDE.md` that your coding agent loads:
 
 ```markdown
-## Headless Framework
+## Headless
 
-This project uses [Headless .NET Framework](https://github.com/xshaheen/headless-framework).
+This project uses [Headless](https://github.com/xshaheen/headless-framework).
 
-For any task touching a `Headless.*` package or `Headless.NET.Sdk*` SDK:
+For any task touching a `Headless.*` package, a `Headless.NET.Sdk*` SDK, or an `@xshaheen/headless-*` npm package:
 
 1. Resolve the exact package IDs and versions used by this project.
-2. Before planning, editing, or reviewing, read the [Headless agent-docs index](https://raw.githubusercontent.com/xshaheen/headless-framework/main/docs/llms/index.md).
-3. Use the index as a router: load every affected domain guide, resolve its links relative to the index URL, and follow its `Agent Rules`.
-4. Match the docs to the installed version by replacing `main` in their URLs with the corresponding Git tag. If no matching docs ref exists, inspect the installed package and report the mismatch.
+2. Before planning, editing, or reviewing, read the [Headless agent-docs index](https://raw.githubusercontent.com/xshaheen/headless-framework/main/docs/llms/index.md). It is the one index for every Headless repository.
+3. Use the index as a router: load every affected guide, resolve links relative to the file that contains them, and follow its agent rules.
+4. Match the docs to the installed version. For NuGet packages, replace `main` in the URL with that repository's Git tag; the framework and the SDK have separate versions. npm packages carry their own docs in `node_modules`. If no matching docs exist, inspect the installed package and report the mismatch.
 
 Package READMEs are discovery pages. Verify APIs against installed packages; do not guess them from memory.
 ```
 
-The copied block stays small because it only routes the agent. The index owns framework-wide rules and links to the canonical domain guides under [`docs/llms/`](docs/llms/).
+The copied block stays small because it only routes the agent. One block covers the whole Headless family: the index links to the domain guides under [`docs/llms/`](docs/llms/), to the [build SDK guide](https://github.com/xshaheen/headless-sdk/blob/main/docs/llms/index.md), and to the docs that the web packages carry.
 
 ## Extending Headless
 
