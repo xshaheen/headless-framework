@@ -81,47 +81,5 @@ public static class MoneyConfiguration
                 }
             });
         }
-
-        public void OwnsMoney(
-            Expression<Func<TEntity, Money?>> propertyExpression,
-            string amountColumnName = "Amount",
-            string codeColumnName = "Currency",
-            int codeMaxLength = 3,
-            bool isRequired = true
-        )
-        {
-            builder.OwnsOne(propertyExpression, b =>
-            {
-                b.Property(x => x.CurrencyCode)
-                    .IsRequired(isRequired)
-                    .HasColumnName(codeColumnName)
-                    .HasMaxLength(codeMaxLength);
-
-                b.Property(x => x.Amount).HasPrecision(32, 10).IsRequired(isRequired).HasColumnName(amountColumnName);
-            });
-        }
-
-        public void OwnsMoney(
-            Type entityType,
-            string propertyName,
-            string amountColumnName = "Amount",
-            string codeColumnName = "Currency",
-            int codeMaxLength = 3,
-            bool isRequired = true
-        )
-        {
-            builder.OwnsOne(entityType, propertyName, b =>
-            {
-                b.Property(nameof(Money.CurrencyCode))
-                    .IsRequired(isRequired)
-                    .HasColumnName(codeColumnName)
-                    .HasMaxLength(codeMaxLength);
-
-                b.Property(nameof(Money.Amount))
-                    .HasPrecision(32, 10)
-                    .IsRequired(isRequired)
-                    .HasColumnName(amountColumnName);
-            });
-        }
     }
 }
