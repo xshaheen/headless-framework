@@ -532,6 +532,14 @@ services.AddSqlServerSql(sp =>
 });
 ```
 
+### SQL Server connection strings
+
+`Microsoft.Data.SqlClient` 8 reads the connection string of every SQL Server connection, EF Core's included. Three of its rules differ from older versions:
+
+- **Microsoft Entra ID needs its own package.** For a connection string with `Authentication=Active Directory Default`, or any other `Active Directory` method, install `Microsoft.Data.SqlClient.Extensions.Azure`. No Headless package references it. Without it, opening the connection throws `Cannot find an authentication provider`. Use the same version as the `Microsoft.Data.SqlClient` your app resolves, because a mismatch raises the `SQLCLIENT001` build warning.
+- **`Connect Timeout` includes the wait for a pooled connection.** An open that waits for the pool has only the rest of that time to connect and log in, so opens can time out sooner when the pool is full. `Connect Timeout=0` still waits forever.
+- **`MultiSubnetFailover` is on by default over TCP.** The driver tries every IP address of the server name in parallel and uses the first that answers. On Windows, a remote server without a protocol prefix no longer falls back to Named Pipes: add the `np:` prefix or set `MultiSubnetFailover=false` to keep it. An explicit `MultiSubnetFailover=true` fails with a `Failover Partner`, so remove it there.
+
 ### Design and runtime behavior
 
 - `AddSqlServerSql` registers `ISqlConnectionFactory` and `IConnectionStringChecker` as singletons and `ISqlCurrentConnection` as scoped.
