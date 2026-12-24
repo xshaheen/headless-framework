@@ -440,6 +440,10 @@ def select_affected(
         {dependent for key in integration_packages for dependent in projects[key].dependents if projects[dependent].kind == "unit"}
     )
 
+    build_projects = of_kind(
+        affected | covering, "src", "unit", "integration", "harness", "test-other", "demo", "benchmark"
+    )
+
     return {
         "base": base,
         "transitive": transitive,
@@ -449,7 +453,8 @@ def select_affected(
         "unmapped_files": unmapped,
         "changed_projects": sorted(changed),
         "affected_projects": sorted(affected),
-        "build_projects": of_kind(affected | covering, "src", "unit", "integration", "harness", "test-other", "demo", "benchmark"),
+        "build_projects": build_projects,
+        "spa": builds_spa(build_projects, projects),
         "unit_tests": of_kind(covering, "unit"),
         "integration_tests": of_kind(covering, "integration"),
         "integration_packages": integration_packages,
