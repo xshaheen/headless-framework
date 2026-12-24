@@ -1200,9 +1200,12 @@ internal sealed class Dispatcher
                 _logger.DelayedMessageSendFailed(message.StorageId);
             }
         }
-        catch (Exception ex) when (!_IsStopped(ex, stoppingToken))
+        catch (Exception ex)
         {
-            _logger.ScheduledMessageSendError(ex, message.StorageId);
+            if (!_IsStopped(ex, stoppingToken))
+            {
+                _logger.ScheduledMessageSendError(ex, message.StorageId);
+            }
         }
     }
 
@@ -1317,9 +1320,12 @@ internal sealed class Dispatcher
                 _logger.MessagePublishException(result.Exception, message.Origin.Id, result.ToString());
             }
         }
-        catch (Exception ex) when (!_IsStopped(ex, stoppingToken))
+        catch (Exception ex)
         {
-            _logger.TransportSendError(ex, message.StorageId);
+            if (!_IsStopped(ex, stoppingToken))
+            {
+                _logger.TransportSendError(ex, message.StorageId);
+            }
         }
         finally
         {
@@ -1346,13 +1352,16 @@ internal sealed class Dispatcher
                 _logger.MessagePublishException(result.Exception, message.Origin.Id, result.ToString());
             }
         }
-        catch (Exception ex) when (!_IsStopped(ex, stoppingToken))
+        catch (Exception ex)
         {
             // Match _SendMessageAsync (parallel sibling): exceptions from the scope factory, sender
             // construction, or transport itself must not propagate to the channel-reader loop. The
             // outer EnqueueToPublish catches OCEs only — non-OCE exceptions previously escaped
             // through this method and unwound to the caller.
-            _logger.TransportSendError(ex, message.StorageId);
+            if (!_IsStopped(ex, stoppingToken))
+            {
+                _logger.TransportSendError(ex, message.StorageId);
+            }
         }
     }
 

@@ -864,6 +864,45 @@ public sealed class DispatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_keep_sending_when_the_host_stop_cancels_one_send_before_the_dispatcher_stops()
+    {
+        // given: a host that has begun to stop, whose dispatcher still runs, and a sender its stop cancels once
+        using var lifetime = new TestHostApplicationLifetime();
+        lifetime.SignalStopping();
+        var cancelledId = _StorageGuid(1);
+        var nextId = _StorageGuid(2);
+        var nextSent = _Tcs();
+        var sender = Substitute.For<IMessageSender>();
+        sender
+            .SendAsync(default!, default!, AbortToken)
+            .ReturnsForAnyArgs(call =>
+            {
+                if (call.Arg<MediumMessage>().StorageId == cancelledId)
+                {
+                    return Task.FromException<OperateResult>(new OperationCanceledException());
+                }
+
+                nextSent.TrySetResult();
+                return Task.FromResult(OperateResult.Success);
+            });
+        await using var dispatcher = await _CreateStartedDispatcherAsync(sender: sender, lifetime: lifetime);
+        var committed = (ICommittedMessageDispatcher)dispatcher;
+
+        // when
+        await committed.EnqueueCommittedMessageAsync(
+            _CreateTestMessage(cancelledId),
+            committed.StartCommittedCapacityWait()
+        );
+        await committed.EnqueueCommittedMessageAsync(
+            _CreateTestMessage(nextId),
+            committed.StartCommittedCapacityWait()
+        );
+
+        // then: the cancelled send did not end the sending loop
+        await nextSent.Task.Bounded();
+    }
+
+    [Fact]
     public async Task should_drop_committed_acceleration_after_shutdown_without_throwing()
     {
         var sender = new TestThreadSafeMessageSender();
@@ -2328,6 +2367,8 @@ public sealed class DispatcherTests : TestBase
         public bool StopRequested { get; private set; }
 
         public void StopApplication() => StopRequested = true;
+
+        public void SignalStopping() => _stoppingCts.Cancel();
 
         public void Dispose()
         {

@@ -30,6 +30,15 @@ internal sealed class AzureServiceBusConsumerClientFactory(
     );
 
     private readonly ILogger _logger = loggerFactory.CreateLogger<AzureServiceBusConsumerClientFactory>();
+
+    // Each delete waits on Azure, so its timeout runs on the messaging back-off clock: an app clock nobody advances must
+    // not hold the host's disposal. Resolved here because a container that is being disposed resolves nothing.
+    private readonly TimeProvider _backoffClock =
+        serviceProvider is IKeyedServiceProvider keyed
+        && keyed.GetKeyedService(typeof(TimeProvider), MessagingOptions.BackoffClockServiceKey) is TimeProvider clock
+            ? clock
+            : TimeProvider.System;
+
     private readonly ConcurrentDictionary<string, byte> _everyInstanceSubscriptions = new(StringComparer.Ordinal);
     private int _disposed;
 
@@ -116,14 +125,9 @@ internal sealed class AzureServiceBusConsumerClientFactory(
 
         var topicPath = asbOptions.Value.TopicPath;
 
-        // Each delete waits on Azure, so its timeout runs on the messaging back-off clock: an app clock nobody advances
-        // must not hold the host's disposal.
-        var timeProvider = serviceProvider.GetKeyedService<TimeProvider>(MessagingOptions.BackoffClockServiceKey)
-            ?? TimeProvider.System;
-
         foreach (var subscriptionName in _everyInstanceSubscriptions.Keys)
         {
-            using var timeout = new CancellationTokenSource(CleanupTimeoutPerSubscription, timeProvider);
+            using var timeout = new CancellationTokenSource(CleanupTimeoutPerSubscription, _backoffClock);
 
             try
             {
