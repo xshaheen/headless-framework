@@ -136,6 +136,24 @@ public sealed class ApiHttpResultExecutionTests : TestBase
     }
 
     [Fact]
+    public async Task should_write_a_bodyless_201_for_a_unit_created_success()
+    {
+        // given
+        await using var services = MinimalApiTestHost.CreateServices();
+        var httpContext = MinimalApiTestHost.CreateHttpContext(services);
+        var result = ((Result<Success>)Result.Success).ToCreatedHttpResult(_ => "/items/a1");
+
+        // when
+        await result.ExecuteAsync(httpContext);
+
+        // then
+        ((IValueHttpResult)result).Value.Should().BeNull();
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
+        httpContext.Response.Headers.Location.ToString().Should().Be("/items/a1");
+        httpContext.Response.Body.Length.Should().Be(0);
+    }
+
+    [Fact]
     public async Task should_not_build_a_location_for_a_created_failure()
     {
         // given

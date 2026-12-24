@@ -15,28 +15,18 @@ internal static class ErrorProblemResponse
     {
         return error is MalformedRequestError
             ? StatusCodes.Status400BadRequest
-            : ErrorProblemDetails.GetStatusCode(error, mappings: null);
+            : ErrorProblemDetails.GetStatusCode(error);
     }
 
     public static Task ExecuteAsync(HttpContext httpContext, Error error)
     {
-        var creator = httpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
-
         if (error is MalformedRequestError)
         {
+            var creator = httpContext.RequestServices.GetRequiredService<IProblemDetailsCreator>();
+
             return TypedResults.Problem(creator.BadRequest()).ExecuteAsync(httpContext);
         }
 
-        var problemDetails = ErrorProblemDetails.Create(
-            error,
-            creator,
-            ErrorProblemDetails.GetMappings(httpContext.RequestServices),
-            out var retryAfterSeconds,
-            out var noStore
-        );
-
-        ErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
-
-        return TypedResults.Problem(problemDetails).ExecuteAsync(httpContext);
+        return error.ToHttpResult(httpContext).ExecuteAsync(httpContext);
     }
 }

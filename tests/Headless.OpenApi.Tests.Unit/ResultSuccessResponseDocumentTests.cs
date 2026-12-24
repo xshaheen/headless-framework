@@ -106,7 +106,8 @@ public sealed class ResultSuccessResponseDocumentTests : TestBase
             .AsObject()
             .Select(x => x.Key)
             .Should()
-            .NotContain(key => key.StartsWith("Result<Success>", StringComparison.Ordinal))
+            .NotContain(key => key.StartsWith("ResultOf", StringComparison.Ordinal))
+            .And.NotContain(key => key.StartsWith("ApiHttp", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiCreated", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiAccepted", StringComparison.Ordinal));
     }

@@ -203,6 +203,23 @@ public sealed class ResultMvcExtensionsTests : TestBase
     }
 
     [Fact]
+    public void should_return_created_without_a_body_for_a_unit_success()
+    {
+        // when
+        var actionResult = ((Result<Success>)Result.Success).ToCreatedActionResult(
+            _CreateController(),
+            _CreateProblemDetailsCreator(),
+            _ => "/items/a1"
+        );
+
+        // then
+        var created = actionResult.Result.Should().BeOfType<CreatedResult>().Subject;
+        created.StatusCode.Should().Be(StatusCodes.Status201Created);
+        created.Location.Should().Be("/items/a1");
+        created.Value.Should().BeNull();
+    }
+
+    [Fact]
     public void should_not_build_a_location_when_created_fails()
     {
         // given

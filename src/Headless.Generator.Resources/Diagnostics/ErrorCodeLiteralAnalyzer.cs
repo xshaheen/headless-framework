@@ -83,8 +83,10 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
         var invocation = (IInvocationOperation)context.Operation;
 
         // Only the factories that take a code have a parameter named "code", so no list of method names is needed.
+        // An instance method with one, such as FindDescriptor, looks a code up instead of defining it.
         if (
             errorType is null
+            || !invocation.TargetMethod.IsStatic
             || !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingType, errorType)
         )
         {

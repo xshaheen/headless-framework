@@ -173,10 +173,10 @@ internal static class ErrorProblemDetails
     /// supplies the <see cref="IProblemDetailsCreator"/>.
     /// </summary>
     /// <returns>
-    /// The status, or <see langword="null"/> for a <see cref="CustomError"/> when <paramref name="mappings"/> is
-    /// <see langword="null"/>: the application may map it, and only the request's services can say.
+    /// The status, or <see langword="null"/> for a <see cref="CustomError"/>: the application may map it, and only the
+    /// request's services can say.
     /// </returns>
-    public static int? GetStatusCode(Error error, HeadlessProblemDetailsOptions? mappings)
+    public static int? GetStatusCode(Error error)
     {
         return error switch
         {
@@ -188,9 +188,7 @@ internal static class ErrorProblemDetails
             TooManyRequestsError => StatusCodes.Status429TooManyRequests,
             ServiceUnavailableError => StatusCodes.Status503ServiceUnavailable,
             ConflictError => StatusCodes.Status409Conflict,
-            CustomError when mappings is null => null,
-            CustomError custom when mappings.TryGetStatusCode(custom, out var statusCode) => statusCode,
-            CustomError => StatusCodes.Status409Conflict,
+            CustomError => null,
         };
     }
 }

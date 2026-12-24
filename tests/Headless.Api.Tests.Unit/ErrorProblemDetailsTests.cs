@@ -12,7 +12,7 @@ namespace Tests;
 public sealed class ErrorProblemDetailsTests : TestBase
 {
     [Fact]
-    public void should_report_the_same_status_the_problem_body_carries_for_every_error_kind()
+    public void should_report_the_same_status_the_problem_body_carries_for_every_framework_error_kind()
     {
         // given
         var creator = _CreateCreator(localizer: null);
@@ -26,13 +26,12 @@ public sealed class ErrorProblemDetailsTests : TestBase
             new TooManyRequestsError(TimeSpan.FromSeconds(10)),
             ServiceUnavailableError.Instance,
             new ConflictError("app:taken", "Taken."),
-            new UnmappedError(),
         ];
 
         foreach (var error in errors)
         {
             // when
-            var status = ErrorProblemDetails.GetStatusCode(error, new HeadlessProblemDetailsOptions());
+            var status = ErrorProblemDetails.GetStatusCode(error);
             var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
 
             // then
@@ -175,13 +174,6 @@ public sealed class ErrorProblemDetailsTests : TestBase
         services.AddHeadlessProblemDetails();
 
         return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
-    }
-
-    private sealed record UnmappedError : CustomError
-    {
-        public override string Code => "app:custom";
-
-        public override string Message => "Custom.";
     }
 
     private sealed class NoAccessLocalizer : IErrorDescriptionLocalizer

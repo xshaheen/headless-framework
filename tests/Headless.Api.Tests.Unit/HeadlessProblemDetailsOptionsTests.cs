@@ -108,28 +108,27 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         var error = new QuotaError();
 
         // when
-        var status = ErrorProblemDetails.GetStatusCode(error, options);
         var problem = ErrorProblemDetails.Create(error, creator, options);
 
         // then
-        status.Should().Be(StatusCodes.Status429TooManyRequests);
         problem.Status.Should().Be(StatusCodes.Status429TooManyRequests);
         problem.Detail.Should().Be("The quota is used up.");
         problem.Extensions["error"].Should().BeOfType<ErrorDescriptor>().Which.Code.Should().Be("app:quota");
     }
 
     [Fact]
-    public void should_report_no_status_for_an_unknown_error_until_the_mappings_are_known()
+    public void should_report_no_status_for_an_error_the_application_may_map()
     {
+        // given
+        var error = new QuotaError();
+
         // when
-        var unknown = ErrorProblemDetails.GetStatusCode(new QuotaError(), mappings: null);
-        var known = ErrorProblemDetails.GetStatusCode(new ConflictError("app:taken", "Taken."), mappings: null);
-        var unmapped = ErrorProblemDetails.GetStatusCode(new QuotaError(), new HeadlessProblemDetailsOptions());
+        var status = ErrorProblemDetails.GetStatusCode(error);
+        var unmapped = ErrorProblemDetails.Create(error, _CreateCreator(), new HeadlessProblemDetailsOptions());
 
         // then
-        unknown.Should().BeNull();
-        known.Should().Be(StatusCodes.Status409Conflict);
-        unmapped.Should().Be(StatusCodes.Status409Conflict);
+        status.Should().BeNull();
+        unmapped.Status.Should().Be(StatusCodes.Status409Conflict);
     }
 
     private static IProblemDetailsCreator _CreateCreator()

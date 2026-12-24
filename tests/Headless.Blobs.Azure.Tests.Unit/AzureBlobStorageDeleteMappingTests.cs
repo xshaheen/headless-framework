@@ -2,6 +2,7 @@
 
 using Azure;
 using Azure.Core;
+using Headless.Blobs;
 using Headless.Blobs.Azure;
 
 namespace Tests;
@@ -14,26 +15,26 @@ namespace Tests;
 /// </summary>
 public sealed class AzureBlobStorageDeleteMappingTests
 {
+    private static readonly BlobLocation _Location = new("reports", "2026/total.csv");
+
     [Theory]
     [InlineData(200)] // deleted
     [InlineData(202)] // Azure batch delete accepts with 202
     public void maps_a_successful_subresponse_to_deleted(int status)
     {
         using var response = new FakeResponse(status);
-        var (deleted, failure) = AzureBlobStorage.MapDeleteResponse(response);
+        var result = AzureBlobStorage.MapDeleteResponse(_Location, response);
 
-        failure.Should().BeNull();
-        deleted.Should().BeTrue("a non-error sub-response means the blob was deleted");
+        result.Should().Be(BlobBulkResult.Succeeded(_Location), "a non-error sub-response means the blob was deleted");
     }
 
     [Fact]
     public void maps_a_404_subresponse_to_not_found()
     {
         using var response = new FakeResponse(404);
-        var (deleted, failure) = AzureBlobStorage.MapDeleteResponse(response);
+        var result = AzureBlobStorage.MapDeleteResponse(_Location, response);
 
-        failure.Should().BeNull("a 404 is a benign 'already gone', not a failure");
-        deleted.Should().BeFalse("404 means the blob did not exist -> not found");
+        result.Should().Be(BlobBulkResult.NotFound(_Location), "a 404 is a benign 'already gone', not a failure");
     }
 
     [Theory]
@@ -43,11 +44,17 @@ public sealed class AzureBlobStorageDeleteMappingTests
     public void maps_a_non_404_error_subresponse_to_a_failure(int status)
     {
         using var response = new FakeResponse(status);
-        var (deleted, failure) = AzureBlobStorage.MapDeleteResponse(response);
+        var result = AzureBlobStorage.MapDeleteResponse(_Location, response);
 
-        deleted.Should().BeFalse();
-        failure.Should().NotBeNull("a non-404 error must surface the real cause, not a misleading 'not found'");
-        failure.Status.Should().Be(status);
+        result.Outcome.Should().Be(BlobBulkOutcome.Failed);
+        result.Location.Should().Be(_Location);
+        result
+            .Exception.Should()
+            .BeOfType<RequestFailedException>(
+                "a non-404 error must surface the real cause, not a misleading 'not found'"
+            )
+            .Which.Status.Should()
+            .Be(status);
     }
 
     // Minimal hand-rolled Azure.Response so the mapping can be driven off a chosen status without a live backend.

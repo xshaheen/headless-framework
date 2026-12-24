@@ -205,12 +205,7 @@ internal sealed class AzureBlobStorage(
 
                     foreach (var response in responses)
                     {
-                        results[response.Index] = MapDeleteResponse(response.Response) switch
-                        {
-                            (true, _) => BlobBulkResult.Succeeded(response.Location),
-                            (_, { } failure) => BlobBulkResult.Failed(response.Location, failure),
-                            _ => BlobBulkResult.NotFound(response.Location),
-                        };
+                        results[response.Index] = MapDeleteResponse(response.Location, response.Response);
                     }
                 }
                 catch (RequestFailedException e)
@@ -232,7 +227,17 @@ internal sealed class AzureBlobStorage(
     // internal (not private) so the 404 -> not found contract is pinned by a deterministic unit test: Azurite reports
     // an already-absent blob as success, so the live integration path cannot observe the 404 branch (see the two
     // Skip-ped bulk_delete_reports_* conformance tests).
-    internal static (bool Deleted, RequestFailedException? Failure) MapDeleteResponse(Response response)
+    internal static BlobBulkResult MapDeleteResponse(BlobLocation location, Response response)
+    {
+        return _ReadDeleteResponse(response) switch
+        {
+            (true, _) => BlobBulkResult.Succeeded(location),
+            (_, { } failure) => BlobBulkResult.Failed(location, failure),
+            _ => BlobBulkResult.NotFound(location),
+        };
+    }
+
+    private static (bool Deleted, RequestFailedException? Failure) _ReadDeleteResponse(Response response)
     {
         if (!response.IsError)
         {
@@ -278,7 +283,7 @@ internal sealed class AzureBlobStorage(
 
             foreach (var response in responses)
             {
-                var (wasDeleted, failure) = MapDeleteResponse(response);
+                var (wasDeleted, failure) = _ReadDeleteResponse(response);
 
                 if (failure is not null)
                 {
