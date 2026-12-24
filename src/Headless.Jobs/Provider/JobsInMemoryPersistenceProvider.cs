@@ -2242,6 +2242,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             )
             {
                 _reconcileCandidates.TryRemove(candidateId, out _);
+                // Re-check after removal so a row re-added by a concurrent RetryWorkflowAsync is never lost.
+                if (_timeJobs.TryGetValue(candidateId, out var latest))
+                {
+                    _SyncReconcileCandidate(latest);
+                }
+
                 continue;
             }
 

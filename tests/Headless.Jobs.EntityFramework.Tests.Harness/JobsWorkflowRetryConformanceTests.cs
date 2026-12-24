@@ -200,6 +200,281 @@ public abstract class JobsWorkflowRetryConformanceTests<TFixture>(TFixture fixtu
 
         (await store.GetTimeJobByIdAsync(wfId, ct))!.Status.Should().Be(JobStatus.Idle);
         (await store.GetTimeJobByIdAsync(childId, ct))!.Status.Should().Be(JobStatus.Idle);
+
+        // 2. Also prove ApplyParentTerminalRunConditionsAsync(null) with an OnDecision child AND
+        //    RecoverStrandedWorkflowWaitsAsync on an unarmed Reserved wait both refuse to skip after retry!
+        var decWfId = Guid.NewGuid();
+        var decChildId = Guid.NewGuid();
+        var waitChildId = Guid.NewGuid();
+        var decCompId = Guid.NewGuid();
+
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = decWfId,
+                Name = "ef-stale-sweep-decision-and-wait",
+                RootFunction = WorkflowRetryTestModule.StepFunction,
+                Status = JobWorkflowStatus.Running,
+                Revision = 1,
+                CreatedAt = now,
+                ChangedAt = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = decWfId,
+                WorkflowId = decWfId,
+                Function = WorkflowRetryTestModule.StepFunction,
+                DeclaredDecisionPaths = ["alpha"],
+                Status = JobStatus.Failed,
+                ExecutionTime = now.UtcDateTime,
+                AuthoredExecutionTime = now.UtcDateTime,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+                Children =
+                [
+                    new TimeJobEntity
+                    {
+                        Id = decChildId,
+                        ParentId = decWfId,
+                        WorkflowId = decWfId,
+                        Function = WorkflowRetryTestModule.StepFunction,
+                        RunCondition = RunCondition.OnDecision,
+                        DecisionPath = "alpha",
+                        ExecutionTime = now.UtcDateTime.AddHours(1),
+                        AuthoredExecutionTime = now.UtcDateTime.AddHours(1),
+                        Status = JobStatus.Idle,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    },
+                    new TimeJobEntity
+                    {
+                        Id = waitChildId,
+                        ParentId = decWfId,
+                        WorkflowId = decWfId,
+                        Function = JobContract.WorkflowWaitFunction,
+                        RunCondition = RunCondition.OnSuccess,
+                        SignalName = JobsWorkflowRetryScenarios.RetrySignalKey.Name,
+                        SignalVersion = JobsWorkflowRetryScenarios.RetrySignalKey.Version,
+                        SignalOccurrence = $"stale-wait-{decWfId:N}",
+                        WaitTimeoutTicks = TimeSpan.FromMinutes(10).Ticks,
+                        Status = JobStatus.Idle,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    },
+                ],
+            },
+            new TimeJobEntity
+            {
+                Id = decCompId,
+                WorkflowId = decWfId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                ExecutionTime = now.UtcDateTime,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+            },
+            [],
+            null,
+            null,
+            ct
+        );
+
+        var firedSecondRace = false;
+        provider.OnBeforeReconcileMismatchSkipAsync = async () =>
+        {
+            if (firedSecondRace)
+            {
+                return;
+            }
+
+            firedSecondRace = true;
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                await db.Set<TimeJobEntity>()
+                    .Where(x => x.Id == decChildId)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobStatus.Skipped)
+                                .SetProperty(x => x.SkippedReason, ChainRunConditionRules.DecisionPathNotSelectedReason)
+                                .SetProperty(x => x.ExecutedAt, now),
+                        ct
+                    );
+                await db.Set<TimeJobEntity>()
+                    .Where(x => x.Id == waitChildId)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobStatus.Skipped)
+                                .SetProperty(x => x.SkippedReason, ChainRunConditionRules.RunConditionMismatchReason)
+                                .SetProperty(x => x.ExecutedAt, now),
+                        ct
+                    );
+                await db.Set<JobWorkflowInstanceEntity>()
+                    .Where(x => x.Id == decWfId)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobWorkflowStatus.Failed)
+                                .SetProperty(x => x.EndReason, JobWorkflowEndReason.Failure)
+                                .SetProperty(x => x.CompletedAt, now),
+                        ct
+                    );
+            }
+
+            var rev = (await store.GetWorkflowAsync(decWfId, ct))!.Revision;
+            var retryResult = await store.RetryWorkflowAsync(
+                decWfId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = rev,
+                    Actor = "ops",
+                    Reason = "retry during stalled decision+wait sweep",
+                },
+                null,
+                false,
+                ct
+            );
+            retryResult.Accepted.Should().BeTrue();
+        };
+
+        try
+        {
+            await store.ApplyParentTerminalRunConditionsAsync(parentId: null, ct);
+        }
+        finally
+        {
+            provider.OnBeforeReconcileMismatchSkipAsync = null;
+        }
+
+        firedSecondRace.Should().BeTrue();
+        (await store.GetTimeJobByIdAsync(decWfId, ct))!.Status.Should().Be(JobStatus.Idle);
+        (await store.GetTimeJobByIdAsync(decChildId, ct))!.Status.Should().Be(JobStatus.Idle);
+        (await store.GetTimeJobByIdAsync(waitChildId, ct))!.Status.Should().Be(JobStatus.Idle);
+
+        // 3. Also prove RecoverStrandedWorkflowWaitsAsync specifically refuses to skip an unarmed wait after retry.
+        var waitOnlyWfId = Guid.NewGuid();
+        var waitOnlyChildId = Guid.NewGuid();
+        var waitOnlyCompId = Guid.NewGuid();
+
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = waitOnlyWfId,
+                Name = "ef-stale-stranded-wait",
+                RootFunction = WorkflowRetryTestModule.StepFunction,
+                Status = JobWorkflowStatus.Running,
+                Revision = 1,
+                CreatedAt = now,
+                ChangedAt = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = waitOnlyWfId,
+                WorkflowId = waitOnlyWfId,
+                Function = WorkflowRetryTestModule.StepFunction,
+                Status = JobStatus.Failed,
+                ExecutionTime = now.UtcDateTime,
+                AuthoredExecutionTime = now.UtcDateTime,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+                Children =
+                [
+                    new TimeJobEntity
+                    {
+                        Id = waitOnlyChildId,
+                        ParentId = waitOnlyWfId,
+                        WorkflowId = waitOnlyWfId,
+                        Function = JobContract.WorkflowWaitFunction,
+                        RunCondition = RunCondition.OnSuccess,
+                        SignalName = JobsWorkflowRetryScenarios.RetrySignalKey.Name,
+                        SignalVersion = JobsWorkflowRetryScenarios.RetrySignalKey.Version,
+                        SignalOccurrence = $"stale-stranded-wait-{waitOnlyWfId:N}",
+                        WaitTimeoutTicks = TimeSpan.FromMinutes(10).Ticks,
+                        Status = JobStatus.Idle,
+                        CreatedAt = now,
+                        UpdatedAt = now,
+                    },
+                ],
+            },
+            new TimeJobEntity
+            {
+                Id = waitOnlyCompId,
+                WorkflowId = waitOnlyWfId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                ExecutionTime = now.UtcDateTime,
+                OnNodeDeath = NodeDeathPolicy.Retry,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutedAt = now,
+            },
+            [],
+            null,
+            null,
+            ct
+        );
+
+        var firedWaitRecoveryRace = false;
+        provider.OnBeforeReconcileMismatchSkipAsync = async () =>
+        {
+            if (firedWaitRecoveryRace)
+            {
+                return;
+            }
+
+            firedWaitRecoveryRace = true;
+            await using (var db = await dbFactory.CreateDbContextAsync(ct))
+            {
+                await db.Set<TimeJobEntity>()
+                    .Where(x => x.Id == waitOnlyChildId)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobStatus.Skipped)
+                                .SetProperty(x => x.SkippedReason, ChainRunConditionRules.RunConditionMismatchReason)
+                                .SetProperty(x => x.ExecutedAt, now),
+                        ct
+                    );
+                await db.Set<JobWorkflowInstanceEntity>()
+                    .Where(x => x.Id == waitOnlyWfId)
+                    .ExecuteUpdateAsync(
+                        s =>
+                            s.SetProperty(x => x.Status, JobWorkflowStatus.Failed)
+                                .SetProperty(x => x.EndReason, JobWorkflowEndReason.Failure)
+                                .SetProperty(x => x.CompletedAt, now),
+                        ct
+                    );
+            }
+
+            var rev = (await store.GetWorkflowAsync(waitOnlyWfId, ct))!.Revision;
+            var retryResult = await store.RetryWorkflowAsync(
+                waitOnlyWfId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = rev,
+                    Actor = "ops",
+                    Reason = "retry during stranded-wait recovery",
+                },
+                null,
+                false,
+                ct
+            );
+            retryResult.Accepted.Should().BeTrue();
+        };
+
+        try
+        {
+            await store.ReclaimStalledTimeJobsAsync(ct);
+        }
+        finally
+        {
+            provider.OnBeforeReconcileMismatchSkipAsync = null;
+        }
+
+        firedWaitRecoveryRace.Should().BeTrue();
+        (await store.GetTimeJobByIdAsync(waitOnlyWfId, ct))!.Status.Should().Be(JobStatus.Idle);
+        (await store.GetTimeJobByIdAsync(waitOnlyChildId, ct))!.Status.Should().Be(JobStatus.Idle);
     }
 
     protected static async Task _SetWorkflowDeadlineAtAsync(

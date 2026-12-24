@@ -1882,7 +1882,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         string reason,
         string cascadeReason,
         bool closeSignalKeys,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        SkipIdleGuardKind guardKind = SkipIdleGuardKind.None
     )
     {
         var skippedCollector = new List<Guid>(rootIds.Length);
@@ -1892,7 +1893,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 reason,
                 RowLeaseState.Revoked,
                 excludeLiveLeases: false,
-                SkipIdleGuardKind.None,
+                guardKind,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -2040,7 +2041,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     // concurrent settle + RetryWorkflowAsync and prove the UPDATE's parent-mismatch guard prevents stale skips.
     internal Func<Task>? OnBeforeReconcileMismatchSkipAsync { get; set; }
 
-    private enum SkipIdleGuardKind
+    protected enum SkipIdleGuardKind
     {
         None = 0,
         StrandedUntimedUngated = 1,
@@ -2512,7 +2513,9 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                 eligibleAt = joinNow;
             }
 
-            await jobs.Where(x => x.Id == futureJoin.Id && x.EligibleAt == null)
+            await jobs.Where(x => x.Id == futureJoin.Id && x.Status == JobStatus.Idle && x.EligibleAt == null)
+                .WhereClaimableUnderParentTerminalGate(jobs)
+                .WhereJoinGroupComplete(jobs)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.EligibleAt, eligibleAt), cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -3152,7 +3155,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         // "terminal minus matching". A matching child can be claimed, or claimed and handed back, between two reads,
         // and a forward workflow retry can move both parent and child back to Idle after this unlocked read; therefore
         // both the skip UPDATE (via SkipIdleGuardKind.ParentTerminalRunConditionMismatched) and the release UPDATEs
-        // (via WhereClaimableUnderParentTerminalGate) re-evaluate the parent predicate atomically at write time.
+        // (via WhereClaimableUnderParentTerminalGate) re-evaluate the parent predicate against the statement snapshot.
         var mismatched = await candidates
             .AsNoTracking()
             .WhereParentTerminalRunConditionMismatched(jobs)
