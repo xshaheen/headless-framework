@@ -615,6 +615,65 @@ public sealed class InternalJobsManagerTests : TestBase
     }
 
     /// <summary>
+    /// One poll claims cron rows, then time jobs, then expired workflow completions. A restart request can cancel it
+    /// between two of those steps, and the rows of the finished steps are then in no execution context either.
+    /// </summary>
+    [Fact]
+    public async Task get_next_jobs_releases_the_rows_of_finished_claim_steps_when_a_later_step_is_cancelled()
+    {
+        var sut = _CreateSut();
+        var cron = new FakeCronJob
+        {
+            Id = Guid.NewGuid(),
+            Function = "fn",
+            Expression = "0 * * * * *",
+        };
+        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cron.Id,
+            CronJob = cron,
+            Function = cron.Function,
+            ExecutionTime = _StoreNow,
+            Lease = TestLeases.Held(_ClaimOwner, expiresAt: null),
+        };
+        var timeJob = _TimeJob("claimed", executionTime: _StoreNow);
+        timeJob.Lease = TestLeases.Held(_ClaimOwner, expiresAt: null);
+        _PeekReturns(sut.Provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [timeJob] });
+        sut.Provider.GetEarliestAvailableCronOccurrenceAsync(default!, AbortToken).ReturnsForAnyArgs(occurrence);
+        sut.Provider.GetNextWorkflowDeadlineAsync(AbortToken)
+            .ReturnsForAnyArgs(new WorkflowDeadlinePeek { StoreUtcNow = _StoreNow, HasDueExpired = true });
+        sut.Provider.QueueCronJobOccurrencesAsync(default!, AbortToken)
+            .ReturnsForAnyArgs(new[] { occurrence }.ToAsyncEnumerable());
+        sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(new[] { timeJob }.ToAsyncEnumerable());
+        using var poll = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        sut.Provider.ClaimExpiredWorkflowCompletionsAsync(default, AbortToken)
+            .ReturnsForAnyArgs(_ => _CancelThenClaim(poll));
+
+        var act = () => sut.Manager.GetNextJobs(poll.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await sut
+            .Provider.Received(1)
+            .ReleaseAcquiredTimeJobsAsync(
+                Arg.Is<FencedRow<Guid>[]>(rows =>
+                    rows.Single() == JobsLeaseTables.TimeJob(timeJob.Id, timeJob.Lease.Generation)
+                ),
+                _ClaimOwner,
+                CancellationToken.None
+            );
+        await sut
+            .Provider.Received(1)
+            .ReleaseAcquiredCronJobOccurrencesAsync(
+                Arg.Is<FencedRow<Guid>[]>(rows =>
+                    rows.Single() == JobsLeaseTables.CronOccurrence(occurrence.Id, occurrence.Lease.Generation)
+                ),
+                _ClaimOwner,
+                CancellationToken.None
+            );
+    }
+
+    /// <summary>
     /// A row that is not due yet only sets the wake. Claiming it at the peek would hold a lease and a cluster slot for
     /// work that is not running, and the store refuses such a claim anyway.
     /// </summary>
@@ -921,5 +980,13 @@ public sealed class InternalJobsManagerTests : TestBase
         await Task.Yield();
 
         throw new InvalidOperationException("claim batch failed");
+    }
+
+    private static async IAsyncEnumerable<TimeJobEntity> _CancelThenClaim(CancellationTokenSource poll)
+    {
+        await poll.CancelAsync();
+        poll.Token.ThrowIfCancellationRequested();
+
+        yield break;
     }
 }
