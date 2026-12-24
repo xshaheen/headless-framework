@@ -1253,6 +1253,153 @@ public static class JobsSignalScenarios
         limited.Should().ContainSingle();
     }
 
+    /// <summary>
+    /// A wait's parent ended but nothing armed the wait yet, and its timeout has passed. A reply the store already
+    /// holds is judged by when it arrived, so one that came in time is still delivered however late the next send is.
+    /// </summary>
+    public static async Task HeldReplyOfAnUnarmedWaitIsJudgedByItsArrivalAsync(
+        IServiceProvider services,
+        CancellationToken ct
+    )
+    {
+        var scheduler = services.GetRequiredService<IJobScheduler>();
+        var store = services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+        var held = new PaymentReceipt("held", 1m);
+        var other = new PaymentReceipt("other", 2m);
+        // Shorter than any two store calls, and longer than the coarsest stored timestamp.
+        var justAfter = TimeSpan.FromMicroseconds(10);
+
+        // The same reply sent again is a redelivery, and the recovery delivers the held one.
+        {
+            var occurrence = $"held-same-{Guid.NewGuid():N}";
+            var receivedAt = await _HoldReplyAsync(scheduler, store, PaymentKeyV1, occurrence, held, ct);
+            var wait = await _SeedUnarmedWaitAsync(store, occurrence, receivedAt + justAfter, ct);
+
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, held, ct)).Should().Be(JobSignalOutcome.Stored);
+
+            await store.ReclaimStalledTimeJobsAsync(ct);
+            (await store.GetTimeJobByIdAsync(wait.Id, ct))!.Status.Should().Be(JobStatus.Succeeded);
+        }
+
+        // Another reply conflicts with the held one, which is still the one delivered.
+        {
+            var occurrence = $"held-other-{Guid.NewGuid():N}";
+            var receivedAt = await _HoldReplyAsync(scheduler, store, PaymentKeyV1, occurrence, held, ct);
+            var wait = await _SeedUnarmedWaitAsync(store, occurrence, receivedAt + justAfter, ct);
+
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, other, ct)).Should().Be(JobSignalOutcome.Conflict);
+
+            await store.ReclaimStalledTimeJobsAsync(ct);
+            (await store.GetTimeJobByIdAsync(wait.Id, ct))!.Status.Should().Be(JobStatus.Succeeded);
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, held, ct))
+                .Should()
+                .Be(JobSignalOutcome.AlreadyDelivered, "the first reply was the one delivered");
+        }
+
+        // With no reply held, the deadline has passed.
+        {
+            var occurrence = $"held-none-{Guid.NewGuid():N}";
+            var wait = await _SeedUnarmedWaitAsync(store, occurrence, FixedInstants.LongPast, ct);
+
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, held, ct)).Should().Be(JobSignalOutcome.Closed);
+            (await store.GetTimeJobByIdAsync(wait.Id, ct))!.Status.Should().Be(JobStatus.Failed);
+        }
+
+        // A reply that arrived at the deadline is late.
+        {
+            var occurrence = $"held-late-{Guid.NewGuid():N}";
+            var receivedAt = await _HoldReplyAsync(scheduler, store, PaymentKeyV1, occurrence, held, ct);
+            var wait = await _SeedUnarmedWaitAsync(store, occurrence, receivedAt, ct);
+
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, held, ct)).Should().Be(JobSignalOutcome.Closed);
+            (await store.GetTimeJobByIdAsync(wait.Id, ct))!.Status.Should().Be(JobStatus.Failed);
+        }
+
+        // A held reply of the wrong version still holds the wait's place until the recovery discards it.
+        {
+            var occurrence = $"held-version-{Guid.NewGuid():N}";
+            var receivedAt = await _HoldReplyAsync(scheduler, store, PaymentKeyV2, occurrence, held, ct);
+            var wait = await _SeedUnarmedWaitAsync(store, occurrence, receivedAt + justAfter, ct);
+
+            (await scheduler.SignalAsync(PaymentKeyV1, occurrence, held, ct)).Should().Be(JobSignalOutcome.Conflict);
+
+            await store.ReclaimStalledTimeJobsAsync(ct);
+            (await store.GetTimeJobByIdAsync(wait.Id, ct))!.Status.Should().Be(JobStatus.Failed);
+        }
+    }
+
+    // Sends a reply before its workflow exists and reads when the store received it.
+    private static async Task<DateTimeOffset> _HoldReplyAsync(
+        IJobScheduler scheduler,
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        JobSignalKey<PaymentReceipt> key,
+        string occurrence,
+        PaymentReceipt receipt,
+        CancellationToken ct
+    )
+    {
+        (await scheduler.SignalAsync(key, occurrence, receipt, ct)).Should().Be(JobSignalOutcome.Stored);
+
+        return (await store.GetUnmatchedSignalRepliesAsync(limit: 50, ct))
+            .Should()
+            .ContainSingle(x => x.Occurrence == occurrence)
+            .Subject.ReceivedAt;
+    }
+
+    // A wait its parent's end should have armed, as a crash between the two writes leaves it.
+    private static async Task<TimeJobEntity> _SeedUnarmedWaitAsync(
+        IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
+        string occurrence,
+        DateTimeOffset dueAt,
+        CancellationToken ct
+    )
+    {
+        var timeout = TimeSpan.FromMinutes(5);
+        var workflowId = Guid.NewGuid();
+        var wait = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = workflowId,
+            ParentId = workflowId,
+            StepName = "wait",
+            Function = JobContract.WorkflowWaitFunction,
+            RunCondition = RunCondition.OnSuccess,
+            Status = JobStatus.Idle,
+            SignalName = PaymentKeyV1.Name,
+            SignalVersion = PaymentKeyV1.Version,
+            SignalOccurrence = occurrence,
+            WaitTimeoutTicks = timeout.Ticks,
+        };
+        var root = new TimeJobEntity
+        {
+            Id = workflowId,
+            WorkflowId = workflowId,
+            StepName = "start",
+            Function = SignalTestModule.FunctionName,
+            Status = JobStatus.Succeeded,
+            ExecutedAt = dueAt - timeout,
+            Children = [wait],
+        };
+        var completion = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            WorkflowId = workflowId,
+            Function = JobContract.WorkflowCompletionFunction,
+            Status = JobStatus.Idle,
+        };
+        var instance = new JobWorkflowInstanceEntity
+        {
+            Id = workflowId,
+            Name = "unarmed-wait",
+            RootFunction = SignalTestModule.FunctionName,
+            Status = JobWorkflowStatus.Running,
+        };
+
+        await store.AddWorkflowAsync(instance, root, completion, [], deadlineDuration: null, seeder: null, ct);
+
+        return wait;
+    }
+
     private static async Task _VerifyStrandedWaitRecoveryAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         IJobScheduler scheduler,

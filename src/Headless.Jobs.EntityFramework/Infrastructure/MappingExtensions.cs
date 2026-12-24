@@ -338,7 +338,8 @@ internal static class MappingExtensions
     /// </summary>
     /// <remarks>
     /// Each assignment reads the row's values from before the update, so the state and the takeover count are judged
-    /// against the same lease.
+    /// against the same lease. An abandonment takes the work over from a holder whose lease lapsed, so it adds one to the
+    /// count, as <see cref="RowLeaseRules.AbandonIfExpired"/> does. Any other end clears it.
     /// </remarks>
     internal static UpdateSettersBuilder<TTimeJob> EndLease<TTimeJob>(
         this UpdateSettersBuilder<TTimeJob> setters,
@@ -346,9 +347,14 @@ internal static class MappingExtensions
     )
         where TTimeJob : TimeJobEntity<TTimeJob>
     {
-        return setters
-            .SetProperty(x => x.Lease.State, x => x.Lease.State == RowLeaseState.Active ? state : x.Lease.State)
-            .SetProperty(
+        setters.SetProperty(x => x.Lease.State, x => x.Lease.State == RowLeaseState.Active ? state : x.Lease.State);
+
+        return state == RowLeaseState.Abandoned
+            ? setters.SetProperty(
+                x => x.Lease.TakeoverCount,
+                x => x.Lease.State == RowLeaseState.Active ? x.Lease.TakeoverCount + 1 : x.Lease.TakeoverCount
+            )
+            : setters.SetProperty(
                 x => x.Lease.TakeoverCount,
                 x => x.Lease.State == RowLeaseState.Active ? 0 : x.Lease.TakeoverCount
             );
@@ -407,9 +413,14 @@ internal static class MappingExtensions
     )
         where TCronJob : CronJobEntity
     {
-        return setters
-            .SetProperty(x => x.Lease.State, x => x.Lease.State == RowLeaseState.Active ? state : x.Lease.State)
-            .SetProperty(
+        setters.SetProperty(x => x.Lease.State, x => x.Lease.State == RowLeaseState.Active ? state : x.Lease.State);
+
+        return state == RowLeaseState.Abandoned
+            ? setters.SetProperty(
+                x => x.Lease.TakeoverCount,
+                x => x.Lease.State == RowLeaseState.Active ? x.Lease.TakeoverCount + 1 : x.Lease.TakeoverCount
+            )
+            : setters.SetProperty(
                 x => x.Lease.TakeoverCount,
                 x => x.Lease.State == RowLeaseState.Active ? 0 : x.Lease.TakeoverCount
             );

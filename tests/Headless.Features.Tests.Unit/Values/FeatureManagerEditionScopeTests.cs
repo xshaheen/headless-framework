@@ -290,7 +290,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
         var providers = Substitute.For<IFeatureValueProviderManager>();
         providers.ValueProviders.Returns([
             new TenantFeatureValueProvider(store, _currentTenant),
-            new EditionFeatureValueProvider(store, _principalAccessor, _currentTenant, editionResolver),
+            new EditionFeatureValueProvider(store, _currentTenant, _principalAccessor, editionResolver),
             new DefaultValueFeatureValueProvider(),
         ]);
 
@@ -299,6 +299,7 @@ public sealed class FeatureManagerEditionScopeTests : TestBase
 
         return new FeatureManager(
             definitions,
+            store,
             providers,
             new DefaultFeatureErrorsDescriptor(),
             hostIdentity,

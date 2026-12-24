@@ -66,6 +66,13 @@ public abstract class JobsSignalConformanceTests<TFixture>(TFixture fixture) : T
     }
 
     [Fact]
+    public virtual async Task held_reply_of_an_unarmed_wait_is_judged_by_its_arrival()
+    {
+        await using var host = await _StartStoppedHostAsync("sig-held", AbortToken);
+        await JobsSignalScenarios.HeldReplyOfAnUnarmedWaitIsJudgedByItsArrivalAsync(host.Services, AbortToken);
+    }
+
+    [Fact]
     public virtual async Task graph_topologies_two_waits_leaf_pruned_failed_parent_and_fan_out_join_catch()
     {
         await using var host = await _StartLiveHostAsync("sig-topo", AbortToken);

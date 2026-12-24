@@ -49,6 +49,7 @@ public sealed class FeatureManagerStrictTenancyTests : TestBase
         hostIdentity.HostName.Returns("node-a");
         var sut = new FeatureManager(
             definitionManager,
+            Substitute.For<IFeatureValueStore>(),
             valueProviderManager,
             new DefaultFeatureErrorsDescriptor(),
             hostIdentity,

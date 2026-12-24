@@ -950,31 +950,32 @@ public sealed class SettingManager(
         Argument.IsPortableKey(providerKey);
 
         var providers = _ProvidersNamed(providerName);
-        IReadOnlyCollection<string> removedNames;
+        var removedNames = new HashSet<string>(StringComparer.Ordinal);
 
-        if (providers.Count == 0)
+        try
         {
-            // No provider owns the name any more. The store still holds what a retired provider wrote, and this is the
-            // only call that can remove it.
-            removedNames = await valueStore
-                .DeleteAsync(providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        else
-        {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            using var committedDeletes = CommittedSettingDeletes.CollectInto(removedNames);
+
+            if (providers.Count == 0)
+            {
+                // No provider owns the name any more. The store still holds what a retired provider wrote, and this is
+                // the only call that can remove it.
+                removedNames.UnionWith(
+                    await valueStore.DeleteAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
+                );
+            }
 
             foreach (var provider in providers.OfType<ISettingValueProvider>())
             {
-                names.UnionWith(await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false));
+                removedNames.UnionWith(
+                    await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false)
+                );
             }
-
-            removedNames = names;
         }
-
-        if (removedNames.Count != 0)
+        finally
         {
-            // Every removed name rather than a wildcard: a receiver should be able to match on the names it
+            // Also when a delete threw: the rows removed before the fault are gone, and a peer still holds their
+            // values. Every removed name rather than a wildcard: a receiver should be able to match on the names it
             // holds without knowing what else this provider scope contained.
             await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
         }

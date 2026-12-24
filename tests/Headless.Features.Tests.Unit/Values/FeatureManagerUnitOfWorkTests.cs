@@ -51,6 +51,7 @@ public sealed class FeatureManagerUnitOfWorkTests : TestBase
 
         _sut = new FeatureManager(
             _definitionManager,
+            Substitute.For<IFeatureValueStore>(),
             _valueProviderManager,
             new DefaultFeatureErrorsDescriptor(),
             hostIdentity,

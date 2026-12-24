@@ -64,6 +64,7 @@ coverage*.info
 
 # Benchmarks
 BenchmarkDotNet.Artifacts/
+.bdn/
 
 # NuGet and package restore
 *.nupkg

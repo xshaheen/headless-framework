@@ -25,7 +25,7 @@ if (args is ["send-window"])
     return;
 }
 
-BenchmarkSwitcher
+await BenchmarkSwitcher
     .FromTypes([
         typeof(ConsumeDispatchBenchmarks),
         typeof(PublishDispatchBenchmarks),
@@ -35,4 +35,4 @@ BenchmarkSwitcher
         typeof(ContentRefreshBenchmarks),
         typeof(TransportSendMetadataBenchmarks),
     ])
-    .Run(args, BenchmarkRunConfig.Create());
+    .RunAsync(args, BenchmarkRunConfig.Create());

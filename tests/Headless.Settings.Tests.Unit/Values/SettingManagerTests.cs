@@ -13,6 +13,7 @@ using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using NSubstitute.ExceptionExtensions;
 using Tests.Fakes;
 
 namespace Tests.Values;
@@ -1016,6 +1017,46 @@ public sealed class SettingManagerTests : TestBase
         // then
         await _valueStore.Received(1).DeleteAsync(SettingValueProviderNames.Global, null, AbortToken);
         await _AssertPublishedAsync(static m => m.SettingNames.Count == 1);
+    }
+
+    [Fact]
+    public async Task should_announce_every_committed_delete_when_the_cache_fault_is_thrown()
+    {
+        // given two providers under one name: the first deletes, and the store behind the second deletes its row but
+        // cannot reach the cache afterwards
+        var custom = new FakeSettingValueProvider { Name = SettingValueProviderNames.Tenant };
+        custom.SetValue("Setting1", "a", "tenant-1");
+        var repository = Substitute.For<ISettingValueRecordRepository>();
+        repository
+            .GetListAsync(SettingValueProviderNames.Tenant, "tenant-1", AbortToken)
+            .Returns([
+                new SettingValueRecord(Guid.NewGuid(), "Setting2", "b", SettingValueProviderNames.Tenant, "tenant-1"),
+            ]);
+        var cache = Substitute.For<ICache<SettingValueCacheItem>>();
+        cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("cache down"));
+        var store = new SettingValueStore(
+            repository,
+            _definitionManager,
+            Substitute.For<IGuidGenerator>(),
+            cache,
+            Options.Create(new SettingManagementOptions()),
+            NullLogger<SettingValueStore>.Instance
+        );
+        _valueProviderManager.Providers.Returns([
+            custom,
+            new TenantSettingValueProvider(store, new TestCurrentTenant()),
+        ]);
+
+        // when
+        var act = () => _sut.DeleteAsync(SettingValueProviderNames.Tenant, "tenant-1", AbortToken);
+
+        // then the caller sees the fault, and peers still learn that both values are gone
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("cache down");
+        await _AssertPublishedAsync(static m =>
+            m.SettingNames.Order(StringComparer.Ordinal).SequenceEqual(["Setting1", "Setting2"])
+        );
     }
 
     [Fact]

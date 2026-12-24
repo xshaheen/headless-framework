@@ -48,7 +48,7 @@ public sealed class SerializerPayload
 public class SerializeBenchmarks
 {
     private readonly SystemJsonSerializer _serializer = new();
-    private readonly JsonSerializerOptions _options = JsonConstants.DefaultWebJsonOptions;
+    private readonly JsonSerializerOptions _options = JsonConstants.DefaultStorageJsonOptions;
     private SerializerPayload _payload = null!;
 
     [GlobalSetup]
@@ -76,7 +76,7 @@ public class SerializeBenchmarks
 public class DeserializeBenchmarks
 {
     private readonly SystemJsonSerializer _serializer = new();
-    private readonly JsonSerializerOptions _options = JsonConstants.DefaultWebJsonOptions;
+    private readonly JsonSerializerOptions _options = JsonConstants.DefaultStorageJsonOptions;
     private byte[] _bytes = null!;
 
     [GlobalSetup]

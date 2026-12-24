@@ -629,7 +629,7 @@ app.MapHeadlessEndpoints();
 - Validates the service provider on build (`ValidateOnBuild`, `ValidateScopes`).
 - Registers every `Headless.Api` primitive: problem details, response compression, status-code rewriting, and the default API conventions, including the `self` liveness check, no `Server` header, a 30 MB request body limit, and a 40-header limit.
 - Registers `IRequestContext` (scoped).
-- Registers `ICurrentUser` over the request principal, reading the `user_id`, `account_id`, `account_type`, and `role` claims. It replaces only the `NullCurrentUser` fallback that EF Core and relational audit-log storage register, in either call order. An `ICurrentUser` you registered is kept.
+- Registers `ICurrentUser` over the request principal, reading the `user_id`, `account_id`, `account_type`, and `role` claims. It replaces only the `NullCurrentUser` fallback that EF Core, relational audit-log storage, and Settings register, in either call order. An `ICurrentUser` you registered is kept.
 - Registers a fallback `IUserAgentParser` that identifies nothing. `AddHeadlessUserAgentParser()` replaces it in either call order.
 - Registers no JWT, Identity, or authentication-scheme services, and no field-encryption or blind-index service. It needs no `Headless:Encryption` configuration.
 - Registers antiforgery services only when `options.Antiforgery.Enabled` is `true`.

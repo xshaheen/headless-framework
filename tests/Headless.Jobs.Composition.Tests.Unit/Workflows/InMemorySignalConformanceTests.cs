@@ -34,6 +34,10 @@ public sealed class InMemorySignalConformanceTests : TestBase
         _RunStoppedAsync(JobsSignalScenarios.CrashRecoveryStrandedWaitAndVersionMismatchDiscardAsync);
 
     [Fact]
+    public Task held_reply_of_an_unarmed_wait_is_judged_by_its_arrival() =>
+        _RunStoppedAsync(JobsSignalScenarios.HeldReplyOfAnUnarmedWaitIsJudgedByItsArrivalAsync);
+
+    [Fact]
     public Task graph_topologies_two_waits_leaf_pruned_failed_parent_and_fan_out_join_catch() =>
         _RunLiveAsync(JobsSignalScenarios.GraphTopologiesTwoWaitsLeafPrunedFailedParentAndFanOutJoinCatchAsync);
 

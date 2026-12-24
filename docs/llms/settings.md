@@ -28,7 +28,7 @@ builder.Services.AddSettingDefinitionProvider<AppSettingDefinitionProvider>();
 
 Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.GetAsync` and write with `SetAsync`. For an application-wide policy built from Global settings, inject `ISettingsSnapshot<T>`.
 
-**Verify:** `dotnet app.dll check` passes. It fails with `MissingRequiredServiceException` when no caching provider is registered. Run `dotnet app.dll seed` (or `deploy`), then `seed verify` reports the `SettingDefinitions` seeder current. In a test, `GetAsync("App.MaxFileSize")` returns the definition's default with `Provider.Name == SettingValueProviderNames.DefaultValue`.
+**Verify:** `dotnet app.dll check` passes. It fails with `MissingRequiredServiceException` when no caching provider is registered, and with the provider's own exception when an `ISettingDefinitionProvider` throws. Run `dotnet app.dll seed` (or `deploy`), then `seed verify` reports the `SettingDefinitions` seeder current. In a test, `GetAsync("App.MaxFileSize")` returns the definition's default with `Provider.Name == SettingValueProviderNames.DefaultValue`.
 
 ## Agent Rules
 
@@ -76,6 +76,8 @@ The built-in providers, from lowest to highest priority:
 
 `GetAsync` walks the chain from the highest priority down and returns the first non-null value. A read that names a provider starts at that provider and falls back to every provider below it. An empty string is a value, not a gap: a configuration source added later that sets `Settings:<name>` to `""` overrides an earlier source, also through `AddConfiguration` (chained configuration), and `GetAsync` returns `""` instead of the definition's `DefaultValue`. To fall back, remove the key instead of setting it to `""`.
 
+`User` reads `ICurrentUser`. `AddHeadless()` registers it from the request. `AddHeadlessSettings` registers the anonymous `NullCurrentUser` when nothing else did, so in a worker host a read without a user id finds no `User` value and falls back. Register your own `ICurrentUser`, or pass the user id.
+
 Place a custom provider with one of two calls. Both work whether they run before or after `AddHeadlessSettings`:
 
 - `services.AddSettingValueProvider<T>()` adds `T` above `User`, so it has the highest priority.
@@ -122,7 +124,7 @@ Resolved values are cached in the registered `ICache` for `ValueCacheExpiration`
 
 - A write through `ISettingManager`, the EF `ISettingValueRecordRepository`, or `unit.Settings` updates the cache, so the next read sees it. A `unit.Settings` write updates the cache only after its unit commits. A unit that rolls back leaves the cache as it was.
 - When a `unit.Settings` write, a `SetVersionedAsync` save, a delete's extra provider scopes, or a direct EF `ISettingValueRecordRepository` write cannot update the cache after the commit, the written entries are removed, so the next read loads the committed value from storage. It logs the fault as warning `FailedToInvalidateSettingCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
-- When any other `ISettingManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. Retrying the call is safe. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
+- When any other `ISettingManager` write (a set without a version, or a delete's requested provider scope) cannot update the cache, the call throws the cache or storage fault, although the value is already stored. The written entries are removed first, so the next read loads the stored value. Retrying the call is safe: a retried delete finds no row, but it still updates an entry the first call left behind, and announces it. A delete that throws this way has already published its `SettingChangedMessage`. When the removal fails too, it logs error `FailedToRemoveSettingCacheAfterFailedSync`, and the old value stays cached until `ValueCacheExpiration`.
 - The cache keeps the last committed value even when two writers' cache updates land in the opposite order to their commits. Each write costs one extra repository read for that.
 - A hybrid cache's peers learn of a write through its backplane, so the window between nodes is the backplane's.
 
@@ -143,7 +145,7 @@ With the dynamic store off, the warm-up does nothing and does not hold readiness
 
 For a typed value bound from Global settings, use a [settings snapshot](#settings-snapshot). It already includes this consumer, a backstop, and a revision. Write your own consumer only for state a snapshot does not fit, such as a value per tenant.
 
-After each successful `SetAsync` or `DeleteAsync`, `ISettingManager` publishes one `SettingChangedMessage` over `IBus`, listing every name that call changed. The state a consumer refreshes lives in each process, so consume the message with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so reload after a gap in the subscription too.
+After each successful `SetAsync` or `DeleteAsync`, and after a `DeleteAsync` that removed values and then threw, `ISettingManager` publishes one `SettingChangedMessage` over `IBus`, listing every name that call changed. The state a consumer refreshes lives in each process, so consume the message with an [every-instance consumer](messaging/consumers.md#every-instance-bus-delivery). Delivery is at most once, so reload after a gap in the subscription too.
 
 `AddHeadlessSettings` declares the message as `headless.settings.changed` on `MessageLanes.Bus`, contract version `1` (`SettingChangedMessage.MessageName`), so your consumer needs no `Message<T>` declaration. The host's naming conventions (`UseConventions`) do not rename it. Only `MessagingOptions.MessageNamePrefix` applies, as it does to every message.
 
@@ -300,6 +302,10 @@ A definition with `IsEncrypted = true` stores its value through `IFieldEncryptor
 - **Fallback clearing.** For an encrypted setting, the inherited-value comparison runs on the plaintext.
 
 To change how values are protected, replace `ISettingEncryptionService`. Its `EncryptAsync` and `DecryptAsync` take the definition, the value, and the provider name and key that decide the scope.
+
+### Definition validation
+
+A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, so a definition provider that throws fails the start instead of the first setting read.
 
 ### Definition Seeding
 

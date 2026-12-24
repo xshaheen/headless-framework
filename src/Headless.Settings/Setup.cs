@@ -280,6 +280,7 @@ public static class SetupSettings
          */
         services.TryAddSingleton<ISettingDefinitionSerializer, SettingDefinitionSerializer>();
         services.TryAddSingleton<IStaticSettingDefinitionStore, StaticSettingDefinitionStore>();
+        services.AddStartupValidator<SettingDefinitionsStartupValidator>();
         services.TryAddSingleton<IDynamicSettingDefinitionStore, DynamicSettingDefinitionStore>();
         services.TryAddSingleton<ISettingDefinitionManager, SettingDefinitionManager>();
 
@@ -309,6 +310,10 @@ public static class SetupSettings
         // Permissions, Messaging, and Jobs: an AsyncLocal-backed tenant, replaced by any real tenancy registration.
         services.TryAddSingleton<ICurrentTenantAccessor>(AsyncLocalCurrentTenantAccessor.Instance);
         services.AddOrReplaceFallbackSingleton<ICurrentTenant, NullCurrentTenant, CurrentTenant>();
+
+        // The User provider reads the current user. A host without HTTP, such as a worker, registers none, so it gets
+        // the anonymous user, which holds no user value; Headless.Api.ServiceDefaults replaces this fallback.
+        services.TryAddSingleton<ICurrentUser, NullCurrentUser>();
         services.TryAddSingleton<IClientVisibleSettingsReader, ClientVisibleSettingsReader>();
 
         return services;
