@@ -21,6 +21,7 @@ namespace Tests;
 public sealed class IdempotencyResponseCompressionTests : TestBase
 {
     [Theory]
+    [InlineData("zstd")]
     [InlineData("br")]
     [InlineData("gzip")]
     public async Task should_replay_a_decodable_body_when_response_compression_wraps_idempotency(string encoding)

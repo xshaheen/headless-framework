@@ -222,9 +222,9 @@ public static class SetupApiServices
         }
 
         /// <summary>
-        /// Adds response compression with Brotli and Gzip providers at <c>Fastest</c> level,
-        /// and extends the default MIME-type list with <c>application/problem+json</c>,
-        /// <c>image/svg+xml</c>, and <c>image/x-icon</c>.
+        /// Adds response compression with Zstandard, Brotli, and Gzip providers at their fastest level, preferred in
+        /// that order when the client accepts several equally, and extends the default MIME-type list with
+        /// <c>application/problem+json</c>, <c>image/svg+xml</c>, and <c>image/x-icon</c>.
         /// </summary>
         /// <returns>The same service collection.</returns>
         public IServiceCollection AddHeadlessApiResponseCompression()
@@ -238,9 +238,15 @@ public static class SetupApiServices
                         ContentTypes.Images.Icon,
                     ]);
 
+                    // Between encodings the client weights equally, the first provider wins.
+                    options.Providers.Add<ZstandardCompressionProvider>();
                     options.Providers.Add<BrotliCompressionProvider>();
                     options.Providers.Add<GzipCompressionProvider>();
                 })
+                // Quality 1 is what CompressionLevel.Fastest means for Zstandard, whose options take no level.
+                .Configure<ZstandardCompressionProviderOptions>(options =>
+                    options.CompressionOptions = new ZstandardCompressionOptions { Quality = 1 }
+                )
                 .Configure<BrotliCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest)
                 .Configure<GzipCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
 
