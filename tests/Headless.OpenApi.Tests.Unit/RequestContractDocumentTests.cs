@@ -171,18 +171,52 @@ public sealed class RequestContractDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_document_an_antiforgery_header_when_antiforgery_is_not_registered()
+    public async Task should_document_the_cross_site_400_without_a_header_when_antiforgery_is_not_registered()
     {
         var document = await OpenApiTestHost.GetDocumentAsync(
             builder => builder.Services.AddHeadlessOpenApi(),
-            app => app.MapPost("/uploads", (IFormFile file) => TypedResults.Ok(file.FileName)).AllowAnonymous(),
+            app =>
+            {
+                app.MapPost("/uploads", (IFormFile file) => TypedResults.Ok(file.FileName)).AllowAnonymous();
+                app.MapPost("/open-uploads", (IFormFile file) => TypedResults.Ok(file.FileName))
+                    .DisableAntiforgery()
+                    .AllowAnonymous();
+            },
             "v1",
             AbortToken
         );
 
         var operation = document.Operation("/uploads", "post");
         operation["parameters"].Should().BeNull();
-        ((string?)operation["responses"]!["400"]!["description"]).Should().Be(_BindingFailure);
+        ((string?)operation["responses"]!["400"]!["description"])
+            .Should()
+            .Be(
+                "Bad Request - The request could not be read: a parameter or the body is missing, malformed, or of the wrong type; or a browser sent it from another site."
+            );
+        ((string?)document.Operation("/open-uploads", "post")["responses"]!["400"]!["description"])
+            .Should()
+            .Be(_BindingFailure);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("1")]
+    public async Task should_not_document_the_cross_site_400_when_the_host_turns_the_check_off(string disabled)
+    {
+        var document = await OpenApiTestHost.GetDocumentAsync(
+            builder =>
+            {
+                builder.Configuration["DisableCsrfProtection"] = disabled;
+                builder.Services.AddHeadlessOpenApi();
+            },
+            app => app.MapPost("/uploads", (IFormFile file) => TypedResults.Ok(file.FileName)).AllowAnonymous(),
+            "v1",
+            AbortToken
+        );
+
+        ((string?)document.Operation("/uploads", "post")["responses"]!["400"]!["description"])
+            .Should()
+            .Be(_BindingFailure);
     }
 
     [Fact]
