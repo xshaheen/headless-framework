@@ -15,6 +15,8 @@ public sealed class SqliteDialectConformanceTests : SqlDialectConformanceTests
 
     protected override bool SerializesWriteTransactions => true;
 
+    protected override string EngineClockSql => "SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') || '+00:00'";
+
     protected override string CreateTableSql(string schema, string table)
     {
         return $"""

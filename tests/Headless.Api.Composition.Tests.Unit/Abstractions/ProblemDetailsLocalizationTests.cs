@@ -365,7 +365,7 @@ public sealed class ProblemDetailsLocalizationTests : TestBase
         httpContextAccessor.HttpContext.Returns(new DefaultHttpContext { Request = { Path = _RequestPath } });
 
         return new ProblemDetailsCreator(
-            new FakeTimeProvider(DateTimeOffset.UtcNow),
+            new FakeTimeProvider(new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero)),
             buildInfo,
             httpContextAccessor,
             Options.Create(new ApiBehaviorOptions()),

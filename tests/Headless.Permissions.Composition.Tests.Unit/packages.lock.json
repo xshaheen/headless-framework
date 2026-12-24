@@ -804,7 +804,8 @@
         "dependencies": {
           "AwesomeAssertions": "[9.6.0, )",
           "Headless.Hosting": "[1.0.0, )",
-          "Headless.Permissions": "[1.0.0, )"
+          "Headless.Permissions": "[1.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )"
         }
       },
       "headless.primitives": {

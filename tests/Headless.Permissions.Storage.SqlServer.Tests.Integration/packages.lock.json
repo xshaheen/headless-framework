@@ -879,6 +879,15 @@
           "Headless.Sql.SqlServer": "[1.0.0, )"
         }
       },
+      "headless.permissions.testing": {
+        "type": "Project",
+        "dependencies": {
+          "AwesomeAssertions": "[9.6.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Headless.Permissions": "[1.0.0, )",
+          "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )"
+        }
+      },
       "headless.permissions.tests.harness": {
         "type": "Project",
         "dependencies": {
@@ -888,6 +897,7 @@
           "Headless.Caching.InMemory": "[1.0.0, )",
           "Headless.Permissions": "[1.0.0, )",
           "Headless.Permissions.Storage.EntityFramework": "[1.0.0, )",
+          "Headless.Permissions.Testing": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",
           "Microsoft.Extensions.Hosting": "[10.0.16, )",
           "NSubstitute": "[6.2.0, )"
