@@ -608,10 +608,15 @@ public sealed class PermissionGrantStoreTests : TestBase
         _AssertInsertedStatuses((_CacheKey(name), true));
     }
 
-    [Fact]
-    public async Task should_rethrow_a_write_failure_when_no_other_writer_changed_the_rows()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("23505")]
+    public async Task should_rethrow_a_write_failure_when_no_other_writer_changed_the_rows(string? sqlState)
     {
-        // given
+        // given a failure that names no competing writer, which a unique violation on another row does not either
+        Exception failure = sqlState is null
+            ? new InvalidOperationException("value too long")
+            : new FakeDbException(sqlState);
         _guidGenerator.Create().Returns(_ => Guid.NewGuid());
         _repository
             .InsertManyAsync(Arg.Any<IEnumerable<PermissionGrantRecord>>(), AbortToken)
@@ -620,14 +625,14 @@ public sealed class PermissionGrantStoreTests : TestBase
                 // The write rolls back, so the row it staged is not there on the next read.
                 _rows.Clear();
 
-                return Task.FromException(new InvalidOperationException("value too long"));
+                return Task.FromException(failure);
             });
 
         // when
         var act = () => _WriteSingleAsync(isGrant: true, "Users.Create");
 
         // then
-        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
         await _repository.ReceivedWithAnyArgs(1).InsertManyAsync(default!, AbortToken);
         _cache.ReceivedCalls().Should().BeEmpty();
     }
@@ -652,7 +657,7 @@ public sealed class PermissionGrantStoreTests : TestBase
                     // The victim rolls back, so its own write is not there on the next read.
                     _rows[name] = stored;
 
-                    return Task.FromException(new DeadlockException());
+                    return Task.FromException(new FakeDbException("40P01"));
                 },
                 static _ => Task.CompletedTask
             );
@@ -685,6 +690,35 @@ public sealed class PermissionGrantStoreTests : TestBase
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+    }
+
+    [Fact]
+    public async Task should_surface_the_cancellation_when_the_caller_cancels_the_check_for_another_writer()
+    {
+        // given
+        const string name = "Users.Create";
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _repository
+            .GetListAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, cancellation.Token)
+            .Returns(
+                static _ => Task.FromResult(new List<PermissionGrantRecord>()),
+                _ =>
+                {
+                    cancellation.Cancel();
+
+                    return Task.FromCanceled<List<PermissionGrantRecord>>(cancellation.Token);
+                }
+            );
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .InsertManyAsync(Arg.Any<IEnumerable<PermissionGrantRecord>>(), cancellation.Token)
+            .Returns(Task.FromException(new InvalidOperationException("duplicate key")));
+
+        // when
+        var act = () => _sut.GrantAsync(name, _ProviderName, _ProviderKey, cancellation.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]
@@ -1123,8 +1157,8 @@ public sealed class PermissionGrantStoreTests : TestBase
 
     #endregion Helpers
 
-    private sealed class DeadlockException() : DbException("deadlock detected")
+    private sealed class FakeDbException(string sqlState) : DbException("write failed")
     {
-        public override string SqlState => "40P01";
+        public override string SqlState => sqlState;
     }
 }

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
 using System.Text.Json.Serialization.Metadata;
 using Headless.Caching;
 using Headless.Context;
@@ -48,10 +49,10 @@ public sealed class DynamicPermissionDefinitionStore(
 
     /// <summary>
     /// The names a save committed and has not announced. A failed announcement fails the save, and the retry finds the
-    /// rows already stored, so only this set still knows what to announce. Read and written under the application's save
-    /// lock.
+    /// rows already stored, so only this set still knows what to announce. Replaced under the application's save lock, and
+    /// immutable because a caller that cannot get that lock reads it too.
     /// </summary>
-    private readonly HashSet<string> _unannouncedPermissions = new(StringComparer.Ordinal);
+    private ImmutableHashSet<string> _unannouncedPermissions = ImmutableHashSet.Create<string>(StringComparer.Ordinal);
 
     /// <summary>A hash of the application permissions to check if there are changes and need to save them.</summary>
     private readonly string _appSavePermissionsHashCacheKey = $"permissions:{application.ApplicationName}_hash";
@@ -426,8 +427,9 @@ public sealed class DynamicPermissionDefinitionStore(
         // below is how other instances learn of the change, at their next refresh.
         if (messagePublisher is not null)
         {
-            _unannouncedPermissions.UnionWith(newPermissions.Select(static x => x.Name));
-            _unannouncedPermissions.UnionWith(updatedPermissions.Select(static x => x.Name));
+            _unannouncedPermissions = _unannouncedPermissions
+                .Union(newPermissions.Select(static x => x.Name))
+                .Union(updatedPermissions.Select(static x => x.Name));
         }
 
         // An earlier attempt may have committed the rows before failing to publish the stamp.
@@ -445,7 +447,7 @@ public sealed class DynamicPermissionDefinitionStore(
                 .PublishAsync(message, _ChangedPublishOptions, cancellationToken)
                 .ConfigureAwait(false);
 
-            _unannouncedPermissions.Clear();
+            _unannouncedPermissions = _unannouncedPermissions.Clear();
         }
 
         await distributedCache

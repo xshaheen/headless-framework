@@ -518,6 +518,41 @@ public sealed class SettingValueStoreTests : TestBase
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
     }
 
+    [Fact]
+    public async Task should_surface_the_cancellation_when_the_caller_cancels_the_check_for_another_writer()
+    {
+        // given
+        const string providerName = "TestProvider";
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, cancellation.Token)
+            .Returns(
+                static _ => Task.FromResult(new List<SettingValueRecord>()),
+                _ =>
+                {
+                    cancellation.Cancel();
+
+                    return Task.FromCanceled<List<SettingValueRecord>>(cancellation.Token);
+                }
+            );
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(new InvalidOperationException("duplicate key"));
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        var act = () => _sut.SetAllAsync(values, providerName, null, cancellation.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("23505")]

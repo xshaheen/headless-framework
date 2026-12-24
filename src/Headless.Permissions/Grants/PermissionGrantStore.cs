@@ -910,7 +910,8 @@ public sealed class PermissionGrantStore(
 
     /// <summary>
     /// Reports whether another writer changed the records since <paramref name="readIds" /> were read. A failed read
-    /// surfaces <paramref name="writeFailure" />, which is the failure the caller can act on.
+    /// surfaces <paramref name="writeFailure" />, which is the failure the caller can act on, unless the
+    /// caller cancelled.
     /// </summary>
     private async Task<bool> _HasChangedAsync(
         Exception writeFailure,
@@ -929,9 +930,7 @@ public sealed class PermissionGrantStore(
 
             return !current.Select(x => x.Id).ToHashSet().SetEquals(readIds);
         }
-#pragma warning disable CA1031 // The write's own failure is rethrown in place of the read's.
-        catch (Exception)
-#pragma warning restore CA1031
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             ExceptionDispatchInfo.Capture(writeFailure).Throw();
             throw;
