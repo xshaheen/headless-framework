@@ -31,9 +31,7 @@ public sealed class PostgresContentionWakeTests(PostgreSqlDistributedLockFixture
             AbortToken
         );
 
-        // Second acquirer must block while the first holds the lock. It registers for the release signal just before it
-        // arms the polling fallback, so that timer proves a release from here on cannot be missed.
-        var contenderParked = clock.WhenTimersCreated(clock.TimersCreated + 1);
+        // Second acquirer must block while the first holds the lock.
         var contender = Task.Run(
             async () =>
                 await locks.AcquireAsync(
@@ -50,7 +48,11 @@ public sealed class PostgresContentionWakeTests(PostgreSqlDistributedLockFixture
         // granted advisory lock for this resource — that lock is exactly what forces every contender
         // pg_try_advisory_lock to fail — and the contender cannot have acquired.
         await _AssertLockHeldAsync(keyPrefix + resource);
-        await contenderParked.Bounded();
+
+        // The contender registers for the release signal just before it arms the polling fallback (100 ms, jittered), so
+        // that timer proves a release from here on cannot be missed. The holder's connection arms its 30 s keepalive on
+        // its own schedule, so the timers are told apart by due time, never counted.
+        await clock.WaitForTimerAsync(dueTime => dueTime < TimeSpan.FromSeconds(1), AbortToken);
         contender.IsCompleted.Should().BeFalse();
 
         await first.ReleaseAsync();
