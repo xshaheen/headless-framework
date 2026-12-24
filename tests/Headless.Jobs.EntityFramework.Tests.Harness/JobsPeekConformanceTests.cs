@@ -18,12 +18,12 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
 {
     /// <summary>
     /// A row due two seconds from now on the store clock must be peeked by a node whatever its own clock says. Bounding
-    /// the peek on the node clock hid it from a node five seconds ahead (node now − 1s is store now + 4s), so that node
+    /// the peek on the node clock hid it from a node ten minutes ahead (node now − 1s is far past the row), so that node
     /// never woke for it and the row waited for the fallback sweep.
     /// </summary>
     [Theory]
-    [InlineData(5)]
-    [InlineData(-5)]
+    [InlineData(600)]
+    [InlineData(-600)]
     public virtual async Task peek_returns_a_row_due_on_the_store_clock_whatever_the_node_clock_says(
         int nodeSkewSeconds
     )
@@ -96,7 +96,7 @@ public abstract class JobsPeekConformanceTests<TFixture>(TFixture fixture) : Tes
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "acquire-lead",
-            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromSeconds(60), ct),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromMinutes(10), ct),
             cancellationToken: ct
         );
         var dueId = Guid.NewGuid();

@@ -232,8 +232,10 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         stored.Lease.State.Should().NotBe(RowLeaseState.Active);
     }
 
-    [Fact]
-    public async Task should_end_the_stop_on_the_real_budget_when_the_app_clock_never_moves()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_end_the_stop_on_the_real_budget_when_the_app_clock_never_moves(bool registeredForAnyKey)
     {
         // given: a frozen app clock and a job that ignores cancellation, so only the budget can end this stop
         var clock = new TimerSignalingFakeTimeProvider(_Now);
@@ -242,7 +244,8 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
             probe,
             stopBudget: TimeSpan.FromMilliseconds(200),
             hostShutdownTimeout: _HostDeadlineOutOfReach,
-            timeProvider: clock
+            timeProvider: clock,
+            anyKeyClock: registeredForAnyKey ? clock : null
         );
         await host.StartAsync(AbortToken);
 
@@ -409,18 +412,15 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
     public async Task should_accept_an_enqueue_while_the_scheduler_drains_and_leave_the_job_idle_for_the_next_owner()
     {
         // given: a running job keeps the drain open
-        var clock = new TimerSignalingFakeTimeProvider(_Now);
         var probe = new StopProbe(StopProbeMode.BlockUntilReleased);
+        // Timers stay real, so the enqueue below still wakes the scheduler loop while it drains.
         using var host = _BuildHost(
             probe,
             stopBudget: TimeSpan.FromSeconds(10),
             hostShutdownTimeout: _WaitBudget,
-            timeProvider: clock
+            timeProvider: new FrozenNodeClock(_Now)
         );
         await host.StartAsync(AbortToken);
-
-        // Only the immediate dispatch can run the job while the clock is frozen, so let the loop go idle first.
-        await clock.WhenTimerCreated(_IdleSchedulerSleep).Bounded();
         var scheduler = _Scheduler(host);
         var store = _Store(host);
         await scheduler.EnqueueAsync<StopJob>(o => o.WithRetries(0), AbortToken);
@@ -458,7 +458,8 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
         TimeSpan? hostShutdownTimeout = null,
         TimeSpan? fallbackInterval = null,
         TimeProvider? timeProvider = null,
-        TimeProvider? stopClock = null
+        TimeProvider? stopClock = null,
+        TimeProvider? anyKeyClock = null
     )
     {
         return new HostBuilder()
@@ -477,6 +478,11 @@ public sealed class JobsGracefulStopReleaseTests : TestBase
                 if (stopClock is not null)
                 {
                     services.AddKeyedSingleton(JobsKeys.StopClock, stopClock);
+                }
+
+                if (anyKeyClock is not null)
+                {
+                    services.AddKeyedSingleton(KeyedService.AnyKey, anyKeyClock);
                 }
 
                 services.AddHeadlessJobs(options =>

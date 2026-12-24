@@ -31,10 +31,10 @@ internal static class JobsKeys
     public const string LockProvider = "headless.jobs";
 
     /// <summary>
-    /// Keyed-DI service key for the clock the scheduler's stop budget is measured on. Nothing registers it, so the
-    /// budget runs on <see cref="TimeProvider.System"/> and lines up with the host's own shutdown deadline; it is
-    /// keyed because the container would otherwise supply the app's registered clock, which may never advance.
-    /// Only a test registers one.
+    /// Keyed-DI service key for the clock the scheduler's stop budget is measured on. Setup registers
+    /// <see cref="TimeProvider.System"/>, so the budget lines up with the host's own shutdown deadline; it is keyed
+    /// because the container would otherwise supply the app's registered clock, which may never advance. Only a test
+    /// registers another one.
     /// </summary>
     public const string StopClock = "headless.jobs.stop-clock";
 
