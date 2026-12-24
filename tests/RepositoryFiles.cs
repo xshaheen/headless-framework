@@ -101,7 +101,7 @@ internal static class RepositoryFiles
             .. scans,
         ];
 
-        return new(scans, files.Select(_ToRegex).ToList());
+        return new(scans, [.. files.Select(_ToRegex)]);
     }
 
     /// <summary>The paths, relative to the repository root, that the project's items of the given names include.</summary>
