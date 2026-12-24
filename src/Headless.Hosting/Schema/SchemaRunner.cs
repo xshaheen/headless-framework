@@ -2,6 +2,7 @@
 
 using System.Data.Common;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Headless.Checks;
 using Microsoft.Extensions.Logging;
@@ -196,6 +197,7 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
+        await _LeaveCallerThread();
         var mismatches = new List<SchemaMismatch>();
 
         foreach (var group in await _GroupByDatabaseAsync().ConfigureAwait(false))
@@ -271,6 +273,7 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
+        await _LeaveCallerThread();
         var dialect = group.Dialect;
         var races = 0;
 
@@ -695,11 +698,17 @@ public sealed partial class SchemaRunner(
         return mismatches;
     }
 
+    // Microsoft.Data.Sqlite completes every call synchronously, waiting out another writer's lock on the calling thread.
+    // A method that reaches the database awaits this first, so it waits on the thread pool and its caller holds a pending
+    // task. A yield inside a callee such as _OpenAsync does not do that: the callee can finish on the pool before the
+    // caller looks at its task, and the caller then goes on to the wait on its own thread.
+    private static ConfiguredTaskAwaitable _LeaveCallerThread()
+    {
+        return Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+    }
+
     private static async Task<DbConnection> _OpenAsync(DatabaseGroup group, CancellationToken cancellationToken)
     {
-        // Microsoft.Data.Sqlite completes every call synchronously, waiting out another writer's lock on the calling
-        // thread; yielding first hands the caller a pending task instead of blocking it through that wait.
-        await Task.Yield();
         var connection = group.Contributions[0].CreateConnection();
 
         try
@@ -788,6 +797,7 @@ public sealed partial class SchemaRunner(
         CancellationToken cancellationToken
     )
     {
+        await _LeaveCallerThread();
         var lockResource = $"headless_schema_runner:{group.Identity}";
 
         await using var connection = await _OpenAsync(group, cancellationToken).ConfigureAwait(false);
