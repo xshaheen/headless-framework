@@ -21,8 +21,6 @@ wall-clock 2 tests/Headless.Blobs.Azure.Tests.Unit/AzureBlobStoragePresignedTest
 wall-clock 2 tests/Headless.Blobs.S3.Tests.Unit/S3BlobStorageEngineTests.cs
 wall-clock 2 tests/Headless.Blobs.Tests.Harness/BlobStorageTestsBase.cs
 create-timer 1 tests/Headless.Caching.Tests.Harness/TimerSignalingTimeProvider.cs
-wall-clock 1 tests/Headless.Checks.Tests.Unit/ComparableTypesTests.cs
-wall-clock 1 tests/Headless.Checks.Tests.Unit/IsNotNullOrDefaultTests.cs
 wall-clock 1 tests/Headless.Coordination.Tests.Harness/MembershipOracleTests.cs
 create-timer 2 tests/Headless.Coordination.Tests.Unit/MembershipHeartbeatBackgroundServiceTests.cs
 create-timer 1 tests/Headless.Coordination.Tests.Unit/MembershipServiceTests.cs
