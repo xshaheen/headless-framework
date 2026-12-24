@@ -16,9 +16,6 @@ create-timer 1 tests/Headless.DistributedLocks.Database.Tests.Unit/PollingReleas
 wall-clock 2 tests/Headless.DistributedLocks.PostgreSql.Tests.Integration/PostgresUnitOfWorkTransactionLockTests.cs
 create-timer 1 tests/Headless.DistributedLocks.Redis.Tests.Integration/RedisReleaseSignalTests.cs
 wall-clock 1 tests/Headless.DistributedLocks.SqlServer.Tests.Integration/SqlServerUnitOfWorkTransactionLockTests.cs
-wall-clock 1 tests/Headless.EntityFramework.Messaging.Tests.Integration/OutboxBridgeIntegrationTests.CoordinatedRetry.cs
-wall-clock 1 tests/Headless.EntityFramework.Messaging.Tests.Integration/OutboxBridgeIntegrationTests.Jobs.cs
-wall-clock 1 tests/Headless.EntityFramework.Tests.Integration/Fixture/TestDistributedMessage.cs
 create-timer 1 tests/Headless.Extensions.Tests.Unit/Threading/KeyedAsyncLockTests.cs
 wall-clock 1 tests/Headless.Fencing.Tests.Harness/FencedRowsConformanceTests.cs
 wall-clock 1 tests/Headless.Hashing.Tests.Unit/SecretHashing/SecretHasherTimingTests.cs
