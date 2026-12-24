@@ -37,7 +37,7 @@ internal sealed record RequestEnumValue(RequestEnumSource Source, string Name, T
         // ASP.NET Core reads an array without an attribute from the body unless a method of the endpoint has none.
         var infersArrayFromBody = httpMethods?.Any(_HasNoBody) != true;
         var routeNames = pattern?.Parameters.Select(x => x.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
-            ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ?? [with(StringComparer.OrdinalIgnoreCase)];
         var values = new List<RequestEnumValue>();
         formLoops ??= [];
 

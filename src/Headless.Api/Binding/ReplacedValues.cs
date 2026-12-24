@@ -24,7 +24,7 @@ internal struct ReplacedValues
             return;
         }
 
-        _more ??= new(StringComparer.OrdinalIgnoreCase);
+        _more ??= [with(StringComparer.OrdinalIgnoreCase)];
         _more[key] = value;
     }
 

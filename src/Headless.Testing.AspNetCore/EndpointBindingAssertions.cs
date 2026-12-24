@@ -110,7 +110,7 @@ public static class EndpointBindingAssertions
             {
                 if (!findings.TryGetValue(finding, out var users))
                 {
-                    findings.Add(finding, users = new SortedSet<string>(StringComparer.Ordinal));
+                    findings.Add(finding, users = [with(StringComparer.Ordinal)]);
                 }
 
                 users.Add(_Describe(endpoint));

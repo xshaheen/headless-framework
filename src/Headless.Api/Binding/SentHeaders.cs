@@ -10,9 +10,10 @@ namespace Headless.Api;
 /// </summary>
 internal sealed class SentHeaders
 {
-    private readonly Dictionary<string, (StringValues Sent, StringValues Rewritten)> _headers = new(
-        StringComparer.OrdinalIgnoreCase
-    );
+    private readonly Dictionary<string, (StringValues Sent, StringValues Rewritten)> _headers =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
+    ];
 
     public void Set(string name, StringValues sent, StringValues rewritten) => _headers[name] = (sent, rewritten);
 
