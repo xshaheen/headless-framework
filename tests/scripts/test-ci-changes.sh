@@ -82,6 +82,15 @@ assert_checks 'deletion' push "$before" HEAD false false true
 before=$(git rev-parse HEAD)
 add_path .editorconfig
 assert_checks 'shared configuration' pull_request "$before" HEAD true true true
+before=$(git rev-parse HEAD)
+add_path eng/test-discipline-baseline.txt
+add_path eng/namespace-baseline.txt
+assert_checks 'static-check baselines' pull_request "$before" HEAD false false false
+add_path tests/Core/Waits.cs
+assert_checks 'source beside a baseline' pull_request "$before" HEAD true false false
+before=$(git rev-parse HEAD)
+add_path eng/expected-packages.txt
+assert_checks 'any other file under eng' pull_request "$before" HEAD true true true
 assert_checks 'missing history' push 0000000000000000000000000000000000000000 HEAD true true true
 assert_checks 'missing base' push '' HEAD true true true
 assert_checks 'release' release "$base" HEAD true true true

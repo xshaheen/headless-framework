@@ -8,7 +8,8 @@ name: "Messaging integration"
 #
 # scripts/messaging-integration-scope.py decides each run:
 # - pull request and push to main: every leg when the change reaches any messaging integration suite through the
-#   transitive project graph, else only the scope job. No chaos and no quarantine check.
+#   transitive project graph, else only the scope job. No chaos and no quarantine check. A push whose exact code already
+#   passed every leg on its pull request runs only the scope job too, and the scope summary links that run.
 # - weekly schedule: every leg, chaos at full sizes, and the quarantine check.
 # - dispatch: everything, at the requested chaos sizes, for a run before a release.
 #
@@ -62,6 +63,11 @@ jobs:
     name: "Messaging integration · scope"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
+    permissions:
+      contents: read
+      # Read the merged pull request and its run, to skip a push whose code that run already passed.
+      actions: read
+      pull-requests: read
     outputs:
       legs: ${{ steps.select.outputs.legs }}
       run_legs: ${{ steps.select.outputs.run_legs }}
@@ -85,9 +91,11 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CHAOS_PROFILE: ${{ inputs.chaos_profile }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          make --no-print-directory messaging-integration-scope EVENT="$EVENT" BASE="$BASE" CHAOS_PROFILE="$CHAOS_PROFILE" > selection.txt
+          make --no-print-directory messaging-integration-scope EVENT="$EVENT" BASE="$BASE" CHAOS_PROFILE="$CHAOS_PROFILE" REPOSITORY="$REPOSITORY" > selection.txt
           cat selection.txt >> "$GITHUB_OUTPUT"
           {
             echo "### Messaging integration scope"
@@ -105,8 +113,9 @@ jobs:
       packages: read
     strategy:
       fail-fast: false
-      # Six container stacks at a time leave the account's other workflows room to start while a full run is going.
-      max-parallel: 6
+      # Every leg starts at once, because a lower cap queues the last ones behind the others for minutes. The cap still
+      # bounds a run if legs are added, so the account's other workflows keep room to start.
+      max-parallel: 10
       matrix:
         leg: ${{ fromJSON(needs.scope.outputs.legs) }}
     steps:

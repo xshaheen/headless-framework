@@ -236,7 +236,11 @@ endif
 # The affected set takes only the direct dependents of a changed project, so the local loop stays short; pull-request
 # CI still runs every transitive dependent. AFFECTED_TRANSITIVE=true widens a local run to match CI.
 AFFECTED_TRANSITIVE ?= false
-AFFECTED_SCOPE_ARGS = $(if $(filter true,$(AFFECTED_TRANSITIVE)),--transitive,)
+# integration.yml's coverage job passes AFFECTED_DIRECT_SUITES=true to test-affected-integration. The shards beside it
+# already run every suite and CI's analyzer jobs already analyze the change, so the job runs only the suites that
+# reference an edited package directly, builds only those, and skips the analyzer stage. No other target takes it.
+AFFECTED_DIRECT_SUITES ?= false
+AFFECTED_SCOPE_ARGS = $(strip $(if $(filter true,$(AFFECTED_TRANSITIVE)),--transitive,) $(if $(filter true,$(AFFECTED_DIRECT_SUITES)),--direct-suites,))
 # repeated <cmd...>: run the command REPEAT times (a flake loop) and report how many runs failed; with REPEAT=1 it
 # runs once and keeps the command's own exit status. Every run builds incrementally, a no-op after the first.
 REPEAT ?= 1
@@ -1562,7 +1566,7 @@ test-affected: ## Build the affected set, then run its *.Tests.Unit projects; wr
 	$(PROOF_REPORT) "$$run"; exit $$status
 
 .PHONY: test-affected-integration
-# Agent-run and local only: CI's integration workflows are advisory and collect no coverage. verify-affected already gates the packages without an
+# The pull request's changed-line coverage job runs it too, with AFFECTED_DIRECT_SUITES=true. verify-affected already gates the packages without an
 # integration project, so this target judges only the edited packages that own one: it runs every unit suite that
 # references one of them directly, whatever its name, beside the affected integration suites, both with coverage, and
 # holds those packages' changed lines to the floors. With no such package edited (a build-wide change, say) it runs the
@@ -1575,7 +1579,7 @@ test-affected-integration: ## Build the affected set, run its integration tests,
 	$(AFFECTED_MODULE_REUSE_STAGE) \
 	$(AFFECTED_DOCKER_PREFLIGHT) \
 	$(AFFECTED_BUILD_STAGES) \
-	$(AFFECTED_FAIL_FAST_ANALYZER_STAGE) \
+	$(if $(filter true,$(AFFECTED_DIRECT_SUITES)),,$(AFFECTED_FAIL_FAST_ANALYZER_STAGE)) \
 	$(AFFECTED_UNIT_STAGE) \
 	$(AFFECTED_INTEGRATION_STAGE) \
 	$(AFFECTED_DOCKER_POSTCHECK) \
@@ -1697,8 +1701,8 @@ test-messaging-integration: ## Run the messaging integration suites with no retr
 
 # Prints what messaging-integration.yml would run for one event, as key=value lines; the workflow's scope job calls it.
 .PHONY: messaging-integration-scope
-messaging-integration-scope: ## Print the messaging integration run's selection for EVENT (pull_request|push|schedule|workflow_dispatch); a pull request or push diffs against BASE.
-	@$(PYTHON) -I scripts/messaging-integration-scope.py select --event "$(EVENT)" --base "$(BASE)" $(if $(CHAOS_PROFILE),--chaos-profile "$(CHAOS_PROFILE)",)
+messaging-integration-scope: ## Print the messaging integration run's selection for EVENT (pull_request|push|schedule|workflow_dispatch); a pull request or push diffs against BASE, and a push skips code a pull request run in REPOSITORY already passed.
+	@$(PYTHON) -I scripts/messaging-integration-scope.py select --event "$(EVENT)" --base "$(BASE)" --repository "$(REPOSITORY)" $(if $(CHAOS_PROFILE),--chaos-profile "$(CHAOS_PROFILE)",)
 
 # integration.yml: every integration suite the messaging workflow does not run. The scope job picks and shards them; each
 # shard builds its suites once through a solution filter and runs them with no retries and no coverage.
