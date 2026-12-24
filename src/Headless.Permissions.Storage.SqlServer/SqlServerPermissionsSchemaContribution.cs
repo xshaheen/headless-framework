@@ -6,7 +6,7 @@ using Headless.Sql.SqlServer;
 namespace Headless.Permissions.SqlServer;
 
 /// <summary>
-/// The Permissions feature's schema contribution for SQL Server: grant, definition, and group tables, indexes, and ordinal tenant IDs.
+/// The Permissions feature's schema contribution for SQL Server: grant, definition, and group tables, indexes, and ordinal tenant IDs and provider keys.
 /// </summary>
 internal static class SqlServerPermissionsSchemaContribution
 {
@@ -14,6 +14,7 @@ internal static class SqlServerPermissionsSchemaContribution
     private const string _OrdinalScopeStepVersion = "2";
     private const string _TenantProviderIndexStepVersion = "3";
     public const string AdvisoryMetadataStepVersion = "4";
+    private const string _OrdinalProviderKeyStepVersion = "5";
 
     private static readonly RelationalPermissionsTables _Defaults = new(
         SqlServerDialect.Instance,
@@ -143,6 +144,21 @@ internal static class SqlServerPermissionsSchemaContribution
                 ALTER TABLE {definitionsTable} ADD [DependsOn] nvarchar(max) NULL;
             """;
 
+        // A role name or user id is ordinal in cache keys and in the grant providers, independent of the database
+        // collation. Every grant index holds the provider key, so all three are rebuilt around the change.
+        var ordinalProviderKeySql = string.Create(
+            CultureInfo.InvariantCulture,
+            $"""
+            DROP INDEX IF EXISTS [IX_{grantsName}_TenantId_ProviderName_ProviderKey] ON {grantsTable};
+            DROP INDEX IF EXISTS [IX_{grantsName}_TenantId_Name_ProviderName_ProviderKey] ON {grantsTable};
+            DROP INDEX IF EXISTS [IX_{grantsName}_Name_ProviderName_ProviderKey_NoTenant] ON {grantsTable};
+            ALTER TABLE {grantsTable} ALTER COLUMN [ProviderKey] nvarchar({lengths.PermissionGrantsProviderKeyMaxLength}) COLLATE Latin1_General_100_BIN2 NOT NULL;
+            {tenantProviderIndex}
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{grantsName}_TenantId_Name_ProviderName_ProviderKey] ON {grantsTable} ([TenantId] ASC, [Name] ASC, [ProviderName] ASC, [ProviderKey] ASC) WHERE [TenantId] IS NOT NULL;
+            CREATE UNIQUE NONCLUSTERED INDEX [IX_{grantsName}_Name_ProviderName_ProviderKey_NoTenant] ON {grantsTable} ([Name] ASC, [ProviderName] ASC, [ProviderKey] ASC) WHERE [TenantId] IS NULL;
+            """
+        );
+
         return new SchemaContribution(
             feature: SchemaContribution.FeatureId(
                 "Permissions",
@@ -179,6 +195,11 @@ internal static class SqlServerPermissionsSchemaContribution
                     AdvisoryMetadataStepVersion,
                     "Add advisory dependency and security-critical metadata columns to permission definitions.",
                     advisoryMetadataSql
+                ),
+                new SchemaStep(
+                    _OrdinalProviderKeyStepVersion,
+                    "Compare grant provider keys ordinally.",
+                    ordinalProviderKeySql
                 ),
             ],
             hostStateTables: [definitionsName, groupsName],
