@@ -414,7 +414,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         (
             await storage.DeleteExpiresAsync(
                 _tableNames!.GetReceivedTableName(),
-                DateTimeOffset.UtcNow,
+                await GetDatabaseUtcNowOrSkipAsync(),
                 cancellationToken: AbortToken
             )
         )
@@ -445,7 +445,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
 
         const int lockClassId = 31_415;
         const int lockObjectId = 92_653;
-        var expiresAt = TimeProvider.System.GetUtcNow().AddSeconds(30);
+        var expiresAt = (await GetDatabaseUtcNowOrSkipAsync()).AddSeconds(30);
         var stored = await _storage!.StoreMessageAsync(
             "delayed-claim-commit-cancellation",
             new MediumMessage
@@ -638,7 +638,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
         var before = await _QuerySingleAsync<PersistedLease>(leaseSql, new { Id = stored.StorageId }, AbortToken);
 
         var fastClockStorage = _CreateStorage(
-            new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddYears(10))
+            new Microsoft.Extensions.Time.Testing.FakeTimeProvider((await GetDatabaseUtcNowOrSkipAsync()).AddYears(10))
         );
         var redelivery = await fastClockStorage.StoreReceivedMessageAsync(
             "fast-clock-redelivery",
@@ -1479,7 +1479,7 @@ public partial class PostgreSqlStorageTests(PostgreSqlTestFixture fixture) : Dat
                 Name = published ? "lane-contract-published" : "lane-contract-received",
                 Content = content,
                 RawLane = rawLane,
-                Added = added ?? nextRetryAt ?? expiresAt ?? TimeProvider.System.GetUtcNow(),
+                Added = added ?? nextRetryAt ?? expiresAt ?? new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
                 ExpiresAt = expiresAt,
                 NextRetryAt = nextRetryAt,
                 StatusName = statusName,

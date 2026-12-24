@@ -207,8 +207,19 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
         counts.Should().Be(inbox ? (3, 3) : (0, 0));
     }
 
-    private ValueTask<int> _DeleteExpiresAsync(int batchSize, CancellationToken? cancellationToken = null) =>
-        _storage.DeleteExpiresAsync(_table, DateTimeOffset.UtcNow, batchSize, cancellationToken ?? AbortToken);
+    private async Task<int> _DeleteExpiresAsync(int batchSize, CancellationToken? cancellationToken = null)
+    {
+        DateTimeOffset now;
+        await using (var connection = new SqlConnection(fixture.ConnectionString))
+        {
+            now = await _GetDatabaseUtcNowAsync(connection);
+        }
+
+        return await _storage.DeleteExpiresAsync(_table, now, batchSize, cancellationToken ?? AbortToken);
+    }
+
+    private static async Task<DateTimeOffset> _GetDatabaseUtcNowAsync(SqlConnection connection) =>
+        new(await _QuerySingleAsync<DateTime>(connection, "SELECT SYSUTCDATETIME();"), TimeSpan.Zero);
 
     private static Task _ExecuteAsync(
         SqlConnection connection,
@@ -236,12 +247,13 @@ public sealed class SqlServerRetentionTests(SqlServerTestFixture fixture) : Test
 
     private static async Task<XDocument> _ReadCleanupPlanAsync(SqlConnection connection, string sql)
     {
+        var now = await _GetDatabaseUtcNowAsync(connection);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(AbortToken);
         await _ExecuteAsync(connection, "SET STATISTICS XML ON;", transaction: transaction);
         XDocument? plan = null;
         await using (var command = new SqlCommand(sql, connection, transaction))
         {
-            command.Parameters.AddWithValue("@Instant", DateTimeOffset.UtcNow);
+            command.Parameters.AddWithValue("@Instant", now);
             command.Parameters.AddWithValue("@BatchCount", 3);
             await using var reader = await command.ExecuteReaderAsync(AbortToken);
             do
