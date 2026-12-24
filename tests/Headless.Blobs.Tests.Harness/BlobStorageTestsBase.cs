@@ -1121,6 +1121,7 @@ public abstract class BlobStorageTestsBase : TestBase
         }
 
         fileInfo.Size.Should().BePositive("Should have file size");
+        fileInfo.Modified.Offset.Should().Be(TimeSpan.Zero, "Modified is a UTC instant");
         fileInfo
             .Modified.Should()
             .BeOnOrAfter(
