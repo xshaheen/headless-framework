@@ -16,7 +16,7 @@ namespace Headless.Api.ServiceDefaults.Internal;
 /// <c>AddValidation()</c> reports every parameter of a class type as validatable, so each endpoint with one gets a filter
 /// that allocates on every request. The filter checks the attributes on the parameter itself, and the members of its type
 /// only through a resolver generated in the project that calls <c>AddValidation()</c>. An application that never calls it
-/// has no such resolver: the one generated for this assembly's own call knows no application type.
+/// has no such resolver: the ones generated for this assembly's own call know no application type.
 /// </para>
 /// <para>
 /// The resolvers are read when an endpoint is built, not when the options are, so an application's own
@@ -26,17 +26,16 @@ namespace Headless.Api.ServiceDefaults.Internal;
 internal sealed class IdleValidationResolver(IValidatableInfoResolver inner, ValidationOptions options)
     : IValidatableInfoResolver
 {
-    private static readonly Assembly _AspNetCore = typeof(ValidationOptions).Assembly;
     private static readonly Assembly _Headless = typeof(IdleValidationResolver).Assembly;
 
-    /// <summary>Wraps the resolvers ASP.NET Core itself registered in <paramref name="options"/>.</summary>
+    /// <summary>Wraps the resolvers generated for this assembly's <c>AddValidation()</c> call.</summary>
     public static void Wrap(ValidationOptions options)
     {
         for (var index = 0; index < options.Resolvers.Count; index++)
         {
             var resolver = options.Resolvers[index];
 
-            if (resolver.GetType().Assembly == _AspNetCore)
+            if (resolver.GetType().Assembly == _Headless)
             {
                 options.Resolvers[index] = new IdleValidationResolver(resolver, options);
             }
@@ -67,9 +66,7 @@ internal sealed class IdleValidationResolver(IValidatableInfoResolver inner, Val
     {
         foreach (var resolver in options.Resolvers)
         {
-            var assembly = resolver.GetType().Assembly;
-
-            if (assembly != _AspNetCore && assembly != _Headless)
+            if (resolver.GetType().Assembly != _Headless)
             {
                 return true;
             }
