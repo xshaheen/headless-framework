@@ -278,6 +278,40 @@ public sealed class MessagingModuleSourcesTests : TestBase
     }
 
     [Fact]
+    public async Task should_read_back_only_the_rows_written_while_a_stream_is_open()
+    {
+        // given: the shell's own publisher, on a node with no stream open
+        var read = new List<string?>();
+        var watchedRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var storage = _StorageStub(m =>
+            m.ListMessagesAsync(default!, default, default, AbortToken)
+                .ReturnsForAnyArgs(call =>
+                {
+                    var messageId = call.Arg<MessageListQuery>().MessageId;
+                    read.Add(messageId);
+
+                    if (string.Equals(messageId, "watched", StringComparison.Ordinal))
+                    {
+                        watchedRead.TrySetResult();
+                    }
+
+                    return new MessageListPage { Items = [] };
+                })
+        );
+        using var events = new DashboardEventPublisher(new EventRingBuffer(), _time);
+        await using var publisher = _CreatePublisher(storage, events);
+        publisher.OnStateWritten(MessageType.Subscribe, MessagingRows.Medium("unwatched"));
+
+        // when
+        events.HasOpenStreams = true;
+        publisher.OnStateWritten(MessageType.Subscribe, MessagingRows.Medium("watched"));
+        await watchedRead.Task.Bounded();
+
+        // then: the rows are read back in the order they were queued, so an earlier one would have been read by now
+        read.Should().Equal("watched");
+    }
+
+    [Fact]
     public async Task should_dispose_the_host_without_throwing_after_a_pipeline_reported_a_state_write()
     {
         var events = new NotifyingEventPublisher();
