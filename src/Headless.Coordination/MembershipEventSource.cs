@@ -141,7 +141,6 @@ internal sealed class MembershipEventSource(
             NodeRecovered => nameof(NodeRecovered),
             NodeLeft => nameof(NodeLeft),
             LocalMembershipLost => nameof(LocalMembershipLost),
-            _ => @event.GetType().Name,
         };
     }
 

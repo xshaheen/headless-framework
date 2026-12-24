@@ -106,7 +106,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
         await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
         var impossibleIdentity = new NodeIdentity(
@@ -232,7 +232,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
     public async Task should_return_dead_for_targeted_read_after_graceful_leave()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -248,7 +248,7 @@ public sealed class PostgreSqlMembershipNativeTests(PostgreSqlMembershipFixture 
         await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
         var unregistered = new NodeIdentity(new NodeId("node-z"), new NodeIncarnation(1));

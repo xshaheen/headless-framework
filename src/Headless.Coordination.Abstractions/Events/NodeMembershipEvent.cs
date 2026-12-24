@@ -4,7 +4,7 @@ namespace Headless.Coordination;
 
 /// <summary>Serves as the base record for best-effort local membership observations derived from snapshots.</summary>
 [PublicAPI]
-public abstract record NodeMembershipEvent
+public closed record NodeMembershipEvent
 {
     private protected NodeMembershipEvent(NodeIdentity identity)
     {

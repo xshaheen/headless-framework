@@ -232,7 +232,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         // real-wait: the store's own clock ages the node (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); no fake clock moves it
         await TimeProvider.System.Delay(CoordinationFixtureExtensions.DeadButRetainedWait, AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
 
         var live = await second.Membership.GetLiveNodesAsync(AbortToken);

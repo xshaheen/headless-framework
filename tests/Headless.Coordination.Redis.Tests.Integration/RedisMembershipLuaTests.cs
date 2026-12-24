@@ -68,8 +68,8 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         (await db.SortedSetScoreAsync(liveKey, firstIdentity.ToString())).Should().BeNull();
         (await db.StringGetAsync(genKey)).ToString().Should().Be(firstGeneration);
 
-        // The successor must still be alive when the live set is read, so it keeps the default thresholds.
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        // The successor must still be alive when the live set is read, so no stall may age it out.
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
 
@@ -196,7 +196,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     {
         var cluster = _Cluster();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var knownKey = _KnownKey(cluster);
         var generationField = _GenerationField(identity.NodeId);
@@ -286,7 +286,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     public async Task should_return_dead_for_targeted_read_after_graceful_leave()
     {
         var cluster = _Cluster();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
 
@@ -302,7 +302,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
         await using var first = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var firstIdentity = await first.Membership.RegisterAsync(AbortToken);
 
-        await using var second = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var second = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var secondIdentity = await second.Membership.RegisterAsync(AbortToken);
         var store = second.Services.GetRequiredService<IMembershipStore>();
         var unregistered = new NodeIdentity(new NodeId("node-z"), new NodeIncarnation(1));
@@ -317,7 +317,7 @@ public sealed class RedisMembershipLuaTests(RedisMembershipFixture fixture) : Te
     {
         var cluster = _Cluster();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
+        await using var node = await fixture.CreateLongLivedNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
         var store = node.Services.GetRequiredService<IMembershipStore>();
         var knownKey = _KnownKey(cluster);
