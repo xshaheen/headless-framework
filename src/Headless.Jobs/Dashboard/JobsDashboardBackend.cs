@@ -53,7 +53,7 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
                     Registry.RequestTypes.TryGetValue(descriptor.FunctionName, out var request) ? request.Item1 : null,
                     string.IsNullOrWhiteSpace(descriptor.CronExpression) ? null : descriptor.CronExpression,
                     Registry.GetExecutionTimeout(descriptor.FunctionName) is { } timeout
-                        ? (long)timeout.TotalMilliseconds
+                        ? Math.Max(1L, (long)Math.Ceiling(timeout.TotalMilliseconds))
                         : null
                 )),
         ];

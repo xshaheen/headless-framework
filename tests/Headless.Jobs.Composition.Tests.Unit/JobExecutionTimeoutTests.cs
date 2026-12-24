@@ -1398,6 +1398,383 @@ public sealed class JobExecutionTimeoutTests : TestBase
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_allow_final_shutdown_checkpoint_with_cancellation_token_none(bool withTimeout)
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkpointSaved = false;
+        using var hostStopCts = new CancellationTokenSource();
+
+        await using var harness = new TimeoutHarness(
+            clock: clock,
+            timeout: withTimeout ? TimeSpan.FromMinutes(5) : null,
+            configureManager: manager =>
+            {
+                manager
+                    .SaveCheckpointAsync(
+                        Arg.Any<JobValueOwnerKind>(),
+                        Arg.Any<Guid>(),
+                        Arg.Any<long>(),
+                        Arg.Any<string>(),
+                        Arg.Any<string>(),
+                        Arg.Any<byte[]>(),
+                        Arg.Any<CancellationToken>()
+                    )
+                    .Returns(_ =>
+                    {
+                        checkpointSaved = true;
+                        return Task.FromResult(true);
+                    });
+            }
+        );
+
+        var job = _Job(TimeoutHarness.DefaultFunction, async (_, ctx, ct) =>
+        {
+            entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // Final cursor checkpoint during host stop must succeed even though ct is cancelled.
+                await ctx.SaveCheckpointAsync(
+                    new JobCheckpointKey<string>("cursor", "1"),
+                    "page-42",
+                    CancellationToken.None
+                );
+                throw;
+            }
+        });
+        job.ClaimGeneration = 1;
+
+        var runTask = harness.Handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: hostStopCts.Token);
+        await entered.Task.Bounded();
+        await hostStopCts.CancelAsync();
+        await runTask.Bounded();
+
+        checkpointSaved.Should().BeTrue("shutdown checkpoints with CancellationToken.None must still succeed");
+    }
+
+    [Fact]
+    public async Task should_not_invoke_handler_when_middleware_outlasts_timeout()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(2);
+        var middlewareEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var middlewareRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var middlewareExited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        var handlerInvoked = 0;
+
+        try
+        {
+            await using var harness = new TimeoutHarness(
+                clock: clock,
+                timeout: timeout,
+                lifecycleHook: hook,
+                middleware:
+                [
+                    new DelayedMiddleware(
+                        async (next, _) =>
+                        {
+                            middlewareEntered.TrySetResult();
+                            await middlewareRelease.Task;
+                            try
+                            {
+                                // Middleware ignores cancellation and calls next(CancellationToken.None) after timeout.
+                                await next(CancellationToken.None);
+                            }
+                            finally
+                            {
+                                middlewareExited.TrySetResult();
+                            }
+                        }
+                    ),
+                ]
+            );
+
+            var job = _Job(TimeoutHarness.DefaultFunction, (_, _, _) =>
+            {
+                Interlocked.Increment(ref handlerInvoked);
+                return Task.CompletedTask;
+            });
+            job.Retries = 0;
+
+            var runTask = harness.ExecuteAsync(job);
+            await middlewareEntered.Task.Bounded();
+            await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+
+            clock.Advance(timeout);
+            await runTask.Bounded();
+            job.Status.Should().Be(JobStatus.Failed);
+
+            middlewareRelease.TrySetResult();
+            await middlewareExited.Task.Bounded();
+            Volatile.Read(ref handlerInvoked).Should().Be(0, "abandoned attempt must never start handler after settle");
+        }
+        finally
+        {
+            middlewareRelease.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_not_mark_settled_run_lease_lost_when_in_flight_checkpoint_returns_false_after_timeout()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(2);
+        var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writeRelease = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        var childRan = false;
+
+        try
+        {
+            await using var harness = new TimeoutHarness(
+                clock: clock,
+                timeout: timeout,
+                lifecycleHook: hook,
+                configureManager: manager =>
+                {
+                    manager
+                        .SaveCheckpointAsync(
+                            Arg.Any<JobValueOwnerKind>(),
+                            Arg.Any<Guid>(),
+                            Arg.Any<long>(),
+                            Arg.Any<string>(),
+                            Arg.Any<string>(),
+                            Arg.Any<byte[]>(),
+                            Arg.Any<CancellationToken>()
+                        )
+                        .Returns(_ =>
+                        {
+                            writeStarted.TrySetResult();
+                            // Ignores cancellation and returns false (fence lost) after the timeout settled.
+                            return writeRelease.Task;
+                        });
+                }
+            );
+
+            var parent = _Job(TimeoutHarness.DefaultFunction, async (_, ctx, _) =>
+            {
+                await ctx.SaveCheckpointAsync(
+                    new JobCheckpointKey<string>("in-flight", "1"),
+                    "v1",
+                    CancellationToken.None
+                );
+            });
+            parent.ClaimGeneration = 1;
+            parent.Retries = 0;
+            parent.TimeJobChildren.Add(
+                new JobExecutionState
+                {
+                    JobId = Guid.NewGuid(),
+                    FunctionName = TimeoutHarness.DefaultFunction,
+                    Type = JobType.TimeJob,
+                    ExecutionTime = _BaseTime,
+                    RetryIntervals = [0],
+                    Status = JobStatus.Queued,
+                    RunCondition = RunCondition.OnFailure,
+                    CachedDelegate = (_, _, _) =>
+                    {
+                        childRan = true;
+                        return Task.CompletedTask;
+                    },
+                }
+            );
+
+            var runTask = harness.ExecuteAsync(parent);
+            await writeStarted.Task.Bounded();
+            await hook.WaitForTimeoutArmedAsync(parent.JobId, AbortToken);
+
+            clock.Advance(timeout);
+            // Return false from the stale in-flight checkpoint write while parent settles.
+            writeRelease.TrySetResult(false);
+            await runTask.Bounded();
+
+            parent.Status.Should().Be(JobStatus.Failed);
+            parent.LeaseLost.Should().BeFalse("late rejected write must not flip a timed-out run to LeaseLost");
+            childRan.Should().BeTrue("OnFailure child must still run when parent settles as Failed");
+        }
+        finally
+        {
+            writeRelease.TrySetResult(false);
+        }
+    }
+
+    [Fact]
+    public async Task should_preserve_cooperative_cancellation_as_inner_exception_on_job_timeout_exception()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(3);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        Exception? captured = null;
+
+        var exceptionHandler = Substitute.For<IJobExceptionHandler>();
+        exceptionHandler
+            .HandleExceptionAsync(
+                Arg.Any<Exception>(),
+                Arg.Any<Guid>(),
+                Arg.Any<JobType>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                captured = call.Arg<Exception>();
+                return Task.CompletedTask;
+            });
+
+        await using var harness = new TimeoutHarness(
+            clock: clock,
+            timeout: timeout,
+            lifecycleHook: hook,
+            configureServices: services => services.AddSingleton(exceptionHandler)
+        );
+
+        var job = _Job(TimeoutHarness.DefaultFunction, async (_, _, ct) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        job.Retries = 0;
+
+        var runTask = harness.ExecuteAsync(job);
+        await entered.Task.Bounded();
+        await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+
+        clock.Advance(timeout);
+        await runTask.Bounded();
+
+        var timeoutEx = captured.Should().BeOfType<JobTimeoutException>().Subject;
+        timeoutEx.InnerException.Should().BeAssignableTo<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task should_preserve_fatal_fail_verdict_recorded_before_timeout_and_skip_retries()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(2);
+        var failedAndHung = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        var invocations = 0;
+
+        try
+        {
+            await using var harness = new TimeoutHarness(clock: clock, timeout: timeout, lifecycleHook: hook);
+
+            var job = _Job(TimeoutHarness.DefaultFunction, async (_, ctx, _) =>
+            {
+                Interlocked.Increment(ref invocations);
+                try
+                {
+                    ctx.Fail("non-retryable business error");
+                }
+                catch (JobFailedException)
+                {
+                    // Simulate slow/hung unwinding after recording a fatal Fail verdict.
+                    failedAndHung.TrySetResult();
+                    await release.Task;
+                    throw;
+                }
+            });
+            job.Retries = 3;
+            job.RetryIntervals = [1, 2, 3];
+
+            var runTask = harness.ExecuteAsync(job);
+            await failedAndHung.Task.Bounded();
+            await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+
+            clock.Advance(timeout);
+            await runTask.Bounded();
+
+            invocations.Should().Be(1);
+            job.Status.Should().Be(JobStatus.Failed);
+            job.RetryCount.Should().Be(0);
+            job.ExceptionDetails.Should().Contain("non-retryable business error");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_not_report_timeout_when_host_shutdown_wins_against_uncooperative_handler()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(5);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        using var hostStopCts = new CancellationTokenSource();
+
+        try
+        {
+            await using var harness = new TimeoutHarness(clock: clock, timeout: timeout, lifecycleHook: hook);
+
+            var job = _Job(TimeoutHarness.DefaultFunction, async (_, _, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task; // Ignores CancellationToken.
+            });
+            job.Retries = 0;
+
+            var runTask = harness.Handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: hostStopCts.Token);
+            await entered.Task.Bounded();
+            await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+
+            // Host stop arrives before the execution timeout expires.
+            await hostStopCts.CancelAsync();
+            clock.Advance(timeout);
+            await runTask.Bounded();
+
+            job.Status.Should().NotBe(JobStatus.Failed);
+            job.FailureFingerprint.Should().NotBe(JobFailureFingerprints.ExecutionTimedOut);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_report_execution_timeout_including_sub_millisecond_on_dashboard_reader()
+    {
+        var services = new ServiceCollection();
+        services.AddHeadlessJobs(options =>
+        {
+            options.AddModule<ExecutionTimeoutTestModule>();
+            options.Tune(ExecutionTimeoutTestModule.NoTimeoutFunction, j => j.Timeout(TimeSpan.FromMicroseconds(500)));
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        var reader = provider.GetRequiredService<IJobsDashboardReader>();
+        var standard = reader.Functions.Single(f =>
+            string.Equals(f.Name, ExecutionTimeoutTestModule.TimeoutFunction, StringComparison.Ordinal)
+        );
+        var subMs = reader.Functions.Single(f =>
+            string.Equals(f.Name, ExecutionTimeoutTestModule.NoTimeoutFunction, StringComparison.Ordinal)
+        );
+
+        standard.TimeoutMilliseconds.Should().Be(400);
+        subMs.TimeoutMilliseconds.Should().Be(1, "sub-millisecond timeout must not truncate to 0 / No limit");
+    }
+
+    private sealed class DelayedMiddleware(Func<JobExecuteNext, CancellationToken, Task> invoke) : IJobExecuteMiddleware
+    {
+        public Task InvokeAsync(
+            JobExecuteContext context,
+            JobExecuteNext next,
+            CancellationToken cancellationToken = default
+        ) => invoke(next, cancellationToken);
+    }
+
     private static JobExecutionState _Job(string functionName, JobFunctionDelegate handler) =>
         new()
         {

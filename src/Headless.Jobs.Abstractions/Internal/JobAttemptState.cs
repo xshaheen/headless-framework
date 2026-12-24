@@ -336,12 +336,11 @@ internal sealed class JobAttemptState : IDisposable
             var saved = await write(effectiveToken).ConfigureAwait(false);
             if (!saved)
             {
-                lock (_stateLock)
+                if (TryInvalidate())
                 {
-                    _invalidated = true;
+                    _onLeaseLost?.Invoke();
                 }
 
-                _onLeaseLost?.Invoke();
                 throw new OperationCanceledException(fenceLostMessage);
             }
         }
@@ -391,18 +390,23 @@ internal sealed class JobAttemptState : IDisposable
                 return;
             }
 
-            lock (_stateLock)
-            {
-                _invalidated = true;
-            }
+            var transitioned = TryInvalidate();
 
             if (outcome == JobCompensationRegistrationOutcome.DeadlineExpired)
             {
-                _onDeadlineExpired?.Invoke();
+                if (transitioned)
+                {
+                    _onDeadlineExpired?.Invoke();
+                }
+
                 throw new OperationCanceledException("The workflow deadline elapsed while registering a compensation.");
             }
 
-            _onLeaseLost?.Invoke();
+            if (transitioned)
+            {
+                _onLeaseLost?.Invoke();
+            }
+
             throw new OperationCanceledException(
                 "The job attempt lost its lease fence while registering a compensation."
             );
@@ -452,12 +456,19 @@ internal sealed class JobAttemptState : IDisposable
     /// <summary>
     /// Marks this attempt context inactive immediately without waiting for an in-flight write to finish, used when an
     /// execution timeout abandons an uncooperative handler so no subsequent call on the stale context can start.
+    /// Returns <see langword="true"/> only for the caller that transitions the context from active to invalidated.
     /// </summary>
-    internal void TryInvalidate()
+    internal bool TryInvalidate()
     {
         lock (_stateLock)
         {
+            if (_invalidated)
+            {
+                return false;
+            }
+
             _invalidated = true;
+            return true;
         }
     }
 
