@@ -9,6 +9,8 @@ public sealed class MethodInfoExtensionsTests
     {
         _ReadMethodInfo(nameof(TestClass.TaskMethod)).IsAsync().Should().BeTrue();
         _ReadMethodInfo(nameof(TestClass.ValueTaskMethod)).IsAsync().Should().BeTrue();
+        _ReadMethodInfo(nameof(TestClass.TaskOfTMethod)).IsAsync().Should().BeTrue();
+        _ReadMethodInfo(nameof(TestClass.ValueTaskOfTMethod)).IsAsync().Should().BeTrue();
         _ReadMethodInfo(nameof(TestClass.AsyncTaskMethod)).IsAsync().Should().BeTrue();
         _ReadMethodInfo(nameof(TestClass.AsyncValueTaskMethod)).IsAsync().Should().BeTrue();
         _ReadMethodInfo(nameof(TestClass.IAsyncEnumeratorMethod)).IsAsync().Should().BeTrue();
@@ -20,6 +22,7 @@ public sealed class MethodInfoExtensionsTests
     public void should_return_false_for_non_async_methods_when_is_async()
     {
         _ReadMethodInfo(nameof(TestClass.NonAsyncMethod)).IsAsync().Should().BeFalse();
+        _ReadMethodInfo(nameof(TestClass.NonAsyncGenericMethod)).IsAsync().Should().BeFalse();
     }
 
     private static MethodInfo _ReadMethodInfo(string methodName)
@@ -36,6 +39,21 @@ public sealed class MethodInfoExtensionsTests
     private static class TestClass
     {
         public static void NonAsyncMethod() { }
+
+        public static List<int> NonAsyncGenericMethod()
+        {
+            return [0];
+        }
+
+        public static Task<int> TaskOfTMethod()
+        {
+            return Task.FromResult(0);
+        }
+
+        public static ValueTask<int> ValueTaskOfTMethod()
+        {
+            return ValueTask.FromResult(0);
+        }
 
         // ReSharper disable once AsyncVoidMethod
 #pragma warning disable VSTHRD100 // Intentional async-void test data for reflection tests.

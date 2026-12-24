@@ -21,6 +21,8 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
     {
         var result = ((string?)null).IsNullOrEmpty();
         result.Should().BeTrue();
+        "".IsNullOrEmpty().Should().BeTrue();
+        " ".IsNullOrEmpty().Should().BeFalse();
     }
 
     [Fact]
@@ -90,6 +92,8 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
 
         // Case differences
         "Egypt".EnsureStartsWith('t').Should().Be("tEgypt");
+        "Egypt".EnsureStartsWith('e').Should().Be("eEgypt");
+        "Egypt".EnsureStartsWith('e', StringComparison.OrdinalIgnoreCase).Should().Be("Egypt");
     }
 
     [Fact]
@@ -117,6 +121,10 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
         // Empty (non-null) input stays empty rather than becoming null (honors [NotNullIfNotNull])
         "".RemovePostfix(StringComparison.Ordinal, "x").Should().Be("");
         "".RemovePostfix('x').Should().Be("");
+
+        // Single character
+        "path/".RemovePostfix('/').Should().Be("path");
+        "path".RemovePostfix('/').Should().Be("path");
     }
 
     [Fact]
@@ -155,6 +163,8 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
         str.TruncateEnd(12, "...").Should().Be("This is a...");
         str.TruncateEnd(0, "...").Should().Be("");
         str.TruncateEnd(100, "...").Should().Be(str);
+        str.TruncateEnd(str.Length, "...").Should().Be(str);
+        str.TruncateEnd(2, "...").Should().Be("..");
 
         nullValue.TruncateEnd(5).Should().Be(null);
 
@@ -293,6 +303,10 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
     [InlineData("Customers[0].FirstName", "customers[0].firstName")]
     [InlineData("OrderDetails.Product.UnitPrice", "orderDetails.product.unitPrice")]
     [InlineData("ID", "iD")]
+    [InlineData("A", "a")]
+    [InlineData("a.B", "a.b")]
+    [InlineData(".a", "a")]
+    [InlineData("a.", "a.")]
     [InlineData("XML", "xML")]
     [InlineData("", "")]
     [InlineData("AlreadyCamelCase", "alreadyCamelCase")]
@@ -367,6 +381,8 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
 
         // Keeping the last 4 chars starts on a code-point boundary, keeping the whole emoji.
         input.TruncateStart(4).Should().Be(_Emoji + "cd");
+
+        input.TruncateStart(0).Should().Be("");
     }
 
     [Theory]
@@ -414,6 +430,7 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
         // Empty separator set strips whitespace (mirrors string.Split).
         "a b\tc".RemoveCharacters().Should().Be("abc");
         ((string?)null).RemoveCharacters('-').Should().BeNull();
+        ((string?)null).RemoveCharacters().Should().BeNull();
     }
 
     [Fact]
@@ -422,6 +439,12 @@ public sealed class StringExtensionsTests(ITestOutputHelper output) : IDisposabl
         const string input = "no line breaks here";
 
         input.NormalizeLineEndings().Should().Be(input);
+    }
+
+    [Fact]
+    public void should_normalize_a_break_at_either_end_when_normalize_line_endings()
+    {
+        "\r\na\r".NormalizeLineEndings().Should().Be($"{Environment.NewLine}a{Environment.NewLine}");
     }
 
     [Fact]

@@ -38,7 +38,19 @@ public sealed class EnumExtensionsTests
         ValueWithAttributes = 1,
 
         ValueWithoutAttributes = 2,
+
+        [Display(Name = " ")]
+        [Description(" ")]
+        ValueWithBlankAttributes = 3,
+
+        [FieldDisplayName("From display name")]
+        [Display(Name = "From display")]
+        ValueWithBothNames = 4,
     }
+
+    // DisplayNameAttribute itself does not target fields, so an enum member can carry only a derived one.
+    [AttributeUsage(AttributeTargets.Field)]
+    private sealed class FieldDisplayNameAttribute(string displayName) : DisplayNameAttribute(displayName);
 
     public enum SignedIntBackedEnum
     {
@@ -115,6 +127,31 @@ public sealed class EnumExtensionsTests
 
         // then
         displayName.Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_ignore_blank_attribute_text_when_get_display_name_and_description()
+    {
+        // given
+        const TestEnum value = TestEnum.ValueWithBlankAttributes;
+
+        // when
+        var displayName = value.GetDisplayName();
+        var description = value.GetDescription();
+
+        // then
+        displayName.Should().Be("Value with blank attributes");
+        description.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_prefer_display_name_attribute_over_display_attribute_when_get_display_name()
+    {
+        // when
+        var displayName = TestEnum.ValueWithBothNames.GetDisplayName();
+
+        // then
+        displayName.Should().Be("From display name");
     }
 
     [Fact]

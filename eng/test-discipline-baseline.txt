@@ -48,7 +48,6 @@ repository-root 1 tests/Headless.Emails.Mailkit.Tests.Unit/MailkitConfigurationS
 repository-root 1 tests/Headless.Emails.Resend.Tests.Unit/ResendConfigurationSchemaTests.cs
 repository-root 1 tests/Headless.Encryption.AzureKeyVault.Tests.Unit/AzureKeyVaultConfigurationSchemaTests.cs
 repository-root 1 tests/Headless.Encryption.Tests.Unit/EncryptionConfigurationSchemaTests.cs
-create-timer 1 tests/Headless.Extensions.Tests.Unit/Threading/KeyedAsyncLockTests.cs
 repository-root 1 tests/Headless.Features.Tests.Unit/Setup/FeaturesConfigurationSchemaTests.cs
 wall-clock 1 tests/Headless.Fencing.Tests.Harness/FencedRowsConformanceTests.cs
 repository-root 1 tests/Headless.Fencing.Tests.Unit/FencingConfigurationSchemaTests.cs

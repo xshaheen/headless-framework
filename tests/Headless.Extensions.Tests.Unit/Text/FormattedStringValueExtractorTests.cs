@@ -148,6 +148,34 @@ public sealed class FormattedStringValueExtractorTests
         result.Matches[2].Should().BeEquivalentTo(new NameValue { Name = "c", Value = "z" });
     }
 
+    [Fact]
+    public void should_compare_constant_text_with_case_unless_ignore_case_is_set()
+    {
+        // given
+        const string input = "USER neo NOT FOUND";
+        const string format = "User {0} not found";
+
+        // when
+        var exact = FormattedStringValueExtractor.IsMatch(input, format, out _);
+        var ignoreCase = FormattedStringValueExtractor.IsMatch(input, format, out var values, ignoreCase: true);
+
+        // then
+        exact.Should().BeFalse();
+        ignoreCase.Should().BeTrue();
+        values.Should().Equal("neo");
+    }
+
+    [Fact]
+    public void should_extract_an_empty_value_when_the_constant_follows_at_once()
+    {
+        // when
+        var isMatch = FormattedStringValueExtractor.IsMatch("-tail", "{first}-{second}", out var values);
+
+        // then
+        isMatch.Should().BeTrue();
+        values.Should().Equal("", "tail");
+    }
+
     private static NameValue[] _ConvertToNameValuePairs(string[]? expectedPairs)
     {
         if (expectedPairs is null)

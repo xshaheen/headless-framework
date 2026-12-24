@@ -157,6 +157,7 @@ public sealed class EquatableArrayTests
         // given
         var array1 = new EquatableArray<string>(["a", "b"], StringComparer.OrdinalIgnoreCase);
         var array2 = new EquatableArray<string>(["A", "B"], StringComparer.OrdinalIgnoreCase);
+        var different = new EquatableArray<string>(["a", "c"], StringComparer.OrdinalIgnoreCase);
 
         // when
         var hash1 = array1.GetHashCode();
@@ -164,6 +165,7 @@ public sealed class EquatableArrayTests
 
         // then
         hash1.Should().Be(hash2);
+        hash1.Should().NotBe(different.GetHashCode());
     }
 
     // Operator tests
@@ -343,5 +345,31 @@ public sealed class EquatableArrayTests
 
         // then
         result.Should().BeEquivalentTo([1, 2, 3]);
+    }
+
+    [Fact]
+    public void should_return_empty_for_default_array_when_non_generic_enumerable()
+    {
+        // given
+        System.Collections.IEnumerable enumerable = default(EquatableArray<int>);
+
+        // when: LINQ's Cast would hand back the generic enumerable, so the non-generic one is asked directly
+        var enumerator = enumerable.GetEnumerator();
+
+        // then
+        enumerator.MoveNext().Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_return_empty_for_default_array_when_generic_enumerable()
+    {
+        // given
+        IEnumerable<int> enumerable = default(EquatableArray<int>);
+
+        // when
+        using var enumerator = enumerable.GetEnumerator();
+
+        // then
+        enumerator.MoveNext().Should().BeFalse();
     }
 }

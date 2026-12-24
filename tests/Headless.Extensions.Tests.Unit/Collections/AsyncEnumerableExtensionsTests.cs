@@ -288,6 +288,38 @@ public sealed class AsyncEnumerableExtensionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_dispose_the_source_when_skip_async_completes()
+    {
+        // given
+        var disposals = 0;
+
+        async IAsyncEnumerable<int> source()
+        {
+            try
+            {
+                yield return 1;
+                await Task.Yield();
+                yield return 2;
+            }
+            finally
+            {
+                disposals++;
+            }
+        }
+
+        // when - stop after the first element, so only disposal can run the source's finally block
+        await foreach (var item in source().SkipAsync(1, AbortToken))
+        {
+            item.Should().Be(2);
+
+            break;
+        }
+
+        // then
+        disposals.Should().Be(1);
+    }
+
+    [Fact]
     public async Task should_return_all_for_zero_count_when_skip_async()
     {
         // given

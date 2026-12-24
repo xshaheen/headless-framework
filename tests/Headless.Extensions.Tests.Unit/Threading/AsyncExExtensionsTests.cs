@@ -134,21 +134,80 @@ public sealed class AsyncExExtensionsTests : TestBase
 
     #endregion
 
+    #region SafeWaitAsync — waits until the event is set
+
+    [Fact]
+    public async Task safe_wait_async_stays_pending_until_an_auto_reset_event_is_set()
+    {
+        // given
+        var resetEvent = new AsyncAutoResetEvent();
+        var waiterWithTimeout = resetEvent.SafeWaitAsync(TimeSpan.FromHours(1), AbortToken);
+        var waiter = resetEvent.SafeWaitAsync(AbortToken);
+        waiterWithTimeout.IsCompleted.Should().BeFalse();
+        waiter.IsCompleted.Should().BeFalse();
+
+        // when — an auto-reset event frees one waiter per signal
+        resetEvent.Set();
+        resetEvent.Set();
+
+        // then
+        await waiterWithTimeout.Bounded();
+        await waiter.Bounded();
+    }
+
+    [Fact]
+    public async Task safe_wait_async_stays_pending_until_a_manual_reset_event_is_set()
+    {
+        // given
+        var resetEvent = new AsyncManualResetEvent();
+        var waiterWithTimeout = resetEvent.SafeWaitAsync(TimeSpan.FromHours(1), AbortToken);
+        var waiter = resetEvent.SafeWaitAsync(AbortToken);
+        waiterWithTimeout.IsCompleted.Should().BeFalse();
+        waiter.IsCompleted.Should().BeFalse();
+
+        // when
+        resetEvent.Set();
+
+        // then
+        await waiterWithTimeout.Bounded();
+        await waiter.Bounded();
+    }
+
+    #endregion
+
     #region WaitAsync(AsyncCountdownEvent, timeout) — cancels the loser
 
     [Fact]
     public async Task countdown_wait_async_returns_when_event_signals_before_timeout()
     {
         // given — a long timeout driven by a fake clock that we never advance
-        var clock = new FakeTimeProvider();
+        var clock = new LiveTimerCountingTimeProvider();
         var countdownEvent = new AsyncCountdownEvent(1);
         var waiter = countdownEvent.WaitAsync(TimeSpan.FromSeconds(30), clock, AbortToken);
+        clock.LiveTimers.Should().Be(1);
 
         // when — signalling completes the wait; the delay timer must be cancelled so this returns promptly
         countdownEvent.Signal();
 
-        // then — completes without advancing the clock
+        // then — completes without advancing the clock, and leaves no timer armed for the rest of the timeout
         await waiter.Bounded();
+        clock.LiveTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task countdown_wait_async_throws_when_the_caller_cancels()
+    {
+        // given — neither the event nor the timeout can end this wait
+        var countdownEvent = new AsyncCountdownEvent(1);
+        using var cts = new CancellationTokenSource();
+        var waiter = countdownEvent.WaitAsync(TimeSpan.FromSeconds(30), new FakeTimeProvider(), cts.Token);
+
+        // when
+        await cts.CancelAsync();
+
+        // then — a silent return would read as "signalled or timed out"
+        var act = async () => await waiter;
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Fact]

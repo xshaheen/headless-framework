@@ -143,6 +143,16 @@ public sealed class ReconnectBackoffTests : TestBase
     }
 
     [Fact]
+    public void should_never_exceed_the_cap_when_the_nominal_delay_is_above_it()
+    {
+        // when — a caller that doubles its own nominal delay without a limit
+        var delay = ReconnectBackoff.Jitter(TimeSpan.FromMinutes(5), _Floor, new PinnedRandom(drawMaximum: true));
+
+        // then
+        delay.Should().Be(_Cap - TimeSpan.FromMilliseconds(1));
+    }
+
+    [Fact]
     public async Task should_wait_real_time_when_no_clock_is_given()
     {
         // given — no clock, as a reconnect loop builds it; nothing advances any clock in this test

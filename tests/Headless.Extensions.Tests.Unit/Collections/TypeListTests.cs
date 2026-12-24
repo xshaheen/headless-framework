@@ -74,4 +74,15 @@ public sealed class TypeListTests
         _shapeTypeList.Contains<Rectangle>().Should().BeFalse();
         _shapeTypeList.Should().BeEmpty();
     }
+
+    [Fact]
+    public void should_return_the_type_at_the_index_when_indexer()
+    {
+        // given
+        _shapeTypeList.Add<Rectangle>();
+        _shapeTypeList.Add<Circle>();
+
+        // when & then
+        _shapeTypeList[1].Should().Be<Circle>();
+    }
 }
