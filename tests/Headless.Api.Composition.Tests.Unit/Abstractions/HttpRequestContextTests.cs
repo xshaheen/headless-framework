@@ -253,7 +253,7 @@ public sealed class HttpRequestContextTests : TestBase
         currentLocale ??= Substitute.For<ICurrentLocale>();
         currentTimeZone ??= Substitute.For<ICurrentTimeZone>();
         webClientInfoProvider ??= Substitute.For<IWebClientInfoProvider>();
-        timeProvider ??= new FakeTimeProvider(DateTimeOffset.UtcNow);
+        timeProvider ??= new FakeTimeProvider(new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero));
 
         return new HttpRequestContext(
             accessor,
