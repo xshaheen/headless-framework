@@ -373,6 +373,8 @@ public sealed class BlankFormValuesTests : TestBase
     [InlineData("/forms/titled-scans", "Scans.Title", "none with 0 files")]
     [InlineData("/forms/tagged-note", "Note.Title", "no note")]
     [InlineData("/forms/tagged-note", "Note.Tags[0]", "none with 1 tags")]
+    [InlineData("/forms/tagged-note", "Note.Tags[1]", "no note")]
+    [InlineData("/forms/scanned-tree", "Note.Title", "no note")]
     [InlineData("/forms/titled-tags", "Note.Tags[0]", null)]
     public async Task should_bind_null_to_a_blank_object_unless_it_holds_a_list_of_files_or_a_blank_item(
         string url,
@@ -505,6 +507,7 @@ public sealed class BlankFormValuesTests : TestBase
             form.Note is { } note ? $"{note.Title ?? "none"} with {note.Tags?.Count} tags" : "no note"
         );
         group.MapPost("/titled-tags", ([FromForm] Noted<TitledTags> form) => form.Note?.Title ?? "none");
+        group.MapPost("/scanned-tree", ([FromForm] Noted<ScannedTree> form) => form.Note?.Title ?? "no note");
         group.MapPost("/titled-scans", ([FromForm] TitledScansForm form) =>
             $"{form.Scans?.Title ?? "none"} with {form.Scans?.Files?.Count} files"
         );
@@ -574,6 +577,15 @@ public sealed class BlankFormValuesTests : TestBase
     }
 
     public sealed record TitledTags(string Title, List<string> Tags);
+
+    public sealed class ScannedTree
+    {
+        public required string Title { get; init; }
+
+        public IFormFileCollection? Files { get; init; }
+
+        public ScannedTree? Child { get; init; }
+    }
 
     public sealed class TitledScansForm
     {
