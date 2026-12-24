@@ -166,7 +166,7 @@ jobs:
             artifacts/test-results/messaging-integration/**/*.dmp
             artifacts/test-results/messaging-integration/**/*.crash.sequence.log
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 5
 
   chaos:
     name: "Messaging integration · chaos and soak"
@@ -225,7 +225,7 @@ jobs:
             artifacts/test-results/messaging-chaos/**/*.md
             artifacts/test-results/messaging-chaos/**/*.dmp
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 5
 
   quarantine:
     name: "Messaging integration · quarantine check"
@@ -311,7 +311,7 @@ jobs:
           name: messaging-integration-summary
           path: artifacts/test-results/messaging-integration-all/summary.md
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 5
 
   # The one check to require: it reports on every pull request, also when no suite was selected and the matrix was
   # skipped, which a required matrix job could not do.

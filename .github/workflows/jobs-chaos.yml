@@ -123,4 +123,4 @@ jobs:
             artifacts/test-results/jobs-chaos/**/*.md
             artifacts/test-results/jobs-chaos/**/*.dmp
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 5
