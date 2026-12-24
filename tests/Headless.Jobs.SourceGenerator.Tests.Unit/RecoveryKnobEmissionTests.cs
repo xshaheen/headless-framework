@@ -149,6 +149,68 @@ public sealed class RecoveryKnobEmissionTests
             .Contain(x => x.Id == "HF022" && x.Severity == DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public void should_emit_nothing_for_execution_timeout_when_attribute_leaves_it_unset()
+    {
+        var generated = _Generate(
+            $$"""
+            {{_Prelude}}
+                [Job("demo.timeout-unset")]
+            {{_JobClass}}
+            """
+        );
+
+        generated.Should().NotContain("ExecutionTimeout");
+    }
+
+    [Fact]
+    public void should_emit_zero_execution_timeout_when_attribute_disables_it()
+    {
+        var generated = _Generate(
+            $$"""
+            {{_Prelude}}
+                [Job("demo.timeout-off", TimeoutSeconds = 0)]
+            {{_JobClass}}
+            """
+        );
+
+        generated.Should().Contain("ExecutionTimeout = TimeSpan.Zero");
+    }
+
+    [Fact]
+    public void should_emit_execution_timeout_in_seconds_when_attribute_sets_it()
+    {
+        var generated = _Generate(
+            $$"""
+            {{_Prelude}}
+                [Job("demo.timeout-set", TimeoutSeconds = 45)]
+            {{_JobClass}}
+            """
+        );
+
+        generated.Should().Contain("ExecutionTimeout = TimeSpan.FromSeconds(45)");
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(-60)]
+    [InlineData(2_592_001)]
+    public void should_report_invalid_execution_timeout_before_emission(int timeoutSeconds)
+    {
+        var driver = GeneratorTestHelper.Run(
+            $$"""
+            {{_Prelude}}
+                [Job("demo.timeout-invalid", TimeoutSeconds = {{timeoutSeconds}})]
+            {{_JobClass}}
+            """
+        );
+
+        driver
+            .GetRunResult()
+            .Diagnostics.Should()
+            .Contain(x => x.Id == "HF024" && x.Severity == DiagnosticSeverity.Error);
+    }
+
     private static string _Generate(string source)
     {
         var driver = GeneratorTestHelper.Run(source, out var diagnostics);
