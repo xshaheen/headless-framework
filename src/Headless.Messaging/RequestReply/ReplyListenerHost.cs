@@ -2,6 +2,7 @@
 
 using Headless.Messaging.Internal;
 using Headless.Messaging.Transport;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Headless.Messaging.RequestReply;
@@ -14,7 +15,7 @@ internal sealed class ReplyListenerHost(
     IReplyTransport transport,
     ReplyDispatcher dispatcher,
     PendingRequests pending,
-    TimeProvider timeProvider,
+    [FromKeyedServices(MessagingOptions.BackoffClockServiceKey)] TimeProvider backoffClock,
     ILogger<ReplyListenerHost> logger
 ) : IProcessingServer, IProcessingServerShutdown
 {
@@ -121,7 +122,7 @@ internal sealed class ReplyListenerHost(
         {
             // Bounded by the bootstrapper's shutdown budget; the pending calls already failed above, so nothing waits.
             var listener = await _ready.Task.ConfigureAwait(false);
-            await listener.DisposeAsync().AsTask().WaitAsync(timeout, timeProvider).ConfigureAwait(false);
+            await listener.DisposeAsync().AsTask().WaitAsync(timeout, backoffClock).ConfigureAwait(false);
         }
         catch (Exception e)
         {

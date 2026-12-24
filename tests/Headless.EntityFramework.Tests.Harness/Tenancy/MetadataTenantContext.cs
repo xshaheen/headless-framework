@@ -27,6 +27,8 @@ public sealed class MetadataTenantContext(
         row.Property(x => x.Stamp).IsConcurrencyToken();
         row.Property(x => x.Code).HasMaxLength(100);
         row.HasIndex(x => x.Code).IsUnique().HasDatabaseName("TenantCodeIndex").IsTenantScoped();
+        row.ComplexProperty(x => x.Address).Property(x => x.City).HasMaxLength(100);
+        row.HasIndex(x => x.Address.City).IsUnique().IsTenantScoped();
         row.HasQueryFilter("VisibleRows", x => !x.Hidden);
         row.OwnsOne(x => x.Detail);
         var shadow = modelBuilder.Entity<ShadowTenantRow>();
@@ -57,6 +59,7 @@ public sealed class TenantRow : IDeleteAudit
     public DateTimeOffset? DeletedAt { get; set; }
     public DateTimeOffset? RestoredAt { get; set; }
     public TenantDetail Detail { get; set; } = new();
+    public TenantAddress Address { get; set; } = new();
 }
 
 public sealed class HostTenantRow : IMultiTenant
@@ -70,6 +73,11 @@ public sealed class HostTenantRow : IMultiTenant
 public sealed class TenantDetail
 {
     public string Value { get; set; } = "original";
+}
+
+public sealed class TenantAddress
+{
+    public string City { get; set; } = Guid.NewGuid().ToString();
 }
 
 public sealed class ShadowTenantRow

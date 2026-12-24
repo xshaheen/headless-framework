@@ -60,13 +60,18 @@ internal sealed class ArgumentValidationEndpointFilter : IEndpointFilter
 
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
+        if (EndpointValidation.BindingFailed(context.HttpContext))
+        {
+            return await next(context).ConfigureAwait(false);
+        }
+
         var services = context.HttpContext.RequestServices;
         var cancellationToken = context.HttpContext.RequestAborted;
         List<ValidationFailure>? failures = null;
 
         foreach (var (index, validate) in _arguments)
         {
-            // An optional argument the request left out has nothing to validate; a required one never reaches here.
+            // An optional argument the request left out has nothing to validate; a missing required one failed to bind.
             if (context.Arguments[index] is { } argument)
             {
                 failures = await validate(services, argument, failures, cancellationToken).ConfigureAwait(false);

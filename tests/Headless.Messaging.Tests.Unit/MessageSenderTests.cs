@@ -384,10 +384,10 @@ public sealed class MessageSenderTests : TestBase
         public MessageSender Sender => field ??= _BuildSender();
 
         public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider? scope = null) =>
-            scope is null ? Sender.SendAsync(message) : Sender.SendAsync(message, scope);
+            scope is null ? Sender.SendAsync(message) : Sender.SendAsync(message, scope, CancellationToken.None);
 
         public Task<OperateResult> SendRetryAsync(MediumMessage message, RetryExecutionState state) =>
-            Sender.SendRetryAsync(message, _EmptyScope, state);
+            Sender.SendRetryAsync(message, _EmptyScope, state, CancellationToken.None);
 
         public void OnSend(OperateResult result) =>
             Transport.SendAsync(TransportMessage, Arg.Any<CancellationToken>()).Returns(result);

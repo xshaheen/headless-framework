@@ -21,7 +21,9 @@ internal sealed class Bootstrapper(
 ) : BackgroundService, IBootstrapper
 {
     private readonly Lock _bootstrapLock = new();
-    private readonly TimeProvider _timeProvider = serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+
+    // The shutdown budget waits out processors that stopped answering, so an app clock nobody advances cannot hold it.
+    private readonly TimeProvider _backoffClock = BackoffClock.Resolve(serviceProvider);
     private IReadOnlyList<IProcessingServer> _processors = [];
     private bool _disposed;
     private bool _isStopping;
@@ -781,7 +783,7 @@ internal sealed class Bootstrapper(
             shutdownCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             shutdownTask = shutdownCompletion.Task;
             _shutdownTask = shutdownTask;
-            shutdownStarted = _timeProvider.GetTimestamp();
+            shutdownStarted = _backoffClock.GetTimestamp();
         }
 
         _ = _RunShutdownAsync(pendingBootstrap, runtimeCts, shutdownStarted, shutdownCompletion);
@@ -800,7 +802,7 @@ internal sealed class Bootstrapper(
         try
         {
             await cleanupTask
-                .WaitAsync(_GetRemainingShutdownTime(shutdownStarted), _timeProvider, CancellationToken.None)
+                .WaitAsync(_GetRemainingShutdownTime(shutdownStarted), _backoffClock, CancellationToken.None)
                 .ConfigureAwait(false);
             shutdownCompletion.TrySetResult();
         }
@@ -874,7 +876,7 @@ internal sealed class Bootstrapper(
 
     private Task _StopProcessorsAsync()
     {
-        return _StopProcessorsAsync(_timeProvider.GetTimestamp());
+        return _StopProcessorsAsync(_backoffClock.GetTimestamp());
     }
 
     private async Task _StopProcessorsAsync(long shutdownStarted)
@@ -1004,7 +1006,7 @@ internal sealed class Bootstrapper(
     {
         // Read at use time rather than caching at bootstrap: one less field whose staleness a
         // future refactor could expose.
-        var remaining = options.Value.ShutdownTimeout - _timeProvider.GetElapsedTime(shutdownStarted);
+        var remaining = options.Value.ShutdownTimeout - _backoffClock.GetElapsedTime(shutdownStarted);
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 

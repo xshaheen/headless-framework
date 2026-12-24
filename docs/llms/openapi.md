@@ -84,7 +84,7 @@ app.MapScalarOpenApi();
 | Operation | [File downloads](#file-downloads) use a string schema for each declared media type, with `format: binary` outside `text/*` |
 | Operation | `ETag` header on 2xx responses whose body type implements `IHasEntityTag`, or is a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose `T` implements it |
 | Operation | `x-headless-idempotency` and `x-headless-problem-codes` from the `If-Match` requirement, the idempotency contract, and `ProducesErrorCode` declarations, plus the problem response of a declared status the operation does not list yet (see [Client semantics extensions](#client-semantics-extensions)) |
-| Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one |
+| Operation | 400 on operations that bind a body or a route, query, header, or form value. 413 on operations with a request body. The antiforgery token header and its 400 on endpoints that validate one, or the cross-site reason in the 400 of a form endpoint when the app registers no antiforgery |
 | Operation | The FluentValidation constraints and `required` of each part of an MVC `[FromForm]` model, dotted nested parts included (see below) |
 | Operation | Root-validator rules on dotted JSON member paths as use-site `allOf` overlays, without changing the nested type's shared component |
 | Operation | The multipart encoding `contentType` and a description of each file part that a form's `ContentTypes`, `FileNotEmpty`, `GreaterThanOrEqualTo`, or `LessThanOrEqualTo` rule constrains |
@@ -288,6 +288,7 @@ route.WithMetadata(attachment);
 - 400 goes on every operation that binds a body, route, query, header, form, or model-bound value. A value that fails to bind raises `BadHttpRequestException`, which the Headless exception handler writes as a 400 problem.
 - 413 goes on every operation with a request body, because the server's body size limit applies to it. An endpoint whose `IRequestSizeLimitMetadata` (`[RequestSizeLimit]`) sets a limit names it. An endpoint that lifts the limit (`[DisableRequestSizeLimit]`) gets no 413.
 - An endpoint whose last `IAntiforgeryMetadata` requires validation, in an app that registers antiforgery, gets an optional `AntiforgeryOptions.HeaderName` header parameter and the token reason in its 400. The token may come in the `FormFieldName` form field instead. An invalid token ends the request with 400, which the status-codes rewriter writes as a problem.
+- The same endpoint in an app that registers no antiforgery gets the reason "a browser sent it from another site" in its 400, because `WebApplication` refuses a cross-site form by itself. Setting `DisableCsrfProtection` to `true` in the host configuration turns that check off, and the reason goes with it.
 
 A status the operation already documents keeps its description. Every operation also documents the standard problem responses and the range responses below. Any other status, such as 500, is covered by the `5XX` range and appears as an exact status only when declared.
 

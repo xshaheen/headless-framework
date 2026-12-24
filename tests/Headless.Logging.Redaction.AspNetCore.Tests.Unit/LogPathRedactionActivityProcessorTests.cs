@@ -56,6 +56,20 @@ public sealed class LogPathRedactionActivityProcessorTests : TestBase
         span.GetTagItem("url.path").Should().Be("/blobs/abc123");
     }
 
+    [Theory]
+    [InlineData("api_key=sk_live_1&page=2&empty=", "api_key=Redacted&page=Redacted&empty=")]
+    [InlineData("?api_key=sk_live_1", "?api_key=Redacted")]
+    [InlineData("sk_live_1", "Redacted")]
+    [InlineData("empty=", "empty=")]
+    public void should_replace_every_query_value_without_a_registered_redactor(string value, string expected)
+    {
+        // when
+        var span = _Record("url.query", value, redactor: null);
+
+        // then
+        span.GetTagItem("url.query").Should().Be(expected);
+    }
+
     [Fact]
     public void should_register_each_request_hook_once_when_setup_runs_twice()
     {

@@ -136,13 +136,8 @@ public class HeadlessRabbitMqFixture : IAsyncLifetime
             // A client that leaves out the virtual host lands in the default one, where every run would meet every
             // other run's exchanges. Refuse it there, so a connection that forgot VirtualHost fails at once instead of
             // sharing state.
-            await ContainerExec
-                .ExecAsync(
-                    _container,
-                    ["rabbitmqctl", "clear_permissions", "-p", "/", UserName],
-                    ContainerExec.DefaultTimeout,
-                    cancellationToken
-                )
+            await RabbitMqCtl
+                .ExecAsync(_container, ["clear_permissions", "-p", "/", UserName], cancellationToken)
                 .ConfigureAwait(false);
         }
 
