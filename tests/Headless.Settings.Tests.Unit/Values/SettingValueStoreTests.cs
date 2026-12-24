@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless;
 using Headless.Caching;
 using Headless.Settings;
@@ -465,11 +466,40 @@ public sealed class SettingValueStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_rethrow_a_save_failure_when_no_other_writer_changed_the_rows()
+    public async Task should_plan_again_after_a_deadlock_whose_winner_has_not_committed_yet()
+    {
+        // given the first save is the deadlock victim, and every read still shows the rows it planned over
+        const string providerName = "TestProvider";
+        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(Task.FromException(new FakeDbException("40P01")), Task.CompletedTask);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        await _sut.SetAllAsync(values, providerName, null, AbortToken);
+
+        // then
+        await _repository.ReceivedWithAnyArgs(2).SaveAsync(default!, default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_surface_the_save_failure_when_the_check_for_another_writer_fails_too()
     {
         // given
         const string providerName = "TestProvider";
-        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _repository
+            .GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken)
+            .Returns(
+                Task.FromResult(new List<SettingValueRecord>()),
+                Task.FromException<List<SettingValueRecord>>(new TimeoutException("read failed"))
+            );
         _guidGenerator.Create().Returns(Guid.NewGuid());
         _repository
             .SaveAsync(
@@ -482,10 +512,39 @@ public sealed class SettingValueStoreTests : TestBase
         var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
 
         // when
-        var act = async () => await _sut.SetAllAsync(values, providerName, null, AbortToken);
+        var act = () => _sut.SetAllAsync(values, providerName, null, AbortToken);
 
         // then
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("23505")]
+    public async Task should_rethrow_a_save_failure_when_no_other_writer_changed_the_rows(string? sqlState)
+    {
+        // given a failure that names no competing writer, which a unique violation on another row does not either
+        Exception failure = sqlState is null
+            ? new InvalidOperationException("value too long")
+            : new FakeDbException(sqlState);
+        const string providerName = "TestProvider";
+        _repository.GetListAsync(Arg.Any<HashSet<string>>(), providerName, null, AbortToken).Returns([]);
+        _guidGenerator.Create().Returns(Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<IReadOnlyCollection<SettingValueRecord>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(failure);
+        var values = new Dictionary<string, string?>(StringComparer.Ordinal) { ["A"] = "a" };
+
+        // when
+        var act = async () => await _sut.SetAllAsync(values, providerName, null, AbortToken);
+
+        // then
+        (await act.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(failure);
         await _repository
             .Received(1)
             .SaveAsync(
@@ -769,5 +828,10 @@ public sealed class SettingValueStoreTests : TestBase
             )
             .SelectMany(call => (IDictionary<string, SettingValueCacheItem>)call.GetArguments()[0]!)
             .ToDictionary(pair => pair.Key, pair => pair.Value.Value, StringComparer.Ordinal);
+    }
+
+    private sealed class FakeDbException(string sqlState) : DbException("fake database failure")
+    {
+        public override string SqlState => sqlState;
     }
 }

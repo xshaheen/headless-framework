@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.Threading;
@@ -188,16 +189,20 @@ public sealed class SettingValueStore(
                     .SaveAsync(changes.Inserted, changes.Updated, changes.Deleted, cancellationToken)
                     .ConfigureAwait(false);
             }
-            catch (Exception) when (attempt < _MaxSaveAttempts && !cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (attempt < _MaxSaveAttempts && !cancellationToken.IsCancellationRequested)
             {
-                // A concurrent writer that inserted or deleted one of these rows between the read and the save fails
-                // the whole batch (a unique-key violation, or an update that found no row). Only that collision is
-                // worth planning again; a failure against an unchanged scope is the caller's to see.
-                var currentRecords = await _repository
-                    .GetListAsync(names, providerName, providerKey, cancellationToken)
-                    .ConfigureAwait(false);
+                // Only a collision with another writer is worth planning again; any other failure against unchanged rows
+                // is the caller's to see. A deadlock or serialization failure can be reported before the winner commits,
+                // so unchanged rows do not rule that collision out. A unique violation is reported after the winner
+                // commits, so a real collision shows in the rows.
+                var mayPrecedeTheWinner =
+                    RelationalFaults.IsConcurrencyConflict(exception) && !RelationalFaults.IsUniqueViolation(exception);
 
-                if (currentRecords.Select(x => x.Id).ToHashSet().SetEquals(readIds))
+                if (
+                    !mayPrecedeTheWinner
+                    && !await _HasChangedAsync(exception, names, providerName, providerKey, readIds, cancellationToken)
+                        .ConfigureAwait(false)
+                )
                 {
                     throw;
                 }
@@ -218,6 +223,36 @@ public sealed class SettingValueStore(
                 .ConfigureAwait(false);
 
             return;
+        }
+    }
+
+    /// <summary>
+    /// Reports whether another writer inserted or deleted rows since <paramref name="readIds" /> were read. A failed read
+    /// surfaces <paramref name="writeFailure" />, which is the failure the caller can act on.
+    /// </summary>
+    private async Task<bool> _HasChangedAsync(
+        Exception writeFailure,
+        HashSet<string> names,
+        string providerName,
+        string? providerKey,
+        HashSet<Guid> readIds,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var current = await _repository
+                .GetListAsync(names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            return !current.Select(x => x.Id).ToHashSet().SetEquals(readIds);
+        }
+#pragma warning disable CA1031 // The write's own failure is rethrown in place of the read's.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            ExceptionDispatchInfo.Capture(writeFailure).Throw();
+            throw;
         }
     }
 

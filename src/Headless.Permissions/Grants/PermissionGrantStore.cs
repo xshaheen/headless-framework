@@ -883,11 +883,15 @@ public sealed class PermissionGrantStore(
             }
             catch (Exception exception) when (attempt < _MaxSaveAttempts && !cancellationToken.IsCancellationRequested)
             {
-                // Only a collision with another writer is worth planning again; any other failure against unchanged
-                // records is the caller's to see. A deadlock victim can read before the winner commits, so the
-                // unchanged records do not rule that collision out.
+                // Only a collision with another writer is worth planning again; any other failure against unchanged records
+                // is the caller's to see. A deadlock or serialization failure can be reported before the winner commits,
+                // so unchanged records do not rule that collision out. A unique violation is reported after the winner
+                // commits, so a real collision shows in the records.
+                var mayPrecedeTheWinner =
+                    RelationalFaults.IsConcurrencyConflict(exception) && !RelationalFaults.IsUniqueViolation(exception);
+
                 if (
-                    !RelationalFaults.IsConcurrencyConflict(exception)
+                    !mayPrecedeTheWinner
                     && !await _HasChangedAsync(exception, names, providerName, providerKey, readIds, cancellationToken)
                         .ConfigureAwait(false)
                 )
