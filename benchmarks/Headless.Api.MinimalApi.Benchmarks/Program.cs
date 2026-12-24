@@ -10,5 +10,5 @@ if (args is [StartupMeasurement.ChildArgument, var family])
     return;
 }
 
-BenchmarkSwitcher.FromTypes([typeof(RequestBenchmarks)]).Run(args);
+await BenchmarkSwitcher.FromTypes([typeof(RequestBenchmarks)]).RunAsync(args).ConfigureAwait(false);
 await StartupMeasurement.RunAsync(args).ConfigureAwait(false);
