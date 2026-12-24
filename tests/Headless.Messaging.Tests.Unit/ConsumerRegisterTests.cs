@@ -425,6 +425,69 @@ public sealed class ConsumerRegisterTests : TestBase
         _AssertStartupCancellationAsync(StartupBoundary.Subscribe);
 
     [Fact]
+    public async Task canceled_startup_shuts_down_when_its_cleanup_outruns_the_cancellation_callback()
+    {
+        // given a startup blocked in a call that ends on the thread that cancels it
+        var factory = new InlineCancellationConsumerClientFactory(blockedCreation: 1);
+        await using var provider = _CreateReadyConsumerProvider(factory: factory);
+        var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
+        using var hostCts = new CancellationTokenSource();
+        var startTask = register.StartAsync(hostCts.Token).AsTask();
+        await factory.Blocked.Bounded();
+
+        // when
+        await hostCts.CancelAsync().Bounded();
+
+        // then
+        var act = async () => await startTask.Bounded();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        await Eventually.UntilAsync(
+            () => ConsumerRegisterReflection.GetState(register) == 4,
+            cancellationToken: AbortToken
+        );
+    }
+
+    [Fact]
+    public async Task canceled_restart_shuts_down_when_its_cleanup_outruns_the_cancellation_callback()
+    {
+        // given a restart blocked in a call that ends on the thread that cancels it
+        var factory = new InlineCancellationConsumerClientFactory(blockedCreation: 2);
+        await using var provider = _CreateReadyConsumerProvider(factory: factory);
+        var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
+        using var hostCts = new CancellationTokenSource();
+        await register.StartAsync(hostCts.Token).AsTask().Bounded();
+        var restartTask = register.ReStartAsync(force: true, AbortToken).AsTask();
+        await factory.Blocked.Bounded();
+
+        // when
+        await hostCts.CancelAsync().Bounded();
+
+        // then the restart ends, quietly or with the cancellation, and the register still shuts down
+        await Task.WhenAny(restartTask).Bounded();
+        await Eventually.UntilAsync(
+            () => ConsumerRegisterReflection.GetState(register) == 4,
+            cancellationToken: AbortToken
+        );
+    }
+
+    [Fact]
+    public async Task repeated_disposal_keeps_the_register_disposed()
+    {
+        // given
+        await using var provider = _CreateReadyConsumerProvider();
+        var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
+        using var hostCts = new CancellationTokenSource();
+        await register.StartAsync(hostCts.Token).AsTask().Bounded();
+        await register.DisposeAsync().AsTask().Bounded();
+
+        // when
+        await register.DisposeAsync().AsTask().Bounded();
+
+        // then
+        ConsumerRegisterReflection.GetState(register).Should().Be(4);
+    }
+
+    [Fact]
     public async Task should_mark_register_unhealthy_when_consumer_loop_fails_after_startup()
     {
         var failingClient = new PostStartupFailingConsumerClient();
@@ -2564,6 +2627,38 @@ public sealed class ConsumerRegisterTests : TestBase
         {
             _blocked.TrySetResult();
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Blocks one client creation until its token is canceled, then ends it on the canceling thread. Token callbacks run
+    /// newest first, so the caller handles the cancellation before the callbacks registered ahead of this creation run.
+    /// </summary>
+    private sealed class InlineCancellationConsumerClientFactory(int blockedCreation) : IConsumerClientFactory
+    {
+        private readonly TaskCompletionSource _blocked = _Signal();
+        private int _creations;
+
+        public Task Blocked => _blocked.Task;
+
+        public async Task<IConsumerClient> CreateAsync(
+            ConsumerClientRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (Interlocked.Increment(ref _creations) == blockedCreation)
+            {
+                // Continues inline: neither the source nor the await sends the caller to another thread.
+                var canceled = new TaskCompletionSource();
+                await using var registration = cancellationToken.UnsafeRegister(
+                    _ => canceled.TrySetCanceled(cancellationToken),
+                    null
+                );
+                _blocked.TrySetResult();
+                await canceled.Task.ConfigureAwait(false);
+            }
+
+            return new BoundaryConsumerClient(fetch: null, subscribe: null);
         }
     }
 

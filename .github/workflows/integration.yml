@@ -39,6 +39,7 @@ jobs:
     outputs:
       shards: ${{ steps.select.outputs.shards }}
       coverage: ${{ steps.coverage.outputs.needed }}
+      spa: ${{ steps.coverage.outputs.spa }}
     steps:
       - name: "Check out repository"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           make --no-print-directory affected AFFECTED_BASE="$BASE" > affected.json
-          jq -r '"needed=\(.integration_packages | length > 0)"' affected.json >> "$GITHUB_OUTPUT"
+          jq -r '"needed=\(.integration_packages | length > 0)", "spa=\(.spa)"' affected.json >> "$GITHUB_OUTPUT"
 
   integration:
     name: "Integration · shard ${{ matrix.shard.name }}"
@@ -166,6 +167,41 @@ jobs:
 
       - name: "Restore .NET tools"
         run: make tools
+
+      # The affected set can build a dashboard, and the build below only embeds its wwwroot/dist.
+      - name: "Restore dashboard SPA cache"
+        id: spa-cache
+        if: needs.scope.outputs.spa == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            src/Headless.Dashboard/wwwroot/dist
+            src/Headless.DevInbox.Dashboard/wwwroot/dist
+            src/Headless.Jobs.Dashboard/wwwroot/dist
+            src/Headless.Messaging.Dashboard/wwwroot/dist
+            src/Headless.Notifications.Dashboard/wwwroot/dist
+            src/Headless.RateLimiting.Dashboard/wwwroot/dist
+            src/Headless.Cluster.Dashboard/wwwroot/dist
+            src/Headless.Idempotency.Dashboard/wwwroot/dist
+            src/Headless.Leases.Dashboard/wwwroot/dist
+            src/Headless.Sequences.Dashboard/wwwroot/dist
+          key: spa-dist-v1-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', '.npmrc', 'eng/DashboardSpa.targets', 'src/Headless.*Dashboard/wwwroot/package.json', 'src/Headless.*Dashboard/wwwroot/index.html', 'src/Headless.*Dashboard/wwwroot/vite.config.*', 'src/Headless.*Dashboard/wwwroot/tsconfig*.json', 'src/Headless.*Dashboard/wwwroot/src/**', 'src/Headless.*Dashboard/wwwroot/public/**', 'src/Headless.Dashboard/wwwroot/packages/**') }}
+
+      - name: "Set up pnpm"
+        if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: "Set up Node.js"
+        if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: "Build dashboard SPAs"
+        if: needs.scope.outputs.spa == 'true' && steps.spa-cache.outputs.cache-hit != 'true'
+        run: make -j4 --output-sync=target dashboards DASHBOARD_BUILD_SCRIPT=build-only
 
       - name: "Run the affected suites with coverage"
         env:

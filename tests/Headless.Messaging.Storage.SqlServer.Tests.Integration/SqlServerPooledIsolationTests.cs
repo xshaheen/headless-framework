@@ -66,12 +66,16 @@ public sealed class SqlServerPooledIsolationTests(SqlServerTestFixture fixture) 
                 Guid.NewGuid(),
                 Guid.NewGuid()
             );
-            var now = DateTimeOffset.UtcNow;
+            DateTimeOffset now;
             int sessionId;
             await using (var connection = new SqlConnection(connectionOptions.ConnectionString))
             {
                 await connection.OpenAsync(AbortToken);
                 sessionId = connection.ServerProcessId;
+                now = new DateTimeOffset(
+                    await _ScalarAsync<DateTime>(connection, "SELECT SYSUTCDATETIME();"),
+                    TimeSpan.Zero
+                );
                 (
                     await _ScalarAsync<bool>(
                         connection,

@@ -233,7 +233,7 @@ public sealed class SqlServerFeaturesStorageTests(SqlServerFeaturesFixture fixtu
         table.Columns.Add("ProviderKey", typeof(string));
         table.Columns.Add("CreatedAt", typeof(DateTimeOffset));
 
-        var createdAt = TimeProvider.System.GetUtcNow();
+        var createdAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         for (var i = 0; i < totalRows; i++)
         {

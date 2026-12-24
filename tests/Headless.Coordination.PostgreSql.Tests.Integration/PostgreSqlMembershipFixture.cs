@@ -35,6 +35,17 @@ public sealed class PostgreSqlMembershipFixture
         setup.UsePostgreSql(options => options.ConnectionString = ConnectionString);
     }
 
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using var command = new NpgsqlCommand("SELECT clock_timestamp()", connection);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+    }
+
     public async Task ShiftAsync(string clusterName, string nodeId, TimeSpan delta, CancellationToken cancellationToken)
     {
         await using var connection = new NpgsqlConnection(ConnectionString);

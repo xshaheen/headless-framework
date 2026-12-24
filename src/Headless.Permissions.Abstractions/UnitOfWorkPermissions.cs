@@ -116,7 +116,7 @@ public sealed class UnitOfWorkPermissions
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default)
     {
         return _permissions.DeleteAsync(_unitOfWork, providerName, providerKey, cancellationToken);
@@ -131,7 +131,7 @@ public sealed class UnitOfWorkPermissions
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task DeleteAsync(
         string providerName,
         IReadOnlyCollection<string> providerKeys,
@@ -150,7 +150,7 @@ public sealed class UnitOfWorkPermissions
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the delete ran inside the unit's transaction.</returns>
     /// <exception cref="InvalidOperationException">The unit cannot host the delete.</exception>
-    /// <exception cref="NotSupportedException">The configured storage cannot write inside a unit of work.</exception>
+    /// <exception cref="NotSupportedException">The provider or the configured storage cannot write inside a unit of work.</exception>
     public Task DeleteByProviderKeyPrefixAsync(
         string providerName,
         string providerKeyPrefix,

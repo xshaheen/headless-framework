@@ -317,6 +317,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     actions |= JobWorkflowActions.ResumeCompensation | JobWorkflowActions.SkipCompensation;
                 }
             }
+            else if (
+                instance.Status == JobWorkflowStatus.Failed
+                && instance.EndReason == JobWorkflowEndReason.Failure
+                && !pastDeadline
+                && compensationStepCounts.Count == 0
+                && _PlanWorkflowRetryLocked(workflowId, instance, now, out _, out _).CanRetry
+            )
+            {
+                actions |= JobWorkflowActions.Retry;
+            }
 
             return Task.FromResult<JobWorkflowRun?>(
                 new JobWorkflowRun

@@ -40,7 +40,12 @@ public sealed record MailDetails
 
     /// <summary>The list of email addresses that were recipients of the original mail.</summary>
     [JsonPropertyName("destination")]
-    public string[] Destination { get; init; } = [];
+    public string[] Destination
+    {
+        get;
+        // Source-generated deserialization assigns null to an init property the JSON omits.
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>
     /// Whether the headers are truncated in the notification, which occurs when the headers are larger

@@ -75,7 +75,7 @@ app.MapScalarOpenApi();
 | Schema | Every non-nullable property joins the object's `required` set |
 | Operation | A member typed by a generic type parameter, in every response and JSON body schema, follows the annotation of the type argument where the type is used: `DataEnvelope<User>` publishes `data` as non-nullable and required, `DataEnvelope<User?>` as nullable, each in its own component (see below) |
 | Operation | Operation ids: an explicit `[OperationId]` or `WithOperationId(...)` first, then one for each operation the native generator leaves unnamed |
-| Operation | `deprecated` from `[Obsolete]` or an Asp.Versioning deprecated version. Parameter descriptions from model metadata |
+| Operation | `deprecated` from `[Obsolete]`. Parameter descriptions from model metadata |
 | Operation | Query parameter names in camelCase, except names that start with `$` |
 | Operation | 401 when the endpoint requires authentication, including through the fallback policy. 403 when its named policy, roles, required tenant, or applied policy requirements can refuse an authenticated user |
 | Operation | `If-Match` header plus 400, 412, and 428 on `[RequireIfMatch]` endpoints, the 412 for a stale tag. A header the endpoint binds itself is marked required instead of repeated. With `AllowCreateOnly`, `If-Match` is optional, an optional `If-None-Match` header documents `*`, and the 412 also covers a create-only write whose resource already exists |
@@ -99,7 +99,6 @@ app.MapScalarOpenApi();
 | Document | A `servers` entry with a `tenant` variable per tenant host template |
 | Document | Duplicate operation ids numbered (`Orders_Find`, `Orders_Find2`) |
 | Document | `x-headless-entity-tag-source` on an `If-Match` write with a declared GET or a matching GET that documents `ETag` |
-| Document | `x-headless-managed-headers` at the root under header API versioning, with that header removed from every operation |
 | Document | `x-headless-error-codes`, `x-headless-message-codes` (when message catalogs exist), and `x-headless-headers` at the root: error and message codes from the application's assemblies, referenced Headless packages, `ErrorCodeAssemblies`, and endpoint `ProducesErrorCode` declarations, plus the header names |
 | Document | A generic component removed when every use moved to its nullable variant |
 | Document | The `null` alternative of every `oneOf` or `anyOf` listed last, so a nullable object reads as the object first in generated clients |
@@ -139,7 +138,7 @@ dotnet add package Headless.OpenApi
 
 ### Setup and use
 
-For versioned documents, register one document per version. Asp.Versioning's API Explorer sets each description's group name, and the native default `ShouldInclude` keeps the descriptions whose group matches the document name:
+To publish several documents, register each by name and set the group name of its endpoints (`WithGroupName("v2")`, `[ApiExplorerSettings(GroupName = "v2")]`). The native default `ShouldInclude` keeps the descriptions whose group matches the document name:
 
 ```csharp
 builder.Services.AddHeadlessOpenApi("v1");
@@ -162,11 +161,11 @@ builder.Services.AddHeadlessOpenApi(
 );
 ```
 
-**Verify:** `GET /openapi/v1.json` and `GET /openapi/v2.json` each answer 200 and list only their version's paths. A customization shows in the document, here `info.version` of `2024-01` and the `servers` entry.
+**Verify:** `GET /openapi/v1.json` and `GET /openapi/v2.json` each answer 200 and list only their own paths, plus every endpoint that has no group name. A customization shows in the document, here `info.version` of `2024-01` and the `servers` entry.
 
 #### API surfaces
 
-`AddHeadlessApiSurfaceDocuments()` infers every surface registered before it and closes surface registration, so a later surface registration throws. An explicit list publishes only the named documents. Each name must match a configured `OpenApi.DocumentName`, and an unknown name fails startup. The surface filter runs before schema generation, so another surface's paths and schemas cannot leak into a document. The filter is independent of API Explorer groups. To narrow a surface to one version, set `ShouldInclude` in the callback, which composes with the surface filter.
+`AddHeadlessApiSurfaceDocuments()` infers every surface registered before it and closes surface registration, so a later surface registration throws. An explicit list publishes only the named documents. Each name must match a configured `OpenApi.DocumentName`, and an unknown name fails startup. The surface filter runs before schema generation, so another surface's paths and schemas cannot leak into a document. The filter is independent of API Explorer groups. To narrow a surface to one API Explorer group, set `ShouldInclude` in the callback, which composes with the surface filter.
 
 ```csharp
 builder.Services.AddHeadlessApiSurfaceDocuments(
@@ -418,7 +417,7 @@ public IActionResult Get(Guid id) => Ok(id);
 
 #### Client semantics extensions
 
-Every Headless document carries `x-headless-*` vendor extensions that tell a client generator, in any language, what an operation needs and what it can answer. The extensions reflect endpoint metadata and application options. A generator plugin may rely on their shapes. A tool that ignores `x-` extensions still sees the same document, except for three changes it can observe: every header parameter is a string, a header the application reads the API version from is removed from each operation (such a tool must set it itself), and a declared error code whose status the operation did not list adds that problem response.
+Every Headless document carries `x-headless-*` vendor extensions that tell a client generator, in any language, what an operation needs and what it can answer. The extensions reflect endpoint metadata and application options. A generator plugin may rely on their shapes. A tool that ignores `x-` extensions still sees the same document, except for two changes it can observe: every header parameter is a string, and a declared error code whose status the operation did not list adds that problem response.
 
 | Extension | Where | Shape | Present when |
 | --- | --- | --- | --- |
@@ -428,14 +427,12 @@ Every Headless document carries `x-headless-*` vendor extensions that tell a cli
 | `x-headless-error-codes` | document root | `[{ "code": string, "constants": [{ "package": string, "type": string, "group": string, "name": string }] }]`, ordered by code | Always. Every error code from generated resource catalogs (`Headless.Generator.Resources`), public `*ErrorCodes` classes, and endpoint `ProducesErrorCode` declarations. See [the wire contract](api.md#the-wire-contract-for-non-net-clients). |
 | `x-headless-message-codes` | document root | `[{ "code": string, "constants": [{ "package": string, "type": string, "group": string, "name": string }] }]`, ordered by code | Present when one or more assemblies register generated `*Messages` catalogs via `ResourceCatalogAttribute`. |
 | `x-headless-headers` | document root | `[{ "name": string, "package": string, "constant": string }]`, ordered by name | Always. The `HttpHeaderNames` table of the wire contract. |
-| `x-headless-managed-headers` | document root | `[{ "name": string, "purpose": "api-version" }]` | The application reads the API version from a header (`ApiVersioningOptions.ApiVersionReader` includes a `HeaderApiVersionReader`). Those headers are removed from every operation's parameters, because the client sets them once in its transport. |
 
 Every header parameter's schema is `{ "type": "string" }`, because a header travels as text. A bound `[FromHeader] int` header is a string in the document, not an integer.
 
 What the extensions leave out:
 
 - An operation with no such metadata gets no `x-headless-problem-codes`. A code is never guessed: the 404, 409, and 422 that [standard problem responses](#headlessopenapi) add to every operation carry no listed code, and validation field codes depend on the validator, so they are not listed per operation.
-- An application that reads the version from the query string, the URL, or the media type gets no `x-headless-managed-headers`.
 
 **Add your own codes to the table.** Define catalogs with `Headless.Generator.Resources` (recommended; zero-reflection `[assembly: ResourceCatalogAttribute]` registration for both error and message codes) or keep constants in a public static `*ErrorCodes` class. The tables discover your application's project assemblies, MVC application parts, endpoint assemblies, and referenced Headless packages from the host's dependency graph, independent of runtime assembly load order, and exclude third-party packages. When codes live in an assembly outside that set, such as a shared NuGet contracts package with hand-written `*ErrorCodes` classes or a dynamically loaded plugin, add that assembly:
 
@@ -466,7 +463,7 @@ The declarations are endpoint metadata, so a test can check that a handler answe
 
 A middleware or filter you write declares its codes through `HttpContractMetadata`: set `ErrorCodes` on each `HttpResponseDescription`, and set `IdempotencyKey` to the key header when the feature makes retries safe (see [the API guide](api.md)).
 
-**Verify:** `GET /openapi/v1.json` lists your code in the root `x-headless-error-codes` (and message codes in `x-headless-message-codes` when present), shows `x-headless-problem-codes` on the endpoint with your code beside its declared status, `x-headless-idempotency` on each idempotent write, and `x-headless-entity-tag-source` on each `If-Match` write with a declared or inferred source. With header versioning, the root carries `x-headless-managed-headers` and no operation lists `Api-Version`. In a test, request the document through `WebApplicationFactory` and assert each extension.
+**Verify:** `GET /openapi/v1.json` lists your code in the root `x-headless-error-codes` (and message codes in `x-headless-message-codes` when present), shows `x-headless-problem-codes` on the endpoint with your code beside its declared status, `x-headless-idempotency` on each idempotent write, and `x-headless-entity-tag-source` on each `If-Match` write with a declared or inferred source. In a test, request the document through `WebApplicationFactory` and assert each extension.
 
 ##### Declare an entity tag source
 

@@ -181,7 +181,11 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
 
-        var publishAt = TimeProvider.System.GetUtcNow().AddMinutes(30);
+        var databaseNow = await connection.ExecuteScalarAsync<DateTime>(
+            "SELECT statement_timestamp()",
+            transaction: transaction
+        );
+        var publishAt = new DateTimeOffset(databaseNow, TimeSpan.Zero).AddMinutes(30);
         var result = await storage.StoreScheduledMessageAsync(
             commit ? "tx-test" : "rollback-test",
             new MediumMessage
@@ -351,16 +355,17 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         await act.Should().ThrowAsync<ArgumentOutOfRangeException>();
     }
 
-    private static long _messageIdCounter = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() << 20;
-
     private static Message _CreateMessage(string data = "test")
     {
-        var id = $"msg-{Interlocked.Increment(ref _messageIdCounter)}";
+        var id = $"msg-{Guid.NewGuid():N}";
         var headers = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             { Headers.MessageId, id },
             { Headers.MessageName, "TestMessage" },
-            { Headers.SentTime, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
+            {
+                Headers.SentTime,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).ToString("O", CultureInfo.InvariantCulture)
+            },
         };
         return new Message(headers, new { Data = data });
     }
@@ -421,7 +426,6 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
         Guid[] ids
     )
     {
-        var now = TimeProvider.System.GetUtcNow();
         var receivedColumns =
             messageType == MessageType.Subscribe
                 ? """, "consumer_identity", "exception_info", "consumer_identity_hash" """
@@ -436,15 +440,10 @@ public sealed class PostgreSqlMonitoringTest(PostgreSqlTestFixture fixture) : Te
             INSERT INTO headless.{tableName}
                 ("id", "version", "name", "content", "intent_type", "retries", "inline_attempts", "added", "expires_at", "next_retry_at", "status_name", "message_id"{receivedColumns})
             SELECT id, 'v1', 'unknown-lane-diagnostic', 'not-a-message-envelope', 77, 0, 0,
-                   @Added, NULL, @NextRetryAt, 'Failed', id::text{receivedValues}
+                   statement_timestamp(), NULL, statement_timestamp() - INTERVAL '1 minute', 'Failed', id::text{receivedValues}
             FROM unnest(@Ids::uuid[]) AS id;
             """,
-            new
-            {
-                Ids = ids,
-                Added = now,
-                NextRetryAt = now.AddMinutes(-1),
-            }
+            new { Ids = ids }
         );
     }
 

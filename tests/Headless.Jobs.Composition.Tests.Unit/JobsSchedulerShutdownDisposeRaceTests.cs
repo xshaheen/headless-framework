@@ -22,6 +22,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     [Fact]
@@ -101,7 +102,7 @@ public sealed class JobsSchedulerShutdownDisposeRaceTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "dispose-race-drain",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

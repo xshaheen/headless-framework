@@ -32,6 +32,7 @@ import {
   normalizeWorkflowId,
   resolveWorkflow,
   resumeCompensation,
+  retryWorkflow,
   skipCompensation,
   workflowStatusMark,
   workflowsTopic,
@@ -48,6 +49,7 @@ const needsOperatePermissionReason = 'Needs operate permission'
 type PendingRepair =
   | { kind: 'resume'; workflowId: string; expectedRevision: number }
   | { kind: 'resolve'; workflowId: string; expectedRevision: number }
+  | { kind: 'retry'; workflowId: string; expectedRevision: number }
   | { kind: 'skip'; workflowId: string; expectedRevision: number; compensationJobId: string; fn: string }
 
 function formatCounts(counts: Record<string, number> | undefined, formatNumber: (value: number) => string) {
@@ -218,6 +220,8 @@ export function WorkflowPanel({
           )
         case 'resolve':
           return resolveWorkflow(api, input.action.workflowId, input.action.expectedRevision, input.text)
+        case 'retry':
+          return retryWorkflow(api, input.action.workflowId, input.action.expectedRevision, input.text)
       }
     },
     onSuccess: (_response, vars) => {
@@ -232,7 +236,9 @@ export function WorkflowPanel({
           ? 'Compensation resumed.'
           : vars.action.kind === 'skip'
             ? `Waived compensation ${vars.action.fn} (${vars.action.compensationJobId}).`
-            : 'Workflow marked Resolved.'
+            : vars.action.kind === 'retry'
+              ? 'Workflow reopened for retry.'
+              : 'Workflow marked Resolved.'
       setRepairFeedback({ tone: 'ok', message: label })
       refreshAll()
       void client.invalidateQueries({ queryKey: ['jobs', 'workflows'] })
@@ -322,6 +328,7 @@ export function WorkflowPanel({
         const hasResumeAction = workflow.availableActions.includes('resume')
         const hasSkipAction = workflow.availableActions.includes('skip')
         const hasResolveAction = workflow.availableActions.includes('resolve')
+        const hasRetryAction = workflow.availableActions.includes('retry')
         const operateDisabledReason = canOperate ? undefined : needsOperatePermissionReason
         const activePendingRepair = canOperate && pendingRepair?.workflowId === workflow.id ? pendingRepair : null
 
@@ -409,6 +416,27 @@ export function WorkflowPanel({
                     isDisabled={repairMutation.isPending}
                   >
                     Resolve workflow
+                  </Button>
+                ) : null}
+                {hasRetryAction ? (
+                  <Button
+                    onPress={() => {
+                      if (!canOperate) {
+                        return
+                      }
+
+                      setRepairFeedback(null)
+                      setReason('')
+                      setPendingRepair({
+                        kind: 'retry',
+                        workflowId: workflow.id,
+                        expectedRevision: workflow.revision,
+                      })
+                    }}
+                    disabledReason={operateDisabledReason}
+                    isDisabled={repairMutation.isPending}
+                  >
+                    Retry workflow
                   </Button>
                 ) : null}
                 <Button onPress={refreshAll} isDisabled={detail.isFetching}>
@@ -749,7 +777,9 @@ function RepairReasonForm({
       ? 'Resume failed compensations'
       : pendingRepair.kind === 'skip'
         ? `Skip compensation ${pendingRepair.fn} (${pendingRepair.compensationJobId})`
-        : 'Resolve workflow (accept outstanding rollback risk)'
+        : pendingRepair.kind === 'retry'
+          ? 'Retry failed workflow'
+          : 'Resolve workflow (accept outstanding rollback risk)'
 
   const staleNotice =
     currentRevision !== pendingRepair.expectedRevision

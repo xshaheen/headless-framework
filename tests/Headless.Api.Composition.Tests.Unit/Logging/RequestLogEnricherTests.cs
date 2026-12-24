@@ -30,12 +30,7 @@ public sealed class RequestLogEnricherTests : TestBase
             accountId: "a-1",
             correlationId: "corr-1",
             ip: "203.0.113.7",
-            headers: new()
-            {
-                ["User-Agent"] = "agent/1.0",
-                ["X-Client-Version"] = "2.3",
-                ["Api-Version"] = "1",
-            }
+            headers: new() { ["User-Agent"] = "agent/1.0", ["X-Client-Version"] = "2.3" }
         );
 
         // when
@@ -52,7 +47,6 @@ public sealed class RequestLogEnricherTests : TestBase
                     ["ClientIp"] = "203.0.113.7",
                     ["UserAgent"] = "agent/1.0",
                     ["XClientVersion"] = "2.3",
-                    ["ApiVersion"] = "1",
                 }
             );
     }
@@ -171,7 +165,6 @@ public sealed class RequestLogEnricherTests : TestBase
         var (_, properties) = sink.Entries.Should().ContainSingle(e => e.Message == "inside the request").Subject;
         properties.Should().Contain(new KeyValuePair<string, object?>("UserAgent", "probe/9.9"));
         properties.Should().Contain(new KeyValuePair<string, object?>("XClientVersion", "2.3"));
-        properties.Should().Contain(new KeyValuePair<string, object?>("ApiVersion", "1"));
         properties.Should().Contain(new KeyValuePair<string, object?>("UserId", "u-request"));
         properties.Should().Contain(new KeyValuePair<string, object?>("AccountId", "a-request"));
         properties.Should().Contain(new KeyValuePair<string, object?>("CorrelationId", "corr-request"));
@@ -188,14 +181,13 @@ public sealed class RequestLogEnricherTests : TestBase
         // when
         await _LogInsideAuthenticatedRequestAsync(sink, logger =>
             logger.LogWarning(
-                "Reset {UserId} {AccountId} {CorrelationId} {ClientIp} {UserAgent} {XClientVersion} {ApiVersion}",
+                "Reset {UserId} {AccountId} {CorrelationId} {ClientIp} {UserAgent} {XClientVersion}",
                 "u-template",
                 "a-template",
                 "corr-template",
                 "ip-template",
                 "agent-template",
-                "client-template",
-                "api-template"
+                "client-template"
             )
         );
 
@@ -208,7 +200,6 @@ public sealed class RequestLogEnricherTests : TestBase
         properties.Should().Contain(new KeyValuePair<string, object?>("ClientIp", "ip-template"));
         properties.Should().Contain(new KeyValuePair<string, object?>("UserAgent", "agent-template"));
         properties.Should().Contain(new KeyValuePair<string, object?>("XClientVersion", "client-template"));
-        properties.Should().Contain(new KeyValuePair<string, object?>("ApiVersion", "api-template"));
     }
 
     private static async Task _LogInsideAuthenticatedRequestAsync(CapturingProvider sink, Action<ILogger> log)
@@ -255,7 +246,6 @@ public sealed class RequestLogEnricherTests : TestBase
         client.DefaultRequestHeaders.UserAgent.ParseAdd("probe/9.9");
         client.DefaultRequestHeaders.Add(HttpHeaderNames.CorrelationId, "corr-request");
         client.DefaultRequestHeaders.Add(HttpHeaderNames.ClientVersion, "2.3");
-        client.DefaultRequestHeaders.Add(HttpHeaderNames.ApiVersion, "1");
 
         using var response = await client.GetAsync("/log", AbortToken);
 

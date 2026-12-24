@@ -4,15 +4,18 @@ using Amazon;
 using Amazon.Extensions.NETCore.Setup;
 using Amazon.Runtime;
 using Amazon.SimpleEmailV2;
+using Amazon.SimpleEmailV2.Model;
 using Headless.Emails;
 using Headless.Emails.Aws;
 using Headless.Emails.Dev;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 
 namespace Tests;
 
-public sealed class SetupAwsSesNamedEmailTests
+public sealed class SetupAwsSesNamedEmailTests : TestBase
 {
     private static AWSOptions _AwsOptions(RegionEndpoint? region = null)
     {
@@ -80,6 +83,65 @@ public sealed class SetupAwsSesNamedEmailTests
         );
 
         provider.GetRequiredKeyedService<IEmailSender>("ses").Should().BeOfType<AwsSesEmailSender>();
+    }
+
+    [Fact]
+    public async Task should_send_each_sender_its_own_configuration_set_name()
+    {
+        var names = new List<string?>();
+        var ses = Substitute.For<IAmazonSimpleEmailServiceV2>();
+        ses.SendEmailAsync(
+                Arg.Do<SendEmailRequest>(r => names.Add(r.ConfigurationSetName)),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new SendEmailResponse { HttpStatusCode = System.Net.HttpStatusCode.OK, MessageId = "m-1" });
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddHeadlessEmails(static setup =>
+        {
+            setup.UseAwsSes(_AwsOptions(), "default-set");
+            setup.AddNamed("marketing", static i => i.UseAwsSes(_AwsOptions(), "marketing-set"));
+            setup.AddNamed("plain", static i => i.UseAwsSes(_AwsOptions()));
+        });
+        services.AddSingleton(ses);
+        services.AddKeyedSingleton("marketing", ses);
+        services.AddKeyedSingleton("plain", ses);
+        await using var provider = services.BuildServiceProvider();
+
+        await provider.GetRequiredService<IEmailSender>().SendAsync(_Request(), AbortToken);
+        await provider.GetRequiredKeyedService<IEmailSender>("marketing").SendAsync(_Request(), AbortToken);
+        await provider.GetRequiredKeyedService<IEmailSender>("plain").SendAsync(_Request(), AbortToken);
+
+        names.Should().Equal("default-set", "marketing-set", null);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void should_refuse_a_blank_configuration_set_name_at_registration(string name)
+    {
+        var useDefault = () => _BuildProvider(setup => setup.UseAwsSes(_AwsOptions(), name));
+        var useNamed = () =>
+            _BuildProvider(setup =>
+            {
+                setup.UseNoop();
+                setup.AddNamed("ses", i => i.UseAwsSes(_AwsOptions(), name));
+            });
+
+        useDefault.Should().Throw<ArgumentException>().WithParameterName("configurationSetName");
+        useNamed.Should().Throw<ArgumentException>().WithParameterName("configurationSetName");
+    }
+
+    private static SendSingleEmailRequest _Request()
+    {
+        return new()
+        {
+            From = "from@example.com",
+            Destination = new EmailRequestDestination { ToAddresses = [new EmailRequestAddress("to@example.com")] },
+            Subject = "subject",
+            MessageText = "body",
+        };
     }
 
     [Fact]

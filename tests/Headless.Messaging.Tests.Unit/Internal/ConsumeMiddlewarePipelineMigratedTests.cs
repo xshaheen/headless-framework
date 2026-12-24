@@ -133,7 +133,7 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
                 MessageId = "previous-message",
                 CorrelationId = "previous-correlation",
                 Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-                Timestamp = DateTimeOffset.UtcNow,
+                Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
                 MessageName = "previous",
                 Lane = MessageLane.Bus,
             },
@@ -333,7 +333,7 @@ public sealed class ConsumeMiddlewarePipelineMigratedTests : TestBase
                 Origin = new Message(headers, new MigratedConsumeMessage("stored")),
                 Content = "{}",
                 Lane = lane,
-                Added = DateTimeOffset.UtcNow,
+                Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             },
             unitOfWork
         );

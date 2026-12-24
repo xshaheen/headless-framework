@@ -7,6 +7,8 @@ namespace Tests;
 
 public sealed class ConsumeContextTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     [Fact]
     public void should_create_context_with_valid_properties()
     {
@@ -14,7 +16,7 @@ public sealed class ConsumeContextTests : TestBase
         var message = new TestMessage("order-123", 99.99m);
         var messageId = Faker.Random.Guid().ToString();
         var correlationId = Faker.Random.Guid().ToString();
-        var timestamp = DateTimeOffset.UtcNow;
+        var timestamp = _Now;
         const string messageName = "test.messageName";
         var headers = new MessageHeader(
             new Dictionary<string, string?>(StringComparer.Ordinal) { ["custom-header"] = "custom-value" }
@@ -55,7 +57,7 @@ public sealed class ConsumeContextTests : TestBase
                 Message = new TestMessage("order-123", 99.99m),
                 MessageId = messageId!,
                 CorrelationId = null,
-                Timestamp = DateTimeOffset.UtcNow,
+                Timestamp = _Now,
                 MessageName = "test.messageName",
                 Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
             };
@@ -77,7 +79,7 @@ public sealed class ConsumeContextTests : TestBase
                 Message = new TestMessage("order-123", 99.99m),
                 MessageId = Faker.Random.Guid().ToString(),
                 CorrelationId = correlationId,
-                Timestamp = DateTimeOffset.UtcNow,
+                Timestamp = _Now,
                 MessageName = "test.messageName",
                 Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
             };
@@ -99,7 +101,7 @@ public sealed class ConsumeContextTests : TestBase
                 Message = new TestMessage("order-123", 99.99m),
                 MessageId = Faker.Random.Guid().ToString(),
                 CorrelationId = null,
-                Timestamp = DateTimeOffset.UtcNow,
+                Timestamp = _Now,
                 MessageName = "test.messageName",
                 Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
                 TenantId = tenantId,
@@ -122,7 +124,7 @@ public sealed class ConsumeContextTests : TestBase
             Message = message,
             MessageId = Faker.Random.Guid().ToString(),
             CorrelationId = null,
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = _Now,
             MessageName = "test.messageName",
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
         };
@@ -144,7 +146,7 @@ public sealed class ConsumeContextTests : TestBase
             Message = message,
             MessageId = Faker.Random.Guid().ToString(),
             CorrelationId = null,
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = _Now,
             MessageName = "test.messageName",
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
             TenantId = null,
@@ -254,7 +256,7 @@ public sealed class ConsumeContextTests : TestBase
             Message = message,
             MessageId = Faker.Random.Guid().ToString(),
             CorrelationId = null,
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = _Now,
             MessageName = "test.messageName",
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
         };

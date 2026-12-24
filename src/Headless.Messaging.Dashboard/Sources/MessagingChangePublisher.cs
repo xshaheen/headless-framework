@@ -16,7 +16,8 @@ namespace Headless.Messaging.Dashboard;
 /// <remarks>
 /// The pipelines report from inside their delivery paths, so a report only queues here and one background reader does
 /// the reads: a slow store never holds a delivery. The queue is bounded and drops its oldest entry when full, because
-/// a row it drops still reaches every stream through the change reader, as does every change another node made.
+/// a row it drops still reaches every stream through the change reader, as does every change another node made. While
+/// no stream is open on this node a report queues nothing, so a node nobody watches reads no row back.
 /// </remarks>
 internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDisposable
 {
@@ -57,24 +58,23 @@ internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDi
     )
     {
         // A row without a message id cannot be read back by it; the change reader still delivers it.
-        if (
-            MessagingViews.MessageIdOf(message) is not { } messageId
-            || _stores.Of(message.OutboxStorage) is not { } store
-            || !_queue.Writer.TryWrite((messageType, message.StorageId, messageId, store))
-        )
+        if (MessagingViews.MessageIdOf(message) is { } messageId && _stores.Of(message.OutboxStorage) is { } store)
+        {
+            Enqueue(messageType, message.StorageId, messageId, store);
+        }
+    }
+
+    /// <summary>
+    /// Queues a row this node just changed, so this node's streams show it without waiting for the change reader; the
+    /// read-back runs off the caller's path. Does nothing while no stream is open on this node.
+    /// </summary>
+    public void Enqueue(MessageType type, Guid storageId, string messageId, MessagingStore store)
+    {
+        if (DashboardEventPublisher.ReachesNoStream(_publisher))
         {
             return;
         }
 
-        _EnsureReader();
-    }
-
-    /// <summary>
-    /// Queues a row an operator command just changed on this node, so this node's streams show it without waiting for
-    /// the change reader; the read-back runs off the command's request.
-    /// </summary>
-    public void Enqueue(MessageType type, Guid storageId, string messageId, MessagingStore store)
-    {
         if (_queue.Writer.TryWrite((type, storageId, messageId, store)))
         {
             _EnsureReader();
@@ -146,7 +146,7 @@ internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDi
         _stopping.Dispose();
     }
 
-    // Started on the first report, not at host start: a node whose pipelines never write starts no reader.
+    // Started on the first queued row, not at host start: a node nobody watches starts no reader.
     private void _EnsureReader()
     {
         if (Volatile.Read(ref _reader) is not null)

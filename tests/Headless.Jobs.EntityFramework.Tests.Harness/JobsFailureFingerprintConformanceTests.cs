@@ -155,7 +155,6 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
     )
     {
         var id = Guid.NewGuid();
-        // Wide margins, so database-clock drift between seed and sweep cannot flip a row between lapsed and live.
         await fixture.SeedTimeJobAsync(
             id,
             _Function,
@@ -163,7 +162,7 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
             owner,
             cancellationToken,
             policy,
-            DateTime.UtcNow.AddMinutes(lapsed ? -5 : 10)
+            lapsed ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc
         );
 
         return id;
@@ -178,7 +177,6 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
     {
         var cronId = Guid.NewGuid();
         var occurrence = Guid.NewGuid();
-        var now = DateTime.UtcNow;
         await fixture.SeedCronJobAsync(cronId, _Function, "* * * * *", policy, cancellationToken);
         await fixture.SeedCronOccurrenceAsync(
             occurrence,
@@ -186,8 +184,8 @@ public abstract class JobsFailureFingerprintConformanceTests<TFixture>(TFixture 
             (int)JobStatus.InProgress,
             owner,
             policy,
-            now.AddMinutes(lapsed ? -5 : 10),
-            now.AddMinutes(-1),
+            lapsed ? FixedInstants.LongPastUtc : FixedInstants.FarFutureUtc,
+            FixedInstants.LongPastUtc,
             cancellationToken
         );
 

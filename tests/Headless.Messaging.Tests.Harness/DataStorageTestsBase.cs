@@ -228,7 +228,10 @@ public abstract partial class DataStorageTestsBase : TestBase
         {
             { MessagingHeaders.MessageId, id },
             { MessagingHeaders.MessageName, messageName ?? "TestMessage" },
-            { MessagingHeaders.SentTime, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
+            {
+                MessagingHeaders.SentTime,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).ToString("O", CultureInfo.InvariantCulture)
+            },
         };
 
         return new Message(headers, value ?? new { Data = "test" });
@@ -2009,7 +2012,7 @@ public abstract partial class DataStorageTestsBase : TestBase
     public virtual async Task should_stamp_fresh_dispatch_lease_from_database_clock(bool published, bool reserveAttempt)
     {
         var skewedStorage = _CreateRelationalClockSkewStorage();
-        var databaseTimeBeforeUtc = await _GetDatabaseUtcNowOrSkipAsync();
+        var databaseTimeBeforeUtc = await GetDatabaseUtcNowOrSkipAsync();
 
         var storage = GetStorage();
         var message = await _StoreMessageAsync(
@@ -2165,7 +2168,7 @@ public abstract partial class DataStorageTestsBase : TestBase
         var originalRetries = message.Retries;
         message.Retries++;
 
-        var databaseTimeBefore = await _GetDatabaseUtcNowOrSkipAsync();
+        var databaseTimeBefore = await GetDatabaseUtcNowOrSkipAsync();
         var changed = await _ChangeRetryStateAsync(
             skewedStorage,
             published,
@@ -2176,7 +2179,7 @@ public abstract partial class DataStorageTestsBase : TestBase
             originalRetries,
             message.InlineAttempts
         );
-        var databaseTimeAfter = await _GetDatabaseUtcNowOrSkipAsync();
+        var databaseTimeAfter = await GetDatabaseUtcNowOrSkipAsync();
         changed.Should().BeTrue();
 
         var persisted = await _GetPersistedMessageAsync(storage, published, message.StorageId);
@@ -2271,7 +2274,8 @@ public abstract partial class DataStorageTestsBase : TestBase
     private static Task<IEnumerable<MediumMessage>> _PickUpRetriesAsync(IDataStorage storage, bool published) =>
         _PickUpLaneRetriesAsync(storage, published, MessageLane.Bus).AsTask();
 
-    private async Task<DateTimeOffset> _GetDatabaseUtcNowOrSkipAsync()
+    /// <summary>Reads the store's own clock, or skips the test on a store that has none.</summary>
+    protected async Task<DateTimeOffset> GetDatabaseUtcNowOrSkipAsync()
     {
         var databaseTime = await GetDatabaseUtcNowAsync(AbortToken);
         if (databaseTime is null)

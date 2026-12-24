@@ -56,13 +56,7 @@ public abstract class JobsGenericCronClaimConformanceTests<TFixture>(TFixture fi
             var previousStatus = reclaimExpiredOwner ? JobStatus.Queued : JobStatus.Idle;
             // An expired owner's claim is an active lease that lapsed; otherwise the row was never leased.
             var previousLease = reclaimExpiredOwner
-                ? new RowLeaseSnapshot(
-                    1,
-                    RowLeaseState.Active,
-                    DateTimeOffset.UtcNow.AddHours(-1),
-                    "expired-owner@1",
-                    0
-                )
+                ? new RowLeaseSnapshot(1, RowLeaseState.Active, FixedInstants.LongPast, "expired-owner@1", 0)
                 : default;
             await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
                 .Where(x => x.Id == occurrence.Id)

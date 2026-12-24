@@ -465,7 +465,7 @@ public sealed class CorrelationPrecedenceTests : TestBase
             MessageId = "source-message",
             CorrelationId = correlationId,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = "source",
             Lane = MessageLane.Bus,
         };

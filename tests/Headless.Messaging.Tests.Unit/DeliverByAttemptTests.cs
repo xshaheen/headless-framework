@@ -1,7 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Collections.Concurrent;
-using System.Diagnostics.Metrics;
 using Headless.Fencing;
 using Headless.Messaging;
 using Headless.Messaging.Internal;
@@ -12,6 +10,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Tests.Helpers;
 using Tests.RequestReply;
 
 namespace Tests;
@@ -68,46 +67,16 @@ public sealed class DeliverByAttemptTests : TestBase
         await using var host = ResponderExecutorHost.Create();
         var message = _PlainMessage(host, TimeSpan.FromSeconds(5), generation: 0);
         host.Clock.Advance(TimeSpan.FromSeconds(6));
-        var outcomes = new ConcurrentQueue<string?>();
-        using var listener = new MeterListener
-        {
-            InstrumentPublished = (instrument, l) =>
-            {
-                if (
-                    string.Equals(instrument.Meter.Name, MessagingDiagnostics.SourceName, StringComparison.Ordinal)
-                    && string.Equals(instrument.Name, MessagingMetrics.InboxTerminalName, StringComparison.Ordinal)
-                )
-                {
-                    l.EnableMeasurementEvents(instrument);
-                }
-            },
-        };
-        listener.SetMeasurementEventCallback<long>(
-            (_, _, tags, _) =>
-            {
-                foreach (var tag in tags)
-                {
-                    if (
-                        string.Equals(tag.Key, MessagingTags.InboxConsumer, StringComparison.Ordinal)
-                        && string.Equals(tag.Value as string, QuoteResponder.Identity, StringComparison.Ordinal)
-                    )
-                    {
-                        outcomes.Enqueue(
-                            tags.ToArray()
-                                .Single(t => string.Equals(t.Key, MessagingTags.InboxOutcome, StringComparison.Ordinal))
-                                .Value as string
-                        );
-                    }
-                }
-            }
+        using var outcomes = new ScopedCounterTagRecorder(
+            MessagingMetrics.InboxTerminalName,
+            MessagingTags.InboxOutcome
         );
-        listener.Start();
 
         // when
         await host.ExecuteAsync(message, AbortToken);
 
         // then
-        outcomes.Should().ContainSingle().Which.Should().Be("FailedExpired");
+        outcomes.Values.Should().ContainSingle().Which.Should().Be("FailedExpired");
     }
 
     [Fact]

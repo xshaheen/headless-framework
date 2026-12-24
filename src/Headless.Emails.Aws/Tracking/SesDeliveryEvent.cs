@@ -19,7 +19,12 @@ public sealed record SesDeliveryEvent
 
     /// <summary>The list of intended recipients that the delivery event applies to.</summary>
     [JsonPropertyName("recipients")]
-    public string[] Recipients { get; init; } = [];
+    public string[] Recipients
+    {
+        get;
+        // Source-generated deserialization assigns null to an init property the JSON omits.
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>
     /// The SMTP response message of the remote ISP that accepted the email from SES. This message varies

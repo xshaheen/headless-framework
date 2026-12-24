@@ -40,7 +40,7 @@ public static class SetupHeadlessOpenApi
     /// </param>
     /// <returns>The same <paramref name="services"/> instance for chaining.</returns>
     /// <remarks>
-    /// Call it once per document, for example once per API version with a <c>ShouldInclude</c> predicate on
+    /// Call it once per document, for example once per audience with a <c>ShouldInclude</c> predicate on
     /// <c>ApiDescription.GroupName</c>. Serve the documents with <c>app.MapOpenApi()</c>, which maps an endpoint, so
     /// it follows the authorization pipeline like any other endpoint.
     /// </remarks>
@@ -277,7 +277,6 @@ public static class SetupHeadlessOpenApi
         options.AddDocumentTransformer(new OperationIdDeduplicationTransformer());
         // After the deduplication, so the tag source names the operation id the document publishes.
         options.AddDocumentTransformer(entityTagSource);
-        options.AddDocumentTransformer(new ManagedHeadersTransformer());
         options.AddDocumentTransformer(new WireContractTransformer());
         // Before the null ordering, which then also orders the nullable members of the variants it added.
         options.AddDocumentTransformer(genericNullability);

@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Time.Testing;
 
@@ -12,6 +11,7 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
     public async Task should_complete_task_after_delay_when_delayed_async_is_called()
     {
         // given
+        var fakeTime = new FakeTimeProvider();
         var delay = TimeSpan.FromMilliseconds(200);
         var actionExecuted = false;
 
@@ -22,16 +22,42 @@ public sealed class HeadlessTaskExtensionsTests : TestBase
             await Task.CompletedTask;
         }
 
-        // when
-        var timestamp = Stopwatch.GetTimestamp();
-        await Task.DelayedAsync(delay, action, cancellationToken: AbortToken);
-        var elapsed = Stopwatch.GetElapsedTime(timestamp);
+        // when: DelayedAsync arms its timer before it returns, so the clock can be advanced at once
+        var task = Task.DelayedAsync(delay, action, timeProvider: fakeTime, cancellationToken: AbortToken);
+        fakeTime.Advance(delay - TimeSpan.FromMilliseconds(1));
+
+        // then: nothing has run 1 ms before the delay ends
+        actionExecuted.Should().BeFalse();
+
+        // when: the clock reaches the delay exactly
+        fakeTime.Advance(TimeSpan.FromMilliseconds(1));
+        await task.Bounded();
 
         // then
         actionExecuted.Should().BeTrue();
-        // The runtime timer queue schedules on a millisecond tick count (about 15 ms on Windows), so a real delay
-        // can end slightly before the full span as the high-resolution Stopwatch measures it.
-        elapsed.Should().BeGreaterThanOrEqualTo(delay - TimeSpan.FromMilliseconds(20));
+    }
+
+    [Fact]
+    public async Task should_run_the_action_when_no_time_provider_is_given()
+    {
+        // given
+        var actionExecuted = false;
+
+        // when
+        await Task.DelayedAsync(
+                TimeSpan.FromMilliseconds(1),
+                _ =>
+                {
+                    actionExecuted = true;
+
+                    return Task.CompletedTask;
+                },
+                cancellationToken: AbortToken
+            )
+            .Bounded();
+
+        // then: the default clock is a running one, so the delay ends without anyone advancing it
+        actionExecuted.Should().BeTrue();
     }
 
     [Fact]

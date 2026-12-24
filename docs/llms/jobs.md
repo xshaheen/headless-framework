@@ -69,7 +69,7 @@ The default path:
 | Pause a workflow for an external reply with a timeout | `JobSignalKey<T>`, `WaitFor`, `IJobScheduler.SignalAsync` (or `unit.Jobs.SignalAsync`), `context.GetSignalAsync` | Polling loops or ad-hoc correlation tables |
 | Undo prior workflow steps on unhandled failure, cancellation, or deadline | `CompensateWith`, `context.RegisterCompensationAsync`, `JobCompensationOptions` | Ad-hoc cleanup inside `Catch` or swallowing failures |
 | Bound how long a whole workflow may run | `JobWorkflow.Named(...).Deadline(TimeSpan)` or `.Deadline(DateTimeOffset)` | Checking wall-clock time inside handlers or cancelling from a cron job |
-| Repair a halted rollback (`CompensationFailed`) or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing undo jobs |
+| Repair a halted rollback (`CompensationFailed`), retry a failed workflow, or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `RetryWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing workflow steps or undo jobs |
 | Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
 | Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |
@@ -194,7 +194,7 @@ builder.Services.AddHeadlessJobs(options =>
 
 | Setting | Where it is described |
 | --- | --- |
-| `MaxConcurrency`, `MaxLongRunningConcurrency`, priorities | [execution.md](jobs/execution.md#concurrency-and-priority-on-one-node) |
+| `MaxConcurrency`, `MaxLongRunningConcurrency`, priorities, `DefaultTimeout`, execution timeouts | [execution.md](jobs/execution.md#concurrency-and-priority-on-one-node) |
 | `LeaseDuration`, `LeaseRenewalInterval`, `CancellationObservationInterval`, `FallbackIntervalChecker` | [execution.md](jobs/execution.md#leases) |
 | `ShutdownTimeout` | [execution.md](jobs/execution.md#shutdown-and-drain) |
 | `SchedulerTimeZone`, `DefaultMissedRunPolicy`, `DefaultMissedRunGraceSeconds`, `DefaultOverlapPolicy`, `FingerprintSweepInterval`, `FingerprintSweepBatchSize` | [recurring.md](jobs/recurring.md) |
@@ -246,6 +246,7 @@ Every `Headless.Jobs.SourceGenerator` rule is a compile error in category `Headl
 | <a id="hf021"></a>HF021 | `MissedRunGraceSeconds` is zero or negative. | Pass a positive number of seconds, or leave it unset to inherit the scheduler default. |
 | <a id="hf022"></a>HF022 | `OnOverlap` is not a defined `CronOverlapPolicy` value. | Pass a `CronOverlapPolicy` member. |
 | <a id="hf023"></a>HF023 | The `FailurePolicy` type does not derive from `Headless.Reliability.FailurePolicy`, is not a class, is abstract, still has an open type parameter (its own or a containing type's), is private, protected, or `file`-local, or has no public parameterless constructor, so the generated factory cannot construct it. A closed generic such as `RetryTwice<Payments>` is accepted. Nothing is generated. | Point `FailurePolicy` at a concrete, closed `public` or `internal` class derived from `FailurePolicy` with a public parameterless constructor. |
+| <a id="hf024"></a>HF024 | `TimeoutSeconds` is negative or greater than 2,592,000 seconds (30 days). | Pass `0` to turn off any host default, a value between `1` and `2_592_000`, or omit `TimeoutSeconds` to inherit the host default. |
 
 ## Topics
 

@@ -46,9 +46,10 @@ export type WorkflowEventKind =
   | 'CompensationResumed'
   | 'CompensationSkipped'
   | 'WorkflowResolved'
+  | 'WorkflowRetried'
   | 'Completed'
 
-export type WorkflowAction = 'cancel' | 'resume' | 'skip' | 'resolve'
+export type WorkflowAction = 'cancel' | 'resume' | 'skip' | 'resolve' | 'retry'
 
 export interface WorkflowListItem {
   id: string
@@ -212,6 +213,8 @@ export function eventKindLabel(kind: WorkflowEventKind): string {
       return 'Compensation waived'
     case 'WorkflowResolved':
       return 'Workflow resolved'
+    case 'WorkflowRetried':
+      return 'Workflow retried'
     case 'Completed':
       return 'Completed'
   }
@@ -326,6 +329,19 @@ export function resolveWorkflow(api: DashboardApi, workflowId: string, expectedR
   return api.request<WorkflowCommandResponse>({
     method: 'POST',
     path: 'jobs/commands/jobs.resolve-workflow',
+    body: {
+      ids: [workflowId],
+      arguments: { expectedRevision },
+      reason,
+      confirmed: true,
+    },
+  })
+}
+
+export function retryWorkflow(api: DashboardApi, workflowId: string, expectedRevision: number, reason: string) {
+  return api.request<WorkflowCommandResponse>({
+    method: 'POST',
+    path: 'jobs/commands/jobs.retry-workflow',
     body: {
       ids: [workflowId],
       arguments: { expectedRevision },

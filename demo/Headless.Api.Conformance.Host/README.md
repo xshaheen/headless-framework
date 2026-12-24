@@ -34,9 +34,7 @@ The host listens on `http://localhost:<CONFORMANCE_PORT>` in the Development env
 | `POST /uploads` (multipart) | 200 `{ contentType, boundary, fields, files[] }` echoing what the server parsed. |
 | `POST /problems/validation` `{ name }` | 422 with `errors.name[].code` (for example `g:must_be_not_empty`). |
 | `POST /problems/conflict` | 409 with `errors[].code` `g:concurrency_failure` (a conflict lists its errors; the other problems above carry one `error.code`). |
-| `GET /openapi/v1.json` | The OpenAPI document, with every `x-headless-*` client semantics extension: the idempotency key of `POST /orders`, the `If-Match` codes and tag source of `PUT /notes/{id}`, the declared `g:concurrency_failure` of `POST /problems/conflict`, and `Api-Version` as a managed header. |
+| `GET /openapi/v1.json` | The OpenAPI document, with every `x-headless-*` client semantics extension: the idempotency key of `POST /orders`, the `If-Match` codes and tag source of `PUT /notes/{id}`, and the declared `g:concurrency_failure` of `POST /problems/conflict`. |
 | `GET /problems/rate-limited` | 200 once per host lifetime hour, then 429 `g:rate_limit_exceeded` with `Retry-After`. |
-
-The host reads the API version from the `Api-Version` header and assumes the default version when a request omits it, so a client may send the header or leave it out.
 
 Error codes and header names come from the served document: `GET /openapi/v1.json` carries them as `x-headless-error-codes` and `x-headless-headers`.

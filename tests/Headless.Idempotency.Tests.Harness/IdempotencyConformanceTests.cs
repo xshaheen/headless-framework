@@ -426,6 +426,7 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
             cancellationToken: AbortToken
         );
         await host.Operations.CompleteAsync(first, Payload("kept"), Contract, cancellationToken: AbortToken);
+        var original = await Fixture.ReadRecordAsync(HostKey(key), AbortToken);
 
         // A day and an hour later: past what a cache entry with a one-day TTL would have kept, inside retention.
         await Fixture.ShiftRecordIntoPastAsync(HostKey(key), TimeSpan.FromHours(25), AbortToken);
@@ -459,7 +460,9 @@ public abstract class IdempotencyConformanceTests<TFixture>(TFixture fixture) : 
         reset.ResultContract.Should().BeNull();
         reset.Fingerprint.Should().Equal(OtherFingerprint.Hash.ToArray());
         reset.Generation.Should().Be(fresh.Generation);
-        reset.RetentionUntil.Should().BeAfter(DateTimeOffset.UtcNow + retention - TimeSpan.FromHours(1));
+        reset
+            .RetentionUntil.Should()
+            .BeOnOrAfter(original!.RetentionUntil, "the reset renews the full retention the shifts took away");
     }
 
     [Fact]

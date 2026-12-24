@@ -25,5 +25,7 @@ internal interface IJobsExecutionLifecycleHook
 
     void OnAfterStaticCompensationArm(JobContext context) { }
 
+    void OnAttemptTimeoutArmed(Guid jobId, TimeSpan timeout) { }
+
     Func<JobContext, CancellationToken, ValueTask>? TryResolveHandlerOverride(JobContext context) => null;
 }

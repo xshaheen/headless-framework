@@ -20,8 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Asp.Versioning.Abstractions" />
-    <PackageReference Include="Asp.Versioning.Http" />
     <PackageReference Include="Microsoft.AspNetCore.MiddlewareAnalysis" />
     <!-- Supplies the extended LoggerMessage generator, which accepts the _PascalCase private logging methods the built-in generator rejects (SYSLIB1001). -->
     <PackageReference Include="Microsoft.Extensions.Telemetry.Abstractions" />

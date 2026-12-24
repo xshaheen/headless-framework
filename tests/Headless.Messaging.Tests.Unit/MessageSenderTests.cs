@@ -818,20 +818,27 @@ public sealed class MessageSenderTests : TestBase
     [Fact]
     public async Task should_apply_backoff_delay_before_retrying()
     {
+        var clock = new TimerSignalingFakeTimeProvider(_ReferenceNow);
         var h = _Harness(
             retryStrategy: TestRetryStrategies.FixedDelay(1, TimeSpan.FromMilliseconds(40)),
-            maxPersistedRetries: 0
+            maxPersistedRetries: 0,
+            timeProvider: clock
         );
         var attempts = 0;
         h.OnSend(() => ++attempts == 1 ? OperateResult.Failed(new TimeoutException("boom")) : OperateResult.Success);
-        var stopwatch = Stopwatch.StartNew();
 
-        var result = await h.SendAsync(_CreateMediumMessage());
+        var sending = h.SendAsync(_CreateMediumMessage());
+        await clock.WhenTimerCreated(TimeSpan.FromMilliseconds(40)).Bounded();
+        clock.Advance(TimeSpan.FromMilliseconds(39));
+        var attemptsBeforeTheDelayEnds = attempts;
+        var waitingBeforeTheDelayEnds = !sending.IsCompleted;
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var result = await sending.Bounded();
 
-        stopwatch.Stop();
+        attemptsBeforeTheDelayEnds.Should().Be(1);
+        waitingBeforeTheDelayEnds.Should().BeTrue();
         result.Succeeded.Should().BeTrue();
         attempts.Should().Be(2);
-        stopwatch.Elapsed.Should().BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(30));
     }
 
     [Fact]

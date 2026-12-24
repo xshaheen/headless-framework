@@ -25,8 +25,8 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
 
     private readonly ICurrentTenant _currentTenant = Substitute.For<ICurrentTenant>();
     private readonly IBus _bus = Substitute.For<IBus>();
-    private readonly ISettingValueProvider _writer = Substitute.For<ISettingValueProvider>();
-    private readonly ISettingValueProvider _fallback = Substitute.For<ISettingValueProvider>();
+    private readonly IEnlistableSettingValueProvider _writer = Substitute.For<IEnlistableSettingValueProvider>();
+    private readonly IEnlistableSettingValueProvider _fallback = Substitute.For<IEnlistableSettingValueProvider>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
     private readonly List<Func<ValueTask>> _afterCommit = [];
     private readonly SettingManager _sut;
@@ -176,6 +176,25 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
+    public async Task should_refuse_every_provider_of_a_name_when_one_cannot_enlist()
+    {
+        // given two writers under one name, of which only the first can join the unit
+        _Define("App.Theme");
+        _valueProviderManager.Providers.Returns([_writer, new FakeSettingValueProvider { Name = _Writer }]);
+
+        // when
+        var set = () =>
+            _sut.SetAsync(_unit, _Values("App.Theme", "dark"), _Writer, "tenant-a", cancellationToken: AbortToken);
+        var delete = () => _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
+
+        // then the unit holds no half of the write or the delete
+        await set.Should().ThrowAsync<NotSupportedException>();
+        await delete.Should().ThrowAsync<NotSupportedException>();
+        await _writer.DidNotReceiveWithAnyArgs().SetAllEnlistedAsync(default!, default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllEnlistedAsync(default!, default, AbortToken);
+    }
+
+    [Fact]
     public async Task should_refuse_an_undefined_setting_before_writing_or_registering_work()
     {
         // given
@@ -192,16 +211,17 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_delete_through_the_store_enlisted_path_and_announce_after_commit()
+    public async Task should_delete_through_the_provider_enlisted_path_and_announce_after_commit()
     {
         // given
-        _valueStore.DeleteEnlistedAsync(_unit, _Writer, "tenant-a", AbortToken).Returns(["App.Theme", "App.Locale"]);
+        _writer.DeleteAllEnlistedAsync(_unit, "tenant-a", AbortToken).Returns(["App.Theme", "App.Locale"]);
 
         // when
         await _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
 
         // then
-        await _valueStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default!, default, AbortToken);
+        await _writer.DidNotReceiveWithAnyArgs().DeleteAllAsync(default, AbortToken);
+        _valueStore.ReceivedCalls().Should().BeEmpty();
         await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(SettingChangedMessage), null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
@@ -216,12 +236,39 @@ public sealed class SettingManagerUnitOfWorkTests : TestBase
     public async Task should_register_no_announcement_when_an_enlisted_delete_removed_nothing()
     {
         // given
-        _valueStore.DeleteEnlistedAsync(_unit, _Writer, "tenant-a", AbortToken).Returns([]);
+        _writer.DeleteAllEnlistedAsync(_unit, "tenant-a", AbortToken).Returns([]);
 
         // when
         await _sut.DeleteAsync(_unit, _Writer, "tenant-a", AbortToken);
 
         // then
+        _afterCommit.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_delete_what_an_unregistered_provider_left_in_the_store()
+    {
+        // given
+        _valueStore.DeleteEnlistedAsync(_unit, "Retired", "tenant-a", AbortToken).Returns(["App.Theme"]);
+
+        // when
+        await _sut.DeleteAsync(_unit, "Retired", "tenant-a", AbortToken);
+
+        // then
+        _afterCommit.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task should_refuse_an_enlisted_delete_when_the_provider_cannot_enlist()
+    {
+        // given
+        _valueProviderManager.Providers.Returns([new FakeSettingValueProvider { Name = "Vault" }]);
+
+        // when
+        var act = () => _sut.DeleteAsync(_unit, "Vault", "tenant-a", AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*'Vault'*");
         _afterCommit.Should().BeEmpty();
     }
 

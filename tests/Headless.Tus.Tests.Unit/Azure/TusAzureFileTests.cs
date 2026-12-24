@@ -155,7 +155,7 @@ public sealed class TusAzureFileTests : TestBase
         {
             ["filename"] = "test.txt",
             [TusAzureMetadata.UploadLengthKey] = "5000",
-            [TusAzureMetadata.CreatedDateKey] = DateTimeOffset.UtcNow.ToString("O"),
+            [TusAzureMetadata.CreatedDateKey] = DateTimeOffset.UnixEpoch.ToString("O"),
         };
         var properties = BlobsModelFactory.BlobProperties(
             contentLength: 100,
@@ -236,7 +236,7 @@ public sealed class TusAzureFileTests : TestBase
         var metadata = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [TusAzureMetadata.UploadLengthKey] = "12345",
-            [TusAzureMetadata.CreatedDateKey] = DateTimeOffset.UtcNow.ToString("O"),
+            [TusAzureMetadata.CreatedDateKey] = DateTimeOffset.UnixEpoch.ToString("O"),
         };
         var wrapper = _CreateWrapper("file-id", metadata);
 

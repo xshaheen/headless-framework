@@ -55,6 +55,17 @@ if grep -qE '^[[:space:]]+(pull_request_target|workflow_call|merge_group):' "$wo
 if grep -qE '^[[:space:]]+[a-z-]+:[[:space:]]*write[[:space:]]*$' "$workflow"; then fail "the integration workflow must not request a write permission"; fi
 pass "the workflow is read-only and outside CI status"
 
+# The coverage job builds with BuildDashboardSpa=false, so it must supply wwwroot/dist when its build has a dashboard.
+spa() {
+  (cd "$repo_root" && printf '%s\n' "$1" | python3 -I scripts/project-graph.py affected --base HEAD --files-from -) \
+    | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["spa"]))'
+}
+[[ "$(spa src/Headless.Dashboard/Headless.Dashboard.csproj)" == true ]] || fail "a dashboard change must ask for the dashboard output"
+[[ "$(spa docs/llms/api.md)" == false ]] || fail "a change that builds nothing must not ask for the dashboard output"
+job=$(awk '/^  coverage:$/ { found = 1 } /^  status:$/ { found = 0 } found' "$workflow")
+[[ "$(grep -cF "needs.scope.outputs.spa == 'true'" <<<"$job")" == 4 ]] || fail "the coverage job must restore or build the dashboards"
+pass "the coverage job supplies the dashboards its build embeds"
+
 # A required check that never reports blocks every pull request, so each status job must run whatever its needs did, and
 # must need the suites. The coverage report must not decide the integration status.
 for file in integration.yml messaging-integration.yml; do

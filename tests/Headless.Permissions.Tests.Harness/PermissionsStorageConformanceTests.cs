@@ -201,6 +201,42 @@ public abstract class PermissionsStorageConformanceTests<TFixture>(TFixture fixt
     }
 
     [Fact]
+    public async Task should_let_every_concurrent_writer_of_a_new_name_succeed()
+    {
+        // given
+        await fixture.DropSchemaAsync(_Schema, AbortToken);
+        using var host = fixture.CreateHost(_Schema);
+        await host.StartAsync(AbortToken);
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        // The store reads definitions only to warm its cache; the storage-only host does not register the definition
+        // manager's dependencies, so the store is built over the host's real repository and cache.
+        var store = new PermissionGrantStore(
+            Substitute.For<IPermissionDefinitionManager>(),
+            repository,
+            new SequentialGuidGenerator(SequentialGuidType.Version7),
+            host.Services.GetRequiredService<ICache<PermissionGrantCacheItem>>(),
+            host.Services.GetRequiredService<ICurrentTenant>(),
+            Options.Create(new PermissionManagementOptions()),
+            NullLogger<PermissionGrantStore>.Instance
+        );
+
+        // when several writers grant the same, not yet stored, names at once
+        var writes = Enumerable
+            .Range(0, 8)
+            .Select(i =>
+                i % 2 == 0
+                    ? store.GrantAsync("Orders.View", "Role", "racing-admin", AbortToken)
+                    : store.GrantAsync(["Orders.View", "Orders.Edit"], "Role", "racing-admin", AbortToken)
+            );
+        await Task.WhenAll(writes);
+
+        // then every write succeeds and exactly one row per name is left
+        var stored = await repository.GetListAsync("Role", "racing-admin", AbortToken);
+        stored.Select(x => x.Name).Should().BeEquivalentTo("Orders.View", "Orders.Edit");
+        stored.Should().OnlyContain(x => x.IsGranted);
+    }
+
+    [Fact]
     public async Task should_replace_a_grant_with_a_denial_in_one_save()
     {
         // given

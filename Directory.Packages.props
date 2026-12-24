@@ -7,8 +7,6 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup Label="Package Versions">
-    <PackageVersion Include="Asp.Versioning.Abstractions" Version="10.2.1" />
-    <PackageVersion Include="Asp.Versioning.Http" Version="10.2.3" />
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0" />
     <PackageVersion Include="AWSSDK.Extensions.NETCore.Setup" Version="4.1.0.7" />
     <PackageVersion Include="AWSSDK.S3" Version="4.1.4.3" />

@@ -11,7 +11,7 @@ public sealed class IsNotNullOrDefaultTests
     {
         int? intValue = 42;
         Guid? guidValue = Guid.NewGuid();
-        DateTime? dateTimeValue = DateTime.UtcNow;
+        DateTime? dateTimeValue = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         Argument.IsNotNullOrDefault(intValue).Should().Be(42);
         Argument.IsNotNullOrDefault(guidValue).Should().Be(guidValue.Value);

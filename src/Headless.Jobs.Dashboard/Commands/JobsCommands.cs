@@ -86,6 +86,8 @@ internal sealed class JobsCommands(
 
     public string ResolveWorkflowId => _moduleId + ".resolve-workflow";
 
+    public string RetryWorkflowId => _moduleId + ".retry-workflow";
+
     public IReadOnlyList<DashboardCommand> Commands =>
         field ??= [
             new()
@@ -315,6 +317,25 @@ internal sealed class JobsCommands(
                     },
                 ],
             },
+            new()
+            {
+                Id = RetryWorkflowId,
+                Label = "Retry workflow",
+                ObjectKind = JobsViews.WorkflowKind,
+                Confirmation = DashboardConfirmation.Confirm,
+                RequiresReason = true,
+                Arguments =
+                [
+                    new()
+                    {
+                        Name = ExpectedRevisionArgument,
+                        Label = "Expected revision",
+                        Kind = DashboardArgumentKind.WholeNumber,
+                        Required = true,
+                        Minimum = 1,
+                    },
+                ],
+            },
         ];
 
     public async Task<IReadOnlyList<DashboardCommandAvailability>> GetAllowedAsync(
@@ -361,11 +382,12 @@ internal sealed class JobsCommands(
             }
             else if (string.Equals(target.Kind, JobsViews.WorkflowKind, StringComparison.Ordinal))
             {
-                var (resume, skip, resolve) = await _WorkflowRefusalsAsync(target.Id, cancellationToken)
+                var (resume, skip, resolve, retry) = await _WorkflowRefusalsAsync(target.Id, cancellationToken)
                     .ConfigureAwait(false);
                 answers.Add(_Answer(target, ResumeCompensationId, resume));
                 answers.Add(_Answer(target, SkipCompensationId, skip));
                 answers.Add(_Answer(target, ResolveWorkflowId, resolve));
+                answers.Add(_Answer(target, RetryWorkflowId, retry));
             }
         }
 
@@ -608,6 +630,13 @@ internal sealed class JobsCommands(
                     request,
                     id,
                     (wfId, repair, ct) => _writer.ResolveWorkflowAsync(wfId, repair, ct),
+                    cancellationToken
+                ),
+            [RetryWorkflowId] = (request, id, cancellationToken) =>
+                _ApplyWorkflowRepairAsync(
+                    request,
+                    id,
+                    (wfId, repair, ct) => _writer.RetryWorkflowAsync(wfId, repair, ct),
                     cancellationToken
                 ),
         };
@@ -1357,7 +1386,7 @@ internal sealed class JobsCommands(
             ? parsed
             : null;
 
-    private async Task<(string? Resume, string? Skip, string? Resolve)> _WorkflowRefusalsAsync(
+    private async Task<(string? Resume, string? Skip, string? Resolve, string? Retry)> _WorkflowRefusalsAsync(
         string id,
         CancellationToken cancellationToken
     )
@@ -1369,13 +1398,21 @@ internal sealed class JobsCommands(
         if (workflow is null)
         {
             const string gone = "Workflow no longer exists.";
-            return (gone, gone, gone);
+            return (gone, gone, gone, gone);
         }
+
+        var retry =
+            workflow.AvailableActions.HasFlag(JobWorkflowActions.Retry) ? null
+            : workflow.Status != JobWorkflowStatus.Failed
+                ? $"Workflow is {workflow.Status}; retry is only available when Failed."
+            : workflow.EndReason == JobWorkflowEndReason.Deadline
+                ? "Workflow ended because its deadline elapsed and cannot be retried."
+            : "Workflow is not eligible for forward retry.";
 
         if (workflow.Status != JobWorkflowStatus.CompensationFailed)
         {
             var reason = $"Workflow is {workflow.Status}; repair is only available in CompensationFailed.";
-            return (reason, reason, reason);
+            return (reason, reason, reason, retry);
         }
 
         var resume = workflow.AvailableActions.HasFlag(JobWorkflowActions.ResumeCompensation)
@@ -1387,7 +1424,7 @@ internal sealed class JobsCommands(
         var resolve = workflow.AvailableActions.HasFlag(JobWorkflowActions.Resolve)
             ? null
             : "Workflow cannot be resolved while rollback attempts are still active.";
-        return (resume, skip, resolve);
+        return (resume, skip, resolve, retry);
     }
 
     private Task<(DashboardRowResult Row, bool Refused)> _ApplySkipCompensationAsync(

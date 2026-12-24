@@ -36,6 +36,7 @@ A scheduling-only host (`DisableBackgroundServices()`) gets only the storage che
       "priority": "normal",
       "maxConcurrency": 2,
       "clusterMaxConcurrency": 4,
+      "timeoutSeconds": 300,
       "missedRunPolicy": "coalesce",
       "missedRunGraceSeconds": 60,
       "overlapPolicy": "skip",
@@ -52,7 +53,7 @@ A scheduling-only host (`DisableBackgroundServices()`) gets only the storage che
 ```
 
 - **One entry per registered job,** ordered by name. `kind` is `cron` for a job with a schedule and `time` for one that runs only when scheduled. `cronExpression`, `missedRunPolicy`, `missedRunGraceSeconds`, and `overlapPolicy` appear only on cron jobs. An undeclared policy shows the scheduler default the seed would apply.
-- **Effective tuning.** `priority` is `normal`, `high`, `low`, or `long-running`. `maxConcurrency` and `clusterMaxConcurrency` are the values after every `Tune` call and configuration entry, so `Headless:Jobs:Jobs:billing.close-day:Concurrency = 2` shows as `"maxConcurrency": 2`.
+- **Effective tuning.** `priority` is `normal`, `high`, `low`, or `long-running`. `maxConcurrency` and `clusterMaxConcurrency` are the values after every `Tune` call and configuration entry, so `Headless:Jobs:Jobs:billing.close-day:Concurrency = 2` shows as `"maxConcurrency": 2`. `timeoutSeconds` appears when the job resolves to an execution timeout and is omitted when timeouts are off.
 - **`failurePolicy`** always carries `immediateRetries` and `delayedRetries`. The delay fields appear only when `delayedRetries` is above zero, `failOn` (exception type names) only when the policy lists types, and `failWhenRules` (a count) only when it has predicates.
 - **`runState`** is `runs-here` when this host runs background services and its `RunOnly` filter admits the job, and `registered-not-run-here` otherwise.
 - **Not described:** the store, connection strings, and runtime state such as paused definitions or queued rows.
@@ -170,7 +171,8 @@ Exception messages, stacks, and reasons on spans hold at most 1,024 characters.
 | `headless.jobs.cron.occurrences.skipped` | Counter | `{occurrence}` | `headless.jobs.skip_reason`, `headless.jobs.function` | Due cron occurrences recorded as skipped instead of running |
 | `headless.jobs.post_commit_signals.dropped` | Counter | `{signal}` | `headless.jobs.drop_reason` | Post-commit signals dropped before the worker ran them; the next poll picks up the row |
 | `headless.jobs.cron.fingerprint_sweep.deferred` | Counter | `{pass}` | `headless.jobs.deferral_reason` | Cron rule sweeps deferred for [fleet agreement](recurring.md#fleet-agreement) |
-| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Workflow instances that reached a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`) |
+| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Observed final workflow transitions (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`); a retried workflow increments once per final transition (use `GetWorkflowEventsAsync` for audit history and `GetWorkflowAsync` for current state) |
+| `headless.jobs.workflow.retries` | Counter | `{retry}` | `headless.jobs.function` | Failed workflow instances reopened for forward retry via `RetryWorkflowAsync` |
 | `headless.jobs.signals.early_replies.expired` | Counter | `{reply}` | *(none)* | Unmatched early signal replies that expired before any workflow claimed them (emits warning log event `3245`; a version-mismatched early reply discarded at wait arming logs warning event `3246`) |
 
 Tag values:
@@ -273,7 +275,7 @@ A failed time job or cron occurrence stores `FailureFingerprint`, a versioned ke
 
 - **From the live exception.** The fingerprint uses the innermost exception (after unwrapping `AggregateException` and `TargetInvocationException`) and its top three stack frames outside `System.*` and `Microsoft.*`, without line numbers. It is `v1:` followed by 16 hex characters. An exception the handler wraps itself is fingerprinted as the wrapper. It is computed by `FailureFingerprint.Compute` from `Headless.Extensions` ([extensions.md](../extensions.md)), so fingerprints compare across features.
 - **Stored with the failure.** The row keeps the fingerprint of its most recent failed attempt, even after a later attempt succeeds. A requeue clears it.
-- **Fixed causes.** A failure the store writes without an exception stores a constant from `JobFailureFingerprints`: `v1:node-not-alive` (dead-node sweep, `MarkFailed`), `v1:lease-lapsed` (lapsed-lease sweep, `MarkFailed`), `v1:interrupted-by-shutdown` (a graceful stop settled a `MarkFailed` run), `v1:retry-budget-exhausted-by-recovery`, `v1:wait-timed-out` (`JobFailureFingerprints.WaitTimedOut`, workflow wait timeout), `v1:compensation-attempt-timed-out` (`JobFailureFingerprints.CompensationAttemptTimedOut`, undo attempt exceeded `AttemptTimeout`), or `v1:dispatch-grace-expired` (`JobFailureFingerprints.DispatchGraceExpired`, workflow member unclaimed past `WorkflowDispatchGrace`).
+- **Fixed causes.** A failure the store writes without an exception stores a constant from `JobFailureFingerprints`: `v1:node-not-alive` (dead-node sweep, `MarkFailed`), `v1:lease-lapsed` (lapsed-lease sweep, `MarkFailed`), `v1:interrupted-by-shutdown` (a graceful stop settled a `MarkFailed` run), `v1:retry-budget-exhausted-by-recovery`, `v1:wait-timed-out` (`JobFailureFingerprints.WaitTimedOut`, workflow wait timeout), `v1:compensation-attempt-timed-out` (`JobFailureFingerprints.CompensationAttemptTimedOut`, undo attempt exceeded `AttemptTimeout`), `v1:dispatch-grace-expired` (`JobFailureFingerprints.DispatchGraceExpired`, workflow member unclaimed past `WorkflowDispatchGrace`), or `v1:execution-timed-out` (`JobFailureFingerprints.ExecutionTimedOut`, per-job execution timeout elapsed).
 - **Versioned.** A change to the algorithm is a new prefix. Rows under an older version keep their groups until they age out.
 - **Bounds.** The column holds at most `JobFailureFingerprints.MaxLength` (64) characters. The stored exception text is JSON with the outer exception's type and message, its frames, and up to five inner exceptions, at most 4,096 characters, with the message capped at 1,024. Cut text ends with `… [truncated]`. When `AddHeadlessRedaction()` registers a text redactor, the message and frames are masked before they are stored and truncated, and so are a terminated run's reason and the node's host exception that the dashboard shows.
 

@@ -45,4 +45,13 @@ public sealed class RedisMembershipFixture
             options.RedisKnownNodeRetention = TimeSpan.FromMilliseconds(100);
         });
     }
+
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        var time = (RedisValue[])
+            (await ConnectionMultiplexer.GetDatabase().ExecuteAsync("TIME").WaitAsync(cancellationToken))!;
+
+        // TIME returns whole seconds and microseconds, and the heartbeat script floors its stamp to milliseconds.
+        return DateTimeOffset.FromUnixTimeSeconds((long)time[0]).AddMilliseconds((long)time[1] / 1000);
+    }
 }

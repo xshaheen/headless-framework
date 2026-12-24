@@ -510,7 +510,8 @@ internal sealed record JobsFunctionView(
     int Running,
     int Waiting,
     DateTimeOffset? LastExecutedAt,
-    IReadOnlyList<Guid> CronJobs
+    IReadOnlyList<Guid> CronJobs,
+    long? TimeoutMilliseconds = null
 );
 
 internal sealed record JobsFunctionList(IReadOnlyList<JobsFunctionView> Items);
@@ -728,7 +729,7 @@ internal sealed record JobsWorkflowDetailView(
 {
     public static JobsWorkflowDetailView From(JobWorkflowRun run)
     {
-        var actions = new List<string>(4);
+        var actions = new List<string>(5);
         if (run.AvailableActions.HasFlag(JobWorkflowActions.Cancel))
         {
             actions.Add("cancel");
@@ -747,6 +748,11 @@ internal sealed record JobsWorkflowDetailView(
         if (run.AvailableActions.HasFlag(JobWorkflowActions.Resolve))
         {
             actions.Add("resolve");
+        }
+
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.Retry))
+        {
+            actions.Add("retry");
         }
 
         return new(

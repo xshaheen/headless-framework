@@ -6,12 +6,13 @@ namespace Tests;
 
 public sealed class CronScheduleCacheTests
 {
+    private static readonly DateTime _From = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private readonly CronScheduleCache _cache = new(TimeZoneInfo.Utc);
 
     [Fact]
     public void get_next_occurrence_or_default_returns_null_for_invalid_expression()
     {
-        var next = _cache.GetNextOccurrenceOrDefault("invalid cron", DateTime.UtcNow);
+        var next = _cache.GetNextOccurrenceOrDefault("invalid cron", _From);
 
         next.Should().BeNull();
     }
@@ -25,7 +26,7 @@ public sealed class CronScheduleCacheTests
         // NCrontab reports "no future occurrence" as a DateTime.MaxValue-era value, not null — without the
         // sentinel guard these expressions were accepted as valid recurring jobs and a permanently pending
         // year-9999 occurrence row was materialized and re-leased forever.
-        var next = _cache.GetNextOccurrenceOrDefault(expression, DateTime.UtcNow);
+        var next = _cache.GetNextOccurrenceOrDefault(expression, _From);
 
         next.Should().BeNull();
     }

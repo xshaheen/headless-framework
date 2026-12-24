@@ -68,14 +68,22 @@ internal interface ICommittedDelayedMessageDispatcher
 internal interface ICommittedMessageDispatcher
 {
     /// <summary>
+    /// Starts the capacity-wait budget of one committing operation. Pass the result to every
+    /// <see cref="EnqueueCommittedMessageAsync"/> call of that operation, and to no other dispatcher: the value is a
+    /// timestamp of this dispatcher's own clock.
+    /// </summary>
+    /// <returns>The timestamp the budget is measured from.</returns>
+    long StartCommittedCapacityWait();
+
+    /// <summary>
     /// Hands a committed message to the sender, waiting for channel capacity only within a short budget shared by
     /// every message of one committing operation. Never throws: the publish already succeeded when this runs.
     /// </summary>
     /// <param name="message">The committed message.</param>
     /// <param name="waitStartedAt">
-    /// A <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/> value taken once per committing operation. Every
-    /// message passed with the same value shares one budget measured from it, so a flush of many messages against a
-    /// full channel waits the budget once in total, not once per message.
+    /// The <see cref="StartCommittedCapacityWait"/> value taken once per committing operation. Every message passed
+    /// with the same value shares one budget measured from it, so a flush of many messages against a full channel
+    /// waits the budget once in total, not once per message.
     /// </param>
     ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt);
 }

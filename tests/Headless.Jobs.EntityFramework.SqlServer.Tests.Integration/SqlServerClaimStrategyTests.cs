@@ -51,7 +51,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                DateTime.UtcNow.AddMinutes(-2),
+                FixedInstants.LongPastUtc,
                 ct
             );
             await fixture.SeedCronOccurrenceAsync(
@@ -61,7 +61,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                DateTime.UtcNow.AddMinutes(-1),
+                FixedInstants.LongPastUtc.AddMinutes(1),
                 ct
             );
 
@@ -134,7 +134,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                DateTime.UtcNow.AddMinutes(-2),
+                FixedInstants.LongPastUtc,
                 ct
             );
             await rcsiFixture.SeedCronOccurrenceAsync(
@@ -144,7 +144,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 null,
                 NodeDeathPolicy.Retry,
                 null,
-                DateTime.UtcNow.AddMinutes(-1),
+                FixedInstants.LongPastUtc.AddMinutes(1),
                 ct
             );
 
@@ -202,7 +202,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "mapped",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -236,7 +236,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                             Function = "previous-mapped-cron",
                             ContractVersion = "mapped-v1",
                             Request = [7, 8],
-                            ExecutionTime = DateTime.UtcNow.AddMinutes(-2),
+                            ExecutionTime = FixedInstants.LongPastUtc,
                         }
                     );
                 await db.SaveChangesAsync(ct);
@@ -248,7 +248,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 Expression = "* * * * *",
             };
             var direct = await persistence
-                .QueueCronJobOccurrencesAsync((DateTime.UtcNow.AddMinutes(1), [directContext]), ct)
+                .QueueCronJobOccurrencesAsync((FixedInstants.FarFutureUtc, [directContext]), ct)
                 .ToArrayAsync(ct);
             direct.Should().ContainSingle();
             direct[0].Function.Should().Be("mapped-cron");
@@ -306,7 +306,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "sub-second-lease",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
             };
             await persistence.AddTimeJobsAsync([job], ct);
 
@@ -366,7 +366,7 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
             {
                 Id = Guid.NewGuid(),
                 Function = "rollback-root",
-                ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+                ExecutionTime = FixedInstants.LongPastUtc,
                 Children = [child],
             };
             await persistence.AddTimeJobsAsync([root], ct);
@@ -416,22 +416,11 @@ public sealed class SqlServerClaimStrategyTests(SqlServerJobsCoordinationFixture
                 );
             }
 
-            var start = DateTime.UtcNow;
-            var baseInstant = new DateTime(
-                start.Year,
-                start.Month,
-                start.Day,
-                start.Hour,
-                start.Minute,
-                0,
-                DateTimeKind.Utc
-            ).AddDays(-1);
-
             // Each round claims the same instant from both ends: before the fence loop ran in one global order, the
             // two transactions locked the definitions in opposite orders and one became a deadlock victim.
             for (var round = 0; round < 20; round++)
             {
-                var instant = baseInstant.AddMinutes(round);
+                var instant = FixedInstants.LongPastUtc.AddMinutes(round);
                 var forward = definitionIds.Select(_Context).ToArray();
                 var backward = definitionIds.Reverse().Select(_Context).ToArray();
 

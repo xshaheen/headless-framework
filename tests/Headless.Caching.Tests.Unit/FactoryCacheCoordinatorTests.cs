@@ -2,6 +2,7 @@
 
 using System.Collections.Concurrent;
 using Headless.Caching;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -3323,39 +3324,34 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
     // than the gate, so the ceiling fires first. Assert: coordinator returns control, the restamp is cancelled,
     // and the stale entry's physical TTL is unchanged in the underlying store.
     //
-    // NOTE: This test uses TimeProvider.System (real time) with a short ceiling (100ms) so the ceiling task
-    // is registered and fires by real time, avoiding FakeTimeProvider ordering races. The gated restamp write
-    // blocks indefinitely until the ceiling cancels it.
+    // The clock signals each timer it creates, so every advance lands after the timer it means to fire exists. The
+    // gated restamp write blocks indefinitely until the ceiling cancels it.
     [Fact]
     public async Task should_cancel_restamp_when_ceiling_fires_before_restamp_write_completes()
     {
-        // given — stale entry; use a separate real-time store so FakeTimeProvider ordering is not an issue
+        // given — stale entry
         var key = Faker.Random.AlphaNumeric(8);
-        var realStore = new FakeFactoryCacheStore();
-        var now = TimeProvider.System.GetUtcNow().UtcDateTime;
+        var clock = new TimerSignalingFakeTimeProvider();
+        var now = clock.GetUtcNow().UtcDateTime;
         var stalePhysicalExpiry = now.AddMinutes(5);
 
         // restampGate blocks the store write indefinitely so the ceiling can win the race
         var restampGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var restampAttempts = 0;
-        realStore.OnRestamp = async (_, ct) =>
+        _store.OnRestamp = async (_, ct) =>
         {
             Interlocked.Increment(ref restampAttempts);
             await restampGate.Task.WaitAsync(ct).ConfigureAwait(false);
         };
-        realStore.SetEntry(key, "stale", now.AddSeconds(-1), stalePhysicalExpiry);
+        _store.SetEntry(key, "stale", now.AddSeconds(-1), stalePhysicalExpiry);
 
-        // Use TimeProvider.System so Task.Delay fires by wall time (avoids FakeTimeProvider advance races).
         // Disposed manually after backgroundFinished to avoid CA2025 (task completes while Dispose is in flight).
-        var coordinator = new FactoryCacheCoordinator(
-            TimeProvider.System,
-            NullLogger<FactoryCacheCoordinator>.Instance
-        );
+        var coordinator = new FactoryCacheCoordinator(clock, NullLogger<FactoryCacheCoordinator>.Instance);
         var backgroundFinished = _WaitForBackgroundFinished(coordinator);
         var factoryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factoryGate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // ceiling = 150ms (real time); factory soft-times out at 50ms and then fails in background
+        // ceiling = 150ms; factory soft-times out at 50ms and then fails in background
         var options = new CacheEntryOptions
         {
             Duration = TimeSpan.FromMinutes(5),
@@ -3378,24 +3374,31 @@ public sealed class FactoryCacheCoordinatorTests : TestBase
         }
 
         // when — soft timeout → stale returned, background completion starts
-        var first = coordinator.GetOrAddAsync(realStore, key, failingFactory, options, AbortToken).AsTask();
+        var first = coordinator.GetOrAddAsync(_store, key, failingFactory, options, AbortToken).AsTask();
         await factoryStarted.Task.Bounded();
-        // Wait for soft timeout to fire by real time (50ms ceiling)
-        var staleResult = await first;
+        await clock.WaitForTimerAsync(options.FactorySoftTimeout, AbortToken);
+        clock.Advance(options.FactorySoftTimeout);
+        var staleResult = await first.Bounded();
         staleResult.IsStale.Should().BeTrue();
+
+        // The background completion arms its own ceiling over the factory first; consume it, so the next ceiling timer
+        // is the restamp's.
+        await clock.WaitForTimerAsync(options.BackgroundFactoryCeiling, AbortToken);
 
         // Release the factory gate so it fails → background catches the exception, calls _TryRestampStaleWithCeilingAsync.
         // The restamp write blocks on restampGate indefinitely.
-        // The 150ms ceiling inside _TryRestampStaleWithCeilingAsync will fire by real time and cancel the restamp.
         factoryGate.SetException(new InvalidOperationException("background factory failed"));
+        await clock.WaitForTimerAsync(options.BackgroundFactoryCeiling, AbortToken);
+        backgroundFinished.IsCompleted.Should().BeFalse("only the ceiling can end the blocked restamp");
 
-        // Wait for the background operation to fully finish (ceiling cancels restamp → background unwinds)
-        await backgroundFinished.WaitAsync(TimeSpan.FromSeconds(5), AbortToken);
+        // The ceiling inside _TryRestampStaleWithCeilingAsync fires and cancels the restamp → background unwinds
+        clock.Advance(options.BackgroundFactoryCeiling);
+        await backgroundFinished.Bounded();
         coordinator.Dispose(); // dispose after background task completes to avoid CA2025
 
         // then — restamp was attempted but the ceiling cancelled it before the gate opened
         restampAttempts.Should().Be(1, "restamp was attempted once");
-        var storeEntry = realStore.GetEntry(key);
+        var storeEntry = _store.GetEntry(key);
         storeEntry.Should().NotBeNull();
         // The restamp write was cancelled before mutating the store; physical TTL must be unchanged
         storeEntry!

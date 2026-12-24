@@ -145,9 +145,13 @@ DASHBOARD_BUILD_SCRIPT ?= build
 export MSBUILDDISABLENODEREUSE ?= 1
 export DOTNET_CLI_USE_MSBUILD_SERVER ?= false
 # Compilers and test processes end before the runtime's profile-guided recompilation pays back: it instruments each
-# hot method and compiles it twice. The setting changes no build output and no test. Benchmarks measure the runtime's
-# own defaults, so they drop it.
+# hot method and compiles it twice. The setting changes no build output and no test.
 export DOTNET_TieredPGO ?= 0
+# The C# compiler server gives each core a heap of its own, so its memory grows with the machine rather than the build.
+# On 14 cores, four heaps cut its peak in a cold build of 96 projects from 3.4 to 2.0 GB for about 5% more work.
+export DOTNET_GCHeapCount ?= 4
+# Benchmarks and the hosts a person drives run on the runtime's own defaults, so what they show holds outside this file.
+RUNTIME_DEFAULTS = env -u DOTNET_TieredPGO -u DOTNET_GCHeapCount
 # The test SDK adds --coverage to every test run it finds on a CI machine, so CI instrumented each module and dropped the
 # result, whatever CI_COVERAGE said. The targets that report coverage ask for it themselves.
 export EnableCodeCoverage ?= false
@@ -1260,7 +1264,7 @@ up: ## Build and start the dashboard sandbox in the background (STORE=memory|pos
 	export ASPNETCORE_URLS="$(SANDBOX_URL)" ASPNETCORE_ENVIRONMENT=Development Sandbox__Store="$(STORE)" Sandbox__Auth="$(AUTH)" Sandbox__SequencesDatabasePath="$(SANDBOX_DIR)/sequences.db" Sandbox__ClaimCheckDirectory="$(SANDBOX_DIR)/claim-check"; \
 	if [ "$(STORE)" = postgres ]; then \
 	  export Sandbox__PostgresConnectionString="Host=127.0.0.1;Port=$(SANDBOX_PG_PORT);Username=postgres;Database=$(SANDBOX_PG_DATABASE)"; fi; \
-	nohup $(DOTNET) "$(SANDBOX_DLL)" > "$(SANDBOX_LOG)" 2>&1 & echo $$! > "$(SANDBOX_PID)"; \
+	nohup $(RUNTIME_DEFAULTS) $(DOTNET) "$(SANDBOX_DLL)" > "$(SANDBOX_LOG)" 2>&1 & echo $$! > "$(SANDBOX_PID)"; \
 	printf 'store=%s url=%s compose=%s\n' "$(STORE)" "$(SANDBOX_URL)" "$$([ "$(STORE)" = postgres ] && echo "$(SANDBOX_COMPOSE_PROJECT)" || echo none)" > "$(SANDBOX_STATE)"; \
 	echo "Sandbox starting (pid $$(cat "$(SANDBOX_PID)"), STORE=$(STORE))."; \
 	if [ "$(AUTH)" = host ]; then \
@@ -1511,7 +1515,7 @@ CONFORMANCE_HOST_PROJECT := demo/Headless.Api.Conformance.Host/Headless.Api.Conf
 
 .PHONY: conformance-host
 conformance-host: ## Run the web-client conformance host in the foreground on http://localhost:CONFORMANCE_PORT (5310), admitting CONFORMANCE_ORIGIN (http://localhost:5173) through CORS with credentials; no database. Ctrl-C stops it.
-	$(DOTNET) run --project "$(CONFORMANCE_HOST_PROJECT)" --configuration "$(CONFIGURATION)" --no-launch-profile -- \
+	$(RUNTIME_DEFAULTS) $(DOTNET) run --project "$(CONFORMANCE_HOST_PROJECT)" --configuration "$(CONFIGURATION)" --no-launch-profile -- \
 		--urls "http://localhost:$(CONFORMANCE_PORT)" --environment Development \
 		--Conformance:AllowedOrigin="$(CONFORMANCE_ORIGIN)" $(CONFORMANCE_ARGS)
 
@@ -1860,7 +1864,7 @@ BENCH_RUN = bench_run() { \
 	local ref="$$1" out="$$2" tree rc; tree="$$(mktemp -d "$${TMPDIR:-/tmp}/headless-bench.XXXXXX")"; \
 	git worktree add --force --detach "$$tree" "$$ref" >/dev/null || return 1; \
 	printf '\033[36m[bench]\033[0m %s in %s\n' "$$ref" "$$tree"; \
-	(cd "$$tree" && env -u DOTNET_TieredPGO $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
+	(cd "$$tree" && $(RUNTIME_DEFAULTS) $(DOTNET) run --configuration Release --project "benchmarks/Headless.$(BENCH_AREA).Benchmarks" -- $(BENCH_ARGS) --artifacts "$$out") && rc=0 || rc=$$?; \
 	git worktree remove --force "$$tree" >/dev/null 2>&1 || rm -rf "$$tree"; return $$rc; }; \
 	working_tree_ref() { \
 	local head dir tree rc; head="$$(git rev-parse HEAD)" || return 1; \
@@ -1914,6 +1918,8 @@ list-projects: ## List all solution projects.
 .PHONY: list-tests
 list-tests: ## List all test projects.
 	@find tests -name '*.csproj' | sort
+
+# cli-exclude: ci:python3 scripts/prune-nuget-cache.py -- it deletes every package version this repository does not reference: right for the cache a CI runner saves, wrong for the one a developer's repositories share
 
 .PHONY: clean
 clean: ## Clean the solution.

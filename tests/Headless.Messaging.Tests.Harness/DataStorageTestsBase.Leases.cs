@@ -211,7 +211,7 @@ public abstract partial class DataStorageTestsBase
         NodeMembership.SetIdentity($"skewed-renewer-{published}-{renew}");
         var message = await _StoreRetryDueAsync(storage, published, "db-clock-renew");
         (await _LeaseAsync(skewedStorage, published, message, lease)).Should().BeTrue();
-        var databaseTimeBefore = await _GetDatabaseUtcNowOrSkipAsync();
+        var databaseTimeBefore = await GetDatabaseUtcNowOrSkipAsync();
 
         // when
         bool applied;
@@ -225,7 +225,7 @@ public abstract partial class DataStorageTestsBase
             applied = await _ReserveAttemptAsync(skewedStorage, published, message, originalInlineAttempts: 0);
         }
 
-        var databaseTimeAfter = await _GetDatabaseUtcNowOrSkipAsync();
+        var databaseTimeAfter = await GetDatabaseUtcNowOrSkipAsync();
 
         // then: the deadline is one lease past the database's clock, not the node's
         applied.Should().BeTrue();

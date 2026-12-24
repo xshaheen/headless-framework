@@ -1,12 +1,25 @@
-# Headless .NET Framework — Agent Guide
+# Headless — Agent Guide
 
-Route a task in an application that uses Headless to the guide that owns it. Each domain guide is the consumer contract for its packages: how to choose, wire, call, observe, verify, and test them.
+Route a task in an application that uses Headless to the guide that owns it. This is the one index for the whole Headless family: the framework, the build SDK, the web packages, and the templates. Each guide is the consumer contract for its packages: how to choose, wire, call, observe, verify, and test them.
 
-The package catalog is in [README.md](../../README.md).
+## Headless family
+
+Start with the row that matches what the task touches. A task can match more than one row.
+
+| The task touches | Read | Versioned by |
+| --- | --- | --- |
+| A `Headless.*` NuGet package, except `Headless.NET.Sdk*` | The [task router](#task-router) below. The package catalog is in [README.md](../../README.md). | The framework's Git tag |
+| A `Headless.NET.Sdk*` build SDK: project files, analyzer or banned-API errors (RS0030), HSDK warnings, CI-only build failures, test project setup, packing | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) | The SDK's own Git tag |
+| An `@xshaheen/headless-*` npm package: the API client, sessions, generated clients and hooks, forms, front-end tests | `node_modules/@xshaheen/headless-client/docs/llms/index.md`, or the same path in another installed package of the family | The installed package, which carries its own copy from version 0.6.0 |
+| A new application from the `headless-shop` template | [Template README](https://github.com/xshaheen/headless-framework-templates#readme). In a generated application, read its own `AGENTS.md` and `docs/`. | The template package |
+
+The framework, the SDK, and the web packages release separately, each with its own version number. Take each version from the application's own files.
+
+The rest of this file covers the framework.
 
 ## How to use these docs
 
-1. Read the exact `Headless.*` packages and versions from the application's project files.
+1. Read the exact `Headless.*` packages and versions from the application's project files and `Directory.Packages.props`.
 2. Find the task in the [task router](#task-router) and read the linked guide's Orientation and Agent Rules before you pick a provider or write setup code.
 3. If the guide has a **Topics** table, read only the topic files whose "Read when" row matches the task.
 4. Finish each setup recipe with its **Verify** step. The wiring is done when that check passes, not when the code compiles.
@@ -110,6 +123,13 @@ Package READMEs only route to these guides; they are not API reference.
 | Keep credential paths out of HTTP logging and spans, classify HTTP logging fields | [Logging](logging.md#headlessloggingredactionaspnetcore) |
 | Use hosting helpers, validators, health checks, the on-demand health check monitor and its probe history, the host manifest (`describe` command), the pre-start health check (`check` command), background warm-up behind readiness, source-generated primitives, Redis scripts, geospatial helpers, sitemaps, or slugs | [Utilities](utilities.md) |
 | Write unit/integration tests or use Testcontainers and the messaging harness | [Testing](testing.md) |
+| Create a project, set its MSBuild SDK, or resolve a build, analyzer, or packing error that the SDK reports | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) |
+
+### Front end
+
+| Task | Read |
+| --- | --- |
+| Call a Headless API from TypeScript: create the client, refresh a session, send ETags or idempotency keys, handle errors, generate a typed client, bind a form, or test without a server | The web guide in `node_modules/@xshaheen/headless-client/docs/llms/index.md` |
 
 ## Choosing a coordination primitive
 
@@ -135,6 +155,7 @@ Load every row touched by the behavior, not just the package being edited:
 | Atomic database write plus message or job | [ORM](orm.md), [Unit of Work](unit-of-work.md), and [Messaging](messaging.md) or [Jobs](jobs.md) |
 | Dashboard exposure or a feature dashboard module | Owning domain guide, such as [Jobs](jobs.md) or [Messaging](messaging.md), plus [Dashboards](dashboards.md) |
 | Provider-backed integration test | Owning domain plus [Testing](testing.md) |
+| HTTP contract that a front end calls through `@xshaheen/headless-client`: problem details and error codes, ETags, idempotency keys, sessions | [API](api.md), plus [Idempotency](idempotency.md) or [Authentication](authentication.md) when involved, and the web guide in `node_modules` |
 
 ## When the docs and code disagree
 

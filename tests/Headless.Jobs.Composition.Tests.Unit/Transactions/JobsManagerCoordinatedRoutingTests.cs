@@ -24,6 +24,8 @@ namespace Tests.Transactions;
 /// </summary>
 public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
 {
+    // The node clock a test gets unless it passes its own; the time-job builders below are due relative to it.
+    private static readonly DateTimeOffset _NodeNow = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _FunctionName = "routing-test-fn";
 
     // The refusal the enlisted receiver raises over a resource-less unit: it names the missing relational resource.
@@ -1261,12 +1263,12 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
             ExecutionTime = executionTime,
         };
 
-    private static TimeJobEntity _FutureTimeJob() => _CreateTimeJob(DateTime.UtcNow.AddHours(1));
+    private static TimeJobEntity _FutureTimeJob() => _CreateTimeJob(_NodeNow.UtcDateTime.AddHours(1));
 
     // No ExecutionTime: the job runs now and the store stamps it inside the write.
     private static TimeJobEntity _RunNowTimeJob() => _CreateTimeJob(executionTime: null);
 
-    private static TimeJobEntity _ImmediateTimeJob() => _CreateTimeJob(DateTime.UtcNow);
+    private static TimeJobEntity _ImmediateTimeJob() => _CreateTimeJob(_NodeNow.UtcDateTime);
 
     private static CronJobEntity _CronJob() =>
         new()
@@ -1346,7 +1348,7 @@ public sealed partial class JobsManagerCoordinatedRoutingTests : TestBase
                 IJobPersistenceProvider<TimeJobEntity, CronJobEntity>,
                 IJobImmediateAdmission<CronJobEntity>
             >();
-        var effectiveTimeProvider = timeProvider ?? TimeProvider.System;
+        var effectiveTimeProvider = timeProvider ?? new FakeTimeProvider(_NodeNow);
 
         // Seeded writes supply the STORE's anchor, never this node's clock, so a manager that quietly fell back
         // to its own TimeProvider shows up as a wrong assertion rather than a passing default.

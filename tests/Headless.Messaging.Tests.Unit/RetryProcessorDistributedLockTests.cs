@@ -453,7 +453,7 @@ public sealed class RetryProcessorDistributedLockTests : TestBase
         public LockFencingToken? FencingToken => null;
         public string Resource => "tracking-lock-resource";
         public int RenewalCount => Volatile.Read(ref _renewalCount);
-        public DateTimeOffset AcquiredAt => DateTimeOffset.UtcNow;
+        public DateTimeOffset AcquiredAt => new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         public TimeSpan TimeWaitedForLock => TimeSpan.Zero;
         public CancellationToken LostToken => _lostTokenSource?.Token ?? CancellationToken.None;
         public bool CanObserveLoss => _lostTokenSource is not null;

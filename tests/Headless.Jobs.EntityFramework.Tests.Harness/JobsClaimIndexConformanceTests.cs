@@ -464,7 +464,7 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
 
         // Finished rows sit in the past; the due rows share one whole second an hour ahead, because the peek pages a single
         // second of rows and reaches back only one, and a busy machine can take over a minute to seed this history.
-        var now = DateTime.UtcNow;
+        var now = await fixture.ReadStoreUtcNowAsync(ct);
         var past = now.AddHours(-1);
         var dueSecond = new DateTime(
             now.Year,

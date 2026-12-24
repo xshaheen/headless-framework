@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 
 namespace Headless.Dashboards.Sandbox;
 
@@ -67,6 +68,27 @@ public sealed class TimesOutJob : IJob
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         throw new TimeoutException("The warehouse API did not answer within 30 seconds.");
+    }
+}
+
+/// <summary>Retries once immediately so a hung job produces two timed-out attempts in the dashboard history.</summary>
+public sealed class HungTimeoutFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(1);
+}
+
+/// <summary>
+/// Ignores its cancellation token past its 2-second execution timeout so the executor abandons each attempt with
+/// <see cref="JobTimeoutException"/> and settles the run without waiting for the handler.
+/// </summary>
+[Job(SandboxJobIds.HungTimeout, TimeoutSeconds = 2, FailurePolicy = typeof(HungTimeoutFailurePolicy))]
+public sealed class HungTimeoutJob : IJob
+{
+    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        // Deliberately ignores cancellationToken to demonstrate uncooperative handler abandonment; bounded at 10 s so
+        // the sandbox process does not retain tasks indefinitely.
+        await Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None);
     }
 }
 
@@ -265,6 +287,7 @@ public static class SandboxJobIds
     public const string Quiet = "sandbox.quiet";
     public const string AlwaysFails = "sandbox.always-fails";
     public const string TimesOut = "sandbox.times-out";
+    public const string HungTimeout = "sandbox.hung-timeout";
     public const string OrderSync = "sandbox.order-sync";
     public const string ChainStep = "sandbox.chain-step";
     public const string OverlapFails = "sandbox.overlap-fails";
@@ -281,6 +304,7 @@ public static class SandboxJobIds
     public const string WorkflowCapturePayment = "sandbox.workflow-capture-payment";
     public const string WorkflowRefundPayment = "sandbox.workflow-refund-payment";
     public const string WorkflowShipOrderFails = "sandbox.workflow-ship-order-fails";
+    public const string WorkflowRetryOnce = "sandbox.workflow-retry-once";
 }
 
 /// <summary>Input for <see cref="WorkflowReserveStockJob"/>.</summary>
@@ -381,6 +405,34 @@ public sealed class WorkflowPostPaymentStepJob : IJob<WorkflowPostPaymentStepArg
         if (!payment.TryGetValue(out _))
         {
             context.Fail("Expected a captured payment signal before fulfilling the order.");
+        }
+    }
+}
+
+/// <summary>Input for <see cref="WorkflowRetryOnceJob"/>.</summary>
+/// <param name="OrderId">Identifier of the order whose payment step fails on the first run and succeeds on retry.</param>
+public sealed record WorkflowRetryOnceArgs(int OrderId);
+
+/// <summary>
+/// Workflow step that reads the upstream quote result, persists a durable checkpoint and fails on its first execution
+/// so the workflow ends <c>Failed</c> with <c>Retry</c> available, then succeeds once reopened by an operator.
+/// </summary>
+[Job(SandboxJobIds.WorkflowRetryOnce)]
+public sealed class WorkflowRetryOnceJob : IJob<WorkflowRetryOnceArgs>
+{
+    public async ValueTask ExecuteAsync(JobContext<WorkflowRetryOnceArgs> context, CancellationToken cancellationToken)
+    {
+        var quote = await context.GetStepResultAsync(SandboxWorkflowKeys.Quote, cancellationToken);
+        if (!quote.TryGetValue(out _))
+        {
+            context.Fail("Upstream quote result was unavailable.");
+        }
+
+        var checkpoint = await context.GetCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, cancellationToken);
+        if (!checkpoint.IsAvailable)
+        {
+            await context.SaveCheckpointAsync(SandboxWorkflowKeys.ProgressCursor, 1, cancellationToken);
+            context.Fail("Transient downstream outage on first attempt; retry after recovery.");
         }
     }
 }

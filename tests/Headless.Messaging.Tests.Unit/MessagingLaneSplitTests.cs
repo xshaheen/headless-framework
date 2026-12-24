@@ -409,7 +409,7 @@ public sealed class MessagingLaneSplitTests : TestBase
         return new()
         {
             MessageName = messageName,
-            PublishAt = DateTimeOffset.UtcNow,
+            PublishAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Message = new Message(
                 new Dictionary<string, string?>(StringComparer.Ordinal)
                 {

@@ -275,6 +275,31 @@ public interface IJobScheduler
         CancellationToken cancellationToken = default
     );
 
+    /// <summary>
+    /// Reopens a <see cref="JobWorkflowStatus.Failed"/> workflow (with <see cref="JobWorkflowEndReason.Failure"/>,
+    /// no rollback jobs, and an absent or unexpired deadline on the store clock) by atomically resetting the unhandled
+    /// failure frontier, its causal descendants, and the workflow completion row while preserving untouched steps,
+    /// results, checkpoints, attempts, and lease generations.
+    /// </summary>
+    /// <param name="workflowId">The workflow identifier.</param>
+    /// <param name="repair">Optimistic concurrency revision, trusted operator actor, and reason.</param>
+    /// <param name="cancellationToken">Cancels the repair operation.</param>
+    /// <returns>
+    /// <see langword="true"/> when the retry committed and the workflow returned to
+    /// <see cref="JobWorkflowStatus.Running"/>; <see langword="false"/> when missing, unauthorized by tenant scope,
+    /// revision mismatch, wrong status or end reason, deadline elapsed, rollback jobs exist, or the selected reset
+    /// set is empty or includes a success, cancellation, non-run-condition skip, or armed/consumed/closed wait.
+    /// </returns>
+    /// <exception cref="ArgumentNullException"><paramref name="repair"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="repair"/> has blank, oversized, or invalid <c>Actor</c> or <c>Reason</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="repair"/> has <c>ExpectedRevision &lt; 1</c>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> is cancelled.</exception>
+    Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    );
+
     /// <summary>Durably pauses one cron definition and prevents pending occurrences from starting.</summary>
     /// <param name="cronJobId">The cron-definition identifier.</param>
     /// <param name="cancellationToken">Cancels the durable pause operation.</param>

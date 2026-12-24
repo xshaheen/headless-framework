@@ -105,7 +105,7 @@ public sealed class RelationalCronRecoveryScenarioBackend(IJobsCoordinationFixtu
                 (int)row.Status,
                 row.OwnerId,
                 NodeDeathPolicy.Retry,
-                row.OwnerId is null ? null : DateTime.UtcNow.AddMinutes(5),
+                row.OwnerId is null ? null : FixedInstants.FarFutureUtc,
                 executionTimeUtc,
                 cancellationToken,
                 row.SkippedReason,

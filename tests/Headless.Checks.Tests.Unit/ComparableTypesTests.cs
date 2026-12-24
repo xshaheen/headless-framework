@@ -157,7 +157,7 @@ public sealed class ComparableTypesTests
     [Fact]
     public void should_work_with_datetime_and_timespan()
     {
-        var now = DateTime.UtcNow;
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var past = now.AddDays(-1);
         var future = now.AddDays(1);
 

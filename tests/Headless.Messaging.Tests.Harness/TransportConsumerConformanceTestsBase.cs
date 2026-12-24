@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Globalization;
 using Headless.Messaging;
 using Headless.Messaging.Transport;
@@ -820,11 +819,10 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
 
         await using var session = await CreateSessionAsync(AbortToken);
         await session.StartAsync(cancellationToken: AbortToken);
-        var stopwatch = Stopwatch.StartNew();
 
-        await session.StopAsync(TimeSpan.FromSeconds(2));
-
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
+        // On the pool, so a shutdown that blocks its caller also runs into the bound.
+        await Task.Run(() => session.StopAsync(TimeSpan.FromSeconds(2)), AbortToken)
+            .WaitAsync(TimeSpan.FromSeconds(3), AbortToken);
     }
 
     /// <summary>
@@ -868,17 +866,16 @@ public abstract class TransportConsumerConformanceTestsBase : TransportConsumerC
         await _PublishAsync(session, "active-shutdown"u8.ToArray());
         await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-        var stopwatch = Stopwatch.StartNew();
         try
         {
-            await session.StopAsync(TimeSpan.FromMilliseconds(500));
+            // On the pool, so a shutdown that blocks its caller also runs into the bound.
+            await Task.Run(() => session.StopAsync(TimeSpan.FromMilliseconds(500)), AbortToken)
+                .WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
         }
         finally
         {
             releaseHandler.TrySetResult();
         }
-
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>

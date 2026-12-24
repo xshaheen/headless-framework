@@ -17,6 +17,8 @@ namespace Tests.Concurrency;
 [Collection<TusAzureFixture>]
 public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
 {
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly HttpContextAccessor _accessor = new();
     private TusAzureStore _requestStore = null!;
     private TusAzureStore _otherWriter = null!;
@@ -103,7 +105,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         await _otherWriter.SetUploadLengthAsync(fileId, 500, AbortToken);
 
         // when - the request refreshes the expiration from its earlier read
-        var expires = DateTimeOffset.UtcNow.AddHours(1);
+        var expires = _FarFuture;
         await _requestStore.SetExpirationAsync(fileId, expires, AbortToken);
 
         // then - the write retried against the current metadata, so both writes hold
@@ -120,7 +122,7 @@ public sealed class RequestMemoFencingTests(TusAzureFixture fixture) : TestBase
         // given
         var fileId = await _otherWriter.CreateFileAsync(500, metadata: null, AbortToken);
         _accessor.HttpContext = new DefaultHttpContext();
-        await _requestStore.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+        await _requestStore.SetExpirationAsync(fileId, _FarFuture, AbortToken);
 
         // when - the request appends the whole upload
         await using (var body = new MemoryStream(Faker.Random.Bytes(500)))

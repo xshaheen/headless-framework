@@ -9,6 +9,8 @@ namespace Tests.Transactions;
 
 public sealed class UnitOfWorkJobsAccessorTests : TestBase
 {
+    private static readonly DateTime _NotDueAt = new(2100, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task should_bind_the_enlisted_receivers_to_the_unit_when_jobs_is_registered()
     {
@@ -94,7 +96,7 @@ public sealed class UnitOfWorkJobsAccessorTests : TestBase
             Function = "accessor-test",
             Description = "accessor-test",
             Request = [],
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = _NotDueAt,
         };
 
         // when

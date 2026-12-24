@@ -1,7 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Asp.Versioning;
-using Headless.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -9,7 +7,6 @@ namespace Headless.OpenApi.Demo.Controllers;
 
 [ApiController]
 [Route("console")]
-[ApiVersion(HeadlessApiVersions.V1)]
 [Produces("application/json", "application/problem+json")]
 public sealed class TestController : ControllerBase
 {

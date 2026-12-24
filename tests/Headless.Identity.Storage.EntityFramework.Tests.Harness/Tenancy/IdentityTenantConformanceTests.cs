@@ -500,7 +500,18 @@ public abstract class IdentityTenantConformanceTests<TFixture>(TFixture fixture)
     }
 
     private static UserPasskeyInfo _Passkey(byte[] credential) =>
-        new(credential, [1, 2, 3], DateTimeOffset.UtcNow, 0, ["internal"], true, false, false, [4], [5]);
+        new(
+            credential,
+            [1, 2, 3],
+            new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            0,
+            ["internal"],
+            true,
+            false,
+            false,
+            [4],
+            [5]
+        );
 
     private static void _Success(IdentityResult result) =>
         result.Succeeded.Should().BeTrue(string.Join("; ", result.Errors.Select(x => $"{x.Code}: {x.Description}")));

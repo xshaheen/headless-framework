@@ -768,11 +768,13 @@ public sealed class InMemoryConsumerClientTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task should_wait_for_a_running_concurrent_handler_before_disposing()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task should_wait_for_a_running_handler_before_disposing(byte concurrency)
     {
-        // given a concurrent handler still running when the client is disposed
-        var client = new InMemoryConsumerClient(_queue, "drain-group", 2);
+        // given a handler still running when the client is disposed, on the listening loop or beside it
+        var client = new InMemoryConsumerClient(_queue, "drain-group", concurrency);
         await client.SubscribeAsync(["drain-messageName"], AbortToken);
 
         var logs = new ConcurrentQueue<LogMessageEventArgs>();

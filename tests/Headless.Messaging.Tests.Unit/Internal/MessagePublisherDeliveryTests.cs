@@ -1289,6 +1289,8 @@ public sealed class MessagePublisherDeliveryTests : TestBase
         public int SchedulerCalls { get; private set; }
         public bool IsSchedulerFull => false;
 
+        public long StartCommittedCapacityWait() => 0;
+
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {
             CommittedMessages.Add(message);

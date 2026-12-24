@@ -3,6 +3,7 @@
 using Headless.Dashboard;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Streaming;
@@ -50,6 +51,27 @@ public sealed class ChangeReaderTests : TestBase
         await FakeClock.AdvanceByAsync(_time, TimeSpan.FromSeconds(10), AbortToken);
         _store.ReadCount.Should().Be(readsAtStop);
         _store.StartCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task should_tell_modules_a_publish_reaches_a_stream_from_the_first_open_to_the_last_close()
+    {
+        await using var app = await StreamTestHost.StartDiagAsync(_time, _store, AbortToken);
+        using var client = app.GetTestClient();
+        var publisher = app.Services.GetRequiredService<IDashboardEventPublisher>();
+        DashboardEventPublisher.ReachesNoStream(publisher).Should().BeTrue();
+
+        var first = await SseStream.OpenAsync(client, StreamTestHost.StreamPath("diag.run"), AbortToken);
+        await using var second = await SseStream.OpenAsync(client, StreamTestHost.StreamPath("diag.run"), AbortToken);
+        DashboardEventPublisher.ReachesNoStream(publisher).Should().BeFalse();
+
+        await FakeClock.WithinAsync(_store.Started(1), AbortToken);
+        await first.DisposeAsync();
+        DashboardEventPublisher.ReachesNoStream(publisher).Should().BeFalse("the second stream is still open");
+
+        await second.DisposeAsync();
+        await FakeClock.WithinAsync(_store.Stopped(1), AbortToken);
+        DashboardEventPublisher.ReachesNoStream(publisher).Should().BeTrue();
     }
 
     [Fact]

@@ -1,7 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Asp.Versioning;
-using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -12,10 +10,10 @@ namespace Headless.OpenApi;
 /// descriptions.
 /// </summary>
 /// <remarks>
-/// An operation is deprecated when its endpoint carries <see cref="ObsoleteAttribute"/>, or when Asp.Versioning
-/// reports the described API version as deprecated. A parameter without a description takes the model-metadata
-/// description (<c>[Display(Description = ...)]</c>). The native generator already marks a parameter required from the
-/// same API Explorer flag, so this transformer leaves the parameter's required flag alone.
+/// An operation is deprecated when its endpoint carries <see cref="ObsoleteAttribute"/>. A parameter without a
+/// description takes the model-metadata description (<c>[Display(Description = ...)]</c>). The native generator already
+/// marks a parameter required from the same API Explorer flag, so this transformer leaves the parameter's required flag
+/// alone.
 /// </remarks>
 internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransformer
 {
@@ -27,7 +25,7 @@ internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransfor
     {
         var description = context.Description;
 
-        operation.Deprecated |= _IsDeprecated(description);
+        operation.Deprecated |= description.GetEndpointMetadata().OfType<ObsoleteAttribute>().Any();
 
         foreach (var parameter in operation.Parameters?.OfType<OpenApiParameter>() ?? [])
         {
@@ -44,27 +42,5 @@ internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransfor
         }
 
         return Task.CompletedTask;
-    }
-
-    private static bool _IsDeprecated(ApiDescription description)
-    {
-        var metadata = description.GetEndpointMetadata();
-
-        if (metadata.OfType<ObsoleteAttribute>().Any())
-        {
-            return true;
-        }
-
-        if (metadata.OfType<ApiVersionMetadata>().FirstOrDefault() is not { } versionMetadata)
-        {
-            return false;
-        }
-
-        var model = versionMetadata.Map(ApiVersionMapping.Explicit | ApiVersionMapping.Implicit);
-
-        // The versioned API Explorer records the version each description belongs to; without it, any deprecation counts.
-        return description.Properties.TryGetValue(typeof(ApiVersion), out var value) && value is ApiVersion version
-            ? model.DeprecatedApiVersions.Contains(version)
-            : model.DeprecatedApiVersions.Count > 0;
     }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using System.Runtime.ExceptionServices;
 using Headless.Caching;
 using Headless.Checks;
 using Headless.MultiTenancy;
@@ -32,6 +33,9 @@ public sealed class PermissionGrantStore(
     // so the lock decides ordering, never results. Static, so the store needs no disposal; distinct stores and keys
     // merely share the striped lock table.
     private static readonly KeyedAsyncLock _LoadLock = new();
+
+    /// <summary>How many times a write is planned when a concurrent writer changes its records mid-flight.</summary>
+    private const int _MaxSaveAttempts = 3;
 
     private static void _EnsureKey(string? providerName, string? providerKey, string? name = null)
     {
@@ -339,54 +343,7 @@ public sealed class PermissionGrantStore(
     {
         _EnsureKey(providerName, providerKey, name);
 
-        var tenantId = _WriteTenantId();
-
-        var permissionGrant = await _repository
-            .FindAsync(name, providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (permissionGrant is not null)
-        {
-            // Replace a denial with a grant; both writes commit together so the explicit state is never lost
-            if (!permissionGrant.IsGranted)
-            {
-                await _repository
-                    .SaveAsync(
-                        inserted:
-                        [
-                            new PermissionGrantRecord(
-                                guidGenerator.Create(),
-                                name,
-                                providerName,
-                                providerKey,
-                                isGranted: true,
-                                tenantId
-                            ),
-                        ],
-                        deleted: [permissionGrant],
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-        }
-        else
-        {
-            await _repository
-                .InsertAsync(
-                    new PermissionGrantRecord(
-                        guidGenerator.Create(),
-                        name,
-                        providerName,
-                        providerKey,
-                        isGranted: true,
-                        tenantId
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-
-        await _SyncCacheAfterWriteAsync([name], providerName, providerKey).ConfigureAwait(false);
+        await _SetAsync([name], providerName, providerKey, isGranted: true, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task GrantAsync(
@@ -398,18 +355,8 @@ public sealed class PermissionGrantStore(
     {
         var distinctNames = _EnsureBatch(names, providerName, providerKey);
 
-        await _SetCoreAsync(
-                unitOfWork: null,
-                distinctNames,
-                providerName,
-                providerKey,
-                isGranted: true,
-                _WriteTenantId(),
-                cancellationToken
-            )
+        await _SetAsync(distinctNames, providerName, providerKey, isGranted: true, cancellationToken)
             .ConfigureAwait(false);
-
-        await _SyncCacheAfterWriteAsync(distinctNames, providerName, providerKey).ConfigureAwait(false);
     }
 
     public async Task RevokeAsync(
@@ -421,55 +368,7 @@ public sealed class PermissionGrantStore(
     {
         _EnsureKey(providerName, providerKey, name);
 
-        var tenantId = _WriteTenantId();
-
-        var permissionGrant = await _repository
-            .FindAsync(name, providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (permissionGrant is not null)
-        {
-            // Replace a grant with an explicit denial; both writes commit together so the explicit state is never lost
-            if (permissionGrant.IsGranted)
-            {
-                await _repository
-                    .SaveAsync(
-                        inserted:
-                        [
-                            new PermissionGrantRecord(
-                                guidGenerator.Create(),
-                                name,
-                                providerName,
-                                providerKey,
-                                isGranted: false,
-                                permissionGrant.TenantId
-                            ),
-                        ],
-                        deleted: [permissionGrant],
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-        }
-        else
-        {
-            // Insert explicit denial
-            await _repository
-                .InsertAsync(
-                    new PermissionGrantRecord(
-                        guidGenerator.Create(),
-                        name,
-                        providerName,
-                        providerKey,
-                        isGranted: false,
-                        tenantId
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-
-        await _SyncCacheAfterWriteAsync([name], providerName, providerKey).ConfigureAwait(false);
+        await _SetAsync([name], providerName, providerKey, isGranted: false, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task RevokeAsync(
@@ -481,18 +380,8 @@ public sealed class PermissionGrantStore(
     {
         var distinctNames = _EnsureBatch(names, providerName, providerKey);
 
-        await _SetCoreAsync(
-                unitOfWork: null,
-                distinctNames,
-                providerName,
-                providerKey,
-                isGranted: false,
-                _WriteTenantId(),
-                cancellationToken
-            )
+        await _SetAsync(distinctNames, providerName, providerKey, isGranted: false, cancellationToken)
             .ConfigureAwait(false);
-
-        await _SyncCacheAfterWriteAsync(distinctNames, providerName, providerKey).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<string>> UnsetAsync(
@@ -691,7 +580,7 @@ public sealed class PermissionGrantStore(
         Argument.IsNotNull(unitOfWork);
         var distinctNames = _EnsureBatch(names, providerName, providerKey);
 
-        await _SetCoreAsync(
+        await _SetEnlistedAsync(
                 unitOfWork,
                 distinctNames,
                 providerName,
@@ -716,7 +605,7 @@ public sealed class PermissionGrantStore(
         Argument.IsNotNull(unitOfWork);
         var distinctNames = _EnsureBatch(names, providerName, providerKey);
 
-        await _SetCoreAsync(
+        await _SetEnlistedAsync(
                 unitOfWork,
                 distinctNames,
                 providerName,
@@ -954,18 +843,107 @@ public sealed class PermissionGrantStore(
     }
 
     /// <summary>
-    /// Writes <paramref name="isGranted" /> for every name: a record holding the opposite state is replaced (grants
-    /// are insert-only, so replacing is delete then insert), a name with no record gets one, and a name already in that
-    /// state is left alone. With a unit, every read and write runs inside its transaction; without one, every write
-    /// commits in a single repository transaction.
+    /// Writes <paramref name="isGranted" /> for every name in one repository transaction, then brings the cache to the
+    /// stored statuses. A concurrent writer that changed one of these records between the read and the write fails the
+    /// write; it is then planned again over the records that writer left, so the last writer wins.
     /// </summary>
-    /// <param name="newTenantId">
-    /// The tenant stamped on new records. A grant also stamps it on a replaced denial; a revoke keeps the replaced
-    /// grant's own tenant.
-    /// </param>
-    private async Task _SetCoreAsync(
-        IUnitOfWork? unitOfWork,
-        HashSet<string> distinctNames,
+    private async Task _SetAsync(
+        HashSet<string> names,
+        string providerName,
+        string providerKey,
+        bool isGranted,
+        CancellationToken cancellationToken
+    )
+    {
+        var tenantId = _WriteTenantId();
+
+        for (var attempt = 1; ; attempt++)
+        {
+            var existing = await _repository
+                .GetListAsync(names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            var readIds = existing.Select(x => x.Id).ToHashSet();
+            var changes = _PlanChanges(names, existing, providerName, providerKey, isGranted, tenantId);
+
+            try
+            {
+                // The replaced records and the new ones commit in one repository transaction: two commits could drop an
+                // explicit grant or denial when the second one fails.
+                if (changes.Replaced.Count > 0)
+                {
+                    await _repository
+                        .SaveAsync([.. changes.Replacements, .. changes.Added], changes.Replaced, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else if (changes.Added.Count > 0)
+                {
+                    await _repository.InsertManyAsync(changes.Added, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) when (attempt < _MaxSaveAttempts && !cancellationToken.IsCancellationRequested)
+            {
+                // Only a collision with another writer is worth planning again; any other failure against unchanged records
+                // is the caller's to see. A deadlock or serialization failure can be reported before the winner commits,
+                // so unchanged records do not rule that collision out. A unique violation is reported after the winner
+                // commits, so a real collision shows in the records.
+                var mayPrecedeTheWinner =
+                    RelationalFaults.IsConcurrencyConflict(exception) && !RelationalFaults.IsUniqueViolation(exception);
+
+                if (
+                    !mayPrecedeTheWinner
+                    && !await _HasChangedAsync(exception, names, providerName, providerKey, readIds, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                {
+                    throw;
+                }
+
+                continue;
+            }
+
+            await _SyncCacheAfterWriteAsync(names, providerName, providerKey).ConfigureAwait(false);
+
+            return;
+        }
+    }
+
+    /// <summary>
+    /// Reports whether another writer changed the records since <paramref name="readIds" /> were read. A failed read
+    /// surfaces <paramref name="writeFailure" />, which is the failure the caller can act on, unless the
+    /// caller cancelled.
+    /// </summary>
+    private async Task<bool> _HasChangedAsync(
+        Exception writeFailure,
+        HashSet<string> names,
+        string providerName,
+        string providerKey,
+        HashSet<Guid> readIds,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var current = await _repository
+                .GetListAsync(names, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+
+            return !current.Select(x => x.Id).ToHashSet().SetEquals(readIds);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            ExceptionDispatchInfo.Capture(writeFailure).Throw();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="isGranted" /> for every name inside the unit's transaction. A collision with a concurrent
+    /// writer aborts that transaction, so it is the unit owner's to run again.
+    /// </summary>
+    private async Task _SetEnlistedAsync(
+        IUnitOfWork unitOfWork,
+        HashSet<string> names,
         string providerName,
         string providerKey,
         bool isGranted,
@@ -973,72 +951,71 @@ public sealed class PermissionGrantStore(
         CancellationToken cancellationToken
     )
     {
-        var existGrantRecords = unitOfWork is null
-            ? await _repository
-                .GetListAsync(distinctNames, providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false)
-            : await _repository
-                .GetListEnlistedAsync(unitOfWork, distinctNames, providerName, providerKey, cancellationToken)
-                .ConfigureAwait(false);
+        var existing = await _repository
+            .GetListEnlistedAsync(unitOfWork, names, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
-        // A name that already has a record may hold the opposite state, so the record count alone cannot decide
-        // whether there is work to do — every name has to be classified.
-        var flippedRecords = existGrantRecords.Where(x => x.IsGranted != isGranted).ToList();
+        var changes = _PlanChanges(names, existing, providerName, providerKey, isGranted, newTenantId);
 
-        var replacements = flippedRecords.ConvertAll(x => new PermissionGrantRecord(
-            guidGenerator.Create(),
-            x.Name,
-            providerName,
-            providerKey,
-            isGranted,
-            isGranted ? newTenantId : x.TenantId
-        ));
-
-        if (unitOfWork is not null && flippedRecords.Count > 0)
+        if (changes.Replaced.Count > 0)
         {
             await _repository
-                .DeleteManyEnlistedAsync(unitOfWork, flippedRecords, cancellationToken)
+                .DeleteManyEnlistedAsync(unitOfWork, changes.Replaced, cancellationToken)
                 .ConfigureAwait(false);
             await _repository
-                .InsertManyEnlistedAsync(unitOfWork, replacements, cancellationToken)
+                .InsertManyEnlistedAsync(unitOfWork, changes.Replacements, cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        var newRecords = distinctNames
-            .Where(name => existGrantRecords.TrueForAll(x => !string.Equals(x.Name, name, StringComparison.Ordinal)))
-            .Select(name => new PermissionGrantRecord(
-                guidGenerator.Create(),
-                name,
-                providerName,
-                providerKey,
-                isGranted,
-                newTenantId
-            ))
-            .AsArray();
-
-        if (unitOfWork is null)
+        if (changes.Added.Count > 0)
         {
-            // Without a unit, the replaced records and the new ones commit in one repository transaction: two commits
-            // could drop an explicit grant or denial when the second one fails.
-            if (flippedRecords.Count > 0)
-            {
-                await _repository
-                    .SaveAsync([.. replacements, .. newRecords], flippedRecords, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else if (newRecords.Length > 0)
-            {
-                await _repository.InsertManyAsync(newRecords, cancellationToken).ConfigureAwait(false);
-            }
-
-            return;
-        }
-
-        if (newRecords.Length > 0)
-        {
-            await _repository.InsertManyEnlistedAsync(unitOfWork, newRecords, cancellationToken).ConfigureAwait(false);
+            await _repository
+                .InsertManyEnlistedAsync(unitOfWork, changes.Added, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
+
+    /// <summary>
+    /// Plans the writes that bring every name to <paramref name="isGranted" />: a record holding the opposite state is
+    /// replaced (grants are insert-only, so replacing is delete then insert), a name with no record gets one, and a name
+    /// already in that state is left alone.
+    /// </summary>
+    /// <param name="newTenantId">
+    /// The tenant stamped on new records. A grant also stamps it on a replaced denial; a revoke keeps the replaced
+    /// grant's own tenant.
+    /// </param>
+    private GrantChanges _PlanChanges(
+        HashSet<string> names,
+        List<PermissionGrantRecord> existing,
+        string providerName,
+        string providerKey,
+        bool isGranted,
+        string? newTenantId
+    )
+    {
+        // A name that already has a record may hold the opposite state, so the record count alone cannot decide
+        // whether there is work to do — every name has to be classified.
+        var replaced = existing.Where(x => x.IsGranted != isGranted).ToList();
+        var replacements = replaced.ConvertAll(x => create(x.Name, isGranted ? newTenantId : x.TenantId));
+        var added = names
+            .Except(existing.Select(x => x.Name), StringComparer.Ordinal)
+            .Select(name => create(name, newTenantId))
+            .ToList();
+
+        return new GrantChanges(replaced, replacements, added);
+
+        PermissionGrantRecord create(string name, string? tenantId) =>
+            new(guidGenerator.Create(), name, providerName, providerKey, isGranted, tenantId);
+    }
+
+    /// <param name="Replaced">The stored records of the opposite state, deleted before their replacements land.</param>
+    /// <param name="Replacements">One record per replaced one, in the requested state.</param>
+    /// <param name="Added">The records of names that had none.</param>
+    private readonly record struct GrantChanges(
+        List<PermissionGrantRecord> Replaced,
+        List<PermissionGrantRecord> Replacements,
+        List<PermissionGrantRecord> Added
+    );
 
     /// <summary>
     /// Brings the cache entries of <paramref name="names" /> to the statuses the repository holds after this write,

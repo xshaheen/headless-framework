@@ -137,7 +137,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
                             new JobKey("restart-failure"),
                             "first",
                             ct,
-                            due: DateTimeOffset.UtcNow.AddMinutes(-2)
+                            due: FixedInstants.LongPast
                         );
                         scheduler.Failures.Should().Be(0);
                     },
@@ -296,7 +296,7 @@ public abstract partial class JobsTransactionalKeyedConformanceTests<TFixture>
 
     private sealed class FastNodeClock : TimeProvider
     {
-        public DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UtcNow.AddHours(1);
+        public DateTimeOffset UtcNow { get; set; } = FixedInstants.FarFuture;
 
         public override DateTimeOffset GetUtcNow() => UtcNow;
     }

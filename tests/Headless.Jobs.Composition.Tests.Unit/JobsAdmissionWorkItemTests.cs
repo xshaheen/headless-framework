@@ -7,11 +7,13 @@ using Headless.Jobs.JobsThreadPool;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class JobsAdmissionWorkItemTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly JobExecutionState _Function = new() { FunctionName = "fn", JobId = Guid.NewGuid() };
 
     [Fact]
@@ -52,6 +54,7 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
         // given: a row this node claimed (Queued, owned, leased) and a pool a graceful stop is draining
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
         services.AddHeadlessJobs(options => options.DisableBackgroundServices());
         await using var provider = services.BuildServiceProvider();
         var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
@@ -61,8 +64,8 @@ public sealed class JobsAdmissionWorkItemTests : TestBase
             Id = Guid.NewGuid(),
             Function = "fn",
             Status = JobStatus.Queued,
-            Lease = TestLeases.Held(owner, DateTime.UtcNow.AddMinutes(5)),
-            ExecutionTime = DateTime.UtcNow,
+            Lease = TestLeases.Held(owner, _Now.AddMinutes(5)),
+            ExecutionTime = _Now.UtcDateTime,
         };
         await store.AddTimeJobsAsync([job], AbortToken);
         var claim = new JobExecutionState

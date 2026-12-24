@@ -49,7 +49,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Idle,
             owner,
             ct,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
 
         (await persistence.RequestTimeJobCancellationAsync(id, ct)).Should().BeTrue();
@@ -77,7 +77,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.InProgress,
             owner,
             ct,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
 
         (await persistence.RemoveTimeJobsAsync([id], ct)).Should().Be(1);
@@ -104,7 +104,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Queued,
             owner,
             ct,
-            lockedUntil: DateTime.UtcNow.AddMinutes(5)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
 
         (
@@ -192,7 +192,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.Idle,
             ownerId: null,
             ct,
-            executionTime: DateTime.UtcNow.AddMinutes(-1)
+            executionTime: FixedInstants.LongPastUtc
         );
 
         var first = (await persistence.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct))
@@ -206,7 +206,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
             id,
             first.Lease with
             {
-                ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+                ExpiresAt = FixedInstants.LongPast,
             },
             ct
         );
@@ -285,7 +285,7 @@ public abstract class JobsLeaseFencingConformanceTests<TFixture>(TFixture fixtur
         await fixture.SeedCronJobAsync(retryCron, name + "-retry", "* * * * *", NodeDeathPolicy.Retry, ct);
         await fixture.SeedCronJobAsync(failCron, name + "-fail", "* * * * *", NodeDeathPolicy.MarkFailed, ct);
 
-        var executionTime = DateTime.UtcNow.AddMinutes(-1);
+        var executionTime = FixedInstants.LongPastUtc;
         await fixture.SeedCronOccurrenceAsync(
             retried,
             retryCron,

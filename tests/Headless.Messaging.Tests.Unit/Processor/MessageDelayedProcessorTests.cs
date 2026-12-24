@@ -19,6 +19,8 @@ namespace Tests.Processor;
 
 public sealed class MessageDelayedProcessorTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     [Fact]
     public async Task should_preserve_callback_path_for_legacy_storage_provider()
     {
@@ -207,6 +209,7 @@ public sealed class MessageDelayedProcessorTests : TestBase
     public async Task should_claim_due_delayed_rows_when_far_future_hand_offs_outnumber_the_scheduler_capacity()
     {
         // given — a scheduler with room for two, and two committed publishes scheduled a week out
+        var clock = new FakeTimeProvider(_Now);
         var hostStorage = Substitute.For<IDataStorage>();
         await using var dispatcher = new Dispatcher(
             Substitute.For<ILogger<Dispatcher>>(),
@@ -214,7 +217,7 @@ public sealed class MessageDelayedProcessorTests : TestBase
             Options.Create(new MessagingOptions { EnablePublishParallelSend = false, SchedulerBatchSize = 2 }),
             Substitute.For<ISubscribeExecutor>(),
             hostStorage,
-            TimeProvider.System,
+            clock,
             new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>()
         );
         await dispatcher.StartAsync(AbortToken);
@@ -224,7 +227,7 @@ public sealed class MessageDelayedProcessorTests : TestBase
             for (var i = 0; i < 2; i++)
             {
                 var farFuture = _CreateDelayedMessage();
-                farFuture.ExpiresAt = DateTimeOffset.UtcNow.AddDays(7);
+                farFuture.ExpiresAt = clock.GetUtcNow().AddDays(7);
                 farFuture.Lease = default;
                 buffer.Add(unitOfWork, farFuture);
             }
@@ -236,7 +239,7 @@ public sealed class MessageDelayedProcessorTests : TestBase
         var storage = Substitute.For<IDataStorage, IDelayedMessageClaimStorage>();
         var claimStorage = (IDelayedMessageClaimStorage)storage;
         var due = _CreateDelayedMessage();
-        due.ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(90);
+        due.ExpiresAt = clock.GetUtcNow().AddSeconds(90);
         claimStorage
             .ClaimDelayedMessagesAsync(Arg.Any<CancellationToken>())
             .Returns(ValueTask.FromResult<IReadOnlyList<MediumMessage>>([due]));
@@ -392,8 +395,8 @@ public sealed class MessageDelayedProcessorTests : TestBase
             Origin = new Message(),
             Content = "{}",
             Lane = MessageLane.Bus,
-            ExpiresAt = DateTimeOffset.UtcNow.AddSeconds(30),
-            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddMinutes(5), null, 0),
+            ExpiresAt = _Now.AddSeconds(30),
+            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, _Now.AddMinutes(5), null, 0),
         };
     }
 }

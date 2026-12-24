@@ -388,7 +388,7 @@ public abstract partial class DataStorageTestsBase
             MessageLane.Bus,
             actor,
             "billing broker recovered",
-            DateTimeOffset.UtcNow
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)
         );
 
         // when: the receipt is recorded, recorded again, and then recorded under the same id for another outbox
@@ -613,7 +613,7 @@ public abstract partial class DataStorageTestsBase
     /// </remarks>
     private async Task<DateTimeOffset> _SeedMarkerBeforeNowAsync(bool published, params Guid[] storageIds)
     {
-        var past = DateTimeOffset.UtcNow.AddHours(-1);
+        var past = (await _StorageNowAsync()).AddHours(-1);
         var mark = new DateTimeOffset(past.Ticks - (past.Ticks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero);
         foreach (var storageId in storageIds)
         {
