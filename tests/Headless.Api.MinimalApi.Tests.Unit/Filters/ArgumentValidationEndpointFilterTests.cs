@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Globalization;
 using FluentValidation;
 using Headless.Api;
 using Headless.Primitives;
@@ -43,6 +44,53 @@ public sealed class ArgumentValidationEndpointFilterTests : TestBase
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("errors").TryGetProperty("name", out _).Should().BeTrue();
         body.GetProperty("errors").TryGetProperty("email", out _).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("group", "{", "?page=1")]
+    [InlineData("typed", "{", "?page=1")]
+    [InlineData("group", """{"name":"","email":"not-an-email"}""", "?page=abc")]
+    [InlineData("typed", """{"name":"","email":"not-an-email"}""", "?page=abc")]
+    public async Task should_leave_a_request_that_failed_to_bind_to_its_own_400(
+        string filter,
+        string body,
+        string query
+    )
+    {
+        // given: ThrowOnBadRequest is off, so ASP.NET Core runs the filters after the failure
+        await using var services = _CreateServices();
+        var endpoints = new TestEndpointRouteBuilder(services);
+        var handlerCalls = 0;
+        var group = endpoints.MapGroup("/api");
+
+        if (string.Equals(filter, "group", StringComparison.Ordinal))
+        {
+            group.ValidateArguments();
+        }
+
+        var endpoint = group.MapPost("/users", (ValidatorFilterTestRequest request, int page) =>
+        {
+            handlerCalls++;
+            return TypedResults.Ok(request.Name + page.ToString(CultureInfo.InvariantCulture));
+        });
+
+        if (string.Equals(filter, "typed", StringComparison.Ordinal))
+        {
+            endpoint.Validate<ValidatorFilterTestRequest>();
+        }
+
+        var httpContext = MinimalApiTestHost.CreatePostContext(services, body);
+        httpContext.Request.QueryString = new QueryString(query);
+
+        // when
+        await MinimalApiTestHost.SingleEndpoint(endpoints).RequestDelegate!(httpContext);
+
+        // then
+        handlerCalls.Should().Be(0);
+        httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+        httpContext.Response.Body.Position = 0;
+        using var reader = new StreamReader(httpContext.Response.Body, leaveOpen: true);
+        (await reader.ReadToEndAsync(AbortToken)).Should().NotContain("g:invalid_request_type");
     }
 
     [Fact]

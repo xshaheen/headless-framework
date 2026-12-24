@@ -24,6 +24,9 @@ namespace Headless.Api;
 /// the endpoint handler is never invoked. When no argument of type <typeparamref name="TRequest"/>
 /// is found in the invocation context, a 400 Bad Request is returned instead.
 /// </para>
+/// <para>
+/// A request that ASP.NET Core could not bind passes through, so the client gets the binding failure's own response.
+/// </para>
 /// <para>Register via <see cref="RouteBuilderExtensions.Validate{TArgument}"/>.</para>
 /// </remarks>
 [PublicAPI]
@@ -41,6 +44,11 @@ public sealed class MinimalApiValidatorFilter<TRequest> : IEndpointFilter
     /// </returns>
     public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
+        if (EndpointValidation.BindingFailed(context.HttpContext))
+        {
+            return await next(context).ConfigureAwait(false);
+        }
+
         var validators = context.HttpContext.RequestServices.GetService<IEnumerable<IValidator<TRequest>>>();
 
         if (validators is null)
