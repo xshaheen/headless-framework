@@ -553,6 +553,9 @@ public void should_bind_every_endpoint_as_declared()
 | A `required` nullable member of a form type | 400 when the field is missing | The nullable member without `required` |
 | A nullable or defaulted constructor parameter of a form type: `record Profile(string Name, string? Nickname)` | 400 when the field is missing | A nullable property: `record Profile(string Name) { public string? Nickname { get; init; } }` |
 | A nullable struct of several values in a form type: `Point? Location` | Always `null`, even when every field is sent | A class, or a non-nullable `Point` |
+| A form type, or the type of one of its members, that is an interface, is abstract, or has several public constructors | The whole form is `null`, without an error | A class with exactly one public constructor |
+
+A member of a form type is read from one field only when its type implements `IParsable<T>`. A type with nothing but a static `TryParse` is filled member by member there, so the rows above apply to its members too.
 
 A member of an `[AsParameters]` type of type `List<T>`, `IReadOnlyList<T>`, or `IReadOnlyCollection<T>` makes ASP.NET Core refuse to build its endpoints, so the assertion fails with ASP.NET Core's own exception, one member at a time. An `[AsParameters]` type whose constructor throws is reported as unchecked.
 

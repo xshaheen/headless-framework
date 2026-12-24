@@ -4,6 +4,7 @@ using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.Serialization;
 using AwesomeAssertions;
 using Headless.Api;
 using Headless.Checks;
@@ -50,7 +51,12 @@ namespace Headless.Testing.AspNetCore;
 ///   </description></item>
 ///   <item><description>
 ///     a nullable struct of several values in a form, such as <c>Point? Location</c>, which ASP.NET Core never fills, so it
-///     is always <see langword="null"/>.
+///     is always <see langword="null"/>;
+///   </description></item>
+///   <item><description>
+///     a form type, or the type of one of its members, that ASP.NET Core cannot create: an interface, an abstract class,
+///     or a type with several public constructors or none. The whole form then binds <see langword="null"/> without an
+///     error.
 ///   </description></item>
 /// </list>
 /// <para>
@@ -222,6 +228,12 @@ public static class EndpointBindingAssertions
 
         if (metadata.Any(static x => x is IFromFormMetadata))
         {
+            // Any TryParse makes the form parameter itself one value. Its members follow form mapping's own rules.
+            if (_IsSimple(type) || (type.IsArray && _IsSimple(type.GetElementType()!)))
+            {
+                yield break;
+            }
+
             foreach (var finding in _InspectForm(type, subject, []))
             {
                 yield return finding;
@@ -260,12 +272,12 @@ public static class EndpointBindingAssertions
         // A collection type may hold itself, so each one is unwrapped once.
         HashSet<Type> unwrapped = [];
 
-        while (!_IsSimple(type) && _ItemType(type) is { } item && unwrapped.Add(type))
+        while (!_IsFormValue(type) && _ItemType(type) is { } item && unwrapped.Add(type))
         {
             type = item;
         }
 
-        if (_IsSimple(type))
+        if (_IsFormValue(type))
         {
             yield break;
         }
@@ -282,7 +294,16 @@ public static class EndpointBindingAssertions
             yield break;
         }
 
-        var parameters = AsParametersMembers.IsConstructed(type) ? type.GetConstructors()[0].GetParameters() : [];
+        var constructors = type.GetConstructors();
+
+        if (type.IsAbstract || constructors.Length > 1 || (constructors.Length == 0 && !type.IsValueType))
+        {
+            yield return $"{subject} holds {_NameOf(type)}, which ASP.NET Core cannot create from a form, so the whole form binds "
+                + "null without an error. Declare a class with exactly one public constructor.";
+            yield break;
+        }
+
+        var parameters = constructors is [var constructor] ? constructor.GetParameters() : [];
 
         foreach (var parameter in parameters)
         {
@@ -306,6 +327,7 @@ public static class EndpointBindingAssertions
             // Binding treats a property that a constructor parameter initializes as that parameter.
             if (
                 !AsParametersMembers.IsSettable(property)
+                || property.IsDefined(typeof(IgnoreDataMemberAttribute), inherit: true)
                 || Array.Exists(parameters, x =>
                     string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)
                 )
@@ -388,7 +410,20 @@ public static class EndpointBindingAssertions
                 or FromKeyedServicesAttribute;
     }
 
-    // A type ASP.NET Core reads from one text value.
+    // A type form mapping reads from one field. Unlike a parameter's own binding, it finds a parser only through
+    // IParsable<T>, so a type with nothing but a static TryParse is filled member by member.
+    private static bool _IsFormValue(Type type)
+    {
+        type = Nullable.GetUnderlyingType(type) ?? type;
+
+        return type == typeof(Uri)
+            || type == typeof(IFormFile)
+            || type.IsEnum
+            || type.GetInterfaces()
+                .Any(static x => x.IsGenericType && x.GetGenericTypeDefinition() == typeof(IParsable<>));
+    }
+
+    // A type ASP.NET Core reads from one text value when a parameter or an [AsParameters] member has it.
     private static bool _IsSimple(Type type)
     {
         type = Nullable.GetUnderlyingType(type) ?? type;
@@ -427,14 +462,15 @@ public static class EndpointBindingAssertions
             return _NameOf(underlying) + "?";
         }
 
-        if (!type.IsGenericType)
+        // A type nested in a generic one is generic too, but its own name carries no arity.
+        var arity = type.Name.IndexOf('`', StringComparison.Ordinal);
+
+        if (arity < 0)
         {
             return type.Name;
         }
 
-        var name = type.Name.AsSpan(0, type.Name.IndexOf('`', StringComparison.Ordinal));
-
-        return $"{name}<{string.Join(", ", type.GetGenericArguments().Select(_NameOf))}>";
+        return $"{type.Name.AsSpan(0, arity)}<{string.Join(", ", type.GetGenericArguments().Select(_NameOf))}>";
     }
 
     private static string _Describe(Endpoint endpoint)
