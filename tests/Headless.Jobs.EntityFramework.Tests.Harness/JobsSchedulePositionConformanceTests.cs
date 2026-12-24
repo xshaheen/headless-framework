@@ -370,6 +370,40 @@ public abstract class JobsSchedulePositionConformanceTests<TFixture>(TFixture fi
         lease.ExpiresAt.Should().NotBeNull("the later claim owns the lease stamp");
     }
 
+    /// <summary>
+    /// Resuming a definition or editing its schedule stores the next occurrence ahead of its instant. The scheduler
+    /// must sleep toward that row: a claim made on sight would run the job early.
+    /// </summary>
+    [Fact]
+    public virtual async Task a_stored_occurrence_due_later_is_not_claimed_by_the_scheduler_poll()
+    {
+        var ct = AbortToken;
+        await using var host = await fixture.StartHostAsync("stored-future", ct);
+        var (cronId, seeded) = await _SeedAndReadCronAsync(
+            JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
+            nextDueOffsetSeconds: 600,
+            cancellationToken: ct
+        );
+        var occurrenceId = Guid.NewGuid();
+        await fixture.SeedCronOccurrenceAsync(
+            occurrenceId,
+            cronId,
+            (int)JobStatus.Idle,
+            ownerId: null,
+            NodeDeathPolicy.Retry,
+            lockedUntil: null,
+            seeded.NextDueUtc,
+            ct
+        );
+
+        var (wake, functions) = await host.Services.GetRequiredService<IInternalJobManager>().GetNextJobs(ct);
+
+        functions.Should().BeEmpty();
+        wake.WakeAtStoreUtc.Should().NotBeNull();
+        wake.Remaining.Should().BeGreaterThan(TimeSpan.FromMinutes(9));
+        (await fixture.ReadCronOccurrenceAsync(occurrenceId, ct)).Should().Be(((int)JobStatus.Idle, (string?)null));
+    }
+
     [Fact]
     public virtual Task concurrent_materializations_commit_one_position_and_one_occurrence() =>
         _RunWithCronAsync(
