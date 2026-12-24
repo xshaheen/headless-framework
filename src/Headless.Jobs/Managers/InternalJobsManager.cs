@@ -233,7 +233,6 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         }
 
         DateTime? wakeAtStoreUtc = null;
-        var includeCron = false;
         var includeTimeJobs = false;
 
         if (cronTime is null && timeJobTime is not null)
@@ -243,7 +242,6 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         }
         else if (timeJobTime is null && cronTime is not null)
         {
-            includeCron = true;
             wakeAtStoreUtc = _NotBefore(cronTime.Value, storeUtcNow);
         }
         else if (cronTime is not null && timeJobTime is not null)
@@ -272,13 +270,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
             if (cronSecond == timeSecond)
             {
-                includeCron = true;
                 includeTimeJobs = true;
                 wakeAtStoreUtc = cronWake < timeJobWake ? cronWake : timeJobWake;
             }
             else if (cronWake < timeJobWake)
             {
-                includeCron = true;
                 wakeAtStoreUtc = cronWake;
             }
             else
@@ -303,9 +299,16 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // arbitration above may only pick the wake instant — it must never drop an advanced group. A discarded
         // group's occurrences are never materialized, and nothing re-derives an instant the watermark has passed.
         // Time jobs carry no such commitment: excluding them merely defers them to the next wake's read.
-        if (minCronGroup is { Items.Length: > 0 })
+        // An advanced group is always due, but a group can also carry an occurrence stored ahead of its instant (a
+        // resume or a schedule edit writes one). Claiming that on sight would dispatch the run early, so until the store
+        // clock reaches it the group only supplies the wake. With no anchor there is nothing to measure against, and
+        // refusing would re-poll without a delay, so the group is claimed.
+        var cronItemsDue =
+            minCronGroup is { Items.Length: > 0 } cronGroup
+            && (storeUtcNow is not { } cronAnchor || cronGroup.Key <= cronAnchor);
+
+        if (cronItemsDue)
         {
-            includeCron = true;
             // Materialization is the authoritative store-time due decision. A lagging node clock must not make the
             // scheduler sleep after the store has committed and claimed a due occurrence; its lease is already live.
             // Waking at the anchor itself is a zero remaining; with no anchor the schedule reports zero anyway.
@@ -316,7 +319,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             deadlinePeek.HasDueExpired
             || (deadlineTime is { } dt && (storeUtcNow is not { } dlAnchor || dt <= dlAnchor));
 
-        if (!includeCron && !includeTimeJobs && wakeAtStoreUtc is null && !deadlinesDue)
+        if (!includeTimeJobs && wakeAtStoreUtc is null && !deadlinesDue)
         {
             return (new JobsWakeSchedule(storeUtcNow, WakeAtStoreUtc: null), []);
         }
@@ -327,12 +330,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         JobExecutionState[] timeFunctions = [];
         JobExecutionState[] deadlineFunctions = [];
 
-        // A group with no items means the earliest projection is not due yet (or this node lost every advance race):
-        // it still carries the wake instant, but there is nothing to claim, so skip the provider round trip.
-        if (includeCron && minCronGroup is { Items.Length: > 0 })
+        // A group that is not due, or has no items (this node lost every advance race), still carries the wake instant,
+        // but there is nothing to claim, so skip the provider round trip.
+        if (cronItemsDue)
         {
             cronFunctions = await _QueueNextCronJobsAsync(
-                    (minCronGroup.Value.Key, minCronGroup.Value.Items),
+                    (minCronGroup!.Value.Key, minCronGroup.Value.Items),
                     cancellationToken
                 )
                 .ConfigureAwait(false);
