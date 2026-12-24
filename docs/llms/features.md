@@ -192,7 +192,7 @@ public sealed class ReloadTenantFeatures(TenantFeatureCache cache) : IConsume<Fe
 - An empty dictionary writes and publishes nothing.
 - Atomicity holds per provider. When several registered providers share `providerName`, each writes the batch in its own transaction.
 - The stores open their own connection and transaction. An `IFeatureManager` write does not join a unit of work you have open, and rolling that unit back does not undo it. Use `unit.Features` for that.
-- When a concurrent writer inserts or deletes one of the batch's rows between the store's read and its save, the store reads again and retries, up to three attempts. The last writer wins.
+- When a concurrent writer inserts or deletes one of the batch's rows between the store's read and its save, or the save loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins.
 
 ### Editing a group with optimistic concurrency
 
@@ -259,6 +259,10 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **Replacing `IFeatureManager`.** `unit.Features` keeps using the framework's implementation.
 
 **Verify:** in a test, throw after `unit.Features.SetForTenantAsync(...)` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
+
+### Definition validation
+
+A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, failing fast on a duplicate feature or group name.
 
 ### Definition seeding
 

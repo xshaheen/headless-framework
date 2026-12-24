@@ -104,7 +104,7 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 - A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, JsonConstants.DefaultStorageJsonOptions)`.
 - Clearing a value removes only the row stored under the exact key the provider resolves, not the setting under every key of that provider.
 - When the value written equals what the next provider below supplies, the manager stores nothing, so the setting keeps inheriting. A write for a named user from host scope compares against the user's tenant chain when an `IUserTenantResolver` is registered. Without one, it skips the comparison and stores the value. To clear such a value without a resolver, write inside the user's tenant.
-- When a concurrent writer inserts or deletes one of the batch's rows during the write, the store reads again and retries, up to three attempts. The last writer wins.
+- When a concurrent writer inserts or deletes one of the batch's rows during the write, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins.
 
 Scoped helpers on `ISettingManager`:
 
