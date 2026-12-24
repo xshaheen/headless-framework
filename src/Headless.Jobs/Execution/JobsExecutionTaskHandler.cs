@@ -1678,7 +1678,7 @@ internal sealed class JobsExecutionTaskHandler
                                         _ = await Task.WhenAny(
                                                 attemptTask,
                                                 Task.Delay(
-                                                    TimeSpan.FromMilliseconds(25),
+                                                    TimeSpan.FromMilliseconds(50),
                                                     TimeProvider.System,
                                                     CancellationToken.None
                                                 )

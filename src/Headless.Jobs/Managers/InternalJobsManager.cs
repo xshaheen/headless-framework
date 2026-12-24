@@ -1506,20 +1506,11 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             {
                 if (!isCompletion)
                 {
-                    try
-                    {
-                        await notificationHubSender.CanceledJobNotifyAsync(context.JobId).ConfigureAwait(false);
-                    }
-                    catch (Exception notifyException) when (notifyException is not OperationCanceledException)
-                    {
-                        // The terminal status already committed in the store; a dashboard push failure must not
-                        // trigger a retry of the committed reschedule write.
-                        logger.LogWarning(
-                            notifyException,
-                            "Dashboard notification failed after rescheduling cancelled job {JobId}.",
+                    await _NotifyBestEffortAsync(
+                            () => notificationHubSender.CanceledJobNotifyAsync(context.JobId),
                             context.JobId
-                        );
-                    }
+                        )
+                        .ConfigureAwait(false);
 
                     await _ReconcileAfterTerminalSettlementAsync(
                             context.JobId,
@@ -1538,23 +1529,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
                 if (!isCompletion)
                 {
-                    try
-                    {
-                        // The row left InProgress and the node stays up, so an open dashboard must refresh now, not after the wait.
-                        await notificationHubSender
-                            .UpdateTimeJobFromExecutionState<TTimeJob>(context)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception notifyException) when (notifyException is not OperationCanceledException)
-                    {
-                        // The reschedule already committed in the store; a dashboard push failure must not fail the
-                        // committed write or cause the caller to retry against an already-released row.
-                        logger.LogWarning(
-                            notifyException,
-                            "Dashboard notification failed after rescheduling job {JobId}.",
+                    // The row left InProgress and the node stays up, so an open dashboard must refresh now, not after the wait.
+                    await _NotifyBestEffortAsync(
+                            () => notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(context),
                             context.JobId
-                        );
-                    }
+                        )
+                        .ConfigureAwait(false);
                 }
             }
         }
