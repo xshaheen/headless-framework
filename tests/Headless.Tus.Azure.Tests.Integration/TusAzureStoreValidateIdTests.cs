@@ -54,7 +54,9 @@ public sealed class TusAzureStoreValidateIdTests : TestBase
             ("SetUploadLengthAsync", (store, ct) => store.SetUploadLengthAsync(_InvalidFileId, 100, ct)),
             ("GetFileAsync", async (store, ct) => _ = await store.GetFileAsync(_InvalidFileId, ct)),
             ("DeleteFileAsync", (store, ct) => store.DeleteFileAsync(_InvalidFileId, ct)),
-            ("SetExpirationAsync", (store, ct) => store.SetExpirationAsync(_InvalidFileId, DateTimeOffset.UtcNow, ct)),
+            ("SetExpirationAsync", (store, ct) =>
+                store.SetExpirationAsync(_InvalidFileId, DateTimeOffset.UnixEpoch, ct)
+            ),
             ("GetExpirationAsync", async (store, ct) => _ = await store.GetExpirationAsync(_InvalidFileId, ct)),
             ("GetUploadConcatAsync", async (store, ct) => _ = await store.GetUploadConcatAsync(_InvalidFileId, ct)),
             (

@@ -140,15 +140,3 @@ wall-clock 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotChangeCon
 create-timer 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotHostedServiceTests.cs
 wall-clock 2 tests/Headless.Sql.Sqlite.Tests.Integration/SqliteDialectTests.cs
 wall-clock 2 tests/Headless.Sql.Tests.Harness/SqlDialectConformanceTests.cs
-wall-clock 4 tests/Headless.Tus.Azure.Tests.Integration/Concurrency/ConcurrentWriteFencingTests.cs
-wall-clock 2 tests/Headless.Tus.Azure.Tests.Integration/Concurrency/RequestMemoFencingTests.cs
-wall-clock 1 tests/Headless.Tus.Azure.Tests.Integration/TusAzureStoreTests.cs
-wall-clock 1 tests/Headless.Tus.Azure.Tests.Integration/TusAzureStoreValidateIdTests.cs
-wall-clock 1 tests/Headless.Tus.S3.Tests.Integration/Concurrency/CompletionSweepRaceTests.cs
-wall-clock 1 tests/Headless.Tus.S3.Tests.Integration/Flows/CorruptStateSweepTests.cs
-wall-clock 6 tests/Headless.Tus.S3.Tests.Integration/Flows/ExpirationSweepTests.cs
-wall-clock 1 tests/Headless.Tus.S3.Tests.Integration/RequestCounts/SweepRequestCountTests.cs
-wall-clock 4 tests/Headless.Tus.S3.Tests.Integration/Store/TusS3StoreTests.cs
-wall-clock 12 tests/Headless.Tus.Tests.Harness/TusExpirationConformanceTestsBase.cs
-wall-clock 4 tests/Headless.Tus.Tests.Harness/TusStoreConformanceTestsBase.cs
-wall-clock 2 tests/Headless.Tus.Tests.Unit/Azure/TusAzureFileTests.cs

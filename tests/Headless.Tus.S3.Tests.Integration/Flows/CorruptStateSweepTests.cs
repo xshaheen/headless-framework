@@ -45,7 +45,7 @@ public abstract class CorruptStateSweepTestsBase(IS3TestBackend backend) : TestB
     public virtual async Task should_remove_an_expired_upload_beside_one_whose_state_cannot_be_parsed(string content)
     {
         // given - two expired uploads, one of whose state objects no longer parses
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider();
         var store = new TusS3Store(_client.S3, _options, loggerFactory: LoggerFactory, timeProvider: clock);
         var unreadable = await store.CreateFileAsync(1000, metadata: null, AbortToken);
         var expired = await store.CreateFileAsync(1000, metadata: null, AbortToken);

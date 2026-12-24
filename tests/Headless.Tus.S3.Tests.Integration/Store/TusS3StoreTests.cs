@@ -25,6 +25,9 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
     // 10,000 parts less four claim windows of 64 at the defaults.
     private const long _DefaultPartBudget = 9_744;
 
+    // Carries a fraction of a second, so an expiry the store truncates to whole seconds does not compare equal.
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, 123, TimeSpan.Zero);
+
     private readonly S3TestClient _client = backend.CreateClient();
 
     private readonly TusS3StoreOptions _options = new() { Bucket = TusS3StoreFactory.Bucket, Prefix = "s3-store/" };
@@ -114,7 +117,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         (await _store.GetUploadConcatAsync(fileId, AbortToken)).Should().BeNull();
 
         // and a completed upload keeps no expiry
-        await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-5), AbortToken);
+        await _store.SetExpirationAsync(fileId, new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), AbortToken);
         (await _store.GetExpirationAsync(fileId, AbortToken)).Should().BeNull();
     }
 
@@ -189,7 +192,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
             await _store.AppendDataAsync(fileId, body, AbortToken);
         }
 
-        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expires = _FarFuture;
         await _store.SetExpirationAsync(fileId, expires, AbortToken);
         var finishedObjectPath = "/" + _raw.Keys.FinishedObject(fileId);
         _client.Gate.FailWhen(request =>
@@ -233,7 +236,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
     public virtual async Task should_report_an_upload_gone_once_its_multipart_upload_outlives_the_abort_window()
     {
         // given - a provider that aborts incomplete multipart uploads after seven days
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider();
         var options = new TusS3StoreOptions
         {
             Bucket = _options.Bucket,
@@ -299,7 +302,7 @@ public abstract class TusS3StoreTestsBase(IS3TestBackend backend) : TestBase
         await otherClient.Gate.WaitForArrivalAsync(AbortToken);
 
         // when - another request writes first, then the held writer proceeds with its old ETag
-        var expires = DateTimeOffset.UtcNow.AddMinutes(30);
+        var expires = _FarFuture;
         await _store.SetExpirationAsync(fileId, expires, AbortToken);
         otherClient.Gate.Disarm();
         otherClient.Gate.ReleaseOne();
