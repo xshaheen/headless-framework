@@ -95,6 +95,7 @@ Scheduling flattens the resolved policy into the row's durable `Retries` and `Re
 - **The budget survives crashes.** `RetryCount` is persisted before each wait, so a run resumed after a crash continues from the spent budget. `JobContext.RetryCount` reports it.
 - **Each attempt has its own DI scope.** An attempt ends only when its scope disposes. A scoped service whose `DisposeAsync` throws, such as a unit of work that flushes on dispose, fails the attempt, and the policy retries it, so the handler can run again after it returned.
 - **Fail rules end the run.** A failure a fail rule matches ends the run `Failed` without its remaining retries. A `FailWhen` predicate that throws counts as a match and is logged.
+- **An unreadable stored argument ends the run.** When the stored argument cannot be deserialized (malformed or incompatible JSON, a missing or corrupt GZip payload), the run ends `Failed` without its remaining retries, because every attempt would read the same bytes. Fix the contract or the stored argument, then requeue the run. An exception that carries the deserialization failure as a cause counts too. A `JsonException` your handler throws on its own data, and a failure to read the row, are ordinary failures and keep their retries.
 - **A failed retry write is lease loss.** If the write that charges a failed attempt matches no row, the run stops as lease loss and the row is left for reclaim.
 
 ## Cancellation and exceptions
@@ -215,7 +216,7 @@ builder.Services.AddHeadlessJobs(options =>
 });
 ```
 
-- `OnExhausted` runs once, in a fresh DI scope, after the run's owned transition to `Failed`: when the budget ran out, a fail rule matched, or crash recovery found the budget spent.
+- `OnExhausted` runs once, in a fresh DI scope, after the run's owned transition to `Failed`: when the budget ran out, a fail rule matched, the stored argument could not be deserialized, or crash recovery found the budget spent.
 - It does not run for `TerminateExecutionException`, for lease loss, or when another node already wrote the terminal status.
 - `OnExhaustedTimeout` bounds it on the system clock, so a test host whose `TimeProvider` never advances still cuts off a hung callback. A timeout or a callback exception is logged and contained.
 

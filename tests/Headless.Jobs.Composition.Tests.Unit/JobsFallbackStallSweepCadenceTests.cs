@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Time.Testing;
+using NSubstitute.ExceptionExtensions;
 
 namespace Tests;
 
@@ -265,6 +266,47 @@ public sealed class JobsFallbackStallSweepCadenceTests : TestBase
                 );
             await manager.Received(1).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
             await manager.Received(1).RunTimedOutTickers(Arg.Any<CancellationToken>());
+        }
+        finally
+        {
+            await harness.Service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_still_run_the_purges_and_timed_out_work_when_the_expired_key_cleanup_fails(
+        bool reservationsFail
+    )
+    {
+        // given: every pass fails to delete expired keys, on either of the two stores the cleanup sweeps
+        var manager = _Manager(drainingPasses: 0);
+        var failure = new TimeoutException("key store is busy");
+        if (reservationsFail)
+        {
+            manager.DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+        else
+        {
+            manager.SweepExpiredSignalKeysAsync(Arg.Any<CancellationToken>()).ThrowsAsync(failure);
+        }
+
+        var clock = new TimerSignalingFakeTimeProvider();
+        await using var harness = _Service(manager, clock);
+        await harness.Service.StartAsync(AbortToken);
+
+        try
+        {
+            // when
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+            clock.Advance(_period);
+            (await clock.WaitForTimerAsync(AbortToken)).Should().Be(_period);
+
+            // then
+            await manager.Received(2).DeleteExpiredIdempotencyReservationsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(2).PurgeExpiredWorkflowsAsync(Arg.Any<CancellationToken>());
+            await manager.Received(2).RunTimedOutTickers(Arg.Any<CancellationToken>());
         }
         finally
         {

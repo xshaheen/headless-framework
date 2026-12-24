@@ -2075,7 +2075,21 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                     .GetTimeJobRequestAsync(jobId, cancellationToken: cancellationToken)
                     .ConfigureAwait(false);
 
-        return request == null ? default : JobsHelper.ReadJobRequest<T>(request, serializationOptions);
+        if (request == null)
+        {
+            return default;
+        }
+
+        try
+        {
+            return JobsHelper.ReadJobRequest<T>(request, serializationOptions);
+        }
+        catch (Exception exception)
+        {
+            // Only the decode is covered: the stored bytes read the same on every attempt, while a store fault passes.
+            context.AttemptState?.RecordUnreadableRequest(exception);
+            throw;
+        }
     }
 
     public async Task<CronFingerprintSweepResult> RebaseStaleFingerprintsAsync(
