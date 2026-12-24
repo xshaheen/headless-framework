@@ -150,6 +150,51 @@ public sealed class EgyptianNationalIdValidatorTests
         governorate.Should().Be("بورسعيد");
     }
 
+    [Theory]
+    [InlineData("01", "القاهرة")]
+    [InlineData("02", "الإسكندرية")]
+    [InlineData("03", "بورسعيد")]
+    [InlineData("04", "السويس")]
+    [InlineData("11", "دمياط")]
+    [InlineData("12", "الدقهلية")]
+    [InlineData("13", "الشرقية")]
+    [InlineData("14", "القليوبية")]
+    [InlineData("15", "كفر الشيخ")]
+    [InlineData("16", "الغربية")]
+    [InlineData("17", "المنوفية")]
+    [InlineData("18", "البحيرة")]
+    [InlineData("19", "الإسماعيلية")]
+    [InlineData("21", "الجيزة")]
+    [InlineData("22", "بني سويف")]
+    [InlineData("23", "الفيوم")]
+    [InlineData("24", "المنيا")]
+    [InlineData("25", "أسيوط")]
+    [InlineData("26", "سوهاج")]
+    [InlineData("27", "قنا")]
+    [InlineData("28", "أسوان")]
+    [InlineData("29", "الأقصر")]
+    [InlineData("31", "البحر الأحمر")]
+    [InlineData("32", "الوادي الجديد")]
+    [InlineData("33", "مطروح")]
+    [InlineData("34", "شمال سيناء")]
+    [InlineData("35", "جنوب سيناء")]
+    [InlineData("88", "N/A")]
+    public void should_accept_every_official_governorate_code(string code, string expectedName)
+    {
+        // when
+        var result = EgyptianNationalIdValidator.TryParse(
+            $"2900101{code}12345",
+            out _,
+            out _,
+            out _,
+            out var governorate
+        );
+
+        // then - a missing or misspelled code would refuse every citizen born in that governorate
+        result.Should().BeTrue();
+        governorate.Should().Be(expectedName);
+    }
+
     [Fact]
     public void should_return_false_from_try_parse_for_invalid()
     {

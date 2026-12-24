@@ -162,7 +162,7 @@ public sealed class DateTimeOffsetExtensionsTests
     public void should_remove_sub_millisecond_precision_when_truncate_to_milliseconds()
     {
         // given
-        var dateTimeOffset = new DateTimeOffset(2021, 6, 15, 14, 30, 45, 123, _Offset);
+        var dateTimeOffset = new DateTimeOffset(2021, 6, 15, 14, 30, 45, 123, _Offset).AddTicks(4567);
 
         // when
         var result = dateTimeOffset.TruncateToMilliseconds();

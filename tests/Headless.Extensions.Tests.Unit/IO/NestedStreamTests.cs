@@ -245,6 +245,18 @@ public sealed class NestedStreamTests : TestBase
     }
 
     [Fact]
+    public void seek_before_the_slice_start_throws_when_the_underlying_stream_could_go_there()
+    {
+        _underlyingStream.Position = 3;
+        _stream = _underlyingStream.ReadSlice(5);
+
+        var act = () => _stream.Seek(-1, SeekOrigin.Begin);
+
+        act.Should().Throw<IOException>();
+        _underlyingStream.Position.Should().Be(3);
+    }
+
+    [Fact]
     public void seek_end()
     {
         _stream.Position.Should().Be(0);
@@ -393,6 +405,14 @@ public sealed class NestedStreamTests : TestBase
     }
 
     [Fact]
+    public void read_array_beyond_end_of_stream_returns_zero()
+    {
+        _stream.Seek(1, SeekOrigin.End);
+
+        _stream.Read(new byte[5], 0, 5).Should().Be(0);
+    }
+
+    [Fact]
     public void read_empty_returns_zero()
     {
         _stream.Read([], 0, 0).Should().Be(0);
@@ -487,5 +507,17 @@ public sealed class NestedStreamTests : TestBase
 
         var act = () => _stream.ReadAsync([], 0, 0, AbortToken);
         await act.Should().ThrowAsync<ObjectDisposedException>();
+    }
+
+    [Fact]
+    public async Task span_and_memory_reads_throw_if_disposed()
+    {
+        await _stream.DisposeAsync();
+
+        var readSpan = () => _stream.Read(new byte[1].AsSpan());
+        var readMemory = async () => await _stream.ReadAsync(new byte[1].AsMemory(), AbortToken);
+
+        readSpan.Should().Throw<ObjectDisposedException>();
+        await readMemory.Should().ThrowAsync<ObjectDisposedException>();
     }
 }

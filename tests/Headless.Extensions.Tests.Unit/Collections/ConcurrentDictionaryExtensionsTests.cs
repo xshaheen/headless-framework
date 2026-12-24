@@ -18,4 +18,14 @@ public sealed class ConcurrentDictionaryExtensionsTests
         // then
         result.Should().Be(0);
     }
+
+    [Fact]
+    public void should_return_the_value_if_key_exists_when_get_or_default()
+    {
+        // given
+        var dictionary = new ConcurrentDictionary<string, int>(StringComparer.Ordinal) { ["key"] = 42 };
+
+        // when & then
+        dictionary.GetOrDefault("key").Should().Be(42);
+    }
 }

@@ -54,4 +54,17 @@ public sealed class IsBitwiseEqualToTests
         var action = () => Argument.IsBitwiseEqualTo(id, Guid.NewGuid());
         action.Should().ThrowExactly<ArgumentException>();
     }
+
+    [Fact]
+    public void should_throw_when_is_bitwise_equal_to_only_one_half_of_a_16_byte_value_matches()
+    {
+        var value = new Int128(upper: 1, lower: 2);
+
+        ((Action)(() => Argument.IsBitwiseEqualTo(value, new Int128(upper: 1, lower: 3))))
+            .Should()
+            .ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.IsBitwiseEqualTo(value, new Int128(upper: 3, lower: 2))))
+            .Should()
+            .ThrowExactly<ArgumentException>();
+    }
 }

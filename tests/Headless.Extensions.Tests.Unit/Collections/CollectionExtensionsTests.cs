@@ -9,10 +9,10 @@ public sealed class CollectionExtensionsTests
     {
         List<int> collection = [4, 5, 6];
 
-        collection.AddIfNotContains(x => x == 5, () => 5);
+        collection.AddIfNotContains(x => x == 5, () => 5).Should().BeFalse();
         collection.Should().HaveCount(3);
 
-        collection.AddIfNotContains(x => x == 42, () => 42);
+        collection.AddIfNotContains(x => x == 42, () => 42).Should().BeTrue();
         collection.Should().HaveCount(4);
 
         collection.AddIfNotContains(x => x < 8, () => 8);

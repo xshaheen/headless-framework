@@ -68,9 +68,11 @@ public sealed class FloatingPointSpecialValuesTests
         _AssertThrowsOutOfRange(() => Argument.IsPositive(0));
         _AssertThrowsOutOfRange(() => Argument.IsPositive(0.0));
         _AssertThrowsOutOfRange(() => Argument.IsPositive(0.0f));
+        _AssertThrowsOutOfRange(() => Argument.IsPositive(TimeSpan.Zero));
         _AssertThrowsOutOfRange(() => Argument.IsNegative(0));
         _AssertThrowsOutOfRange(() => Argument.IsNegative(0.0));
         _AssertThrowsOutOfRange(() => Argument.IsNegative(0.0f));
+        _AssertThrowsOutOfRange(() => Argument.IsNegative(TimeSpan.Zero));
     }
 
     [Fact]
@@ -79,9 +81,11 @@ public sealed class FloatingPointSpecialValuesTests
         Argument.IsPositiveOrZero(0).Should().Be(0);
         Argument.IsPositiveOrZero(0.0).Should().Be(0.0);
         Argument.IsPositiveOrZero(0.0f).Should().Be(0.0f);
+        Argument.IsPositiveOrZero(TimeSpan.Zero).Should().Be(TimeSpan.Zero);
         Argument.IsNegativeOrZero(0).Should().Be(0);
         Argument.IsNegativeOrZero(0.0).Should().Be(0.0);
         Argument.IsNegativeOrZero(0.0f).Should().Be(0.0f);
+        Argument.IsNegativeOrZero(TimeSpan.Zero).Should().Be(TimeSpan.Zero);
     }
 
     private static void _AssertThrowsOutOfRange(Action action) =>

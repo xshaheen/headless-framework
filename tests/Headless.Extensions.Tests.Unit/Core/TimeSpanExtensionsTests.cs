@@ -176,6 +176,34 @@ public sealed class TimeSpanExtensionsTests : TestBase
     }
 
     [Fact]
+    public void should_never_cancel_when_nullable_to_cancellation_token_source_negative()
+    {
+        // given
+        TimeSpan? timeout = TimeSpan.FromMinutes(-5);
+
+        // when
+        using var cts = timeout.ToCancellationTokenSource();
+
+        // then
+        cts.IsCancellationRequested.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task should_cancel_after_the_timeout_when_nullable_to_cancellation_token_source_positive()
+    {
+        // given
+        TimeSpan? timeout = TimeSpan.FromMilliseconds(1);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // when
+        using var cts = timeout.ToCancellationTokenSource();
+        await using var registration = cts.Token.Register(cancelled.SetResult);
+
+        // then
+        await cancelled.Task.Bounded();
+    }
+
+    [Fact]
     public void should_return_non_cancelled_when_nullable_to_cancellation_token_source_null()
     {
         // given

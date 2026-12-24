@@ -198,4 +198,72 @@ public sealed class DebounceExtensionsTests : TestBase
         // then
         act.Should().Throw<ArgumentNullException>();
     }
+
+    [Fact]
+    public void debounce_with_arguments_rejects_a_null_action()
+    {
+        // given
+        var interval = TimeSpan.FromMilliseconds(100);
+
+        // when
+        var one = () => ((Action<int>)null!).Debounce(interval);
+        var two = () => ((Action<int, int>)null!).Debounce(interval);
+        var three = () => ((Action<int, int, int>)null!).Debounce(interval);
+        var four = () => ((Action<int, int, int, int>)null!).Debounce(interval);
+
+        // then — the timer callback would otherwise swallow the failure, and the action would silently never run
+        one.Should().Throw<ArgumentNullException>();
+        two.Should().Throw<ArgumentNullException>();
+        three.Should().Throw<ArgumentNullException>();
+        four.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void debounce_with_arguments_rejects_a_zero_interval()
+    {
+        // given
+        Action<int> one = _ => { };
+        Action<int, int> two = (_, _) => { };
+        Action<int, int, int> three = (_, _, _) => { };
+        Action<int, int, int, int> four = (_, _, _, _) => { };
+
+        // when
+        var debounceOne = () => one.Debounce(TimeSpan.Zero);
+        var debounceTwo = () => two.Debounce(TimeSpan.Zero);
+        var debounceThree = () => three.Debounce(TimeSpan.Zero);
+        var debounceFour = () => four.Debounce(TimeSpan.Zero);
+
+        // then
+        debounceOne.Should().Throw<ArgumentOutOfRangeException>();
+        debounceTwo.Should().Throw<ArgumentOutOfRangeException>();
+        debounceThree.Should().Throw<ArgumentOutOfRangeException>();
+        debounceFour.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void debounce_passes_the_latest_arguments_in_order_for_every_overload()
+    {
+        // given
+        var clock = new FakeTimeProvider();
+        var interval = TimeSpan.FromMilliseconds(100);
+        var calls = new List<string>();
+        Action<int, int> two = (a, b) => calls.Add($"{a}{b}");
+        Action<int, int, int> three = (a, b, c) => calls.Add($"{a}{b}{c}");
+        Action<int, int, int, int> four = (a, b, c, d) => calls.Add($"{a}{b}{c}{d}");
+        var debouncedTwo = two.Debounce(interval, clock);
+        var debouncedThree = three.Debounce(interval, clock);
+        var debouncedFour = four.Debounce(interval, clock);
+
+        // when
+        debouncedTwo(9, 9);
+        debouncedTwo(1, 2);
+        debouncedThree(9, 9, 9);
+        debouncedThree(1, 2, 3);
+        debouncedFour(9, 9, 9, 9);
+        debouncedFour(1, 2, 3, 4);
+        clock.Advance(interval);
+
+        // then
+        calls.Should().BeEquivalentTo("12", "123", "1234");
+    }
 }

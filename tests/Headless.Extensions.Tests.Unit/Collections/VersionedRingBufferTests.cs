@@ -25,6 +25,21 @@ public sealed class VersionedRingBufferTests : TestBase
     }
 
     [Fact]
+    public void should_reject_a_null_match_even_when_empty()
+    {
+        // given
+        var buffer = new VersionedRingBuffer<Entry>(10);
+
+        // when
+        var find = () => buffer.Find(null!);
+        var remove = () => buffer.Remove(null!);
+
+        // then - an empty buffer would otherwise hide the mistake until the first item arrives
+        find.Should().Throw<ArgumentNullException>();
+        remove.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
     public void should_list_newest_first_with_filter_and_limit()
     {
         // given

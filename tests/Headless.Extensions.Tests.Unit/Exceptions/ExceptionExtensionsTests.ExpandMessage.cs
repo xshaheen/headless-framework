@@ -45,6 +45,50 @@ public sealed partial class ExceptionExtensionsTests
         lines[5].Should().Be("###");
     }
 
+    [Fact]
+    public void should_stop_at_the_maximum_depth_when_expand_message()
+    {
+        // given
+        var third = new InvalidOperationException("third");
+        var second = new InvalidOperationException("second", third);
+        var exception = new InvalidOperationException("first", second);
+
+        // when
+        var result = exception.ExpandMessage(maxDepth: 2);
+
+        // then
+        result
+            .Split(Environment.NewLine)
+            .Should()
+            .Equal("InvalidOperationException: first", "InvalidOperationException: second");
+    }
+
+    [Fact]
+    public void should_count_the_omitted_inners_when_expand_message_of_a_wide_aggregate()
+    {
+        // given
+        var exception = new AggregateException(
+            new InvalidOperationException("first"),
+            new InvalidOperationException("second"),
+            new InvalidOperationException("third")
+        );
+
+        // when
+        var result = exception.ExpandMessage(maxDepth: 2);
+
+        // then
+        result
+            .Split(Environment.NewLine)
+            .Should()
+            .Equal(
+                "### AggregateException:",
+                "InvalidOperationException: first",
+                "InvalidOperationException: second",
+                "... and 1 more",
+                "###"
+            );
+    }
+
     private static T _ThrowAndGet<T>(T e)
         where T : Exception
     {

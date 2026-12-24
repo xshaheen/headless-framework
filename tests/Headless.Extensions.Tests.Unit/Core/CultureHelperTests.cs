@@ -208,6 +208,63 @@ public sealed class CultureHelperTests
     }
 
     [Fact]
+    public void should_leave_the_culture_unset_when_only_the_ui_tag_is_given_and_capture_is_off()
+    {
+        using (CultureHelper.Use("fr-FR"))
+        {
+            CultureHelper
+                .TryResolveTags(
+                    null,
+                    "ja-JP",
+                    captureAmbient: false,
+                    128,
+                    out var culture,
+                    out var uiCulture,
+                    out _,
+                    out _
+                )
+                .Should()
+                .BeTrue();
+            culture.Should().BeNull();
+            uiCulture.Should().Be("ja-JP");
+        }
+    }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(4, false)]
+    public void should_accept_a_tag_up_to_the_maximum_length_in_try_resolve_tags(int maxLength, bool fits)
+    {
+        using (CultureHelper.Use("fr-FR"))
+        {
+            var isExplicitValid = CultureHelper.TryResolveTags(
+                "de-DE",
+                null,
+                captureAmbient: false,
+                maxLength,
+                out var explicitCulture,
+                out _,
+                out _,
+                out _
+            );
+            CultureHelper.TryResolveTags(
+                null,
+                null,
+                captureAmbient: true,
+                maxLength,
+                out var ambientCulture,
+                out _,
+                out _,
+                out _
+            );
+
+            isExplicitValid.Should().Be(fits);
+            explicitCulture.Should().Be(fits ? "de-DE" : null);
+            ambientCulture.Should().Be(fits ? "fr-FR" : null);
+        }
+    }
+
+    [Fact]
     public void should_capture_only_ambient_cultures_that_resolve_again_in_try_resolve_tags()
     {
         // A calendar extension formats on this thread, but no receiver can validate the tag it would be sent as.

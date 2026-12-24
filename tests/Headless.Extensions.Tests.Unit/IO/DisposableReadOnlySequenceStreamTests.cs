@@ -358,6 +358,35 @@ public sealed class ReadOnlySequenceStreamTests : TestBase
     }
 
     [Fact]
+    public void dispose_runs_the_dispose_action_with_its_argument()
+    {
+        var released = new List<object?>();
+        var stream = _SimpleSequence.ToStream(released.Add, "rented-buffer");
+        released.Should().BeEmpty();
+
+        stream.Dispose();
+
+        released.Should().Equal("rented-buffer");
+    }
+
+    [Fact]
+    public async Task read_async_with_a_canceled_token_consumes_nothing()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        await using var stream = _MultiBlockSequence.ToStream();
+
+#pragma warning disable CA1835 // False positive: the array overload is itself under test.
+        var readArray = async () => await stream.ReadAsync(new byte[1], 0, 1, cts.Token);
+#pragma warning restore CA1835
+        var readMemory = async () => await stream.ReadAsync(new byte[1].AsMemory(), cts.Token);
+
+        await readArray.Should().ThrowAsync<OperationCanceledException>();
+        await readMemory.Should().ThrowAsync<OperationCanceledException>();
+        stream.Position.Should().Be(0);
+    }
+
+    [Fact]
     public void read_after_dispose_throws()
     {
         var stream = _MultiBlockSequence.ToStream();

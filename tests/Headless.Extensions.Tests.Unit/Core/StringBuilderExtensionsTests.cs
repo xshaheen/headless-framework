@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Numerics;
 using Headless;
 
 namespace Tests.Core;
@@ -90,6 +91,14 @@ public sealed class StringBuilderExtensionsTests
 
         // Guid is ISpanFormattable, so it takes the span fast path; output must equal the invariant ToString.
         new StringBuilder().AppendInvariant(guid).ToString().Should().Be(expected);
+    }
+
+    [Fact]
+    public void should_append_the_whole_value_when_append_invariant_generic_outgrows_the_stack_buffer()
+    {
+        var value = BigInteger.Pow(10, 100);
+
+        new StringBuilder().AppendInvariant(value).ToString().Should().Be("1" + new string('0', 100));
     }
 
     [Fact]

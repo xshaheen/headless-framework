@@ -445,5 +445,79 @@ public sealed class TransientRetryTests : TestBase
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
 
+    [Fact]
+    public async Task should_reject_null_arguments_before_the_first_attempt()
+    {
+        // given
+        var attempts = 0;
+        Func<CancellationToken, ValueTask<int>> operation = _ =>
+        {
+            attempts++;
+
+            return ValueTask.FromResult(1);
+        };
+        Func<int, TimeSpan> retryDelay = _ => TimeSpan.Zero;
+        var clock = TimeProvider.System;
+
+        // when
+        var noOperation = async () =>
+            await TransientRetry.RunAsync<int>(null!, _IsTransient, 3, retryDelay, clock, AbortToken);
+        var noPredicate = async () => await TransientRetry.RunAsync(operation, null!, 3, retryDelay, clock, AbortToken);
+        var noDelay = async () => await TransientRetry.RunAsync(operation, _IsTransient, 3, null!, clock, AbortToken);
+        var noClock = async () =>
+            await TransientRetry.RunAsync(operation, _IsTransient, 3, retryDelay, null!, AbortToken);
+
+        // then — otherwise a wrong call works until the first transient failure in production
+        await noOperation.Should().ThrowAsync<ArgumentNullException>();
+        await noPredicate.Should().ThrowAsync<ArgumentNullException>();
+        await noDelay.Should().ThrowAsync<ArgumentNullException>();
+        await noClock.Should().ThrowAsync<ArgumentNullException>();
+        attempts.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_spread_the_first_retries_of_callers_that_fail_together()
+    {
+        // given — many callers that hit the same transient failure at the same instant
+        var clock = new FakeTimeProvider();
+        var retried = 0;
+        var callers = Enumerable
+            .Range(0, 100)
+            .Select(_ =>
+            {
+                var attempts = 0;
+
+                return TransientRetry
+                    .RunAsync(
+                        _ =>
+                        {
+                            if (++attempts == 1)
+                            {
+                                throw new TransientException();
+                            }
+
+                            Interlocked.Increment(ref retried);
+
+                            return ValueTask.FromResult(0);
+                        },
+                        _IsTransient,
+                        clock,
+                        AbortToken
+                    )
+                    .AsTask();
+            })
+            .ToList();
+
+        // when — half of the 10 to 50 ms window has passed
+        clock.Advance(TimeSpan.FromMilliseconds(30));
+        var retriedByHalf = Volatile.Read(ref retried);
+        clock.Advance(TimeSpan.FromMilliseconds(20));
+        await Task.WhenAll(callers);
+
+        // then — without jitter they would all retry at once
+        retriedByHalf.Should().BeInRange(1, 99);
+        retried.Should().Be(100);
+    }
+
     private sealed class TransientException : Exception;
 }

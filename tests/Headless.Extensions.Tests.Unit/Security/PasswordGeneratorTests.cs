@@ -34,6 +34,7 @@ public sealed class PasswordGeneratorTests
         );
 
         // then
+        password.Should().HaveLength(length);
         password.Distinct().Should().HaveCountGreaterThanOrEqualTo(requiredUniqueChars);
     }
 
@@ -177,5 +178,120 @@ public sealed class PasswordGeneratorTests
             .AsEnumerable()
             .Should()
             .Contain(c => !char.IsLetterOrDigit(c), "a non-alphanumeric is required by default");
+    }
+
+    [Fact]
+    public void should_throw_when_generate_password_required_unique_chars_is_negative()
+    {
+        var act = () =>
+            _passwordGenerator.GeneratePassword(new GeneratePasswordOptions(12) { RequiredUniqueChars = -1 });
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Theory]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, false)]
+    public void should_count_only_the_enabled_required_sets_against_the_length_when_generate_password(
+        bool digit,
+        bool lowercase,
+        bool uppercase,
+        bool nonAlphanumeric
+    )
+    {
+        // when - three required sets fit a password of three characters
+        var password = _passwordGenerator.GeneratePassword(
+            new GeneratePasswordOptions(3)
+            {
+                RequireDigit = digit,
+                RequireLowercase = lowercase,
+                RequireUppercase = uppercase,
+                RequireNonAlphanumeric = nonAlphanumeric,
+            }
+        );
+
+        // then
+        password.Should().HaveLength(3);
+        password.Any(char.IsAsciiDigit).Should().Be(digit);
+        password.Any(char.IsAsciiLetterLower).Should().Be(lowercase);
+        password.Any(char.IsAsciiLetterUpper).Should().Be(uppercase);
+        password.Any(c => !char.IsAsciiLetterOrDigit(c)).Should().Be(nonAlphanumeric);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, false, "0123456789")]
+    [InlineData(false, true, false, false, "abcdefghijklmnopqrstuvwxyz")]
+    [InlineData(false, false, true, false, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")]
+    [InlineData(false, false, false, true, "!@#$%^&*+=")]
+    public void should_fill_the_password_only_from_the_enabled_remaining_sets_when_generate_password(
+        bool digits,
+        bool lowercase,
+        bool uppercase,
+        bool nonAlphanumeric,
+        string allowed
+    )
+    {
+        // when
+        var password = _passwordGenerator.GeneratePassword(
+            new GeneratePasswordOptions(200)
+            {
+                RequireDigit = false,
+                RequireLowercase = false,
+                RequireUppercase = false,
+                RequireNonAlphanumeric = false,
+                UseDigitsInRemaining = digits,
+                UseLowercaseInRemaining = lowercase,
+                UseUppercaseInRemaining = uppercase,
+                UseNonAlphanumericInRemaining = nonAlphanumeric,
+            }
+        );
+
+        // then
+        password.Should().HaveLength(200);
+        password.Except(allowed).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void should_use_every_available_character_once_when_generate_password_requires_all_of_them()
+    {
+        // given - 10 digits, 26 lowercase, 26 uppercase, and 10 symbols
+        const int available = 72;
+
+        // when
+        var password = generate(available);
+        var tooMany = () => generate(available + 1);
+
+        // then
+        password.Should().HaveLength(available);
+        password.Distinct().Should().HaveCount(available);
+        tooMany.Should().Throw<InvalidOperationException>();
+
+        string generate(int length)
+        {
+            return _passwordGenerator.GeneratePassword(
+                new GeneratePasswordOptions(length)
+                {
+                    RequiredUniqueChars = length,
+                    UseDigitsInRemaining = true,
+                    UseLowercaseInRemaining = true,
+                    UseUppercaseInRemaining = true,
+                    UseNonAlphanumericInRemaining = true,
+                }
+            );
+        }
+    }
+
+    [Fact]
+    public void should_not_put_the_required_sets_in_a_fixed_order_when_generate_password()
+    {
+        // when - unshuffled, the first of four required characters is always the digit
+        var firstCharacters = Enumerable
+            .Range(0, 100)
+            .Select(_ => _passwordGenerator.GeneratePassword(new GeneratePasswordOptions(4))[0]);
+
+        // then
+        firstCharacters.Should().Contain(c => !char.IsAsciiDigit(c));
     }
 }
