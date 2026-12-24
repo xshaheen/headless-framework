@@ -39,7 +39,7 @@ namespace Headless.Blobs.Redis;
 /// <see cref="RedisBlobStorageOptions.MaxBlobSizeBytes"/> throw <see cref="ArgumentException"/>.
 /// </para>
 /// </remarks>
-internal sealed class RedisBlobStorage : IBlobStorage
+internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
 {
     private readonly ILogger _logger;
     private readonly ISerializer _serializer;
@@ -163,6 +163,8 @@ internal sealed class RedisBlobStorage : IBlobStorage
 
     // Redis has no physical container: the backing hash is created lazily by the first write (see type remarks).
     public bool RequiresContainerProvisioning => false;
+
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
 
     public RedisBlobStorage(
         IOptions<RedisBlobStorageOptions> optionsAccessor,

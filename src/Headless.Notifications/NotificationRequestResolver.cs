@@ -17,9 +17,14 @@ namespace Headless.Notifications;
 /// </summary>
 internal sealed class NotificationRequestResolver(
     ICurrentTenant currentTenant,
-    IOptionsMonitor<NotificationsOptions> optionsMonitor
+    IOptionsMonitor<NotificationsOptions> optionsMonitor,
+    EnumNaming? enumNaming = null
 )
 {
+    /// <summary>Writes and reads the template parameters, which are the application's values.</summary>
+    public JsonSerializerOptions ParameterJsonOptions { get; } =
+        enumNaming?.StorageJsonOptions ?? JsonConstants.DefaultStorageJsonOptions;
+
     public NotificationsOptions CurrentOptions => optionsMonitor.CurrentValue;
 
     public string ResolveTenantId(string? explicitTenantId, string paramName = "tenantId")
@@ -153,7 +158,7 @@ internal sealed class NotificationRequestResolver(
         return true;
     }
 
-    public static string? SerializeParameters(object? parameters)
+    public string? SerializeParameters(object? parameters)
     {
         if (parameters is null)
         {
@@ -162,7 +167,7 @@ internal sealed class NotificationRequestResolver(
 
         return parameters is JsonElement element
             ? element.GetRawText()
-            : JsonSerializer.Serialize(parameters, JsonConstants.DefaultStorageJsonOptions);
+            : JsonSerializer.Serialize(parameters, ParameterJsonOptions);
     }
 
     public static JsonElement? DeserializeParameters(string? parametersJson)

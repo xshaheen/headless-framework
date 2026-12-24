@@ -35,6 +35,26 @@ public sealed partial class LogRedactionTests : TestBase
     }
 
     [Fact]
+    public void should_return_one_redacting_logger_per_category()
+    {
+        // given
+        using var sink = new CapturingProvider();
+        using var provider = _Build(sink, services => services.AddHeadlessRedaction());
+        var factory = provider.GetRequiredService<ILoggerFactory>();
+
+        // when
+        var first = factory.CreateLogger("App");
+        var second = factory.CreateLogger("App");
+        var other = factory.CreateLogger("Other");
+        LogOrderPlaced(second, "alice@example.com", 42);
+
+        // then
+        second.Should().BeSameAs(first);
+        other.Should().NotBeSameAs(first);
+        sink.Entries.Should().ContainSingle().Which.Text.Should().Be("User  placed order 42");
+    }
+
+    [Fact]
     public void should_pseudonymize_a_classified_parameter_when_the_redactor_does()
     {
         // given

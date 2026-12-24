@@ -4,6 +4,7 @@ using Headless.Checks;
 using Headless.Domain;
 using Headless.EntityFramework;
 using Headless.Primitives;
+using Headless.Serializer;
 using AccountId = Headless.Primitives.AccountId;
 using File = Headless.Primitives.File;
 using MoneyAmount = Headless.Primitives.MoneyAmount;
@@ -24,11 +25,34 @@ public static class HeadlessModelConfigurationBuilderExtensions
     /// <c>ExtraProperties</c>, <c>File</c>, <c>Image</c>) and configures <see cref="decimal"/> precision
     /// and <see cref="Enum"/> string storage globally.
     /// </summary>
-    public static void AddBuildingBlocksPrimitivesConvertersMappings(this ModelConfigurationBuilder b)
+    /// <param name="b">The model configuration builder from <c>ConfigureConventions</c>.</param>
+    /// <param name="enumNaming">
+    /// The host's enum naming, which a <c>HeadlessDbContext</c> finds by itself and a plain <see cref="DbContext"/> passes
+    /// here. Its <see cref="EnumNaming.Storage"/> decides whether enum columns follow the naming; the JSON the framework's
+    /// converters write always does. EF Core builds one model per context type, so every instance of the context has to
+    /// pass the same naming.
+    /// </param>
+    public static void AddBuildingBlocksPrimitivesConvertersMappings(
+        this ModelConfigurationBuilder b,
+        EnumNaming? enumNaming = null
+    )
     {
         b.Properties<decimal?>().HavePrecision(32, 10);
         b.Properties<decimal>().HavePrecision(32, 10);
-        b.Properties<Enum>().HaveMaxLength(DomainConstants.EnumMaxLength).HaveConversion<string>();
+        var enums = b.Properties<Enum>().HaveMaxLength(DomainConstants.EnumMaxLength);
+
+        // A conversion set here counts as the application's own, which would hide a column that sets one itself, so the
+        // convention below converts the columns left without one.
+        if (enumNaming?.Storage != EnumStorageNaming.SamePolicy)
+        {
+            enums.HaveConversion<string>();
+        }
+
+        if (enumNaming is not null)
+        {
+            b.Conventions.Add(_ => new HeadlessEnumNamingModelConvention(enumNaming));
+        }
+
         b.Properties<Month>().HaveConversion<MonthValueConverter>();
         b.Properties<MoneyAmount>().HaveConversion<MoneyAmountValueConverter>().HavePrecision(32, 10);
         b.Properties<UserId>().HaveConversion<UserIdValueConverter>();

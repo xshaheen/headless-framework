@@ -1,7 +1,10 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Headless.Serializer;
 
 namespace Headless.Jobs;
 
@@ -35,6 +38,33 @@ internal static class JobsRequestJson
         return options;
     }
 
+    /// <summary>
+    /// Spells the application's enums in a request by the host's naming, unless the application configured its own enum
+    /// converter. A number still reads, because requests are written with numbers without a naming and a stored job
+    /// outlives the deploy that adds one.
+    /// </summary>
+    [UnconditionalSuppressMessage(
+        "AOT",
+        "IL3050:Calling members annotated with 'RequiresDynamicCodeAttribute' may break functionality when AOT compiling.",
+        Justification = "The converter is added only where dynamic code is supported; a native AOT app declares one per enum on its JsonSerializerContext."
+    )]
+    public static JsonSerializerOptions WithEnumNaming(JsonSerializerOptions options, EnumNaming? naming)
+    {
+        if (
+            naming is null
+            || !RuntimeFeature.IsDynamicCodeSupported
+            || options.Converters.Any(x => x is JsonStringEnumConverter)
+        )
+        {
+            return options;
+        }
+
+        var named = new JsonSerializerOptions(options);
+        named.Converters.Add(new JobEnumJsonConverter(naming));
+
+        return named;
+    }
+
     public static JsonTypeInfo<T> TypeInfo<T>(JsonSerializerOptions options) => options.GetTypeInfo<T>();
 
     private static JsonSerializerOptions _CreateDefaultOptions()
@@ -61,4 +91,20 @@ internal static class JobsRequestJson
         JsonSerializer.IsReflectionEnabledByDefault
             ? new DefaultJsonTypeInfoResolver()
             : JsonTypeInfoResolver.Combine();
+
+    /// <summary>
+    /// Leaves the framework's enums alone, and an enum a number was written for readable; see
+    /// <see cref="WithEnumNaming"/>.
+    /// </summary>
+    [RequiresDynamicCode("JsonStringEnumConverter creates a converter per enum type at run time.")]
+    private sealed class JobEnumJsonConverter(EnumNaming naming) : JsonConverterFactory
+    {
+        private readonly JsonStringEnumConverter _inner = new(naming.Policy, allowIntegerValues: true);
+
+        public override bool CanConvert(Type typeToConvert) =>
+            typeToConvert.IsEnum && !EnumNaming.IsFrameworkType(typeToConvert);
+
+        public override JsonConverter? CreateConverter(Type typeToConvert, JsonSerializerOptions options) =>
+            _inner.CreateConverter(typeToConvert, options);
+    }
 }

@@ -5,6 +5,8 @@ using Headless.Api;
 using Headless.OpenApi;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
@@ -17,7 +19,11 @@ public sealed class PlainDispatchDocumentTests : TestBase
 {
     private static readonly SharedDocuments _Documents = new(cancellationToken =>
         OpenApiTestHost.GetDocumentsAsync(
-            builder => builder.Services.AddHeadlessOpenApi(),
+            builder =>
+            {
+                builder.Services.AddHeadlessOpenApi();
+                builder.Services.ConfigureHeadlessMinimalApi();
+            },
             app =>
             {
                 var plain = app.MapGroup("/plain").AllowAnonymous();
@@ -25,6 +31,9 @@ public sealed class PlainDispatchDocumentTests : TestBase
                 plain.MapPostRequest<CreatePlainItem, PlainItemView>("/items");
                 plain.MapPostCommand<CreatePlainItemCommand, PlainItemView>("/created", item => $"/plain/{item.Id}");
                 plain.MapDeleteCommand<DeletePlainItem>("/{id}");
+                plain.MapPutRequestFromParameters<RenamePlainItem, PlainItemView>("/{id}/name");
+                plain.MapPostCommandFromParameters<ClosePlainItem>("/{id}/close");
+                plain.MapPost("/import", ([FromForm] string name) => TypedResults.Ok(name)).WithName("ImportPlainItem");
             },
             ["v1"],
             cancellationToken
@@ -64,6 +73,48 @@ public sealed class PlainDispatchDocumentTests : TestBase
         responses.ExactStatusCodes().Should().Contain("204").And.NotContain("200");
         responses["204"]!["content"].Should().BeNull();
     }
+
+    [Fact]
+    public async Task should_document_the_route_value_and_the_body_member_of_a_write_bound_from_parameters()
+    {
+        var document = await _GetDocumentAsync();
+
+        var operation = document.Operation("/plain/{id}/name", "put");
+
+        var parameter = operation["parameters"]!.AsArray().Should().ContainSingle().Which!;
+        ((string?)parameter["name"]).Should().Be("id");
+        ((string?)parameter["in"]).Should().Be("path");
+        ((string?)operation["requestBody"]!["content"]!["application/json"]!["schema"]!["$ref"])
+            .Should()
+            .Be("#/components/schemas/PlainItemName");
+        operation["responses"]!.ExactStatusCodes().Should().Contain(["200", "400"]);
+        document.ShouldBeValidOpenApi("/plain/{id}/name");
+    }
+
+    [Fact]
+    public async Task should_document_no_body_for_a_write_bound_from_the_route_alone()
+    {
+        var document = await _GetDocumentAsync();
+
+        var operation = document.Operation("/plain/{id}/close", "post");
+
+        operation["requestBody"].Should().BeNull();
+        operation["responses"]!.ExactStatusCodes().Should().Contain("204").And.NotContain("200");
+    }
+
+    [Theory]
+    [InlineData("/plain/items", "application/json")]
+    [InlineData("/plain/import", "multipart/form-data")]
+    public async Task should_keep_the_content_type_a_request_body_accepts(string path, string contentType)
+    {
+        var document = await _GetDocumentAsync();
+
+        document.Operation(path, "post")["requestBody"]!["content"]!
+            .AsObject()
+            .Select(content => content.Key)
+            .Should()
+            .Contain(contentType);
+    }
 }
 
 public sealed record PlainItemView(string Id, string Name);
@@ -75,3 +126,9 @@ public sealed record CreatePlainItem(string Name) : Mediator.IRequest<PlainItemV
 public sealed record CreatePlainItemCommand(string Name) : Mediator.ICommand<PlainItemView>;
 
 public sealed record DeletePlainItem(string Id) : Mediator.ICommand;
+
+public sealed record PlainItemName(string Name);
+
+public sealed record RenamePlainItem(string Id, PlainItemName Body) : Mediator.IRequest<PlainItemView>;
+
+public sealed record ClosePlainItem(string Id) : Mediator.ICommand;

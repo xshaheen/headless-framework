@@ -488,11 +488,11 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
     [InlineData(StatusCodes.Status422UnprocessableEntity)]
     [InlineData(StatusCodes.Status429TooManyRequests)]
     [InlineData(StatusCodes.Status500InternalServerError)]
-    public async Task should_not_modify_other_4xx_errors(int statusCode)
+    [InlineData(599)]
+    public async Task should_return_problem_details_for_every_other_bare_error(int statusCode)
     {
         // given
-        var problemCreator = Substitute.For<IProblemDetailsCreator>();
-        var middleware = _CreateMiddleware(problemCreator);
+        var middleware = _CreateMiddleware();
         var context = _CreateContext();
         Task next(HttpContext ctx)
         {
@@ -505,10 +505,55 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
 
         // then
         context.Response.StatusCode.Should().Be(statusCode);
-        problemCreator.DidNotReceive().BadRequest();
-        problemCreator.DidNotReceive().Unauthorized();
-        problemCreator.DidNotReceive().Forbidden();
-        problemCreator.DidNotReceive().EndpointNotFound();
+        context.Response.ContentType.Should().StartWith("application/problem+json");
+        context.Response.Body.Position = 0;
+        using var document = await JsonDocument.ParseAsync(context.Response.Body, cancellationToken: AbortToken);
+        document.RootElement.GetProperty("status").GetInt32().Should().Be(statusCode);
+    }
+
+    [Fact]
+    public async Task should_keep_the_empty_body_of_an_endpoint_that_skips_status_code_pages()
+    {
+        // given
+        var middleware = _CreateMiddleware();
+        var context = _CreateContext();
+        context.SetEndpoint(_CreateSkippingEndpoint());
+        Task next(HttpContext ctx)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        }
+
+        // when
+        await middleware.InvokeAsync(context, next);
+
+        // then
+        context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        context.Response.ContentType.Should().BeNull();
+        context.Response.Body.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_let_a_rejection_answer_an_endpoint_that_skips_status_code_pages()
+    {
+        // given - a tenant mismatch must look like an unknown tenant on every endpoint
+        var middleware = _CreateMiddleware();
+        var context = _CreateContext();
+        context.SetEndpoint(_CreateSkippingEndpoint());
+        context.Features.Set<IStatusCodeRejectionFeature>(
+            new RecordingRejection(accept: true, writeStatus: StatusCodes.Status404NotFound)
+        );
+        Task next(HttpContext ctx)
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        }
+
+        // when
+        await middleware.InvokeAsync(context, next);
+
+        // then
+        context.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
     }
 
     [Fact]
@@ -614,6 +659,15 @@ public sealed class StatusCodesRewriterMiddlewareTests : TestBase
         firstStored.Should().BeTrue();
         secondStored.Should().BeFalse();
         context.Features.Get<IStatusCodeRejectionFeature>().Should().BeSameAs(first);
+    }
+
+    private static Endpoint _CreateSkippingEndpoint()
+    {
+        return new Endpoint(
+            requestDelegate: null,
+            new EndpointMetadataCollection(new SkipStatusCodePagesAttribute()),
+            displayName: null
+        );
     }
 
     private sealed class RecordingRejection(bool accept, int writeStatus) : IStatusCodeRejectionFeature

@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using Headless.Checks;
 using Headless.MultiTenancy;
 using Headless.Primitives;
+using Headless.Serializer;
 
 namespace Headless.Blobs;
 
@@ -16,9 +17,13 @@ namespace Headless.Blobs;
 /// It wraps the store rather than scoping inside each provider so that one implementation covers every provider and
 /// every capability decorator (the signed-URL endpoint) underneath it.
 /// </remarks>
-internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope) : IScopedBlobStorage
+internal class TenantScopedBlobStorage(IBlobStorage inner, TenantBlobScope scope)
+    : IScopedBlobStorage,
+        IStorageJsonOptionsSource
 {
     private int _disposed;
+
+    public JsonSerializerOptions StorageJsonOptions => StorageJson.For(Inner);
 
     protected IBlobStorage Inner { get; } = inner;
 

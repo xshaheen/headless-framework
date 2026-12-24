@@ -36,7 +36,10 @@ public sealed class HeadlessApiDefaultsOptions
     /// <summary>Whether to run response compression middleware.</summary>
     public bool UseResponseCompression { get; set; } = true;
 
-    /// <summary>Whether to convert empty error status codes into ProblemDetails when possible.</summary>
+    /// <summary>
+    /// Whether to write a problem-details body for a 400 to 599 response that has none, through
+    /// <see cref="SetupMiddlewares.UseStatusCodesRewriter"/>.
+    /// </summary>
     public bool UseStatusCodePages { get; set; } = true;
 
     /// <summary>Whether to run ASP.NET Core exception-handler middleware.</summary>

@@ -19,8 +19,13 @@ namespace Headless.Api;
 /// <para>
 /// GET and DELETE bind the request with <see cref="AsParametersAttribute"/>, from route values and the query string.
 /// POST, PUT, and PATCH bind it from the JSON body; an empty body answers 400 Bad Request without reaching the
-/// mediator. A body whose properties also come from the route needs its own handler: bind the parts and call
-/// <see cref="HeadlessSenderExtensions"/>.
+/// mediator.
+/// </para>
+/// <para>
+/// A write whose values do not all come from the body maps with the <c>FromParameters</c> form of the same helper, such
+/// as <c>MapPutRequestFromParameters</c>. It binds like GET does, and a member of a complex type is the JSON body: for
+/// <c>record RenameOrder(Guid Id, RenameOrderBody Body)</c> on <c>/orders/{id}</c>, the id comes from the route and
+/// <c>Body</c> from the request. A message with no such member reads no body.
 /// </para>
 /// <para>
 /// The two-type-parameter overloads return 200 OK with the handler's value; the one-type-parameter overloads return
@@ -128,6 +133,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPost(pattern, _FromBody<TRequest, TResponse>);
     }
 
+    /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <typeparam name="TResponse">The success value type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPostRequestFromParameters<TRequest, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TRequest : IRequest<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPost(pattern, _FromParameters<TRequest, TResponse>);
+    }
+
     /// <summary>
     /// Maps a POST route that binds <typeparamref name="TRequest"/> from the JSON body and returns 201 Created with a
     /// <c>Location</c> field.
@@ -160,6 +184,35 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         );
     }
 
+    /// <summary>
+    /// Maps a POST route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 201 Created with a
+    /// <c>Location</c> field.
+    /// </summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <typeparam name="TResponse">The created resource type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <param name="location">Builds the created resource's URI from the success value; called only on success.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/>, <paramref name="pattern"/>, or <paramref name="location"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPostRequestFromParameters<TRequest, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern,
+        Func<TResponse, string> location
+    )
+        where TRequest : IRequest<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+        Argument.IsNotNull(location);
+
+        return endpoints.MapPost(
+            pattern,
+            ([AsParameters] TRequest request, [FromServices] ISender sender, CancellationToken cancellationToken) =>
+                sender.DispatchCreatedAsync(request, location, cancellationToken)
+        );
+    }
+
     /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from the JSON body and returns 204 No Content.</summary>
     /// <typeparam name="TRequest">The mediator request.</typeparam>
     /// <param name="endpoints">The route builder.</param>
@@ -176,6 +229,24 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return endpoints.MapPost(pattern, _FromBody<TRequest>);
+    }
+
+    /// <summary>Maps a POST route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPostRequestFromParameters<TRequest>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TRequest : IRequest<ApiResult>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPost(pattern, _FromParameters<TRequest>);
     }
 
     /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from the JSON body and returns 200 OK.</summary>
@@ -197,6 +268,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPut(pattern, _FromBody<TRequest, TResponse>);
     }
 
+    /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <typeparam name="TResponse">The success value type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPutRequestFromParameters<TRequest, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TRequest : IRequest<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPut(pattern, _FromParameters<TRequest, TResponse>);
+    }
+
     /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from the JSON body and returns 204 No Content.</summary>
     /// <typeparam name="TRequest">The mediator request.</typeparam>
     /// <param name="endpoints">The route builder.</param>
@@ -213,6 +303,24 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return endpoints.MapPut(pattern, _FromBody<TRequest>);
+    }
+
+    /// <summary>Maps a PUT route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPutRequestFromParameters<TRequest>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TRequest : IRequest<ApiResult>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPut(pattern, _FromParameters<TRequest>);
     }
 
     /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from the JSON body and returns 200 OK.</summary>
@@ -234,6 +342,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPatch(pattern, _FromBody<TRequest, TResponse>);
     }
 
+    /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <typeparam name="TResponse">The success value type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPatchRequestFromParameters<TRequest, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TRequest : IRequest<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPatch(pattern, _FromParameters<TRequest, TResponse>);
+    }
+
     /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from the JSON body and returns 204 No Content.</summary>
     /// <typeparam name="TRequest">The mediator request.</typeparam>
     /// <param name="endpoints">The route builder.</param>
@@ -250,6 +377,24 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return endpoints.MapPatch(pattern, _FromBody<TRequest>);
+    }
+
+    /// <summary>Maps a PATCH route that binds <typeparamref name="TRequest"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
+    /// <typeparam name="TRequest">The mediator request.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPatchRequestFromParameters<TRequest>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TRequest : IRequest<ApiResult>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPatch(pattern, _FromParameters<TRequest>);
     }
 
     /// <summary>Maps a GET route that binds <typeparamref name="TQuery"/> from route and query values and returns 200 OK.</summary>
@@ -364,6 +509,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPost(pattern, _FromCommandBody<TCommand, TResponse>);
     }
 
+    /// <summary>Maps a POST route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <typeparam name="TResponse">The success value type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPostCommandFromParameters<TCommand, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TCommand : ICommand<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPost(pattern, _FromCommandParameters<TCommand, TResponse>);
+    }
+
     /// <summary>
     /// Maps a POST route that binds <typeparamref name="TCommand"/> from the JSON body and returns 201 Created with a
     /// <c>Location</c> field.
@@ -396,6 +560,35 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         );
     }
 
+    /// <summary>
+    /// Maps a POST route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 201 Created with a
+    /// <c>Location</c> field.
+    /// </summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <typeparam name="TResponse">The created resource type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <param name="location">Builds the created resource's URI from the success value; called only on success.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/>, <paramref name="pattern"/>, or <paramref name="location"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPostCommandFromParameters<TCommand, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern,
+        Func<TResponse, string> location
+    )
+        where TCommand : ICommand<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+        Argument.IsNotNull(location);
+
+        return endpoints.MapPost(
+            pattern,
+            ([AsParameters] TCommand command, [FromServices] ISender sender, CancellationToken cancellationToken) =>
+                sender.DispatchCreatedAsync(command, location, cancellationToken)
+        );
+    }
+
     /// <summary>Maps a POST route that binds <typeparamref name="TCommand"/> from the JSON body and returns 204 No Content.</summary>
     /// <typeparam name="TCommand">The mediator command.</typeparam>
     /// <param name="endpoints">The route builder.</param>
@@ -412,6 +605,24 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return endpoints.MapPost(pattern, _FromCommandBody<TCommand>);
+    }
+
+    /// <summary>Maps a POST route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPostCommandFromParameters<TCommand>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TCommand : ICommand<ApiResult>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPost(pattern, _FromCommandParameters<TCommand>);
     }
 
     /// <summary>Maps a PUT route that binds <typeparamref name="TCommand"/> from the JSON body and returns 200 OK.</summary>
@@ -433,6 +644,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPut(pattern, _FromCommandBody<TCommand, TResponse>);
     }
 
+    /// <summary>Maps a PUT route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <typeparam name="TResponse">The success value type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPutCommandFromParameters<TCommand, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TCommand : ICommand<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPut(pattern, _FromCommandParameters<TCommand, TResponse>);
+    }
+
     /// <summary>Maps a PUT route that binds <typeparamref name="TCommand"/> from the JSON body and returns 204 No Content.</summary>
     /// <typeparam name="TCommand">The mediator command.</typeparam>
     /// <param name="endpoints">The route builder.</param>
@@ -449,6 +679,24 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         Argument.IsNotNull(pattern);
 
         return endpoints.MapPut(pattern, _FromCommandBody<TCommand>);
+    }
+
+    /// <summary>Maps a PUT route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPutCommandFromParameters<TCommand>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TCommand : ICommand<ApiResult>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPut(pattern, _FromCommandParameters<TCommand>);
     }
 
     /// <summary>Maps a PATCH route that binds <typeparamref name="TCommand"/> from the JSON body and returns 200 OK.</summary>
@@ -470,6 +718,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPatch(pattern, _FromCommandBody<TCommand, TResponse>);
     }
 
+    /// <summary>Maps a PATCH route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 200 OK.</summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <typeparam name="TResponse">The success value type.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPatchCommandFromParameters<TCommand, TResponse>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TCommand : ICommand<ApiResult<TResponse>>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPatch(pattern, _FromCommandParameters<TCommand, TResponse>);
+    }
+
     /// <summary>Maps a PATCH route that binds <typeparamref name="TCommand"/> from the JSON body and returns 204 No Content.</summary>
     /// <typeparam name="TCommand">The mediator command.</typeparam>
     /// <param name="endpoints">The route builder.</param>
@@ -488,7 +755,25 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return endpoints.MapPatch(pattern, _FromCommandBody<TCommand>);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromQueryParameters<TQuery, TResponse>(
+    /// <summary>Maps a PATCH route that binds <typeparamref name="TCommand"/> from route and query values, plus a body member when it has one, and returns 204 No Content.</summary>
+    /// <typeparam name="TCommand">The mediator command.</typeparam>
+    /// <param name="endpoints">The route builder.</param>
+    /// <param name="pattern">The route pattern.</param>
+    /// <returns>The endpoint builder for further conventions.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="endpoints"/> or <paramref name="pattern"/> is <see langword="null"/>.</exception>
+    public static RouteHandlerBuilder MapPatchCommandFromParameters<TCommand>(
+        this IEndpointRouteBuilder endpoints,
+        [StringSyntax("Route")] string pattern
+    )
+        where TCommand : ICommand<ApiResult>
+    {
+        Argument.IsNotNull(endpoints);
+        Argument.IsNotNull(pattern);
+
+        return endpoints.MapPatch(pattern, _FromCommandParameters<TCommand>);
+    }
+
+    private static Task<ApiResultHttpResult<TResponse>> _FromQueryParameters<TQuery, TResponse>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -498,7 +783,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(query, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromQueryParameters<TQuery>(
+    private static Task<ApiResultHttpResult> _FromQueryParameters<TQuery>(
         [AsParameters] TQuery query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -508,7 +793,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync(query, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromQueryBody<TQuery, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromQueryBody<TQuery, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TQuery? query,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -518,7 +803,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(query, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromCommandParameters<TCommand, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromCommandParameters<TCommand, TResponse>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -528,7 +813,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(command, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromCommandParameters<TCommand>(
+    private static Task<ApiResultHttpResult> _FromCommandParameters<TCommand>(
         [AsParameters] TCommand command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -538,7 +823,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync(command, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromCommandBody<TCommand, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromCommandBody<TCommand, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -548,7 +833,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(command, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromCommandBody<TCommand>(
+    private static Task<ApiResultHttpResult> _FromCommandBody<TCommand>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TCommand? command,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -560,7 +845,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
 
     // Static methods instead of lambdas: a method group converts to a Delegate whose parameter attributes the
     // request delegate factory reads the same way, and it allocates no closure per mapping.
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromParameters<TRequest, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromParameters<TRequest, TResponse>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -570,7 +855,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromParameters<TRequest>(
+    private static Task<ApiResultHttpResult> _FromParameters<TRequest>(
         [AsParameters] TRequest request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -582,7 +867,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
 
     // EmptyBodyBehavior.Allow binds an empty body as null so DispatchAsync answers it with a problem-details 400; the
     // framework default answers a bare 400 before the handler runs.
-    private static ValueTask<ApiResultHttpResult<TResponse>> _FromBody<TRequest, TResponse>(
+    private static Task<ApiResultHttpResult<TResponse>> _FromBody<TRequest, TResponse>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken
@@ -592,7 +877,7 @@ public static class HeadlessRequestEndpointRouteBuilderExtensions
         return sender.DispatchAsync<TResponse>(request, cancellationToken);
     }
 
-    private static ValueTask<ApiResultHttpResult> _FromBody<TRequest>(
+    private static Task<ApiResultHttpResult> _FromBody<TRequest>(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] TRequest? request,
         [FromServices] ISender sender,
         CancellationToken cancellationToken

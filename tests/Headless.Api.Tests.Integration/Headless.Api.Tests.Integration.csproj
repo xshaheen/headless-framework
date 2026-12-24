@@ -6,6 +6,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.Compliance.Redaction" />
     <!-- Ships the [LoggerMessage] generator that emits classified parameters; package analyzers do not flow transitively. -->
     <PackageReference Include="Microsoft.Extensions.Telemetry.Abstractions" />

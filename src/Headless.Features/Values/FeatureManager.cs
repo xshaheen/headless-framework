@@ -7,6 +7,7 @@ using Headless.Context;
 using Headless.Features.Resources;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -27,8 +28,11 @@ public sealed class FeatureManager(
     ICurrentTenant currentTenant,
     IBus? bus = null,
     ILogger<FeatureManager>? logger = null
-) : IFeatureManager, IUnitOfWorkFeatures
+) : IFeatureManager, IUnitOfWorkFeatures, IStorageJsonOptionsSource
 {
+    /// <inheritdoc/>
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
+
     // A system message: a change made from host scope carries no tenant, and its announcement must still reach peers
     // when the host requires a tenant on every publish.
     private static readonly PublishOptions _ChangedPublishOptions = new() { IsSystemMessage = true };

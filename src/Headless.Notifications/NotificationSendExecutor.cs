@@ -156,7 +156,7 @@ internal sealed class NotificationSendExecutor(
             CallbackUrl = resolver.BuildCallbackUrl(message.CallbackToken),
             SenderName = message.SenderName,
             Metadata = message.Metadata,
-            ParameterSerializerOptions = JsonConstants.DefaultStorageJsonOptions,
+            ParameterSerializerOptions = resolver.ParameterJsonOptions,
         };
 
         // Render runs before the provider call. A cancellation here means nothing left the process, so releasing the

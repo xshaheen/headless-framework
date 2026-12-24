@@ -395,6 +395,7 @@ On start, the server does these steps in order:
 | `ConfigureDatabaseReset(configure)` | Turns on first-party database reset via `Headless.Testing.Database`. Call it before `InitializeAsync()`. Reset is off until you call it. |
 | `ResetDatabaseAsync(cancellationToken)` | Clears application tables. See [Database reset](#database-reset). |
 | `DeriveAsync(configureTestServices, configureWebHost, configureHost, timeProvider)` | Starts an initialized variant host with its own host name, on this server's clock or on `timeProvider`. See [Varying host settings per test](#varying-host-settings-per-test). |
+| `EndpointBindingAssertions.ShouldBindAsDeclared(services)` | Fails with every Minimal API request type that does not bind as declared. See [Request binding](#request-binding). |
 | `services.AddRateLimiterRelease()` | Lets a disposed host leave memory when the application calls `UseRateLimiter`. Call it only on a host you start from your own `WebApplicationFactory<TProgram>`. See [Host release with your own factory](#host-release-with-your-own-factory). |
 | `serviceProvider.SetHttpContext(principal, remoteIp, userAgent)` | Creates a `DefaultHttpContext` on a scoped provider and assigns it to `IHttpContextAccessor`, for code that reads the current request outside a real request. Its feature collection is minimal, so code that reads `IHttpConnectionFeature` directly gets `null`. |
 
@@ -531,6 +532,43 @@ var invoices = await App.ExecuteScopeAsync(
 - A `TestCurrentTenant` is one mutable value for the whole host. Do not run tenant scopes in parallel against it; the application's tenancy keeps each async flow's tenant apart.
 
 **Verify:** inside the delegate, `sp.GetRequiredService<ICurrentTenant>().Id` is `"tenant-a"`, and after the call it is the outer tenant again.
+
+### Request binding
+
+`EndpointBindingAssertions.ShouldBindAsDeclared(services)` reads every Minimal API endpoint of a started host and fails once with every request type that does not bind as it is declared. ASP.NET Core ignores these declarations without an error, so one test per application replaces a check of each endpoint by hand. MVC actions are skipped.
+
+```csharp
+[Fact]
+public void should_bind_every_endpoint_as_declared()
+{
+    EndpointBindingAssertions.ShouldBindAsDeclared(App.Services);
+}
+```
+
+| Declaration | What a request gets | Declare instead |
+| --- | --- | --- |
+| A settable member of an `[AsParameters]` type with a default: `int Size { get; init; } = 10` | 400 when the value is missing, or `null` for a nullable member. The default never applies | A nullable member without a default, or a positional record parameter: `record Page(int Size = 10)` |
+| `IEnumerable<T>` without a source attribute | An empty sequence, resolved from the services | `T[]` |
+| An array of simple values without a source attribute on POST, PUT, or PATCH | The JSON body, and never the query string | `[FromQuery] T[]`, or `[FromBody]` when the body is the array |
+| A `required` nullable member of a form type, or one with `[DataMember(Name = "nick", IsRequired = true)]` | 400 when the field is missing and another one of its object is sent | The nullable member without the requirement |
+| A nullable or defaulted constructor parameter of a form type: `record Profile(string Name, string? Nickname)` | 400 when the field is missing and another one of its object is sent | A nullable property: `record Profile(string Name) { public string? Nickname { get; init; } }` |
+| An optional object of a form that holds an `IFormFileCollection` or an `IReadOnlyList<IFormFile>` and requires another member: `Attachment? Attachment` for `record Attachment(string Note, IFormFileCollection Files)` | 400 when the note is missing, even with no field of the object sent | The list of files outside the object, or the object's other members as nullable properties |
+| A nullable struct of several values in a form type: `Point? Location` | Always `null`, even when every field is sent | A class, or a non-nullable `Point` |
+| A form type, or the type of one of its members, that is an interface, is abstract, or has several public constructors | The whole form is `null`, without an error | A class with exactly one public constructor |
+
+A member of a form type is read from one field only when its type implements `IParsable<T>`. A type with nothing but a static `TryParse` is filled member by member there, so the rows above apply to its members too.
+
+ASP.NET Core creates an object of a form type once any of its fields is sent, so three shapes pass the assertion:
+
+- An object with a single field a form can fill, such as `record Tag(string? Value)`. Without that field the object itself is `null`.
+- `IFormFileCollection` and `IReadOnlyList<IFormFile>`, which a form without files binds empty. An object that holds one is therefore created for every form and is never `null`, unless its type also holds itself. `IFormFile`, `IFormFile[]`, and `List<IFormFile>` follow the table.
+- A member declared as a type parameter, such as `T Value`, which counts as non-nullable even in `Box<string?>`. `T? Value` counts as nullable.
+
+The assertion does not check how a client names its files. Inside a form type, `IFormFile[]` and `List<IFormFile>` read only files sent as `Photos[0]`, `Photos[1]`, and stay `null` when a client sends several files as `Photos`, as a browser's `<input type="file" multiple>` does. Declare `IFormFileCollection` or `IReadOnlyList<IFormFile>` for those.
+
+A member of an `[AsParameters]` type of type `List<T>`, `IReadOnlyList<T>`, or `IReadOnlyCollection<T>` makes ASP.NET Core refuse to build its endpoints, so the assertion fails with ASP.NET Core's own exception, one member at a time. An `[AsParameters]` type whose constructor throws is reported as unchecked.
+
+**Verify:** give one request type `int Size { get; init; } = 10`, and expect the test to fail naming the type, the member, and the endpoints that use it.
 
 ### Client IP
 

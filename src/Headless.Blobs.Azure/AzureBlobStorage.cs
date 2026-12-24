@@ -8,6 +8,7 @@ using Azure.Storage.Sas;
 using Headless.Checks;
 using Headless.IO;
 using Headless.Primitives;
+using Headless.Serializer;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -37,8 +38,10 @@ internal sealed class AzureBlobStorage(
     IOptions<AzureStorageOptions> optionAccessor,
     IBlobNamingNormalizer normalizer,
     ILogger<AzureBlobStorage> logger
-) : IBlobStorage, IPresignedUrlBlobStorage
+) : IBlobStorage, IPresignedUrlBlobStorage, IStorageJsonOptionsSource
 {
+    public JsonSerializerOptions StorageJsonOptions { get; init; } = JsonConstants.DefaultStorageJsonOptions;
+
     // The Azure Blob Batch API caps a single batch at 256 sub-requests.
     private const int _MaxBlobBatchSize = 256;
 

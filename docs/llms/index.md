@@ -119,6 +119,7 @@ Package READMEs only route to these guides; they are not API reference.
 | Encrypt personal data per field under per-tenant keys, find rows by an encrypted value through a blind index, rotate data or key-encryption keys, or crypto-shred a tenant | [Encryption](encryption.md) |
 | Hash and verify secrets (PINs, API-key secrets, recovery codes, passwords outside Identity) | [Hashing](hashing.md) |
 | Find a primitive, result type, collection helper, concurrency helper, IO helper, or URL builder | [Extensions and Primitives](extensions.md) |
+| Spell every enum value one way in JSON, parameters, OpenAPI, and EF Core | [Enum naming](serialization.md#enum-naming) |
 | Serialize JSON or MessagePack behind `ISerializer` | [Serialization](serialization.md) |
 | Configure host logging: console format, enrichment on every entry, levels, a startup crash logger | [Logging](logging.md#headlesslogging) |
 | Keep secrets and personal data out of logs (data classification, redactors) | [Logging](logging.md) |

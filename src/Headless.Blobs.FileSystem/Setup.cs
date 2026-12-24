@@ -93,7 +93,10 @@ public static class SetupFileSystemBlob
             normalizer,
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
-        ));
+        )
+        {
+            StorageJsonOptions = StorageJson.ForHost(serviceProvider),
+        });
 
         // Container lifecycle is a separately-resolved capability (not a cast from IBlobStorage), registered with
         // its own per-store options + normalizer to mirror the storage's isolation.
@@ -122,6 +125,9 @@ public static class SetupFileSystemBlob
                 serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
                 serviceProvider.GetService<ILogger<FileSystemBlobStorage>>()
             )
+            {
+                StorageJsonOptions = StorageJson.ForHost(serviceProvider),
+            }
         );
 
         // Keyed container-management capability for this named instance (separate registration, not a cast).
@@ -140,7 +146,9 @@ public static class SetupFileSystemBlob
     private static IServiceCollection _AddBlobsCoreShared(IServiceCollection services)
     {
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<IJsonOptionsProvider>(new DefaultJsonOptionsProvider());
+        services.TryAddSingleton<IJsonOptionsProvider>(sp => new DefaultJsonOptionsProvider(
+            sp.GetService<EnumNaming>()
+        ));
         services.TryAddSingleton<IJsonSerializer>(serviceProvider => new SystemJsonSerializer(
             serviceProvider.GetRequiredService<IJsonOptionsProvider>()
         ));

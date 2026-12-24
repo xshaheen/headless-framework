@@ -7,6 +7,7 @@ using Headless.Features.Resources;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Serializer;
 using Headless.UnitOfWork;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
@@ -289,5 +290,8 @@ public static class SetupFeatures
             sp.GetRequiredService<ICurrentTenant>(),
             OptionalAnnouncementBus.Resolve(sp),
             sp.GetService<ILogger<FeatureManager>>()
-        );
+        )
+        {
+            StorageJsonOptions = StorageJson.ForHost(sp),
+        };
 }

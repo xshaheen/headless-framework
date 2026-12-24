@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using Headless.Blobs;
 using Headless.MultiTenancy;
+using Headless.Serializer;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
@@ -335,6 +336,29 @@ public sealed class SignedUrlEndpointTests : TestBase
 
         response.StatusCode.Should().Be(HttpStatusCode.OK);
         (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be("acme-report");
+    }
+
+    [Fact]
+    public async Task should_write_typed_content_with_the_host_enum_naming_through_every_decorator()
+    {
+        await using var app = await SignedUrlTestApp.StartAsync(
+            AbortToken,
+            scopeBlobsByTenant: true,
+            configureBuilder: builder =>
+                builder.Services.AddHeadlessEnumNaming(JsonNamingPolicy.SnakeCaseLower, EnumStorageNaming.MemberName)
+        );
+        using var tenant = app.App.Services.GetRequiredService<ICurrentTenant>().Change("acme");
+
+        await app.DefaultStorage.UploadContentAsync(_Report, UriKind.RelativeOrAbsolute, AbortToken);
+        var text = await app.DefaultStorage.GetBlobContentAsync(_Report, AbortToken);
+        var value = await app.DefaultStorage.GetBlobContentAsync<UriKind>(_Report, cancellationToken: AbortToken);
+
+        text.Should().Be("\"relative_or_absolute\"");
+        value.Should().Be(UriKind.RelativeOrAbsolute);
+        StorageJson
+            .For(app.NamedStorage)
+            .Should()
+            .BeSameAs(app.App.Services.GetRequiredService<EnumNaming>().StorageJsonOptions);
     }
 
     [Fact]

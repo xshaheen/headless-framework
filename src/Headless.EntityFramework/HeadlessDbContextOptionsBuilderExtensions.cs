@@ -3,6 +3,7 @@
 using Headless;
 using Headless.Checks;
 using Headless.EntityFramework;
+using Headless.Serializer;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -33,7 +34,8 @@ public static class HeadlessDbContextOptionsBuilderExtensions
     /// Applies <see cref="IInterceptor" /> services registered in the application container to the context
     /// options. EF Core does <b>not</b> auto-discover interceptors from the application service provider —
     /// they must be added to the options explicitly, so without this seam package-registered interceptors
-    /// (e.g. the commit-coordination transaction interceptor) would silently never fire.
+    /// (e.g. the commit-coordination transaction interceptor) would silently never fire. It also gives a
+    /// <c>HeadlessDbContext</c> the host's <see cref="EnumNaming"/>.
     /// </summary>
     /// <remarks>
     /// Instances the consumer already added through its own options action are skipped (reference equality)
@@ -68,6 +70,13 @@ public static class HeadlessDbContextOptionsBuilderExtensions
         if (missing.Length > 0)
         {
             optionsBuilder.AddInterceptors(missing);
+        }
+
+        if (serviceProvider.GetService<EnumNaming>() is { } enumNaming)
+        {
+            ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(
+                new EnumNamingDbContextOptionsExtension(enumNaming)
+            );
         }
 
         return optionsBuilder;

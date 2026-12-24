@@ -8,6 +8,9 @@
     <InternalsVisibleTo Include="Headless.Testing.AspNetCore.Tests.Unit" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Headless.Api\Internal\AsParametersMembers.cs" Link="Internal\AsParametersMembers.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
   </ItemGroup>
   <ItemGroup>

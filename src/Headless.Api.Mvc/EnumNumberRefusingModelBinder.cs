@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless.Serializer;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Mvc.ModelBinding.Binders;
 using Microsoft.Extensions.DependencyInjection;
@@ -59,16 +60,16 @@ internal sealed class EnumNumberRefusingModelBinderProvider : IModelBinderProvid
 {
     public IModelBinder? GetBinder(ModelBinderProviderContext context)
     {
-        var source = context.BindingInfo.BindingSource;
-
-        // A body is read by the input formatter, which applies the JSON enum rules. A header is read by
-        // HeaderModelBinder, which supplies the header value provider and then asks for this binder again with the
-        // header source cleared; claiming it here would read an empty value provider. An explicit [ModelBinder] wins.
+        // A greedy source has its own binder. A body is read by the input formatter, which applies the JSON enum rules,
+        // and a service comes from the container. A header is read by HeaderModelBinder, which supplies the header value
+        // provider and then asks for this binder again with the header source cleared; claiming it here would read an
+        // empty value provider. An explicit [ModelBinder] wins.
         if (
             !context.Metadata.UnderlyingOrModelType.IsEnum
-            || source == BindingSource.Body
-            || source == BindingSource.Header
+            || context.BindingInfo.BindingSource is { IsGreedy: true }
             || context.BindingInfo.BinderType is not null
+            // The host's enum naming has its own binder, which refuses a number too.
+            || context.Services.GetService<EnumNaming>() is not null
         )
         {
             return null;

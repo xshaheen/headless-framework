@@ -463,7 +463,10 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
 
     public void ConfigureConventions(ModelConfigurationBuilder builder)
     {
-        builder.AddBuildingBlocksPrimitivesConvertersMappings();
+        var enumNaming = _db.GetService<IDbContextOptions>()
+            .FindExtension<EnumNamingDbContextOptionsExtension>()
+            ?.Naming;
+
         builder.Conventions.Add(_ => new HeadlessLocalizedTextModelConvention(_db.Database.ProviderName));
         // The entity mapping runs first: the tenant convention validates the finished mapping of each root.
         builder.Conventions.Add(services => new HeadlessEntityModelConvention(
@@ -471,5 +474,7 @@ internal sealed class HeadlessDbContextRuntime(DbContext db)
                 ?? NullLogger<HeadlessEntityModelConvention>.Instance
         ));
         builder.Conventions.Add(_ => new HeadlessTenantModelConvention(_db));
+        // Last, because the enum naming it adds applies to the properties the entity mapping adds.
+        builder.AddBuildingBlocksPrimitivesConvertersMappings(enumNaming);
     }
 }

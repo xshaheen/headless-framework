@@ -101,7 +101,10 @@ public static class SetupSsh
             serviceProvider.GetRequiredService<IOptionsMonitor<SshBlobStorageOptions>>(),
             serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
             serviceProvider.GetService<ILogger<SshBlobStorage>>() ?? NullLogger<SshBlobStorage>.Instance
-        ));
+        )
+        {
+            StorageJsonOptions = StorageJson.ForHost(serviceProvider),
+        });
 
         // Container lifecycle is a separately-resolved capability (not a cast from IBlobStorage), so the SSH
         // provider registers a dedicated manager that shares the DI-owned pool with the storage.
@@ -147,7 +150,10 @@ public static class SetupSsh
                 namedMonitor,
                 serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System,
                 serviceProvider.GetService<ILogger<SshBlobStorage>>() ?? NullLogger<SshBlobStorage>.Instance
-            );
+            )
+            {
+                StorageJsonOptions = StorageJson.ForHost(serviceProvider),
+            };
         });
 
         // Keyed container-management capability for this named instance, sharing the keyed pool (per-instance
@@ -169,7 +175,9 @@ public static class SetupSsh
         // Sidecar metadata is serialized through the buffer-first JSON serializer. Register a default if the host
         // has not already supplied one (mirrors the Redis blob provider).
         services.TryAddSingleton(TimeProvider.System);
-        services.TryAddSingleton<IJsonOptionsProvider>(new DefaultJsonOptionsProvider());
+        services.TryAddSingleton<IJsonOptionsProvider>(sp => new DefaultJsonOptionsProvider(
+            sp.GetService<EnumNaming>()
+        ));
         services.TryAddSingleton<IJsonSerializer>(serviceProvider => new SystemJsonSerializer(
             serviceProvider.GetRequiredService<IJsonOptionsProvider>()
         ));

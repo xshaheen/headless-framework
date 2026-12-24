@@ -17,13 +17,14 @@ namespace Headless.Api.Options;
 /// serialization, etc.) and additionally enables indented JSON output in Development and Test environments
 /// for easier debugging.
 /// </remarks>
-internal sealed class ConfigureMvcJsonOptions(IWebHostEnvironment environment) : IConfigureOptions<JsonOptions>
+internal sealed class ConfigureMvcJsonOptions(IWebHostEnvironment environment, EnumNaming? enumNaming = null)
+    : IConfigureOptions<JsonOptions>
 {
     /// <summary>Applies Headless JSON serialization defaults to <paramref name="options"/>.</summary>
     /// <param name="options">The <see cref="JsonOptions"/> instance to configure.</param>
     public void Configure(JsonOptions options)
     {
-        JsonConstants.ConfigureWebJsonOptions(options.JsonSerializerOptions);
+        JsonConstants.ConfigureWebJsonOptions(options.JsonSerializerOptions, enumNaming);
 
         // Pretty print the JSON in development for easier debugging.
         options.JsonSerializerOptions.WriteIndented = environment.IsDevelopmentOrTest();

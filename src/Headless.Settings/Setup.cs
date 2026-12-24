@@ -6,6 +6,7 @@ using Headless.Context;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.MultiTenancy;
+using Headless.Serializer;
 using Headless.Settings.Resources;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.DependencyInjection;
@@ -330,7 +331,10 @@ public static class SetupSettings
             OptionalAnnouncementBus.Resolve(sp),
             sp.GetService<ILogger<SettingManager>>(),
             sp.GetService<IUserTenantResolver>()
-        );
+        )
+        {
+            StorageJsonOptions = StorageJson.ForHost(sp),
+        };
 
     private sealed record SettingsStorageProviderRegistration(string Provider);
 }

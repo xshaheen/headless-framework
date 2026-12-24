@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -47,7 +48,16 @@ internal sealed class RedactingLoggerFactory(
         ? null
         : new ClassifiedObjectProjection(redactorProvider);
 
+    // One logger per category, as Microsoft's factory keeps: ASP.NET Core's typed results ask for theirs on every
+    // response. A provider added later still reaches these, because the inner factory updates the loggers it handed out.
+    private readonly ConcurrentDictionary<string, ILogger> _loggers = new(StringComparer.Ordinal);
+
     public ILogger CreateLogger(string categoryName)
+    {
+        return _loggers.GetOrAdd(categoryName, static (name, factory) => factory._CreateLogger(name), this);
+    }
+
+    private ILogger _CreateLogger(string categoryName)
     {
         var logger = inner.CreateLogger(categoryName);
 

@@ -108,7 +108,7 @@ How a context gets its scope:
 
 `IHeadlessDbContext.ServiceProvider` returns the provider of the bound or private scope.
 
-Plain EF registrations (`AddDbContext<TDbContext>()`, `AddDbContextFactory<TDbContext>()`, `AddPooledDbContextFactory<TDbContext>()`) also work with a `HeadlessDbContext` when you register the Headless services with `AddHeadlessDbContextServices()`. To attach DI-registered interceptors there, call `options.AddDiRegisteredInterceptors(serviceProvider)` (namespace `Microsoft.EntityFrameworkCore`) from the `(serviceProvider, options)` action.
+Plain EF registrations (`AddDbContext<TDbContext>()`, `AddDbContextFactory<TDbContext>()`, `AddPooledDbContextFactory<TDbContext>()`) also work with a `HeadlessDbContext` when you register the Headless services with `AddHeadlessDbContextServices()`. To attach DI-registered interceptors and the host's [enum naming](serialization.md#enum-naming) there, call `options.AddDiRegisteredInterceptors(serviceProvider)` (namespace `Microsoft.EntityFrameworkCore`) from the `(serviceProvider, options)` action.
 
 ### Global query filters
 
@@ -335,7 +335,8 @@ Converters accept optional EF Core mapping hints. Query and model helpers need n
 - **Optional `Money` and `PhoneNumber` columns.** `HasComplexMoney` and `HasComplexPhoneNumber` follow the property's C# nullability: `Money?` gets nullable columns and `Money` does not. Pass `isRequired: false` or `isRequired: true` to override that for both columns. A row that holds no value reads back as `null`.
 - `NormalizeDateTimeValueConverter` is the UTC-normalization converter. It treats `DateTimeKind.Unspecified` as an already-UTC value and does not shift it.
 - `ExtraProperties`, `File`, and `Image` columns compare by stored content. Two `ExtraProperties` bags are equal when they hold the same keys with values that serialize to the same JSON, whatever the key order or boxing. The snapshot deep-copies nested values, so an in-place edit of a nested value is saved and reassigning an equal value issues no `UPDATE`. `File` and `Image` compare every stored member: `Metadata` regardless of key order, and `UploadedAt` with its offset.
-- `ExtraProperties` values read back as JSON types: strings (dates, times, `Guid`, and `TimeSpan` included), `long`, `decimal` or `double`, `bool`, and `JsonElement` for nested objects and arrays. Read a typed value with `GetProperty<T>(name)`, which converts with the invariant culture: a `decimal` keeps every digit, a UTC `DateTime` keeps `DateTimeKind.Utc`, a `DateTimeOffset` keeps its offset, and enum names match case-insensitively. `GetProperty(name)` and the indexer return the stored type, so `bag["at"]` is a `string` after a reload even when you wrote a `DateTime`.
+- **Enum naming on a plain `DbContext`.** A plain context does not read the host's [enum naming](serialization.md#enum-naming). Inject `EnumNaming` and pass it in `ConfigureConventions`: `configurationBuilder.AddBuildingBlocksPrimitivesConvertersMappings(naming)`. EF Core builds one model per context type, so every instance of the type passes the same naming.
+- `ExtraProperties` values read back as JSON types: strings (dates, times, `Guid`, and `TimeSpan` included), `long`, `decimal` or `double`, `bool`, and `JsonElement` for nested objects and arrays. Read a typed value with `GetProperty<T>(name)`, which converts with the invariant culture: a `decimal` keeps every digit, a UTC `DateTime` keeps `DateTimeKind.Utc`, a `DateTimeOffset` keeps its offset, and an enum reads from its member name in any casing, its snake_case or kebab-case form, or its `[JsonStringEnumMemberName]`. For another naming policy, pass the string to `EnumNaming.TryParse`. `GetProperty(name)` and the indexer return the stored type, so `bag["at"]` is a `string` after a reload even when you wrote a `DateTime`.
 - Pair a JSON converter for a mutable reference type (a collection, dictionary, or object) with a value comparer. Without one, EF compares references and never saves in-place edits. Use `JsonValueConverter<T>` with `JsonValueComparer<T>`, and pass the same `JsonSerializerOptions` to both.
 - The package depends on no database provider, hosting, tenancy, or save pipeline. Its one audit dependency is `Headless.AuditLog.Abstractions`, for the `SensitiveDataStrategy` that `IsAuditSensitive(...)` takes.
 
@@ -644,6 +645,12 @@ Custom processors run before the lifecycle-event and message-collector processor
 [Save pipeline and auditing](#save-pipeline-and-auditing) gives the order inside a save. A custom `IHeadlessOutboxDispatcher` receives `IReadOnlyList<EventContext<object>>` in both of its methods. Keep each snapshot through retries: the Messaging bridge uses `EventId` as `MessageId` and publishes `Payload` with the captured correlation, causation, and tenant.
 
 A completed local drain is not repeated by a persistence retry, but a failed local handler can run again. The outbox commits atomically with your rows; it does not make delivery or external effects exactly-once.
+
+#### Enum columns
+
+An enum property is stored as its C# member name in a text column. On a host that calls `AddHeadlessEnumNaming(policy, storage)`, the `storage` argument decides whether application enums follow the policy instead (`SamePolicy`) or keep the member name (`MemberName`). A `HeadlessDbContext` or `HeadlessIdentityDbContext` reads the naming from the host, filters included. An explicit `HasConversion(...)` on a property wins. Do not combine `SamePolicy` with an EF Core compiled model (`dotnet ef dbcontext optimize`), which cannot hold the naming. [Enum naming](serialization.md#enum-naming) covers existing rows.
+
+**Verify:** save one entity and read the column with raw SQL.
 
 #### Value Converters
 

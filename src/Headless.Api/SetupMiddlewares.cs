@@ -6,6 +6,7 @@ using Headless.MultiTenancy;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.OutputCaching;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -70,11 +71,12 @@ public static class SetupMiddlewares
 
     /// <summary>
     /// Adds the status-codes rewriter middleware to the ASP.NET Core request pipeline.
-    /// It intercepts bare 400, 401, 403, 404, and 413 responses (without an existing body) and rewrites them
-    /// as structured <c>application/problem+json</c> responses via <see cref="IProblemDetailsCreator"/>.
+    /// It intercepts bare 400 to 599 responses (without an existing body) and rewrites them as structured
+    /// <c>application/problem+json</c> responses, so <c>UseStatusCodePages()</c> is not needed beside it. An endpoint
+    /// marked with <c>[SkipStatusCodePages]</c> or another <see cref="ISkipStatusCodePagesMetadata"/> keeps its empty body.
     /// A request carrying an <see cref="IStatusCodeRejectionFeature"/> is offered to that feature first,
     /// so the handler that failed the request (for example the tenant requirement's
-    /// <c>g:tenant_required</c> rejection) writes its own response.
+    /// <c>g:tenant_required</c> rejection) writes its own response, on a marked endpoint too.
     /// </summary>
     /// <param name="app">The application builder.</param>
     /// <remarks>
