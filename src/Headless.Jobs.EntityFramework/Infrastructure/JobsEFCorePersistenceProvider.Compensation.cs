@@ -2382,30 +2382,39 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         )
         {
             await dbContext.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
-            await using var command = dbContext.Database.GetDbConnection().CreateCommand();
+
+            try
+            {
+                var sql = BuildWorkflowPurgeCandidateSelectSql(dbContext, pageSize, hasCursor: after is not null);
+                await using var command = dbContext.Database.GetDbConnection().CreateCommand();
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
-            command.CommandText = sql;
+                command.CommandText = sql;
 #pragma warning restore CA2100
-            if (after is { } cursorValue)
-            {
-                _AddParameter(command, "afterPurgeAfter", cursorValue.PurgeAfter, DbType.DateTimeOffset);
-                _AddParameter(command, "afterId", cursorValue.Id, DbType.Guid);
-            }
+                if (after is { } cursorValue)
+                {
+                    _AddParameter(command, "afterPurgeAfter", cursorValue.PurgeAfter, DbType.DateTimeOffset);
+                    _AddParameter(command, "afterId", cursorValue.Id, DbType.Guid);
+                }
 
-            var results = new List<WorkflowPurgeCandidate>(Math.Min(pageSize, 64));
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            {
-                var id = reader.GetGuid(0);
-                var revision = reader.GetInt64(1);
-                var purgeAfter = await reader
-                    .GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)
-                    .ConfigureAwait(false);
-                results.Add(new WorkflowPurgeCandidate(id, revision, purgeAfter));
-            }
+                var results = new List<WorkflowPurgeCandidate>(Math.Min(pageSize, 64));
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var id = reader.GetGuid(0);
+                    var revision = reader.GetInt64(1);
+                    var purgeAfter = await reader
+                        .GetFieldValueAsync<DateTimeOffset>(2, cancellationToken)
+                        .ConfigureAwait(false);
+                    results.Add(new WorkflowPurgeCandidate(id, revision, purgeAfter));
+                }
 
-            return results;
+                return results;
+            }
+            finally
+            {
+                // The pool keeps the context's open count, so a missed close would hold a connection for every later lease.
+                await dbContext.Database.CloseConnectionAsync().ConfigureAwait(false);
+            }
         }
 
         var now = await GetStoreUtcNowAsync(dbContext, cancellationToken).ConfigureAwait(false);
