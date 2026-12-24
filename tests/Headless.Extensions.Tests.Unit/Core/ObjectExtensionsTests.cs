@@ -29,4 +29,12 @@ public sealed class ObjectExtensionsTests
         object? o2 = null;
         HeadlessObjectExtensions.As<ObjectExtensionsTests>(o2).Should().Be(null);
     }
+
+    [Fact]
+    public void in_accepts_a_type_that_is_not_equatable()
+    {
+        // An enum does not implement IEquatable<T>, so this binds to the array overload.
+        DayOfWeek.Monday.In(DayOfWeek.Monday, DayOfWeek.Friday).Should().BeTrue();
+        DayOfWeek.Sunday.In(DayOfWeek.Monday, DayOfWeek.Friday).Should().BeFalse();
+    }
 }

@@ -172,11 +172,17 @@ public sealed class ActionableStreamTests : TestBase
     public void should_delegate_flush_to_inner_stream()
     {
         // given
-        using var inner = new MemoryStream();
+        using var store = new MemoryStream();
+        using var inner = new BufferedStream(store);
         using var sut = new ActionableStream(inner, () => { });
+        sut.WriteByte(1);
+        store.Length.Should().Be(0, "the byte must still sit in the inner buffer before the flush");
 
-        // when/then - no exception means delegation works
+        // when
         sut.Flush();
+
+        // then
+        store.Length.Should().Be(1);
     }
 
     [Fact]

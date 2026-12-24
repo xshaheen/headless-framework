@@ -492,6 +492,7 @@ public sealed class KeyedAsyncLockTests : TestBase
 
         // then
         timedOut.Should().BeNull();
+        _SemaphoreCount(keyedLock).Should().Be(0);
 
         using (await keyedLock.LockAsync("timeout-cleanup-key", AbortToken))
         {
@@ -546,7 +547,7 @@ public sealed class KeyedAsyncLockTests : TestBase
     {
         // given
         using var keyedLock = new KeyedAsyncLock();
-        var timeProvider = new TimerCountingTimeProvider();
+        var timeProvider = new LiveTimerCountingTimeProvider();
 
         // when
         using var releaser = await keyedLock.LockAsync(
@@ -567,7 +568,7 @@ public sealed class KeyedAsyncLockTests : TestBase
         // given
         using var keyedLock = new KeyedAsyncLock();
         var timeProvider = new FakeTimeProvider();
-        using var holder = await keyedLock.LockAsync("timeout-cancel-key", AbortToken);
+        var holder = await keyedLock.LockAsync("timeout-cancel-key", AbortToken);
         using var cts = new CancellationTokenSource();
 
         // when
@@ -577,6 +578,8 @@ public sealed class KeyedAsyncLockTests : TestBase
         // then
         var act = async () => await waiter;
         await act.Should().ThrowAsync<OperationCanceledException>();
+        holder.Dispose();
+        _SemaphoreCount(keyedLock).Should().Be(0);
     }
 
     [Fact]
@@ -650,11 +653,11 @@ public sealed class KeyedAsyncLockTests : TestBase
         // Should be able to acquire again (ref count properly cleaned up after cancellation)
         using (await keyedLock.LockAsync("cancel-cleanup-key", AbortToken))
         {
-            // Success - ref count was properly decremented on cancellation
+            // Success - the cancelled waiter did not take the semaphore
         }
 
-        // then - if we got here, cleanup worked
-        true.Should().BeTrue();
+        // then - the cancelled waiter gave its reference back, so the key left the map with its last holder
+        _SemaphoreCount(keyedLock).Should().Be(0);
     }
 
     [Fact]
@@ -1199,6 +1202,61 @@ public sealed class KeyedAsyncLockTests : TestBase
         act.Should().NotThrow();
     }
 
+    [Fact]
+    public void should_reject_an_empty_key_when_try_lock()
+    {
+        // given
+        using var keyedLock = new KeyedAsyncLock();
+
+        // when
+        var act = () => keyedLock.TryLock("");
+
+        // then - every caller with a missing key would otherwise share one lock
+        act.Should().Throw<ArgumentException>();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_disarm_the_timeout_timer_when_the_lock_is_acquired_first(bool cancellableToken)
+    {
+        // given
+        using var keyedLock = new KeyedAsyncLock();
+        var timeProvider = new LiveTimerCountingTimeProvider();
+        var holder = await keyedLock.LockAsync("disarm-acquired-key", AbortToken);
+        var token = cancellableToken ? AbortToken : CancellationToken.None;
+        var waiter = keyedLock.LockAsync("disarm-acquired-key", TimeSpan.FromHours(1), timeProvider, token);
+        timeProvider.LiveTimers.Should().Be(1);
+
+        // when
+        holder.Dispose();
+        using var releaser = await waiter;
+
+        // then - a contended key would otherwise keep one timer per acquire until each timeout ends
+        releaser.Should().NotBeNull();
+        timeProvider.LiveTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task should_disarm_the_timeout_timer_when_the_waiter_is_cancelled()
+    {
+        // given
+        using var keyedLock = new KeyedAsyncLock();
+        var timeProvider = new LiveTimerCountingTimeProvider();
+        using var holder = await keyedLock.LockAsync("disarm-cancelled-key", AbortToken);
+        using var cts = new CancellationTokenSource();
+        var waiter = keyedLock.LockAsync("disarm-cancelled-key", TimeSpan.FromHours(1), timeProvider, cts.Token);
+        timeProvider.LiveTimers.Should().Be(1);
+
+        // when
+        await cts.CancelAsync();
+
+        // then
+        var act = async () => await waiter;
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        timeProvider.LiveTimers.Should().Be(0);
+    }
+
     private static int _SemaphoreCount(KeyedAsyncLock keyedLock)
     {
         var shardsField = typeof(KeyedAsyncLock).GetField(
@@ -1263,19 +1321,5 @@ public sealed class KeyedAsyncLockTests : TestBase
         }
 
         return semaphores;
-    }
-
-    private sealed class TimerCountingTimeProvider : TimeProvider
-    {
-        private int _timersCreated;
-
-        public int TimersCreated => _timersCreated;
-
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            Interlocked.Increment(ref _timersCreated);
-
-            return base.CreateTimer(callback, state, dueTime, period);
-        }
     }
 }

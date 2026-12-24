@@ -136,6 +136,43 @@ public sealed class EnumerableExtensionsForEachAsyncTests : TestBase
     }
 
     [Fact]
+    public async Task should_stop_between_elements_when_the_action_takes_the_token_or_the_index()
+    {
+        // given
+        var source = new[] { 1, 2, 3 };
+        var withToken = new List<int>();
+        var withIndex = new List<int>();
+        using var tokenCts = new CancellationTokenSource();
+        using var indexCts = new CancellationTokenSource();
+
+        // when
+        var tokenAct = () =>
+            source.ForEachAsync(
+                async (int item, CancellationToken _) =>
+                {
+                    withToken.Add(item);
+                    await tokenCts.CancelAsync();
+                },
+                tokenCts.Token
+            );
+        var indexAct = () =>
+            source.ForEachAsync(
+                async (int item, int _) =>
+                {
+                    withIndex.Add(item);
+                    await indexCts.CancelAsync();
+                },
+                indexCts.Token
+            );
+
+        // then
+        await tokenAct.Should().ThrowAsync<OperationCanceledException>();
+        await indexAct.Should().ThrowAsync<OperationCanceledException>();
+        withToken.Should().Equal(1);
+        withIndex.Should().Equal(1);
+    }
+
+    [Fact]
     public async Task should_throw_when_for_each_async_source_is_null()
     {
         // given

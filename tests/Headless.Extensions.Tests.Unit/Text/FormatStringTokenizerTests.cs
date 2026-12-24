@@ -20,6 +20,7 @@ public sealed class FormatStringTokenizerTests
     [Theory]
     [InlineData("", new string[] { })]
     [InlineData("a sample {0} value", new[] { "a sample ", "{0}", " value" })]
+    [InlineData("ends with {0}", new[] { "ends with ", "{0}" })]
     [InlineData("{0} is {name} at this {1}.", new[] { "{0}", " is ", "{name}", " at this ", "{1}", "." })]
     public void TokenizeTest(string format, params string[] expectedTokens)
     {
@@ -53,5 +54,20 @@ public sealed class FormatStringTokenizerTests
                 actualToken.Type.Should().Be(FormatStringTokenType.ConstantText);
             }
         }
+    }
+
+    [Fact]
+    public void should_keep_the_two_bracket_modes_apart_for_the_same_format_instance()
+    {
+        // given
+        const string format = "bracket mode {0}";
+
+        // when - the token cache is keyed on the format instance
+        var plain = FormatStringTokenizer.Tokenize(format, includeBracketsForDynamicValues: false);
+        var bracketed = FormatStringTokenizer.Tokenize(format, includeBracketsForDynamicValues: true);
+
+        // then
+        plain[^1].Text.Should().Be("0");
+        bracketed[^1].Text.Should().Be("{0}");
     }
 }

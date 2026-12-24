@@ -17,8 +17,11 @@ public sealed class RandomExtensionsTests
         act.Should().NotThrow();
     }
 
-    [Fact]
-    public void should_stay_within_the_requested_bounds_when_next_decimal()
+    [Theory]
+    [InlineData(-100, 100)]
+    [InlineData(10, 20)]
+    [InlineData(-20, -10)]
+    public void should_stay_within_the_requested_bounds_when_next_decimal(int min, int max)
     {
         // given
         var random = new Random(12345);
@@ -26,7 +29,7 @@ public sealed class RandomExtensionsTests
         // when / then
         for (var i = 0; i < 200; i++)
         {
-            random.NextDecimal(-100m, 100m).Should().BeInRange(-100m, 100m);
+            random.NextDecimal(min, max).Should().BeInRange(min, max);
         }
     }
 
@@ -43,6 +46,19 @@ public sealed class RandomExtensionsTests
         {
             random.NextUInt64(min, max).Should().BeGreaterThanOrEqualTo(min).And.BeLessThan(max);
         }
+    }
+
+    [Fact]
+    public void should_reach_every_value_of_a_narrow_range_when_next_uint64()
+    {
+        // given
+        var random = new Random(12345);
+
+        // when
+        var values = Enumerable.Range(0, 1000).Select(_ => random.NextUInt64(1000ul, 1005ul)).Distinct();
+
+        // then
+        values.Order().Should().Equal(1000ul, 1001ul, 1002ul, 1003ul, 1004ul);
     }
 
     [Fact]

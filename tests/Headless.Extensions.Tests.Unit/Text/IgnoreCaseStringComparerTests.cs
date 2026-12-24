@@ -93,6 +93,18 @@ public sealed class IgnoreCaseStringComparerTests
         result.Should().BePositive();
     }
 
+    [Theory]
+    // The first difference decides, however the later symbols order.
+    [InlineData("abc", "abd")]
+    [InlineData("az", "ba")]
+    // A string sorts after its own prefix.
+    [InlineData("ab", "abc")]
+    public void should_order_by_the_first_different_symbol_when_compare(string lower, string higher)
+    {
+        IgnoreCaseStringComparer.Instance.Compare(lower, higher).Should().BeNegative();
+        IgnoreCaseStringComparer.Instance.Compare(higher, lower).Should().BePositive();
+    }
+
     // Equals tests
 
     [Fact]

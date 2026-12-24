@@ -87,6 +87,30 @@ public sealed class RelationalConstraintFaultsTests : TestBase
     }
 
     [Fact]
+    public void should_not_report_a_constraint_violation_when_sql_server_reports_another_error()
+    {
+        var exception = new SqlException(
+            new SqlError(1205, "Transaction was deadlocked."),
+            new SqlError(3621, "The statement has been terminated.")
+        );
+
+        RelationalFaults.IsReferenceViolation(exception).Should().BeFalse();
+        RelationalFaults.IsCheckViolation(exception).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_count_a_localized_sql_server_547_when_it_is_not_the_first_error()
+    {
+        var exception = new SqlException(
+            new SqlError(3621, "Die Anweisung wurde beendet."),
+            new SqlError(547, "Die DELETE-Anweisung steht in Konflikt mit der REFERENCE-Einschränkung.")
+        );
+
+        RelationalFaults.IsReferenceViolation(exception, out var constraintName).Should().BeTrue();
+        constraintName.Should().BeNull();
+    }
+
+    [Fact]
     public void should_read_the_foreign_key_from_the_error_that_reported_it_when_it_is_not_the_first()
     {
         var exception = new SqlException(

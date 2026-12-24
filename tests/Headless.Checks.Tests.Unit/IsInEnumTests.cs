@@ -30,6 +30,29 @@ public sealed class IsInEnumTests
         B = 2,
     }
 
+    [Flags]
+    private enum Access
+    {
+        Read = 1,
+        Write = 2,
+        ReadWrite = Read | Write,
+        Execute = 4,
+    }
+
+    [Flags]
+    private enum SignedFlags
+    {
+        Low = 1,
+        High = int.MinValue,
+    }
+
+    [Flags]
+    private enum SignedByteFlags : sbyte
+    {
+        Low = 1,
+        High = sbyte.MinValue,
+    }
+
     [Fact]
     public void should_return_argument_when_is_in_enum_valid()
     {
@@ -89,5 +112,46 @@ public sealed class IsInEnumTests
         ((Action)(() => Argument.IsInEnum((Permissions)8))).Should().ThrowExactly<InvalidEnumArgumentException>();
         ((Action)(() => Argument.IsInEnum<Permissions>(9))).Should().ThrowExactly<InvalidEnumArgumentException>();
         ((Action)(() => Argument.IsInEnum((ByteFlags)4))).Should().ThrowExactly<InvalidEnumArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_when_is_in_enum_int_does_not_fit_the_underlying_type()
+    {
+        // 257 truncated to a byte is 1, a defined member, so the check must not reinterpret the int.
+        ((Action)(() => Argument.IsInEnum<ByteFlags>(257))).Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public void should_not_combine_members_when_is_in_enum_int_checks_an_enum_without_flags()
+    {
+        // 3 is Value1 | Value2, which only a [Flags] enum may combine.
+        ((Action)(() => Argument.IsInEnum<SampleEnum>(3))).Should().ThrowExactly<InvalidEnumArgumentException>();
+    }
+
+    [Fact]
+    public void should_throw_when_is_in_enum_zero_is_not_a_flags_member()
+    {
+        ((Action)(() => Argument.IsInEnum((Access)0))).Should().ThrowExactly<InvalidEnumArgumentException>();
+        ((Action)(() => Argument.IsInEnum<Access>(0))).Should().ThrowExactly<InvalidEnumArgumentException>();
+    }
+
+    [Fact]
+    public void should_accept_flags_combination_when_a_member_overlaps_others()
+    {
+        const Access combined = Access.Read | Access.Execute;
+
+        Argument.IsInEnum(combined).Should().Be(combined);
+        Argument.IsInEnum<Access>((int)combined).Should().Be((int)combined);
+    }
+
+    [Fact]
+    public void should_accept_flags_combination_when_a_member_is_negative()
+    {
+        const SignedFlags combined = SignedFlags.Low | SignedFlags.High;
+        const SignedByteFlags combinedByte = SignedByteFlags.Low | SignedByteFlags.High;
+
+        Argument.IsInEnum(combined).Should().Be(combined);
+        Argument.IsInEnum<SignedFlags>((int)combined).Should().Be((int)combined);
+        Argument.IsInEnum(combinedByte).Should().Be(combinedByte);
     }
 }

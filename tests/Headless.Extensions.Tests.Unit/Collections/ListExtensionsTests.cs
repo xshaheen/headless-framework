@@ -79,6 +79,19 @@ public sealed class ListExtensionsTests
     }
 
     [Fact]
+    public void should_insert_after_the_first_element_when_insert_after_matches_it()
+    {
+        List<int> byItem = [1, 2, 3];
+        List<int> byPredicate = [1, 2, 3];
+
+        byItem.InsertAfter(1, 42);
+        byPredicate.InsertAfter(i => i == 1, 42);
+
+        byItem.Should().Equal(1, 42, 2, 3);
+        byPredicate.Should().Equal(1, 42, 2, 3);
+    }
+
+    [Fact]
     public void insert_before_tests()
     {
         var list = Enumerable.Range(1, 3).ToList();
@@ -185,6 +198,28 @@ public sealed class ListExtensionsTests
     }
 
     [Fact]
+    public void should_replace_only_the_first_match_when_replace_first_with_item()
+    {
+        List<int> list = [1, 2, 2];
+
+        list.ReplaceFirst(2, 42);
+
+        list.Should().Equal(1, 42, 2);
+    }
+
+    [Fact]
+    public void should_leave_the_list_unchanged_when_replace_first_finds_no_match()
+    {
+        List<int> list = [1, 2, 3];
+
+        list.ReplaceFirst(i => i > 9, 42);
+        list.ReplaceFirst(i => i > 9, i => i + 1);
+        list.ReplaceFirst(9, 42);
+
+        list.Should().Equal(1, 2, 3);
+    }
+
+    [Fact]
     public void should_replace_non_comparable_reference_type_when_replace_first_with_item()
     {
         // given - records are not IComparable; the old Comparer<T>.Default.Compare path threw for them.
@@ -252,6 +287,23 @@ public sealed class ListExtensionsTests
 
         // then
         act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void should_leave_the_list_intact_when_move_item_target_is_out_of_range(int targetIndex)
+    {
+        // given
+        var list = new List<int> { 1, 2, 3 };
+
+        // when
+        var act = () => list.MoveItem(x => x == 1, targetIndex);
+
+        // then - a late failure would throw after the element had already been removed
+        act.Should().Throw<ArgumentOutOfRangeException>();
+        list.Should().Equal(1, 2, 3);
     }
 
     private sealed record Box(int Value);

@@ -17,6 +17,8 @@ public sealed class XmlHelperTests : TestBase
             { "plain text", false },
             { "<order><line></order>", false },
             { "<first /><second />", false },
+            // XML 1.0 forbids this character even as a reference.
+            { "<order>&#x1;</order>", false },
             // The DTD is skipped, so its entity is never defined and the reference to it is an error.
             { "<!DOCTYPE order [<!ENTITY big \"expanded\">]><order>&big;</order>", false },
             { "<!DOCTYPE order SYSTEM \"file:///does/not/exist.dtd\"><order />", true },

@@ -94,6 +94,30 @@ public sealed class LogSanitizerTests
     }
 
     [Theory]
+    // The dirty character sits in the part that is kept, so truncating must not skip the strip.
+    [InlineData("a\nbcdefghij", 7, "abcd...")]
+    // The value is cut to the limit first, and the strip shortens what the cut kept.
+    [InlineData("\n\n\n\nabcdefgh", 7, "abc...")]
+    public void strips_the_kept_part_of_a_truncated_value(string input, int maxLength, string expected)
+    {
+        LogSanitizer.Sanitize(input, maxLength).Should().Be(expected);
+    }
+
+    [Fact]
+    public void does_not_truncate_a_value_of_exactly_the_max_length()
+    {
+        const string input = "1234567";
+        LogSanitizer.Sanitize(input, maxLength: 7).Should().BeSameAs(input);
+    }
+
+    [Fact]
+    public void throws_when_the_max_length_is_negative()
+    {
+        var act = () => LogSanitizer.Sanitize("value", maxLength: -1);
+        act.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [Theory]
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(2)]

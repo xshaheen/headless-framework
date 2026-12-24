@@ -33,4 +33,17 @@ public sealed class StringHelperTests
         // then
         result.Should().Be(expected);
     }
+
+    [Fact]
+    public void should_decode_with_the_given_encoding_when_convert_from_bytes_without_bom()
+    {
+        // given
+        const string expected = "مرحبا";
+
+        // when
+        var result = StringHelper.ConvertFromBytesWithoutBom(Encoding.Unicode.GetBytes(expected), Encoding.Unicode);
+
+        // then
+        result.Should().Be(expected);
+    }
 }

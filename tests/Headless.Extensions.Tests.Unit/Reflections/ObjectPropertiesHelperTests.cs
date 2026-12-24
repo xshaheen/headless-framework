@@ -22,6 +22,11 @@ public sealed class ObjectPropertiesHelperTests
         public string this[int index] => "indexed";
     }
 
+    private struct TestStruct
+    {
+        public string? Name { get; set; }
+    }
+
     [AttributeUsage(AttributeTargets.Property)]
     private sealed class IgnoreMeAttribute : Attribute;
 
@@ -32,9 +37,10 @@ public sealed class ObjectPropertiesHelperTests
         var obj = new TestClass();
 
         // when
-        ObjectPropertiesHelper.TrySetProperty(obj, x => x.Name, () => "John");
+        var result = ObjectPropertiesHelper.TrySetProperty(obj, x => x.Name, () => "John");
 
         // then
+        result.Should().BeTrue();
         obj.Name.Should().Be("John");
     }
 
@@ -117,6 +123,40 @@ public sealed class ObjectPropertiesHelperTests
     }
 
     [Fact]
+    public void should_not_set_a_property_that_carries_only_one_of_the_ignored_attributes()
+    {
+        // given
+        var obj = new TestClass();
+
+        // when
+        var result = ObjectPropertiesHelper.TrySetPropertyValue(
+            obj,
+            nameof(TestClass.IgnoredProperty),
+            "IgnoredValue",
+            typeof(ObsoleteAttribute),
+            typeof(IgnoreMeAttribute)
+        );
+
+        // then
+        result.Should().BeFalse();
+        obj.IgnoredProperty.Should().BeNull();
+    }
+
+    [Fact]
+    public void should_set_a_property_of_a_boxed_struct_in_place()
+    {
+        // given
+        object boxed = new TestStruct();
+
+        // when
+        var result = ObjectPropertiesHelper.TrySetPropertyValue(boxed, nameof(TestStruct.Name), "John");
+
+        // then - the box itself changes, not a copy of it
+        result.Should().BeTrue();
+        ((TestStruct)boxed).Name.Should().Be("John");
+    }
+
+    [Fact]
     public void should_report_failure_when_setting_a_direct_value_on_a_missing_property()
     {
         // given
@@ -136,9 +176,10 @@ public sealed class ObjectPropertiesHelperTests
         var obj = new TestClass { Name = "Initial" };
 
         // when
-        ObjectPropertiesHelper.TrySetPropertyToNull(obj, nameof(TestClass.Name));
+        var result = ObjectPropertiesHelper.TrySetPropertyToNull(obj, nameof(TestClass.Name));
 
         // then
+        result.Should().BeTrue();
         obj.Name.Should().BeNull();
     }
 
@@ -163,9 +204,10 @@ public sealed class ObjectPropertiesHelperTests
         var obj = new TestClass();
 
         // when
-        ObjectPropertiesHelper.TrySetPropertyToNull(obj, "Age");
+        var result = ObjectPropertiesHelper.TrySetPropertyToNull(obj, "Age");
 
         // then
+        result.Should().BeFalse();
         obj.Age.Should().Be(0); // unchanged
     }
 
@@ -189,9 +231,10 @@ public sealed class ObjectPropertiesHelperTests
         var obj = new TestClass();
 
         // when
-        ObjectPropertiesHelper.TrySetProperty(obj, x => x.ReadOnlyProp, () => "NewValue");
+        var result = ObjectPropertiesHelper.TrySetProperty(obj, x => x.ReadOnlyProp, () => "NewValue");
 
         // then
+        result.Should().BeFalse();
         obj.ReadOnlyProp.Should().Be("readonly"); // unchanged
     }
 
@@ -228,9 +271,10 @@ public sealed class ObjectPropertiesHelperTests
         var obj = new TestClass();
 
         // when
-        ObjectPropertiesHelper.TrySetProperty(obj, x => x[0], () => "Updated");
+        var result = ObjectPropertiesHelper.TrySetProperty(obj, x => x[0], () => "Updated");
 
         // then
+        result.Should().BeFalse();
         obj[0].Should().Be("indexed"); // unchanged
     }
 }

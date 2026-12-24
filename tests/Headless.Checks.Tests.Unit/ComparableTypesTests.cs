@@ -23,6 +23,7 @@ public sealed class ComparableTypesTests
 
         Argument.IsLessThanOrEqualTo(lessOrEqual, expected).Should().Be(lessOrEqual);
         Argument.IsGreaterThanOrEqualTo(10, 5).Should().Be(10);
+        Argument.IsGreaterThanOrEqualTo(5, 5).Should().Be(5);
         Argument.IsLessThan(less, expected).Should().Be(less);
         Argument.IsGreaterThan(10, 5).Should().Be(10);
         Argument.Range(5, 10);
@@ -93,6 +94,30 @@ public sealed class ComparableTypesTests
             "The argument \"argument\" must be greater than 5. (Parameter 'argument')",
             $"{customMessage} (Parameter 'argument')"
         );
+    }
+
+    [Fact]
+    public void should_throw_when_is_greater_than_receives_an_equal_value()
+    {
+        var action = () => Argument.IsGreaterThan(5, 5);
+        action.Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void should_blame_the_bounds_when_between_guards_receive_an_inverted_range()
+    {
+        const int minimum = 10;
+        const int maximum = 5;
+
+        // ArgumentOutOfRangeException would blame the checked value for the caller's inverted bounds.
+        ((Action)(() => Argument.IsInclusiveBetween(7, minimum, maximum)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithParameterName(nameof(minimum));
+        ((Action)(() => Argument.IsExclusiveBetween(7, minimum, maximum)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithParameterName(nameof(minimum));
     }
 
     [Fact]
@@ -182,6 +207,7 @@ public sealed class ComparableTypesTests
             .Should()
             .ThrowExactly<ArgumentOutOfRangeException>();
         ((Action)(() => Argument.IsLessThan(float.NaN, 1f))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsLessThan(Half.NaN, Half.One))).Should().ThrowExactly<ArgumentOutOfRangeException>();
         ((Action)(() => Argument.IsGreaterThanOrEqualTo(double.NaN, 0.0)))
             .Should()
             .ThrowExactly<ArgumentOutOfRangeException>();

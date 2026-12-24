@@ -83,6 +83,39 @@ public sealed class ComparerFactoryTests
         comparer.Equals(null, "a").Should().BeFalse();
     }
 
+    [Fact]
+    public void should_not_equate_different_runtime_types_when_their_keys_match()
+    {
+        // given
+        var byKey = ComparerFactory.Create<Animal, int>(a => a.Id);
+        var byFunc = ComparerFactory.Create<Animal>((x, y) => x.Id == y.Id, a => a.Id);
+
+        // when & then
+        byKey.Equals(new Cat(1), new Dog(1)).Should().BeFalse();
+        byKey.Equals(new Cat(1), new Cat(1)).Should().BeTrue();
+        byFunc.Equals(new Cat(1), new Dog(1)).Should().BeFalse();
+        byFunc.Equals(new Cat(1), new Cat(1)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void should_hash_by_key_when_key_based_comparer()
+    {
+        // given
+        var comparer = ComparerFactory.Create<Person, int>(p => p.Id);
+
+        // when & then - a constant hash would still satisfy Equals but turn every lookup into a scan
+        comparer.GetHashCode(new Person(1, "a")).Should().NotBe(comparer.GetHashCode(new Person(2, "a")));
+    }
+
+    private abstract class Animal(int id)
+    {
+        public int Id { get; } = id;
+    }
+
+    private sealed class Cat(int id) : Animal(id);
+
+    private sealed class Dog(int id) : Animal(id);
+
     private sealed record Person(int Id, string Name);
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]

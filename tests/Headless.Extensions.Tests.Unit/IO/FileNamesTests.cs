@@ -73,4 +73,14 @@ public sealed class FileNamesTests
         suffix.All(char.IsDigit).Should().BeTrue();
         suffix.Length.Should().BeGreaterThanOrEqualTo(7);
     }
+
+    [Fact]
+    public void should_reject_an_empty_untrusted_name()
+    {
+        // when
+        var act = () => FileNames.GetTrustedFileName("");
+
+        // then
+        act.Should().Throw<ArgumentException>();
+    }
 }

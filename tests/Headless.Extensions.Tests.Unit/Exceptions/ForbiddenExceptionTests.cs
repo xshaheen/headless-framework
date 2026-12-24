@@ -16,6 +16,7 @@ public sealed class ForbiddenExceptionTests
         // then
         exception.Error.Code.Should().Be("g:forbidden");
         exception.Error.Description.Should().Be("Only owners can edit.");
+        exception.Message.Should().Be("Forbidden: Only owners can edit.");
     }
 
     [Fact]
@@ -29,6 +30,7 @@ public sealed class ForbiddenExceptionTests
 
         // then
         exception.Error.Should().BeSameAs(error);
+        exception.Message.Should().Be("Forbidden: item:locked: The item is locked.");
     }
 
     [Fact]

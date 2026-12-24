@@ -50,8 +50,8 @@ public sealed class EnumerableExtensionsTests
     [Fact]
     public void should_materialize_enumerable_when_as_icollection()
     {
-        // given
-        var source = Enumerable.Range(1, 3);
+        // given - Enumerable.Range itself implements IList<T>, so filter it to get a source that is only a sequence
+        var source = Enumerable.Range(1, 3).Where(x => x > 0);
 
         // when
         var result = source.AsICollection();
@@ -78,8 +78,8 @@ public sealed class EnumerableExtensionsTests
     [Fact]
     public void should_materialize_enumerable_when_as_list()
     {
-        // given
-        var source = Enumerable.Range(1, 3);
+        // given - Enumerable.Range itself implements IList<T>, so filter it to get a source that is only a sequence
+        var source = Enumerable.Range(1, 3).Where(x => x > 0);
 
         // when
         var result = source.AsList();
@@ -106,8 +106,8 @@ public sealed class EnumerableExtensionsTests
     [Fact]
     public void should_materialize_enumerable_when_as_ilist()
     {
-        // given
-        var source = Enumerable.Range(1, 3);
+        // given - Enumerable.Range itself implements IList<T>, so filter it to get a source that is only a sequence
+        var source = Enumerable.Range(1, 3).Where(x => x > 0);
 
         // when
         var result = source.AsIList();
@@ -134,8 +134,8 @@ public sealed class EnumerableExtensionsTests
     [Fact]
     public void should_materialize_enumerable_when_as_array()
     {
-        // given
-        var source = Enumerable.Range(1, 3);
+        // given - Enumerable.Range itself implements IList<T>, so filter it to get a source that is only a sequence
+        var source = Enumerable.Range(1, 3).Where(x => x > 0);
 
         // when
         var result = source.AsArray();
@@ -231,8 +231,8 @@ public sealed class EnumerableExtensionsTests
     [Fact]
     public void should_materialize_enumerable_when_as_ireadonlycollection()
     {
-        // given
-        var source = Enumerable.Range(1, 3);
+        // given - Enumerable.Range itself implements IList<T>, so filter it to get a source that is only a sequence
+        var source = Enumerable.Range(1, 3).Where(x => x > 0);
 
         // when
         var result = source.AsIReadOnlyCollection();
@@ -259,8 +259,8 @@ public sealed class EnumerableExtensionsTests
     [Fact]
     public void should_materialize_enumerable_when_as_ireadonlylist()
     {
-        // given
-        var source = Enumerable.Range(1, 3);
+        // given - Enumerable.Range itself implements IList<T>, so filter it to get a source that is only a sequence
+        var source = Enumerable.Range(1, 3).Where(x => x > 0);
 
         // when
         var result = source.AsIReadOnlyList();

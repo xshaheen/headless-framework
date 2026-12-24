@@ -15,5 +15,6 @@ public sealed class UnauthorizedExceptionTests
         // then
         exception.Error.Code.Should().Be("g:unauthorized");
         exception.Error.Description.Should().Be("Session expired");
+        exception.Message.Should().Be("Unauthorized: Session expired");
     }
 }

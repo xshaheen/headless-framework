@@ -119,6 +119,23 @@ public sealed class FailureFingerprintTests : TestBase
     }
 
     [Fact]
+    public void should_keep_the_nested_type_in_the_frame_name()
+    {
+        var exception = _Catch(NestedWorker.Run);
+
+        FailureFingerprint
+            .Compute(exception)
+            .Should()
+            .Be(_Expected("System.TimeoutException", $"{_Self}+NestedWorker.Run", $"{_Self}._Catch"));
+    }
+
+    [Fact]
+    public void should_fingerprint_the_aggregate_itself_when_it_holds_no_inner_exception()
+    {
+        FailureFingerprint.Compute(new AggregateException()).Should().Be(_Expected("System.AggregateException"));
+    }
+
+    [Fact]
     public void should_throw_when_the_exception_is_null()
     {
         var act = () => FailureFingerprint.Compute(null!);
@@ -131,6 +148,7 @@ public sealed class FailureFingerprintTests : TestBase
     [InlineData("node-not-alive")]
     [InlineData("retry-budget-exhausted-by-recovery")]
     [InlineData("http-503")]
+    [InlineData("az-lost")]
     // Fifteen and seventeen hex digits cannot equal a 16-character computed hash.
     [InlineData("abcdef012345678")]
     [InlineData("abcdef01234567890")]
@@ -158,6 +176,7 @@ public sealed class FailureFingerprintTests : TestBase
     [Theory]
     [InlineData("386c08bd726234e4")]
     [InlineData("0000000000000000")]
+    [InlineData("9999999999999999")]
     [InlineData("abcdefabcdefabcd")]
     public void should_refuse_a_cause_when_it_could_equal_a_computed_fingerprint(string cause)
     {
@@ -215,6 +234,12 @@ public sealed class FailureFingerprintTests : TestBase
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void _Parse(string value) => _ = int.Parse(value, CultureInfo.InvariantCulture);
+
+    private static class NestedWorker
+    {
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static void Run() => throw new TimeoutException("nested");
+    }
 
     private static async Task _FailAsync(string id)
     {

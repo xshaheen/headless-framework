@@ -220,6 +220,42 @@ public sealed class RelationalVersionedWriteTests : TestBase
         reads.Should().Be(0);
     }
 
+    [Fact]
+    public async Task should_reject_null_arguments_before_the_first_attempt()
+    {
+        var attempts = 0;
+        Func<RelationalVersionedWriteAttempt, CancellationToken, Task<string>> attempt = (_, _) =>
+        {
+            attempts++;
+            return Task.FromResult("v2");
+        };
+        Func<CancellationToken, Task<string>> readVersion = _ => Task.FromResult(_Expected);
+
+        var noAttempt = () =>
+            RelationalVersionedWrite.ExecuteAsync(null!, readVersion, _Expected, _Message, AbortToken);
+        var noReadVersion = () =>
+            RelationalVersionedWrite.ExecuteAsync(attempt, null!, _Expected, _Message, AbortToken);
+        var noExpectedVersion = () =>
+            RelationalVersionedWrite.ExecuteAsync(attempt, readVersion, null!, _Message, AbortToken);
+        var noMessage = () => RelationalVersionedWrite.ExecuteAsync(attempt, readVersion, _Expected, null!, AbortToken);
+
+        // A write that meets no conflict would otherwise hide the mistake until the first one.
+        await noAttempt.Should().ThrowAsync<ArgumentNullException>();
+        await noReadVersion.Should().ThrowAsync<ArgumentNullException>();
+        await noExpectedVersion.Should().ThrowAsync<ArgumentNullException>();
+        await noMessage.Should().ThrowAsync<ArgumentNullException>();
+        attempts.Should().Be(0);
+    }
+
+    [Fact]
+    public void should_reject_a_commit_without_a_result_version()
+    {
+        var beginCommit = () => new RelationalVersionedWriteAttempt().BeginCommit(null!);
+
+        // Without the version, a lost commit reply could never be recognized as a success.
+        beginCommit.Should().Throw<ArgumentNullException>();
+    }
+
     private static Task<string> _ExecuteAsync(
         Func<RelationalVersionedWriteAttempt, CancellationToken, Task<string>> attempt,
         Func<CancellationToken, Task<string>> readVersion
