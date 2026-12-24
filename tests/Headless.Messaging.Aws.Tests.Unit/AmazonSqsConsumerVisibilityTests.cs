@@ -381,9 +381,9 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
     [Fact]
     public async Task should_return_within_the_timeout_and_close_in_the_background_when_giving_messages_back_hangs()
     {
-        // given: a message waiting behind a running handler, which the client gives back when it closes, and SQS never
-        // answers that call
-        _ReceiveOnce(_Message("receipt-1"), _Message("receipt-2"));
+        // given: a handler that outlasts the drain, so its message is still unsettled when the client closes and gives
+        // it back, and SQS never answers that call
+        _ReceiveOnce(_Message("receipt-1"));
         var releasing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sqsAnswered = new TaskCompletionSource<ChangeMessageVisibilityBatchResponse>(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -410,26 +410,23 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
         await handlerStarted.Task.Bounded();
         var clientClosed = _ClientClosed();
 
-        // when: the drain spends 1 of the 3 seconds, which leaves 2 for the close
+        // when: the drain spends the whole budget on the handler
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(3));
-        var closeArmed = _time.WatchForTimer(TimeSpan.FromSeconds(2));
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(3), AbortToken).AsTask();
         await drainArmed.Bounded();
-        _time.Advance(TimeSpan.FromSeconds(1));
-        finishHandler.SetResult();
+        _time.Advance(TimeSpan.FromSeconds(3));
         await releasing.Task.Bounded();
 
-        // then: the budget ends before the 5 s the release itself may take
+        // then: shutdown returns without the 5 s the release itself may take, and the close ends once SQS answers
         try
         {
-            await closeArmed.Bounded();
-            _time.Advance(TimeSpan.FromSeconds(2));
             await shutdown.Bounded();
             _sqs.DidNotReceive().Dispose();
         }
         finally
         {
             sqsAnswered.TrySetResult(new ChangeMessageVisibilityBatchResponse());
+            finishHandler.TrySetResult();
         }
 
         await clientClosed.Bounded();
