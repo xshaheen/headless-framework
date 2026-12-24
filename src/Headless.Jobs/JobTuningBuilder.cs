@@ -26,6 +26,7 @@ public sealed class JobTuningBuilder
     private JobPriority? _priority;
     private JobOptions? _options;
     private FailurePolicyDefinition? _failurePolicy;
+    private JobExecutionTimeoutOverride _executionTimeout;
 
     internal JobTuningBuilder(string identity)
     {
@@ -101,6 +102,33 @@ public sealed class JobTuningBuilder
     public JobTuningBuilder FailurePolicy([InstantHandle] Action<FailurePolicyBuilder> configure)
     {
         _failurePolicy = FailurePolicyDefinition.Create(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the maximum duration allowed for a single execution attempt of this job on this host, overriding any
+    /// timeout declared on <c>[Job(TimeoutSeconds = ...)]</c> or set via <c>DefaultTimeout</c>.
+    /// <c>Headless:Jobs:Jobs:{identity}:Timeout</c> configuration still applies after every <c>Tune</c> call.
+    /// </summary>
+    /// <param name="timeout">Positive finite duration up to 30 days.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is zero, negative, infinite, or exceeds 30 days.
+    /// </exception>
+    public JobTuningBuilder Timeout(TimeSpan timeout)
+    {
+        _executionTimeout = new(HasValue: true, JobContract.ValidateExecutionTimeout(timeout));
+        return this;
+    }
+
+    /// <summary>
+    /// Explicitly disables the per-attempt execution timeout for this job on this host, overriding both
+    /// <c>[Job(TimeoutSeconds = ...)]</c> and <c>DefaultTimeout</c>.
+    /// </summary>
+    /// <returns>This builder, for chaining.</returns>
+    public JobTuningBuilder NoTimeout()
+    {
+        _executionTimeout = new(HasValue: true, Timeout: null);
         return this;
     }
 
@@ -190,13 +218,17 @@ public sealed class JobTuningBuilder
             _options,
             [.. _schedule],
             [.. _execute],
-            _failurePolicy
+            _failurePolicy,
+            _executionTimeout
         );
 
     // Prefixed with the job identity so the tuned registration orders deterministically next to generated middleware
     // and a type attached to two jobs keeps two distinct registrations.
     private string _MiddlewareIdentity(Type middlewareType) => $"tune:{Identity}:{middlewareType.FullName}";
 }
+
+/// <summary>Tri-state execution timeout override: unset, explicitly disabled, or a positive timeout duration.</summary>
+internal readonly record struct JobExecutionTimeoutOverride(bool HasValue, TimeSpan? Timeout);
 
 /// <summary>One immutable <c>Tune</c> call, applied to the host's catalog when its job registry is built.</summary>
 internal sealed record JobTuning(
@@ -207,5 +239,6 @@ internal sealed record JobTuning(
     JobOptions? Options,
     JobScheduleMiddlewareRegistration[] ScheduleMiddleware,
     JobExecuteMiddlewareRegistration[] ExecuteMiddleware,
-    FailurePolicyDefinition? FailurePolicy
+    FailurePolicyDefinition? FailurePolicy,
+    JobExecutionTimeoutOverride ExecutionTimeout = default
 );

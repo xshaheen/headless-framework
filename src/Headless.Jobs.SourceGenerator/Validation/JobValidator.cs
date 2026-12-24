@@ -154,6 +154,18 @@ internal static class JobValidator
                 DiagnosticInfo.Create(DiagnosticDescriptors.InvalidOverlapPolicy, attributeLocation, values.OnOverlap)
             );
         }
+
+        if (values.TimeoutSeconds is < 0 or > SourceGeneratorConstants.MaxExecutionTimeoutSeconds)
+        {
+            diagnostics.Add(
+                DiagnosticInfo.Create(
+                    DiagnosticDescriptors.InvalidExecutionTimeout,
+                    attributeLocation,
+                    values.TimeoutSeconds,
+                    SourceGeneratorConstants.MaxExecutionTimeoutSeconds
+                )
+            );
+        }
     }
 
     /// <summary>

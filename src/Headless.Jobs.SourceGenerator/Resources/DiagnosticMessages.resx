@@ -96,6 +96,12 @@
   <data name="InvalidFailurePolicyMessage" xml:space="preserve">
     <value>The failure policy '{0}' of job class '{1}' must be a non-abstract class with no open type parameters, derived from Headless.Reliability.FailurePolicy, public or internal like every type that contains it, with a public parameterless constructor</value>
   </data>
+  <data name="InvalidExecutionTimeoutTitle" xml:space="preserve">
+    <value>Invalid execution timeout</value>
+  </data>
+  <data name="InvalidExecutionTimeoutMessage" xml:space="preserve">
+    <value>The execution timeout value '{0}' must be 0 (no timeout) or between 1 and {1} seconds (30 days)</value>
+  </data>
   <data name="UnknownMiddlewareTargetTitle" xml:space="preserve">
     <value>Unknown Jobs middleware target</value>
   </data>

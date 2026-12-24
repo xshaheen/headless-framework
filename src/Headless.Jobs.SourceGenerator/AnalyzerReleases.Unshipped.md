@@ -4,6 +4,7 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|--------------------
 HF022   | Headless.Jobs.SourceGenerator | Error | Undefined overlap policy on [Job]
 HF023   | Headless.Jobs.SourceGenerator | Error | Failure policy type cannot be constructed by generated code
+HF024   | Headless.Jobs.SourceGenerator | Error | Execution timeout on [Job] is negative or exceeds the maximum duration
 
 ### Removed Rules
 

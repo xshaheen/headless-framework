@@ -35,6 +35,7 @@ internal sealed record JobModel(
     int? OnMissedRun,
     int? MissedRunGraceSeconds,
     int? OnOverlap,
+    int? TimeoutSeconds,
     string ContractVersion,
     string? FailurePolicyTypeName
 )
