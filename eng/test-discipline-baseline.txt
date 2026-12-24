@@ -223,10 +223,6 @@ wall-clock 1 tests/Headless.Messaging.Tests.Unit/SubscribeExecutorCallbackPublis
 wall-clock 1 tests/Headless.Messaging.Tests.Unit/SubscribeExecutorLeaseRenewalTests.cs
 wall-clock 2 tests/Headless.Messaging.Tests.Unit/SubscribeExecutorRetryTests.cs
 create-timer 1 tests/Headless.Messaging.Tests.Unit/Transport/ReplyListenerSupervisorTests.cs
-wall-clock 4 tests/Headless.Payments.Paymob.CashIn.Tests.Unit/PaymobCashInAuthenticatorTests.Concurrency.cs
-wall-clock 1 tests/Headless.Payments.Paymob.CashIn.Tests.Unit/PaymobCashInAuthenticatorTests.ExtensionData.cs
-wall-clock 2 tests/Headless.Payments.Paymob.CashIn.Tests.Unit/PaymobCashInAuthenticatorTests.GetAuthenticationToken.cs
-wall-clock 3 tests/Headless.Payments.Paymob.CashOut.Tests.Unit/PaymobCashOutAuthenticatorTests.cs
 wall-clock 7 tests/Headless.PushNotifications.Apns.Tests.Unit/ApnsCertificateAuthTests.cs
 create-timer 1 tests/Headless.PushNotifications.Firebase.Tests.Unit/Fakes/RecordingTimeProvider.cs
 wall-clock 2 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs

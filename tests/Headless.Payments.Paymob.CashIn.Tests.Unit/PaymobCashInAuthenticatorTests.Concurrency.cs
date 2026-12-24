@@ -13,7 +13,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
     public async Task should_make_single_api_call_when_concurrent_requests_with_expired_token()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var callCount = 0;
         using var respond = new ManualResetEventSlim();
         var apiKey = CashInTestData.Text(Faker);
@@ -57,7 +57,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
     public async Task should_return_cached_token_when_valid_during_concurrent_requests()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var callCount = 0;
         var apiKey = CashInTestData.Text(Faker);
         var token = CashInTestData.Text(Faker);
@@ -102,7 +102,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
     public async Task should_report_unknown_when_cancelled_after_token_request_sent()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var apiKey = CashInTestData.Text(Faker);
         var config = fixture.CashInOptions with { ApiKey = apiKey };
         fixture.OptionsAccessor.CurrentValue.Returns(config);
@@ -144,7 +144,7 @@ public sealed partial class PaymobCashInAuthenticatorTests
     public async Task should_dispose_semaphore_when_disposed()
     {
         // given
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var authenticator = new PaymobCashInAuthenticator(
             fixture.HttpClientFactory,
             timeProvider,

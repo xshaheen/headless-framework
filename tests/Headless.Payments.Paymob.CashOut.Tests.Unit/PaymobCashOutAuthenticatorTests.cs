@@ -14,6 +14,8 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
     : TestBase,
         IClassFixture<PaymobCashOutFixture>
 {
+    private static readonly DateTimeOffset _ClockStart = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+
     protected override Faker Faker { get; set; } = CashOutTestData.CreateFaker();
 
     [Fact]
@@ -47,7 +49,7 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
     {
         // given
         var (options, monitor) = _CreateOptions();
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var accessToken = CashOutTestData.Text(Faker);
         var callCount = 0;
 
@@ -80,7 +82,7 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
     {
         // given
         var (options, monitor) = _CreateOptions();
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(_ClockStart);
         var callCount = 0;
 
         fixture
@@ -332,7 +334,7 @@ public sealed class PaymobCashOutAuthenticatorTests(PaymobCashOutFixture fixture
     {
         return new PaymobCashOutAuthenticator(
             fixture.HttpClientFactory,
-            timeProvider ?? new FakeTimeProvider(DateTimeOffset.UtcNow),
+            timeProvider ?? new FakeTimeProvider(_ClockStart),
             monitor
         );
     }
