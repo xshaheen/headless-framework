@@ -115,7 +115,11 @@ internal sealed class AzureServiceBusConsumerClientFactory(
         }
 
         var topicPath = asbOptions.Value.TopicPath;
-        var timeProvider = serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+
+        // Each delete waits on Azure, so its timeout runs on the messaging back-off clock: an app clock nobody advances
+        // must not hold the host's disposal.
+        var timeProvider = serviceProvider.GetKeyedService<TimeProvider>(MessagingOptions.BackoffClockServiceKey)
+            ?? TimeProvider.System;
 
         foreach (var subscriptionName in _everyInstanceSubscriptions.Keys)
         {

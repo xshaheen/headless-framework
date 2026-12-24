@@ -1188,18 +1188,19 @@ internal sealed class Dispatcher
 
     private async Task _SendScheduledMessageDirectlyAsync(MediumMessage message)
     {
+        var stoppingToken = RunToken;
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = await _sender
-                .SendAsync(message, dispatchScope.ServiceProvider, RunToken)
+                .SendAsync(message, dispatchScope.ServiceProvider, stoppingToken)
                 .ConfigureAwait(false);
-            if (!result.Succeeded && !_IsDeliverByDrop(result))
+            if (!result.Succeeded && !_IsDeliverByDrop(result) && !_IsStopped(result.Exception, stoppingToken))
             {
                 _logger.DelayedMessageSendFailed(message.StorageId);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!_IsStopped(ex, stoppingToken))
         {
             _logger.ScheduledMessageSendError(ex, message.StorageId);
         }
@@ -1302,20 +1303,21 @@ internal sealed class Dispatcher
         }
 
         RetryExecutionState? executionState = retryAttempt is null ? null : new RetryExecutionState();
+        var stoppingToken = RunToken;
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = executionState is null
-                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, RunToken).ConfigureAwait(false)
+                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, stoppingToken).ConfigureAwait(false)
                 : await _sender
-                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, RunToken)
+                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, stoppingToken)
                     .ConfigureAwait(false);
-            if (!result.Succeeded && !_IsDeliverByDrop(result))
+            if (!result.Succeeded && !_IsDeliverByDrop(result) && !_IsStopped(result.Exception, stoppingToken))
             {
                 _logger.MessagePublishException(result.Exception, message.Origin.Id, result.ToString());
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!_IsStopped(ex, stoppingToken))
         {
             _logger.TransportSendError(ex, message.StorageId);
         }
@@ -1330,20 +1332,21 @@ internal sealed class Dispatcher
 
     private async Task _SendMessageDirectlyAsync(MediumMessage message, RetryExecutionState? executionState = null)
     {
+        var stoppingToken = RunToken;
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = executionState is null
-                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, RunToken).ConfigureAwait(false)
+                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, stoppingToken).ConfigureAwait(false)
                 : await _sender
-                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, RunToken)
+                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, stoppingToken)
                     .ConfigureAwait(false);
-            if (!result.Succeeded && !_IsDeliverByDrop(result))
+            if (!result.Succeeded && !_IsDeliverByDrop(result) && !_IsStopped(result.Exception, stoppingToken))
             {
                 _logger.MessagePublishException(result.Exception, message.Origin.Id, result.ToString());
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!_IsStopped(ex, stoppingToken))
         {
             // Match _SendMessageAsync (parallel sibling): exceptions from the scope factory, sender
             // construction, or transport itself must not propagate to the channel-reader loop. The
@@ -1355,6 +1358,20 @@ internal sealed class Dispatcher
 
     // A row past its delivery deadline is a designed drop the sender already logged and counted, not a publish failure.
     private static bool _IsDeliverByDrop(OperateResult result) => result.Exception is MessageDeliverByExceededException;
+
+    // A publish that the dispatcher's or the host's stop cut off wrote nothing and stays due for persisted retry, so it is
+    // not a failure to report either.
+    private bool _IsStopped(Exception? exception, CancellationToken stoppingToken)
+    {
+        return exception is not null
+            && (
+                RetryHelper.IsCancellation(exception, stoppingToken)
+                || RetryHelper.IsCancellation(
+                    exception,
+                    _hostApplicationLifetime?.ApplicationStopping ?? CancellationToken.None
+                )
+            );
+    }
 
     #endregion
 

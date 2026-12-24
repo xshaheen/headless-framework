@@ -7,6 +7,7 @@ using Headless.Messaging.Transport;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Polly;
 
 namespace Tests.Shutdown;
@@ -28,6 +29,7 @@ public sealed class FrozenClockShutdownTests : TestBase
     private readonly TimerSignalingFakeTimeProvider _appClock = new(DateTimeOffset.UnixEpoch);
     private readonly TimerSignalingFakeTimeProvider _backoffClock = new(DateTimeOffset.UnixEpoch);
     private readonly StubBusTransport _transport = new();
+    private readonly RecordingLoggerProvider _logs = new(minLevel: LogLevel.Error);
 
     [Theory]
     [InlineData(true)]
@@ -55,6 +57,9 @@ public sealed class FrozenClockShutdownTests : TestBase
             .GetMonitoringApi()
             .GetPublishedMessageAsync(stored.StorageId, AbortToken);
         row!.StatusName.Should().Be(StatusName.Scheduled);
+
+        // and: stopping it is not reported as a failure
+        _logs.Entries.Should().BeEmpty();
         await provider.DisposeAsync().Bounded();
     }
 
@@ -99,7 +104,7 @@ public sealed class FrozenClockShutdownTests : TestBase
     private async Task<ServiceProvider> _StartHostAsync(bool parallelSend)
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        services.AddLogging(logging => logging.AddProvider(_logs));
         services.AddSingleton<TimeProvider>(_appClock);
         services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, _backoffClock);
         services.AddHeadlessMessaging(setup =>

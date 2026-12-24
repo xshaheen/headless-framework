@@ -32,7 +32,9 @@ public sealed class MessagingOptions
     /// The DI key of the <see cref="TimeProvider"/> that messaging's failure waits run on: the in-process retries of a
     /// failed inbox admission, the in-memory transport's redelivery delay, the timeout around each lease renewal, the
     /// wait of a committed publish for room in a full publish channel, the transport publish timeout
-    /// (<see cref="TransportPublishTimeout"/>), and every wait <see cref="ShutdownTimeout"/> bounds.
+    /// (<see cref="TransportPublishTimeout"/>), the messaging core's waits that <see cref="ShutdownTimeout"/> bounds, the
+    /// in-memory and RabbitMQ handler drains, and the deletion of Azure Service Bus every-instance subscriptions. The
+    /// handler drains of the other broker transports always run in real time.
     /// </summary>
     /// <remarks>
     /// <para>

@@ -669,11 +669,7 @@ internal sealed partial class ConsumerRegister(
     {
         var shutdownStarted = _backoffClock.GetTimestamp();
 
-        if (
-            !await _restartGate
-                .WaitAsync(_GetRemainingTimeout(shutdownStarted, timeout), CancellationToken.None)
-                .ConfigureAwait(false)
-        )
+        if (!await _TryEnterRestartGateAsync(_GetRemainingTimeout(shutdownStarted, timeout)).ConfigureAwait(false))
         {
             _logger.ProcessorStopFailed(
                 new TimeoutException("The restart gate was not released before the shutdown deadline."),
@@ -690,6 +686,32 @@ internal sealed partial class ConsumerRegister(
         }
 
         await _TeardownUnderGateAsync(shutdownStarted, timeout).ConfigureAwait(false);
+    }
+
+    // A semaphore's own timeout always runs in real time, so the wait is cancelled from the clock the budget is
+    // measured on.
+    private async Task<bool> _TryEnterRestartGateAsync(TimeSpan timeout)
+    {
+        if (await _restartGate.WaitAsync(TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        if (timeout <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        using var deadline = new CancellationTokenSource(timeout, _backoffClock);
+        try
+        {
+            await _restartGate.WaitAsync(deadline.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private async Task _RunEventualTeardownAsync(long shutdownStarted, TimeSpan timeout)

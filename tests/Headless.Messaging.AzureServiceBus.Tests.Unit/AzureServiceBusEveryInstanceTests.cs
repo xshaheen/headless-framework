@@ -324,9 +324,10 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
     [Fact]
     public async Task should_give_each_subscription_delete_its_own_timeout_when_the_factory_is_disposed()
     {
-        // given: two every-instance subscriptions, the first of which hangs until its delete times out
+        // given: two every-instance subscriptions, the first of which hangs until its delete times out, on a host whose
+        // app clock nobody advances
         var time = new FakeTimeProvider();
-        var factory = _CreateFactory(timeProvider: time);
+        var factory = _CreateFactory(backoffClock: time);
         await using (var first = await factory.CreateAsync(_Request(_instanceId), AbortToken))
         {
             await first.SubscribeAsync(["PriceChanged"], AbortToken);
@@ -467,7 +468,7 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
     private static ConsumerClientRequest _Request(Guid instanceId) =>
         new(_Identity, 1, MessageLane.Bus, ConsumerSubscriptionKind.EveryInstance, instanceId);
 
-    private AzureServiceBusConsumerClientFactory _CreateFactory(TimeProvider? timeProvider = null) =>
+    private AzureServiceBusConsumerClientFactory _CreateFactory(TimeProvider? backoffClock = null) =>
         new(
             NullLoggerFactory.Instance,
             Options.Create(
@@ -478,17 +479,18 @@ public sealed class AzureServiceBusEveryInstanceTests : TestBase
                     TopicPath = _TopicPath,
                 }
             ),
-            _Services(timeProvider),
+            _Services(backoffClock),
             _pool
         );
 
-    private static ServiceProvider _Services(TimeProvider? timeProvider)
+    private static ServiceProvider _Services(TimeProvider? backoffClock)
     {
         var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider());
 
-        if (timeProvider is not null)
+        if (backoffClock is not null)
         {
-            services.AddSingleton(timeProvider);
+            services.AddKeyedSingleton(MessagingOptions.BackoffClockServiceKey, backoffClock);
         }
 
         return services.BuildServiceProvider();
