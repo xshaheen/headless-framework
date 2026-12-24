@@ -7,6 +7,8 @@ namespace Tests;
 
 public sealed class BlobStorageExtensionsTests : TestBase
 {
+    private static readonly DateTimeOffset _BlobTimestamp = new(2026, 1, 15, 10, 0, 0, TimeSpan.Zero);
+
     private readonly IBlobStorage _storage = Substitute.For<IBlobStorage>();
 
     protected override async ValueTask DisposeAsyncCore()
@@ -19,8 +21,8 @@ public sealed class BlobStorageExtensionsTests : TestBase
         new()
         {
             BlobKey = key,
-            Created = DateTimeOffset.UtcNow,
-            Modified = DateTimeOffset.UtcNow,
+            Created = _BlobTimestamp,
+            Modified = _BlobTimestamp,
             Size = 0,
         };
 

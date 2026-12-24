@@ -17,6 +17,9 @@ namespace Tests;
 /// </summary>
 public abstract class BlobStorageTestsBase : TestBase
 {
+    // Only names the dated archive folder, so any fixed day serves.
+    private static readonly DateTime _ArchivedAt = new(2026, 1, 15, 10, 0, 0, DateTimeKind.Utc);
+
     /// <summary>The store under test. Each call returns a fresh, disposable instance.</summary>
     protected abstract IBlobStorage GetStorage();
 
@@ -149,7 +152,14 @@ public abstract class BlobStorageTestsBase : TestBase
         (await storage.GetBlobInfoAsync(_Loc(Guid.NewGuid().ToString()), AbortToken)).Should().BeNull();
         (await storage.GetBlobInfoAsync(_Loc("folder", Guid.NewGuid().ToString()), AbortToken)).Should().BeNull();
 
-        var startTime = DateTimeOffset.UtcNow.Subtract(TimeSpan.FromMinutes(1));
+        // The store stamps Modified, so its own stamp on an earlier blob is the lower bound for the later ones. The fixed
+        // floor rejects a provider that returns a default or epoch stamp for every blob.
+        var probeLoc = _Loc("folder", $"{Guid.NewGuid()}-probe.txt");
+        await storage.UploadContentAsync(probeLoc, "test", AbortToken);
+        var probe = await storage.GetBlobInfoAsync(probeLoc, AbortToken);
+        probe.Should().NotBeNull();
+        probe.Modified.Should().BeAfter(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var startTime = probe.Modified;
 
         var firstName = $"{Guid.NewGuid()}-nested.txt";
         var firstLoc = _Loc("folder", firstName);
@@ -347,7 +357,7 @@ public abstract class BlobStorageTestsBase : TestBase
 
             if (Faker.Random.Bool())
             {
-                await _CompletePostAsync(storage, blobName, eventPost.ProjectId, DateTime.UtcNow);
+                await _CompletePostAsync(storage, blobName, eventPost.ProjectId, _ArchivedAt);
             }
             else
             {

@@ -15,6 +15,8 @@ namespace Tests;
 
 public sealed class AzureBlobStoragePresignedTests : TestBase
 {
+    private static readonly DateTimeOffset _SigningTime = new(2026, 1, 15, 10, 0, 0, TimeSpan.Zero);
+
     private static AzureBlobStorage _CreateStorageWithoutSigningCredentials()
     {
         // An anonymous client (no account key / user delegation key) cannot generate a SAS, so the presigned
@@ -65,7 +67,7 @@ public sealed class AzureBlobStoragePresignedTests : TestBase
     public async Task download_presigned_signs_the_response_header_overrides_into_the_sas()
     {
         // given
-        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(_SigningTime));
         const string fileName = "تقرير مارس.pdf";
 
         // when
@@ -88,7 +90,7 @@ public sealed class AzureBlobStoragePresignedTests : TestBase
     public async Task download_presigned_url_is_unchanged_when_the_options_are_empty()
     {
         // given
-        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var sut = _CreateStorageWithAccountKey(new FakeTimeProvider(_SigningTime));
         var location = new BlobLocation("mycontainer", "report.pdf");
 
         // when
