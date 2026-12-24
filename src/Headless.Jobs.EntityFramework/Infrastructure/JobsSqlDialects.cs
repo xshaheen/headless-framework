@@ -30,6 +30,24 @@ internal static class JobsSqlDialects
         return index is null ? string.Empty : $"WITH (INDEX({index}), FORCESEEK)";
     }
 
+    /// <summary>
+    /// The untracked rows of the jobs <paramref name="table"/>, pinned on SQL Server to a seek on <paramref name="index"/>.
+    /// </summary>
+    internal static IQueryable<TTimeJob> Seeking<TTimeJob>(DbContext context, string table, string? index)
+        where TTimeJob : TimeJobEntity<TTimeJob>, new()
+    {
+        var jobs = context.Set<TTimeJob>();
+
+        if (index is null || UsesReturning(context))
+        {
+            return jobs.AsNoTracking();
+        }
+
+        var sql = $"SELECT * FROM {table} {SqlServerSeekHint(index)}";
+
+        return jobs.FromSqlRaw(sql).AsNoTracking();
+    }
+
     internal static ISqlDialect Resolve(DbContext context)
     {
         var provider = context.Database.ProviderName;
