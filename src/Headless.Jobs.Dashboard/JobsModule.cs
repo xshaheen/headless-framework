@@ -2,6 +2,8 @@
 
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs;
 
@@ -47,7 +49,9 @@ internal sealed class JobsModule
         JobsDashboardEventNotifier notifier,
         TimeProvider timeProvider,
         JobsDashboardOptions options,
-        JobsForwarding? forwarding = null
+        JobsForwarding? forwarding = null,
+        ILogger<JobsCommands>? commandsLogger = null,
+        ILogTextMasker? textMasker = null
     )
     {
         Argument.IsNotNull(reader);
@@ -61,7 +65,17 @@ internal sealed class JobsModule
         _sources = new JobsSources(Id, reader, timeProvider);
         _counts = new JobsCounts(reader);
         _changes = new JobsChangeSource(Id, reader, timeProvider, options.ChangePageSize, options.ChangeOverlapWindow);
-        _commands = new JobsCommands(Id, reader, writer, scheduler, publisher, timeProvider, forwarding);
+        _commands = new JobsCommands(
+            Id,
+            reader,
+            writer,
+            scheduler,
+            publisher,
+            timeProvider,
+            forwarding,
+            commandsLogger,
+            textMasker
+        );
         _api = new JobsModuleApi(reader, scheduler, notifier, timeProvider, forwarding);
         _create = new JobsCreateEndpoints(reader, writer, timeProvider);
         _traceLimit = options.TraceLimit;

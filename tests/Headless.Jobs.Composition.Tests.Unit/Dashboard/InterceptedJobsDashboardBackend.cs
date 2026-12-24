@@ -61,6 +61,18 @@ internal class InterceptedJobsDashboardBackend : DispatchProxy
         );
     }
 
+    /// <summary>
+    /// Wraps <paramref name="inner"/> so that deleting <paramref name="id"/> first runs <paramref name="onDelete"/>, then
+    /// fails with the exception it returns; every other call reaches the store.
+    /// </summary>
+    public static IJobsDashboardReaderWriter FailDelete(object inner, Guid id, Func<Exception> onDelete) =>
+        Wrap(inner, (method, arguments, proceed) =>
+            string.Equals(method, nameof(IJobsDashboardWriter.DeleteAsync), StringComparison.Ordinal)
+            && arguments.Contains(id)
+                ? Task.FromException<bool>(onDelete())
+                : proceed()
+        );
+
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
         var method = targetMethod ?? throw new InvalidOperationException("The proxy was called with no method.");

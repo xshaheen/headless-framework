@@ -2,6 +2,8 @@
 
 using Headless.Checks;
 using Headless.Dashboard;
+using Headless.Hosting;
+using Microsoft.Extensions.Logging;
 
 namespace Headless.Jobs;
 
@@ -23,7 +25,9 @@ internal sealed class JobsCommands(
     IJobsHostScheduler scheduler,
     JobsChangePublisher publisher,
     TimeProvider timeProvider,
-    JobsForwarding? forwarding = null
+    JobsForwarding? forwarding = null,
+    ILogger<JobsCommands>? logger = null,
+    ILogTextMasker? textMasker = null
 )
 {
     public const string ExpressionArgument = "expression";
@@ -403,7 +407,7 @@ internal sealed class JobsCommands(
 
         foreach (var id in request.Ids)
         {
-            var (row, refused) = await _ApplyAsync(request, id, cancellationToken).ConfigureAwait(false);
+            var (row, refused) = await _TryApplyAsync(request, id, cancellationToken).ConfigureAwait(false);
 
             // A call on one object the rules refuse answers as a refusal: nothing changed, and the caller learns why.
             if (refused && request.Ids.Count == 1)
@@ -501,10 +505,28 @@ internal sealed class JobsCommands(
 
         foreach (var target in chunk.Targets)
         {
-            rows.Add(await _ApplyOperationAsync(kind, target, cancellationToken).ConfigureAwait(false));
+            rows.Add(await _TryApplyOperationAsync(kind, target, cancellationToken).ConfigureAwait(false));
         }
 
         return new DashboardOperationChunk { Rows = rows, NextCursor = chunk.Next?.ToString() };
+    }
+
+    private async Task<DashboardRowResult> _TryApplyOperationAsync(
+        JobOperationKind kind,
+        JobOperationTarget target,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await _ApplyOperationAsync(kind, target, cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // One row's failure is reported on that row, so the Operation runs on and the operator log counts only that row as failed.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            return _Failure(target.Id.ToString(), exception);
+        }
     }
 
     private async Task<DashboardRowResult> _ApplyOperationAsync(
@@ -559,6 +581,26 @@ internal sealed class JobsCommands(
 
                 return _Done(id);
             }
+        }
+    }
+
+    private async Task<(DashboardRowResult Row, bool Refused)> _TryApplyAsync(
+        DashboardCommandRequest request,
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await _ApplyAsync(request, id, cancellationToken).ConfigureAwait(false);
+        }
+#pragma warning disable CA1031 // One row's failure is reported on that row, so the rows before and after it keep their own outcome.
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            // Not a refusal: the store may have written part of the change, so the call answers with the failure
+            // instead of claiming that nothing changed.
+            return (_Failure(id, exception), false);
         }
     }
 
@@ -1687,6 +1729,14 @@ internal sealed class JobsCommands(
             Reason = reason,
         };
 
+    // A storage failure's message reaches the operator's browser, so it is masked like a log entry's.
+    private DashboardRowResult _Failure(string id, Exception exception)
+    {
+        logger?.LogJobsCommandFailed(exception, id);
+
+        return _Failed(id, textMasker?.Mask(exception.Message) ?? exception.Message);
+    }
+
     private static DashboardRowResult _Failed(string id, string reason) =>
         new()
         {
@@ -1712,4 +1762,15 @@ internal sealed class JobsCommands(
         string? Duplicate,
         string? ForceDelete
     );
+}
+
+internal static partial class JobsCommandsLogs
+{
+    [LoggerMessage(
+        EventId = 2040,
+        EventName = "JobsDashboardCommandFailed",
+        Level = LogLevel.Warning,
+        Message = "Jobs dashboard command failed on {RowId}; the row is reported failed."
+    )]
+    internal static partial void LogJobsCommandFailed(this ILogger logger, Exception exception, string rowId);
 }
