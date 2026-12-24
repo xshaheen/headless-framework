@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Diagnostics.Metrics;
 using DeviceDetectorNET;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
@@ -17,19 +18,34 @@ namespace Headless.Api;
 /// </remarks>
 internal sealed class UserAgentParser : IUserAgentParser, IDisposable
 {
+    internal const string CacheName = "Headless.Api.UserAgent";
+
     private readonly MemoryCache _memo;
     private readonly MemoryCacheEntryOptions _entryOptions;
     private readonly int _maxUserAgentLength;
     private readonly Func<string, UserAgentInfo?> _parser;
 
-    public UserAgentParser(IOptions<UserAgentParserOptions> options)
-        : this(options, _Parse) { }
+    public UserAgentParser(IOptions<UserAgentParserOptions> options, IMeterFactory? meterFactory = null)
+        : this(options, _Parse, meterFactory) { }
 
-    internal UserAgentParser(IOptions<UserAgentParserOptions> options, Func<string, UserAgentInfo?> parser)
+    internal UserAgentParser(
+        IOptions<UserAgentParserOptions> options,
+        Func<string, UserAgentInfo?> parser,
+        IMeterFactory? meterFactory = null
+    )
     {
         var value = options.Value;
 
-        _memo = new MemoryCache(new MemoryCacheOptions { SizeLimit = value.MaxEntries });
+        _memo = new MemoryCache(
+            new MemoryCacheOptions
+            {
+                Name = CacheName,
+                SizeLimit = value.MaxEntries,
+                TrackStatistics = true,
+            },
+            loggerFactory: null,
+            meterFactory
+        );
         _entryOptions = new MemoryCacheEntryOptions()
             .SetSize(1)
             .SetSlidingExpiration(value.SlidingExpiration)
@@ -48,14 +64,14 @@ internal sealed class UserAgentParser : IUserAgentParser, IDisposable
         // Cap before parsing and before forming the key so both are bounded.
         var normalized = userAgent.Length > _maxUserAgentLength ? userAgent[.._maxUserAgentLength] : userAgent;
 
-        // Probe before GetOrCreate: the factory lambda captures `normalized` and `this`, so a closure and a
-        // delegate are allocated at the call site even when the entry is already cached — the common case.
+        // Not GetOrCreate: its factory lambda allocates a closure on every hit, the common case, and a second lookup
+        // after this one would count each miss twice in the cache's metrics.
         if (_memo.TryGetValue<UserAgentInfo?>(normalized, out var cached))
         {
             return cached;
         }
 
-        return _memo.GetOrCreate<UserAgentInfo?>(normalized, _ => _parser(normalized), _entryOptions);
+        return _memo.Set(normalized, _parser(normalized), _entryOptions);
     }
 
     public void Dispose() => _memo.Dispose();
