@@ -81,6 +81,17 @@ internal sealed class MessagingChangePublisher : IMessageStateObserver, IAsyncDi
         }
     }
 
+    /// <summary>
+    /// Publishes that a row this node purged or deleted is gone, so open views drop it. The change reader cannot tell
+    /// them: it reads the rows a store still holds.
+    /// </summary>
+    public void PublishRemoved(MessageType type, Guid storageId, MessagingStore store)
+    {
+        var id = new MessagingObjectId(_stores.NodeName, store.Name, storageId);
+
+        _publisher.Publish(MessagingViews.Removed(type, id, MessagingViews.RemovedVersion));
+    }
+
     /// <summary>Reads a row back now and publishes it; does nothing when the row is not found.</summary>
     public async Task PublishAsync(
         MessageType type,

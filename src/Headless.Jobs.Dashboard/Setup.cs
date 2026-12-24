@@ -127,7 +127,9 @@ public static class SetupJobsDashboard
                 provider.GetRequiredService<JobsDashboardEventNotifier>(),
                 provider.GetRequiredService<TimeProvider>(),
                 provider.GetRequiredService<IOptions<JobsDashboardOptions>>().Value,
-                forwarding
+                forwarding,
+                provider.GetService<ILogger<JobsCommands>>(),
+                provider.GetService<ILogTextMasker>()
             );
         });
 

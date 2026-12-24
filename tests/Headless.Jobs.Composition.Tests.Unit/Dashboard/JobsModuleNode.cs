@@ -37,7 +37,8 @@ internal sealed class JobsModuleNode : IAsyncDisposable
         FakeTimeProvider time,
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity>? sharedStore = null,
         string nodeId = "node-a",
-        Func<JobsDashboardBackend<TimeJobEntity, CronJobEntity>, IJobsDashboardReaderWriter>? backend = null
+        Func<JobsDashboardBackend<TimeJobEntity, CronJobEntity>, IJobsDashboardReaderWriter>? backend = null,
+        Action<IServiceCollection>? configure = null
     )
     {
         var publisher = new RecordingEventPublisher();
@@ -62,6 +63,8 @@ internal sealed class JobsModuleNode : IAsyncDisposable
         {
             InterceptedJobsDashboardBackend.Replace(services, backend);
         }
+
+        configure?.Invoke(services);
 
         return new JobsModuleNode(services.BuildServiceProvider(), publisher);
     }

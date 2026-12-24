@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -148,6 +149,41 @@ internal static class MessagingCommandHost
         request.Headers.TryAddWithoutValidation("X-Headless-Dashboard-Channel", "ui");
 
         return await client.SendAsync(request, cancellationToken);
+    }
+
+    /// <summary>Confirms an Operation over <paramref name="filter"/> and runs its first chunk.</summary>
+    public static async Task<HttpResponseMessage> RunOperationAsync(
+        HttpClient client,
+        string commandId,
+        object filter,
+        int typedCount,
+        string cookie,
+        CancellationToken cancellationToken
+    )
+    {
+        using var confirm = await PostAsync(
+            client,
+            $"{Commands}/{commandId}/confirm",
+            new { filter, reason = "poison message" },
+            cookie,
+            cancellationToken
+        );
+        confirm.StatusCode.Should().Be(HttpStatusCode.OK);
+        var token = (await ReadAsync(confirm, cancellationToken)).GetProperty("token").GetString();
+
+        return await PostAsync(
+            client,
+            $"{Commands}/{commandId}/chunks",
+            new
+            {
+                token,
+                cursor = (string?)null,
+                confirmed = true,
+                typedCount,
+            },
+            cookie,
+            cancellationToken
+        );
     }
 
     public static async Task<HttpResponseMessage> GetAsync(

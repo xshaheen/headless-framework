@@ -25,6 +25,7 @@ internal sealed class MessagingForwarding(
     MessagingDashboardOptions options,
     IOptions<HeadlessDashboardOptions> dashboard,
     TimeProvider timeProvider,
+    IDashboardEventPublisher publisher,
     bool standalone
 )
 {
@@ -355,7 +356,10 @@ internal sealed class MessagingForwarding(
         // Whatever the answer, the chunk may have changed rows the peer's reused lookups show.
         ForgetResolved(peer.Name);
 
-        return _Read<DashboardOperationChunk>(peer, response);
+        var chunk = _Read<DashboardOperationChunk>(peer, response);
+        _PublishRemoved(peer, request.CommandId, chunk.Rows);
+
+        return chunk;
     }
 
     /// <summary>
@@ -804,6 +808,36 @@ internal sealed class MessagingForwarding(
         return JsonSerializer.SerializeToElement(json, JsonOptions);
     }
 
+    // The peer tells its own streams a purged or deleted row is gone, but its change feed reads only the rows its stores
+    // still hold, so this node tells the streams that watch the peer here.
+    private void _PublishRemoved(DiscoveredPeer peer, string commandId, IReadOnlyList<DashboardRowResult> rows)
+    {
+        MessageType type;
+
+        switch (commandId)
+        {
+            case MessagingCommands.PurgeId:
+                type = MessageType.Subscribe;
+                break;
+            case MessagingCommands.DeleteId:
+                type = MessageType.Publish;
+                break;
+            default:
+                return;
+        }
+
+        foreach (var row in rows)
+        {
+            if (row.Outcome != DashboardRowOutcome.Done || !MessagingObjectId.TryParse(row.Id, out var id))
+            {
+                continue;
+            }
+
+            var change = MessagingViews.Removed(type, id, MessagingViews.RemovedVersion);
+            publisher.Publish(change with { Target = change.Target with { Node = peer.Name } });
+        }
+    }
+
     private async Task<DashboardCommandResult> _RunOnPeerAsync(
         DiscoveredPeer peer,
         DashboardCommandRequest request,
@@ -833,9 +867,10 @@ internal sealed class MessagingForwarding(
 
         if (response.IsSuccess)
         {
-            var rows = JsonSerializer.Deserialize<PeerRows>(response.Body, JsonOptions);
+            var rows = JsonSerializer.Deserialize<PeerRows>(response.Body, JsonOptions)?.Rows ?? [];
+            _PublishRemoved(peer, request.CommandId, rows);
 
-            return new DashboardCommandResult { Rows = rows?.Rows ?? [] };
+            return new DashboardCommandResult { Rows = rows };
         }
 
         var reason = response.Answered

@@ -15,11 +15,24 @@ namespace Tests;
 internal sealed class IdlePollGate : IDisposable
 {
     private readonly SemaphoreSlim _permits = new(0);
+    private readonly TaskCompletionSource _firstIdlePoll = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _open;
+
+    /// <summary>
+    /// Completes when the poll loop first polls with nothing left to deliver, so the client already tracks the handler of
+    /// every record it took.
+    /// </summary>
+    /// <remarks>
+    /// A test that revokes from its own thread awaits this first: a real revoke arrives inside <c>Consume</c>, and a handler
+    /// that has started is not tracked yet.
+    /// </remarks>
+    public Task FirstIdlePoll => _firstIdlePoll.Task;
 
     /// <summary>Blocks the calling poll thread until a poll is granted or the gate is opened, then reports an empty poll.</summary>
     public ConsumeResult<string, byte[]> Idle()
     {
+        _firstIdlePoll.TrySetResult();
+
         if (!_open)
         {
             _permits.Wait();

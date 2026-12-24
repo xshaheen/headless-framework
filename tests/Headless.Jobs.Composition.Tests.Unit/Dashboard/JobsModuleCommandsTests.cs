@@ -2,8 +2,10 @@
 
 using System.Security.Claims;
 using Headless.Dashboard;
+using Headless.Hosting;
 using Headless.Jobs;
 using Headless.Testing.Tests;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Dashboard;
@@ -445,6 +447,83 @@ public sealed class JobsModuleCommandsTests : TestBase
         result.Refusal.Should().Be("Changed while deleting — try again");
         (await node.Store.GetJobRunAsync(job.Id, AbortToken)).Should().NotBeNull();
         node.Published.For(job.Id).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_fail_only_the_row_whose_write_throws_when_a_batch_deletes_several_runs()
+    {
+        // given: the store fails the second delete with a message that holds a secret
+        var jobs = Enumerable.Range(0, 3).Select(_ => JobsModuleNode.FailedJob(_time.GetUtcNow())).ToArray();
+        var masker = Substitute.For<ILogTextMasker>();
+        masker.Mask("Store unreachable: key=abc123").Returns("Store unreachable: key=***");
+        await using var node = JobsModuleNode.Create(
+            _time,
+            backend: inner =>
+                InterceptedJobsDashboardBackend.FailDelete(inner, jobs[1].Id, () =>
+                    new InvalidOperationException("Store unreachable: key=abc123")
+                ),
+            configure: services => services.AddSingleton(masker)
+        );
+        await node.Store.AddTimeJobsAsync(jobs, AbortToken);
+        var ids = jobs.Select(job => job.Id.ToString()).ToArray();
+        var batch = _Request("jobs.delete", jobs[0].Id) with { Ids = ids };
+
+        // when
+        var result = await node.Module.ExecuteAsync(batch, AbortToken);
+        var single = await node.Module.ExecuteAsync(_Request("jobs.delete", jobs[1].Id), AbortToken);
+
+        // then
+        result.Refusal.Should().BeNull();
+        result
+            .Rows.Select(row => (row.Id, row.Outcome, row.Reason))
+            .Should()
+            .Equal(
+                (ids[0], DashboardRowOutcome.Done, null),
+                (ids[1], DashboardRowOutcome.Failed, "Store unreachable: key=***"),
+                (ids[2], DashboardRowOutcome.Done, null)
+            );
+        (await node.Store.GetJobRunAsync(jobs[2].Id, AbortToken)).Should().BeNull();
+
+        // then: a failure is not a refusal, because the store may have written part of the change
+        single.Refusal.Should().BeNull();
+        single.Rows.Should().ContainSingle().Which.Outcome.Should().Be(DashboardRowOutcome.Failed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_cancel_the_call_and_reach_no_later_row_when_the_request_is_cancelled(bool asCancellation)
+    {
+        // given: the caller leaves during the first delete; a store may report that as its own exception
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var jobs = Enumerable.Range(0, 2).Select(_ => JobsModuleNode.FailedJob(_time.GetUtcNow())).ToArray();
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.FailDelete(inner, jobs[0].Id, () =>
+            {
+                request.Cancel();
+
+                return asCancellation
+                    ? new OperationCanceledException(request.Token)
+                    : new InvalidOperationException("The command was cancelled by the user.");
+            })
+        );
+        await node.Store.AddTimeJobsAsync(jobs, AbortToken);
+        var batch = _Request("jobs.delete", jobs[0].Id) with { Ids = [.. jobs.Select(job => job.Id.ToString())] };
+
+        // when
+        var act = () => node.Module.ExecuteAsync(batch, request.Token);
+
+        // then
+        if (asCancellation)
+        {
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>();
+        }
+
+        (await node.Store.GetJobRunAsync(jobs[1].Id, AbortToken)).Should().NotBeNull();
     }
 
     private static DashboardCommandRequest _EditCron(Guid id, string expression) =>

@@ -135,6 +135,33 @@ describe('jobs dashboard', () => {
     expect(within(strip).getByRole('link', { name: 'Idle –' })).toBeTruthy()
   })
 
+  it('says Jobs did not answer, never that nothing needs attention, and keeps the figures unknown until Retry', async () => {
+    let down = true
+    const actor = user()
+    open({
+      figures,
+      extra: (request) =>
+        // The shell answers 200 for a module that failed or timed out, and marks its section stale with no items.
+        down && (request.path === 'needs-you' || request.path === 'overview')
+          ? { modules: [{ id: 'jobs', displayName: 'Jobs', stale: true, items: [], tracks: [] }] }
+          : undefined,
+    })
+
+    const card = await screen.findByRole('region', { name: 'Needs attention' })
+    expect(await within(card).findByText('Jobs did not answer, so what needs attention is unknown.')).toBeTruthy()
+    expect(within(card).queryByText('Nothing in Jobs needs attention.')).toBeNull()
+
+    const strip = screen.getByRole('region', { name: 'Jobs at a glance' })
+    const shown = () => [...strip.children].slice(3).map((figure) => figure.textContent)
+    expect(shown()).toEqual(['Succeeded, 24 h –', 'Failed, 24 h –', 'Started late, 24 h –'])
+
+    down = false
+    await actor.click(within(card).getByRole('button', { name: 'Retry' }))
+
+    expect(await within(card).findByText('Nothing in Jobs needs attention.')).toBeTruthy()
+    await waitFor(() => expect(shown()[1]).toContain('Failed, 24 h 23'))
+  })
+
   it('shares the shell sidebar’s cached counts in the sidebar’s own shape, both ways', async () => {
     const view = open({ counts: { Idle: 37 } })
     const strip = await screen.findByRole('region', { name: 'Jobs at a glance' })

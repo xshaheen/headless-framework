@@ -365,6 +365,32 @@ describe('jobs runs list', () => {
     expect(within(panel(loud.id)).getByText('Needs payload permission')).toBeTruthy()
   })
 
+  it('keeps the Arguments tab with the error and Retry when the payload read fails', async () => {
+    const loud = run('Succeeded', { function: 'a.loud' })
+    const actor = user()
+    let answer: () => unknown = () => {
+      throw new DashboardApiError(504, 'The payload read timed out.')
+    }
+    const view = list({ runs: [loud], extra: (request) => (request.path === 'payload' ? answer() : undefined) })
+    const reads = () => view.requests.filter((request) => request.path === 'payload').length
+
+    await actor.click(await screen.findByRole('row', { name: /a\.loud/ }))
+    await actor.click(await within(panel(loud.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(loud.id)).findByText('The payload read timed out.')).toBeTruthy()
+    // Opening the tab shows the failed read; it does not start another.
+    expect(reads()).toBe(1)
+
+    // The tab stays selected while Retry reads again, then shows what the read answers.
+    let release: (value: unknown) => void = () => undefined
+    answer = () => new Promise((resolve) => (release = resolve))
+    await actor.click(within(panel(loud.id)).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel(loud.id)).findByRole('status', { name: 'Loading the arguments' })).toBeTruthy()
+    expect(within(panel(loud.id)).getByRole('tab', { name: 'Arguments', selected: true })).toBeTruthy()
+
+    release({ content: '{"amount":12}', contentType: 'application/json' })
+    expect(await within(panel(loud.id)).findByText('12')).toBeTruthy()
+  })
+
   it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
     const start = run('Succeeded', { function: 'a.start' })
     const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })

@@ -73,6 +73,97 @@ public sealed class ForwardingCommandTests : TestBase
         call.Actor.Should().Be("ops");
     }
 
+    [Theory]
+    [InlineData(MessagingCommands.PurgeId, false)]
+    [InlineData(MessagingCommands.PurgeId, true)]
+    [InlineData(MessagingCommands.DeleteId, false)]
+    [InlineData(MessagingCommands.DeleteId, true)]
+    public async Task should_publish_the_row_as_gone_on_both_nodes_when_node_a_forwards_a_purge_or_delete(
+        string commandId,
+        bool asOperation
+    )
+    {
+        // given: node B's change feed never carries a removed row, so node A's views depend on node A's own word
+        var publishedA = new RecordingEventPublisher();
+        var publishedB = new RecordingEventPublisher();
+        await using var nodeB = await _StartBAsync(_Operate, services =>
+            services.AddSingleton<IDashboardEventPublisher>(publishedB)
+        );
+        await using var nodeA = await _StartAAsync(configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(publishedA)
+        );
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        var isPurge = string.Equals(commandId, MessagingCommands.PurgeId, StringComparison.Ordinal);
+        var row = isPurge
+            ? await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken)
+            : await MessagingRows.PublishedAsync(storageB, "order-1", StatusName.Failed, AbortToken);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = asOperation
+            ? await MessagingCommandHost.RunOperationAsync(
+                client,
+                commandId,
+                new { node = "node-b", status = "Failed" },
+                typedCount: 1,
+                cookie,
+                AbortToken
+            )
+            : await MessagingCommandHost.PostAsync(
+                client,
+                $"{_Commands}/{commandId}",
+                new
+                {
+                    ids = new[] { _IdOnB(row) },
+                    reason = "poison message",
+                    confirmed = true,
+                },
+                cookie,
+                AbortToken
+            );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var kind = isPurge ? MessagingViews.ReceivedKind : MessagingViews.PublishedKind;
+        _Gone(publishedA).Should().Equal((kind, _IdOnB(row), "node-b"));
+        _Gone(publishedB).Should().Equal((kind, _IdOnB(row), null));
+    }
+
+    [Fact]
+    public async Task should_publish_nothing_as_gone_when_node_b_refuses_the_forwarded_purge()
+    {
+        // given: node B caps forwarded calls at view
+        var publishedA = new RecordingEventPublisher();
+        await using var nodeB = await _StartBAsync();
+        await using var nodeA = await _StartAAsync(configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(publishedA)
+        );
+        var storageB = nodeB.Services.GetRequiredService<IDataStorage>();
+        var row = await MessagingCommandHost.InboxFailureAsync(storageB, "order-1", AbortToken);
+        using var client = MessagingCommandHost.Client(nodeA);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = await MessagingCommandHost.PostAsync(
+            client,
+            $"{_Commands}/{MessagingCommands.PurgeId}",
+            new
+            {
+                ids = new[] { _IdOnB(row) },
+                reason = "poison message",
+                confirmed = true,
+            },
+            cookie,
+            AbortToken
+        );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        _Gone(publishedA).Should().BeEmpty();
+        (await _ReceivedCountAsync(storageB)).Should().Be(1);
+    }
+
     [Fact]
     public async Task should_refuse_with_401_and_touch_no_row_when_the_forwarding_key_is_wrong_or_missing()
     {
@@ -446,6 +537,11 @@ public sealed class ForwardingCommandTests : TestBase
         Action<DashboardForwardingOptions>? options = null,
         Action<IServiceCollection>? configure = null
     ) => ForwardingHost.StartAsync("node-a", _network, _discoveryA, _time, _logA, AbortToken, options, configure);
+
+    private static IEnumerable<(string Kind, string Id, string? Node)> _Gone(RecordingEventPublisher published) =>
+        published
+            .Events.Where(static e => e.Change is { Projection: null })
+            .Select(static e => (e.Change!.Target.Kind, e.Change.Target.Id, e.Change.Target.Node));
 
     private static string _IdOnB(MediumMessage row) => $"node-b~primary~{row.StorageId:D}";
 

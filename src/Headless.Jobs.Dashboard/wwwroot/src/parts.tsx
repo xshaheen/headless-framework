@@ -212,8 +212,16 @@ export interface AttentionItem {
   recommended?: { filter: { functions?: string[]; fingerprint?: string } } | null
 }
 
+/** One module's part of a shell aggregate; a module that failed or timed out answers `stale` with no items. */
+interface ModuleSection<T> {
+  id: string
+  stale: boolean
+  items: T[]
+}
+
 /**
- * The Jobs items of the shell's Attention aggregate. The query key and answer shape are the Attention pill's own, so
+ * The Jobs items of the shell's Attention aggregate, and whether the module did not answer, so what needs attention is
+ * unknown, never none. The query key and answer shape are the Attention pill's own, so
  * both read one cached answer and the pill's refetch on `attention.changed` updates these too.
  */
 export function useJobsAttention() {
@@ -221,11 +229,13 @@ export function useJobsAttention() {
   const answer = useQuery({
     queryKey: ['shell', 'attention'],
     queryFn: async () =>
-      (await api.request<{ modules: { id: string; items: AttentionItem[] }[] }>({ method: 'GET', path: 'needs-you' }))
-        .modules,
+      (await api.request<{ modules: ModuleSection<AttentionItem>[] }>({ method: 'GET', path: 'needs-you' })).modules,
   })
+  const section = answer.data?.find((candidate) => candidate.id === 'jobs')
+  // No Jobs section in a successful answer means the module did not answer at all.
+  const stale = answer.data !== undefined && (!section || section.stale)
 
-  return { answer, items: answer.data?.find((section) => section.id === 'jobs')?.items ?? [] }
+  return { answer, items: stale ? [] : (section?.items ?? []), stale }
 }
 
 interface Figure {
@@ -245,16 +255,22 @@ interface FigureComparison {
 
 const OVERVIEW_STALE_MS = 60_000
 
+/** The query key of the Jobs Overview figures. */
+export const figuresKey = ['jobs', 'figures']
+
+/** The Jobs Overview figures; `null` when the module did not answer, which the next view that shows them asks again. */
 function useJobsFigures() {
   const { api } = useDashboard()
 
   return useQuery({
-    queryKey: ['jobs', 'figures'],
-    queryFn: async () =>
-      (
-        await api.request<{ modules: { id: string; items: Figure[] }[] }>({ method: 'GET', path: 'overview' })
-      ).modules.find((section) => section.id === 'jobs')?.items ?? [],
-    staleTime: OVERVIEW_STALE_MS,
+    queryKey: figuresKey,
+    queryFn: async () => {
+      const { modules } = await api.request<{ modules: ModuleSection<Figure>[] }>({ method: 'GET', path: 'overview' })
+      const section = modules.find((candidate) => candidate.id === 'jobs')
+
+      return !section || section.stale ? null : section.items
+    },
+    staleTime: (query) => (query.state.data === null ? 0 : OVERVIEW_STALE_MS),
   })
 }
 
@@ -271,7 +287,7 @@ const stripStates: readonly { status: RunStatus; tone: 'sched' | 'enq' | 'proc' 
   { status: 'InProgress', tone: 'proc' },
 ]
 
-/** A count still loading or failed reads as an en dash, never 0. */
+/** A count or figure still loading or failed reads as an en dash, never 0, and its card stays. */
 export function JobsStats() {
   const format = useFormat()
   const counts = useJobsCounts()
@@ -354,17 +370,21 @@ export function JobsStats() {
           />
         )
       })}
-      {(figures.data ?? []).map((figure) => (
-        <StatCard
-          key={figure.id}
-          label={figureMeta[figure.id]?.label ?? figure.label}
-          tone={figureMeta[figure.id]?.tone}
-          value={figureValue(figure)}
-          trend={trend(figure)}
-          caption={caption(figure)}
-          icon={icons[figure.id]}
-        />
-      ))}
+      {figures.data
+        ? figures.data.map((figure) => (
+            <StatCard
+              key={figure.id}
+              label={figureMeta[figure.id]?.label ?? figure.label}
+              tone={figureMeta[figure.id]?.tone}
+              value={figureValue(figure)}
+              trend={trend(figure)}
+              caption={caption(figure)}
+              icon={icons[figure.id]}
+            />
+          ))
+        : Object.entries(figureMeta).map(([id, { label, tone }]) => (
+            <StatCard key={id} label={label} tone={tone} value="–" icon={icons[id]} />
+          ))}
     </StatStrip>
   )
 }
@@ -743,8 +763,9 @@ interface PayloadAnswer {
 
 /**
  * The run's arguments, already redacted by the server's formatter, read once the panel opens so the Arguments tab
- * shows only for a run that stored some: the server answers 404 for one that stored none. A user without the payload
- * permission sends no read, because the server would refuse it.
+ * shows only for a run that stored some. `null` is a run that stored none, which the server answers with 404; an edit
+ * can give it some, so the next panel asks again. A user without the payload permission sends no read, because the
+ * server would refuse it.
  */
 function useRunPayload(runId: string, enabled = true) {
   const { api } = useDashboard()
@@ -752,34 +773,41 @@ function useRunPayload(runId: string, enabled = true) {
 
   return useQuery({
     queryKey: ['payload', module.id, 'run', runId],
-    queryFn: () =>
-      api.request<PayloadAnswer>({
-        method: 'GET',
-        path: 'payload',
-        query: { module: module.id, kind: 'run', id: runId },
-      }),
+    queryFn: async () => {
+      try {
+        return await api.request<PayloadAnswer>({
+          method: 'GET',
+          path: 'payload',
+          query: { module: module.id, kind: 'run', id: runId },
+        })
+      } catch (error) {
+        if (error instanceof DashboardApiError && error.status === 404) {
+          return null
+        }
+
+        throw error
+      }
+    },
     enabled: enabled && module.canReadPayload,
     retry: false,
+    staleTime: (query) => (query.state.data === null ? 0 : Infinity),
   })
 }
 
-export function RunPayload({ runId }: { runId: string }) {
-  const payload = useRunPayload(runId)
-
+/**
+ * The Arguments tab's content. It takes the panel's own read: a second observer of a failed read starts it again when
+ * it mounts, so opening the tab would hide the error it opened on.
+ */
+function RunPayload({ payload }: { payload: ReturnType<typeof useRunPayload> }) {
   return (
     <section aria-label="Arguments">
       {payload.isPending ? (
         <Skeleton label="Loading the arguments" shape="lines" rows={4} />
       ) : payload.isError ? (
-        // The server answers 404 for a run that stored no arguments: that is the run's payload, not a failed load.
-        payload.error instanceof DashboardApiError && payload.error.status === 404 ? (
-          <EmptyState>This run has no payload.</EmptyState>
-        ) : (
-          <LoadError message={payload.error.message} onRetry={() => void payload.refetch()} />
-        )
-      ) : (
+        <LoadError message={payload.error.message} onRetry={() => void payload.refetch()} />
+      ) : payload.data ? (
         <PayloadView content={payload.data.content} contentType={payload.data.contentType} />
-      )}
+      ) : null}
     </section>
   )
 }
@@ -925,6 +953,9 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
   // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
   const withheld =
     !isWait && (!canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403))
+  // A first read shows no tab until it answers, because most runs store no arguments. A failed one cannot tell, so its
+  // tab shows the error, and stays while Retry reads again.
+  const hasArguments = payload.isPending ? payload.errorUpdateCount > 0 : payload.data !== null
   const chain =
     run.parentId !== undefined ||
     run.workflowId !== undefined ||
@@ -961,8 +992,8 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
           label: 'Arguments',
           content: isWait ? null : withheld ? (
             <ArgumentsWithheld />
-          ) : payload.isSuccess ? (
-            <RunPayload runId={run.id} />
+          ) : hasArguments ? (
+            <RunPayload payload={payload} />
           ) : null,
         },
         {
