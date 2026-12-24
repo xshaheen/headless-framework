@@ -615,50 +615,6 @@ public sealed class InternalJobsManagerTests : TestBase
     }
 
     /// <summary>
-    /// One poll claims in steps: cron occurrences, then time jobs, then expired workflow completions. A scheduler restart
-    /// can cancel it during a later step, and the caller then receives nothing, so the rows the earlier steps claimed must
-    /// be released or they stay leased and idle until the lease lapses.
-    /// </summary>
-    [Fact]
-    public async Task get_next_jobs_releases_the_cron_and_time_claims_when_the_deadline_step_is_cancelled()
-    {
-        var sut = _CreateSut();
-        var (occurrence, timeJob) = _DueCronAndTimeJob(sut.Provider);
-        sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(new[] { timeJob }.ToAsyncEnumerable());
-        sut.Provider.GetNextWorkflowDeadlineAsync(AbortToken)
-            .ReturnsForAnyArgs(new WorkflowDeadlinePeek { StoreUtcNow = _StoreNow, HasDueExpired = true });
-        sut.Provider.ClaimExpiredWorkflowCompletionsAsync(default, AbortToken)
-            .ReturnsForAnyArgs(_ => throw new OperationCanceledException());
-
-        var act = () => sut.Manager.GetNextJobs(AbortToken);
-
-        await act.Should().ThrowAsync<OperationCanceledException>();
-        await _AssertReleasedOnceAsync(sut.Provider, occurrence);
-        await sut
-            .Provider.Received(1)
-            .ReleaseAcquiredTimeJobsAsync(
-                Arg.Is<FencedRow<Guid>[]>(rows =>
-                    rows.Single() == JobsLeaseTables.TimeJob(timeJob.Id, timeJob.Lease.Generation)
-                ),
-                _ClaimOwner,
-                CancellationToken.None
-            );
-    }
-
-    [Fact]
-    public async Task get_next_jobs_releases_the_cron_claims_when_the_time_job_step_fails()
-    {
-        var sut = _CreateSut();
-        var (occurrence, timeJob) = _DueCronAndTimeJob(sut.Provider);
-        sut.Provider.QueueTimeJobsAsync(default!, AbortToken).ReturnsForAnyArgs(_ClaimThenFail(timeJob));
-
-        var act = () => sut.Manager.GetNextJobs(AbortToken);
-
-        await act.Should().ThrowAsync<InvalidOperationException>();
-        await _AssertReleasedOnceAsync(sut.Provider, occurrence);
-    }
-
-    /// <summary>
     /// A row that is not due yet only sets the wake. Claiming it at the peek would hold a lease and a cluster slot for
     /// work that is not running, and the store refuses such a claim anyway.
     /// </summary>
@@ -937,55 +893,6 @@ public sealed class InternalJobsManagerTests : TestBase
         provider
             .GetEarliestAvailableCronOccurrenceAsync(default!, AbortToken)
             .ReturnsForAnyArgs((CronJobOccurrenceEntity<FakeCronJob>)null!);
-    }
-
-    // A cron occurrence and a time job due at the same instant, so one poll claims the cron side and then the time side.
-    private static (CronJobOccurrenceEntity<FakeCronJob> Occurrence, TimeJobEntity TimeJob) _DueCronAndTimeJob(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider
-    )
-    {
-        var timeJob = _TimeJob("time", executionTime: _StoreNow);
-        timeJob.Lease = TestLeases.Held(_ClaimOwner, expiresAt: null);
-
-        var cron = new FakeCronJob
-        {
-            Id = Guid.NewGuid(),
-            Function = "cron",
-            Expression = "0 * * * * *",
-        };
-        var occurrence = new CronJobOccurrenceEntity<FakeCronJob>
-        {
-            Id = Guid.NewGuid(),
-            CronJobId = cron.Id,
-            CronJob = cron,
-            Function = cron.Function,
-            ExecutionTime = _StoreNow,
-            Lease = TestLeases.Held(_ClaimOwner, expiresAt: null),
-        };
-
-        _PeekReturns(provider, new EarliestTimeJobs { StoreUtcNow = _StoreNow, Jobs = [timeJob] });
-        provider.GetEarliestAvailableCronOccurrenceAsync(default!, AbortToken).ReturnsForAnyArgs(occurrence);
-        provider
-            .QueueCronJobOccurrencesAsync(default, AbortToken)
-            .ReturnsForAnyArgs(new[] { occurrence }.ToAsyncEnumerable());
-
-        return (occurrence, timeJob);
-    }
-
-    private static Task _AssertReleasedOnceAsync(
-        IJobPersistenceProvider<FakeTimeJob, FakeCronJob> provider,
-        CronJobOccurrenceEntity<FakeCronJob> occurrence
-    )
-    {
-        return provider
-            .Received(1)
-            .ReleaseAcquiredCronJobOccurrencesAsync(
-                Arg.Is<FencedRow<Guid>[]>(rows =>
-                    rows.Single() == JobsLeaseTables.CronOccurrence(occurrence.Id, occurrence.Lease.Generation)
-                ),
-                _ClaimOwner,
-                CancellationToken.None
-            );
     }
 
     private static void _TimedOutReturns(

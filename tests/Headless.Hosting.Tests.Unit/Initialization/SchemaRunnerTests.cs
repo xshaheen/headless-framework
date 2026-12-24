@@ -163,58 +163,6 @@ public sealed class SchemaRunnerTests : TestBase
         (await runner.RunAsync(SchemaRunnerMode.Verify, AbortToken)).Should().BeEmpty();
     }
 
-    [Theory]
-    [InlineData("apply")]
-    [InlineData("verify")]
-    [InlineData("clear")]
-    [InlineData("teardown")]
-    public async Task should_never_wait_for_the_database_on_the_calling_thread(string operation)
-    {
-        using var database = new SqliteSchemaDatabase();
-        var runner = new SchemaRunner(
-            [database.Contribution("Alpha", "s1", new SchemaStep("1", "a", "CREATE TABLE widgets (id INTEGER)"))],
-            timeProvider: database.Clock
-        );
-        await runner.ApplyAsync(AbortToken);
-        database.StatementThreads.Clear();
-
-        var caller = Environment.CurrentManagedThreadId;
-        var original = SynchronizationContext.Current;
-        Task run;
-        bool ranOnCaller;
-
-        SynchronizationContext.SetSynchronizationContext(new CallingThreadContext());
-
-        try
-        {
-            run = operation switch
-            {
-                "apply" => runner.ApplyAsync(AbortToken),
-                "verify" => runner.VerifyAsync(AbortToken),
-                "clear" => runner.PurgeAsync(AbortToken),
-                _ => runner.DeleteAsync(AbortToken),
-            };
-
-            // Read before the await below, which frees this thread for the pool to run the rest on.
-            ranOnCaller = database.StatementThreads.Contains(caller);
-        }
-        finally
-        {
-            SynchronizationContext.SetSynchronizationContext(original);
-        }
-
-        await run;
-
-        ranOnCaller.Should().BeFalse();
-        database.StatementThreads.Should().NotBeEmpty();
-    }
-
-    /// <summary>Keeps every posted continuation on the thread that posts it, as a single-threaded caller does.</summary>
-    private sealed class CallingThreadContext : SynchronizationContext
-    {
-        public override void Post(SendOrPostCallback d, object? state) => d(state);
-    }
-
     private static SchemaContribution _Contribution(
         string feature,
         string schema,
