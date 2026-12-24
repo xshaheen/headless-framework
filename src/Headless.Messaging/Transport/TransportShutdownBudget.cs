@@ -51,16 +51,24 @@ public sealed class TransportShutdownBudget(TimeSpan timeout, TimeProvider timeP
             return true;
         }
 
-        _ = closing.ContinueWith(
-            static (task, state) => ((Action<Exception>)state!)(task.Exception!.GetBaseException()),
-            onLateFailure,
-            CancellationToken.None,
-            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default
-        );
+        _ = _ObserveLateCloseAsync(closing, onLateFailure);
 
         // The wait resumes on the thread that fired its timer; the caller's remaining work must not run there.
         await Task.Yield();
         return false;
+    }
+
+    // Awaited rather than continued on fault only, because a client library that gives up on its own timeout often
+    // throws an OperationCanceledException, which cancels the close's task instead of faulting it.
+    private static async Task _ObserveLateCloseAsync(Task closing, Action<Exception> onLateFailure)
+    {
+        try
+        {
+            await closing.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            onLateFailure(ex);
+        }
     }
 }

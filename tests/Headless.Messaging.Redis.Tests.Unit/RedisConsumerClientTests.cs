@@ -485,6 +485,17 @@ public sealed class RedisConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_report_an_incomplete_close_when_the_consumer_name_holds_no_lease()
+    {
+        var logger = new CapturingLogger<RedisConsumerClient>();
+        await using var client = _CreateClient(logger: logger, consumerName: RedisConsumerNameLease.Unleased("host-a"));
+
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+
+        logger.Entries.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_return_within_the_timeout_when_releasing_the_consumer_name_hangs()
     {
         // given: a server that never answers the release of the consumer's name

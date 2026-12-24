@@ -628,6 +628,18 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
     }
 
     [Fact]
+    public async Task should_not_report_an_incomplete_close_when_the_client_never_connected()
+    {
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient(Substitute.For<IConsumer<string, byte[]>>(), concurrency: 1);
+        client.AttachCallbacks((_, _) => Task.CompletedTask, logs.Enqueue);
+
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+
+        logs.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task should_log_and_still_dispose_when_close_fails()
     {
         // given

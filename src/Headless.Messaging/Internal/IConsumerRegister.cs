@@ -2008,8 +2008,7 @@ internal sealed partial class ConsumerRegister(
                 _logger.RabbitMqConsumerUnregistered(reason);
                 break;
             case MqLogType.ConsumerShutdown:
-                _MarkClientDegraded(handle, client);
-                connectivity.ReportBrokerFailure();
+                _ReportClientFailure(handle, client, connectivity);
                 _logger.RabbitMqConsumerShutdown(reason);
                 break;
             case MqLogType.ConsumeError:
@@ -2019,8 +2018,7 @@ internal sealed partial class ConsumerRegister(
                 _logger.KafkaClientConsumeRetrying(reason);
                 break;
             case MqLogType.ServerConnError:
-                _MarkClientDegraded(handle, client);
-                connectivity.ReportBrokerFailure();
+                _ReportClientFailure(handle, client, connectivity);
                 _logger.KafkaServerConnectionError(reason);
                 break;
             case MqLogType.ExceptionReceived:
@@ -2030,8 +2028,7 @@ internal sealed partial class ConsumerRegister(
                 _logger.NatsSubscriberReceivedError(reason);
                 break;
             case MqLogType.ConnectError:
-                _MarkClientDegraded(handle, client);
-                connectivity.ReportBrokerFailure();
+                _ReportClientFailure(handle, client, connectivity);
                 _logger.NatsServerConnectionError(reason);
                 break;
             case MqLogType.InvalidIdFormat:
@@ -2054,7 +2051,11 @@ internal sealed partial class ConsumerRegister(
                 // A client that retries on a timer reports every retry. Once the run has made the broker unreachable,
                 // the outage is already logged, so further retries stay quiet until the broker is reachable again.
                 var counted = connectivity.IsReachable;
-                connectivity.ReportBrokerFailure();
+                if (!_IsRetired(handle, client))
+                {
+                    connectivity.ReportBrokerFailure();
+                }
+
                 if (counted)
                 {
                     _logger.TransportBrokerUnreachable(reason);
@@ -2074,12 +2075,30 @@ internal sealed partial class ConsumerRegister(
         }
     }
 
-    private static void _MarkClientDegraded(SubscriptionHandle? handle, IConsumerClient? client)
+    // A transport may still be closing a client in the background after its shutdown returned. What such a client reports
+    // is its own close, and counting it would fail the broker its replacement is already using.
+    private static void _ReportClientFailure(
+        SubscriptionHandle? handle,
+        IConsumerClient? client,
+        TransportConnectivity connectivity
+    )
     {
+        if (_IsRetired(handle, client))
+        {
+            return;
+        }
+
         if (handle is not null && client is not null)
         {
             handle.MarkClientDegraded(client);
         }
+
+        connectivity.ReportBrokerFailure();
+    }
+
+    private static bool _IsRetired(SubscriptionHandle? handle, IConsumerClient? client)
+    {
+        return handle is not null && client is not null && handle.IsRetired(client);
     }
 
     private enum LifecycleState
@@ -2211,6 +2230,23 @@ internal sealed partial class ConsumerRegister(
                 {
                     _degraded.Add(client);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Gets whether <paramref name="client"/> was taken out of the handle or the handle is being disposed. It reads
+        /// the disposal flag without <c>_clientsLock</c> for the reason <c>_healthLock</c> exists.
+        /// </summary>
+        public bool IsRetired(IConsumerClient client)
+        {
+            if (Volatile.Read(ref _disposing))
+            {
+                return true;
+            }
+
+            lock (_healthLock)
+            {
+                return _retired.Contains(client);
             }
         }
 

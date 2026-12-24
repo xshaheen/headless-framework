@@ -420,10 +420,13 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
         _semaphore.Dispose();
 
-        // Closing the channel and the connection waits for the broker's answer.
-        if (!await budget.TryCloseAsync(_CloseAsync, _LogLateCloseFailure).ConfigureAwait(false))
+        // Closing the channel and the connection waits for the broker's answer. A client that never connected has neither.
+        if (
+            (_consumer is not null || _channel is not null || _ownedConnection is not null)
+            && !await budget.TryCloseAsync(_CloseAsync, _LogLateCloseFailure).ConfigureAwait(false)
+        )
         {
-            OnLogCallback?.Invoke(
+            _Log(
                 new LogMessageEventArgs
                 {
                     LogType = MqLogType.ExceptionReceived,
@@ -449,7 +452,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
 
     private void _LogLateCloseFailure(Exception exception)
     {
-        OnLogCallback?.Invoke(
+        _Log(
             new LogMessageEventArgs
             {
                 LogType = MqLogType.ExceptionReceived,

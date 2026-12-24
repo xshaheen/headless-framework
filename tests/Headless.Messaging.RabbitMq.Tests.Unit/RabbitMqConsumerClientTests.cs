@@ -905,6 +905,18 @@ public sealed class RabbitMqConsumerClientTests : TestBase
         await channelClosed.Task.Bounded();
     }
 
+    [Fact]
+    public async Task should_not_report_an_incomplete_close_when_the_client_never_connected()
+    {
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, logs.Enqueue);
+
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+
+        logs.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(MessageLane.Queue)]
     [InlineData(MessageLane.Bus)]

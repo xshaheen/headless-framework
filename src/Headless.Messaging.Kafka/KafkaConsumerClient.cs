@@ -576,9 +576,14 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
         // Close leaves the consumer group, and with cooperative-sticky assignment it first waits for a rebalance in
         // progress to finish, so it can take far longer than the drain left.
-        if (!await budget.TryCloseAsync(() => _CloseAsync(consumerClient), _LogLateCloseFailure).ConfigureAwait(false))
+        if (
+            consumerClient is not null
+            && !await budget
+                .TryCloseAsync(() => _CloseAsync(consumerClient), _LogLateCloseFailure)
+                .ConfigureAwait(false)
+        )
         {
-            OnLogCallback?.Invoke(
+            _Log(
                 new LogMessageEventArgs
                 {
                     LogType = MqLogType.ExceptionReceived,
@@ -589,34 +594,31 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         }
     }
 
-    private Task _CloseAsync(IConsumer<string, byte[]>? consumerClient)
+    private Task _CloseAsync(IConsumer<string, byte[]> consumerClient)
     {
-        if (consumerClient is not null)
+        // Waits for the poll loop to leave Consume, which librdkafka does not allow to overlap Close.
+        lock (_consumeLock)
         {
-            // Waits for the poll loop to leave Consume, which librdkafka does not allow to overlap Close.
-            lock (_consumeLock)
+            try
             {
-                try
-                {
-                    // With auto-commit on, Close commits the stored offsets synchronously before it leaves the group,
-                    // so the drained handlers' final watermark reaches the broker without a second commit round trip.
-                    consumerClient.Close();
-                }
-                catch (Exception e)
-                {
-                    // Dispose still releases native resources. Records past the last successful commit are
-                    // redelivered to the next owner (at-least-once).
-                    OnLogCallback?.Invoke(
-                        new LogMessageEventArgs
-                        {
-                            LogType = MqLogType.ConsumeError,
-                            Reason = $"Kafka consumer close failed; uncommitted records will be redelivered: {e}",
-                        }
-                    );
-                }
-
-                consumerClient.Dispose();
+                // With auto-commit on, Close commits the stored offsets synchronously before it leaves the group, so the
+                // drained handlers' final watermark reaches the broker without a second commit round trip.
+                consumerClient.Close();
             }
+            catch (Exception e)
+            {
+                // Dispose still releases native resources. Records past the last successful commit are redelivered to
+                // the next owner (at-least-once).
+                _Log(
+                    new LogMessageEventArgs
+                    {
+                        LogType = MqLogType.ConsumeError,
+                        Reason = $"Kafka consumer close failed; uncommitted records will be redelivered: {e}",
+                    }
+                );
+            }
+
+            consumerClient.Dispose();
         }
 
         return Task.CompletedTask;
@@ -624,7 +626,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
 
     private void _LogLateCloseFailure(Exception exception)
     {
-        OnLogCallback?.Invoke(
+        _Log(
             new LogMessageEventArgs
             {
                 LogType = MqLogType.ExceptionReceived,

@@ -133,5 +133,30 @@ public sealed class TransportShutdownBudgetTests : TestBase
         (await _lateFailure.Task.Bounded()).Should().BeSameAs(failure);
     }
 
+    [Fact]
+    public async Task should_report_a_close_that_ends_in_cancellation_after_the_timeout()
+    {
+        // given: a client library whose own request timeout ends the close, which throws a cancellation
+        var budget = new TransportShutdownBudget(TimeSpan.Zero, _time);
+        var failure = new TaskCanceledException("the client library's own timeout");
+        var closed = await budget
+            .TryCloseAsync(
+                async () =>
+                {
+                    await _closing.Task;
+                    throw failure;
+                },
+                _lateFailure.SetResult
+            )
+            .Bounded();
+        closed.Should().BeFalse();
+
+        // when
+        _closing.SetResult();
+
+        // then
+        (await _lateFailure.Task.Bounded()).Should().BeSameAs(failure);
+    }
+
     private static TaskCompletionSource _Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }

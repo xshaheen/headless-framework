@@ -305,6 +305,12 @@ internal sealed class RedisConsumerClient(
         _semaphore.Dispose();
         _stopReading.Dispose();
 
+        if (!_consumerName.IsLeased)
+        {
+            await _consumerName.DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
         // Released last, so a client created while this one drains cannot read under the same name.
         // An unreachable server answers the release only after its command timeout, and the lease expires on its own.
         var closed = await budget

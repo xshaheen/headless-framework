@@ -991,7 +991,8 @@ internal sealed class AmazonSqsConsumerClient(
             .TryCloseAsync(_CloseAsync, ex => _logger.SqsShutdownCloseFailed(ex, subscriptionName))
             .ConfigureAwait(false);
 
-        if (!closed)
+        // A client that never connected holds nothing at SQS, so its late cleanup is not worth a warning.
+        if (!closed && _sqsClient is not null)
         {
             _logger.SqsShutdownCloseIncomplete(subscriptionName);
         }
