@@ -64,7 +64,12 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
 
         using var host = builder.Build();
         await host.StartAsync(AbortToken);
-        await store.Registered.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+        // The store records the row before the node is a member, and a stop in between withdraws the row undrained.
+        await host
+            .Services.GetRequiredService<INodeMembership>()
+            .WaitForRegistrationAsync(AbortToken)
+            .AsTask()
+            .Bounded();
 
         // when
         await host.StopAsync(AbortToken).Bounded();
@@ -112,10 +117,7 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
 
     private sealed class RecordingMembershipStore(ConcurrentQueue<string> events) : IMembershipStore
     {
-        private readonly TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private long _generation;
-
-        public Task Registered => _registered.Task;
 
         public ValueTask<NodeIncarnation> AllocateIncarnationAsync(
             NodeId nodeId,
@@ -130,8 +132,6 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
             CancellationToken cancellationToken = default
         )
         {
-            _registered.TrySetResult();
-
             return ValueTask.FromResult(true);
         }
 
