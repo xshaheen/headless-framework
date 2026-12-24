@@ -42,8 +42,13 @@ namespace Headless.Testing.AspNetCore;
 ///     body and ignores the query string;
 ///   </description></item>
 ///   <item><description>
-///     a <see langword="required"/> nullable member of a form type, which answers 400 when the field is not sent but
-///     another one of its object is;
+///     a <see langword="required"/> nullable member of a form type, or one a named <c>[DataMember]</c> requires, which
+///     answers 400 when the field is not sent but another one of its object is;
+///   </description></item>
+///   <item><description>
+///     an optional object of a form that holds a list of files and requires another member, such as
+///     <c>Attachment? Attachment</c> for <c>record Attachment(string Note, IFormFileCollection Files)</c>. ASP.NET Core
+///     finds a list of files in every form and so creates the object, and a form without the note answers 400;
 ///   </description></item>
 ///   <item><description>
 ///     a constructor parameter of a form type that is nullable or has a default, such as the members of
@@ -61,10 +66,11 @@ namespace Headless.Testing.AspNetCore;
 ///   </description></item>
 /// </list>
 /// <para>
-/// ASP.NET Core creates an object of a form type once any of its members is sent. An object with a single member is
-/// therefore absent, not refused, when that member is, and is not reported. <see cref="IFormFileCollection"/> and
-/// <c>IReadOnlyList&lt;IFormFile&gt;</c> are never missing, because a form without files binds them empty. A member of a
-/// form type declared as a type parameter, such as <c>T Value</c>, counts as non-nullable even for <c>Box&lt;string?&gt;</c>.
+/// ASP.NET Core creates an object of a form type once any of its members is sent. An object with a single member a form
+/// can fill is therefore absent, not refused, when that member is, and is not reported. <see cref="IFormFileCollection"/>
+/// and <c>IReadOnlyList&lt;IFormFile&gt;</c> are never missing, because a form without files binds them empty. A member of
+/// a form type declared as a type parameter, such as <c>T Value</c>, counts as non-nullable even for
+/// <c>Box&lt;string?&gt;</c>.
 /// </para>
 /// <para>
 /// MVC actions bind by other rules and are skipped. ASP.NET Core itself refuses to build an endpoint with a
@@ -241,7 +247,7 @@ public static class EndpointBindingAssertions
                 yield break;
             }
 
-            foreach (var finding in _InspectForm(type, subject, []))
+            foreach (var finding in _InspectForm(type, subject, _IsOptional(attributes), []))
             {
                 yield return finding;
             }
@@ -274,8 +280,15 @@ public static class EndpointBindingAssertions
         }
     }
 
-    private static IEnumerable<string> _InspectForm(Type type, string subject, HashSet<Type> visited)
+    private static IEnumerable<string> _InspectForm(Type type, string subject, bool isOptional, HashSet<Type> visited)
     {
+        if (isOptional && _WithoutFields(type) is UnsentValue.Refused)
+        {
+            yield return $"{subject} is optional, but it holds a list of files, which ASP.NET Core finds in every form, so a "
+                + "form without it answers 400 for the other members it requires. Move the list of files out of "
+                + $"{_NameOf(type)}, or declare its other members as nullable properties without 'required'.";
+        }
+
         // A collection type may hold itself, so each one is unwrapped once.
         HashSet<Type> unwrapped = [];
 
@@ -310,96 +323,163 @@ public static class EndpointBindingAssertions
             yield break;
         }
 
-        var (parameters, properties) = _FormMembers(type);
+        var members = _FormMembers(type);
 
-        // Binding creates the object once any member was found, and only then refuses a missing one. Without its only
-        // member the object itself is absent, however that member is declared.
-        var canMissOne = parameters.Length + properties.Length > 1;
-
-        foreach (var parameter in parameters)
+        foreach (var member in members)
         {
+            var name = $"'{_NameOf(type)}.{member.Name}'";
+            var isOptionalMember = _IsOptional(member.Declaration);
+
+            // Binding creates the object once any field was found, and only then refuses a missing one.
             if (
-                canMissOne
-                && (parameter.HasDefaultValue || _IsDeclaredNullable(parameter))
-                && !_IsAlwaysFound(parameter.ParameterType, [])
+                isOptionalMember
+                && member.IsRequired
+                && _WithoutFields(member.Type) is UnsentValue.Absent
+                && members.Exists(x => !_SameField(x, member) && _CanBeFound(x.Type, []))
             )
             {
-                yield return $"'{_NameOf(type)}.{parameter.Name}' is an optional constructor parameter of a form type, which "
-                    + "ASP.NET Core requires, so a form without the field answers 400. Declare it as a nullable property "
-                    + "with a setter, and apply a default where the value is read.";
+                yield return member.Declaration is ParameterInfo
+                    ? $"{name} is an optional constructor parameter of a form type, which ASP.NET Core requires, so a form "
+                        + "without the field answers 400. Declare it as a nullable property with a setter, and apply a "
+                        + "default where the value is read."
+                    : $"{name} is required and nullable, so a form without the field answers 400 instead of binding null. "
+                        + "Remove 'required', or IsRequired from its [DataMember].";
             }
 
-            var member = $"'{_NameOf(type)}.{parameter.Name}'";
-
-            foreach (var finding in _InspectForm(parameter.ParameterType, member, visited))
-            {
-                yield return finding;
-            }
-        }
-
-        foreach (var property in properties)
-        {
-            if (
-                canMissOne
-                && property.IsDefined(typeof(RequiredMemberAttribute), inherit: true)
-                && _IsDeclaredNullable(property)
-                && !_IsAlwaysFound(property.PropertyType, [])
-            )
-            {
-                yield return $"'{_NameOf(type)}.{property.Name}' is required and nullable, so a form without the field answers "
-                    + "400 instead of binding null. Remove 'required'.";
-            }
-
-            var member = $"'{_NameOf(type)}.{property.Name}'";
-
-            foreach (var finding in _InspectForm(property.PropertyType, member, visited))
+            foreach (var finding in _InspectForm(member.Type, name, isOptionalMember, visited))
             {
                 yield return finding;
             }
         }
     }
 
-    private static (ParameterInfo[] Parameters, PropertyInfo[] Properties) _FormMembers(Type type)
+    // The members form mapping fills: every constructor parameter, which it always requires, and every settable property
+    // no parameter initializes.
+    private static List<FormMember> _FormMembers(Type type)
     {
         var parameters = type.GetConstructors() is [var constructor] ? constructor.GetParameters() : [];
+        var candidates = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
 
-        // Binding treats a property that a constructor parameter initializes as that parameter.
-        var properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(property =>
-                AsParametersMembers.IsSettable(property)
-                && !property.IsDefined(typeof(IgnoreDataMemberAttribute), inherit: true)
-                && !Array.Exists(parameters, x =>
-                    string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)
-                )
+        // A property that a subclass hides with 'new' is not bound.
+        var properties = Array.FindAll(candidates, property =>
+            !Array.Exists(candidates, x =>
+                string.Equals(x.Name, property.Name, StringComparison.Ordinal)
+                && x.DeclaringType!.IsSubclassOf(property.DeclaringType!)
             )
-            .ToArray();
+        );
 
-        return (parameters, properties);
+        return
+        [
+            .. parameters.Select(parameter => new FormMember(
+                parameter,
+                parameter.ParameterType,
+                parameter.Name!,
+                _FieldOf(AsParametersMembers.Initialized(properties, parameter)) ?? parameter.Name!,
+                IsRequired: true
+            )),
+            .. properties
+                .Where(property =>
+                    AsParametersMembers.IsSettable(property)
+                    && !property.IsDefined(typeof(IgnoreDataMemberAttribute), inherit: true)
+                    && !Array.Exists(parameters, x =>
+                        string.Equals(x.Name, property.Name, StringComparison.OrdinalIgnoreCase)
+                    )
+                )
+                .Select(property => new FormMember(
+                    property,
+                    property.PropertyType,
+                    property.Name,
+                    _FieldOf(property) ?? property.Name,
+                    property.IsDefined(typeof(RequiredMemberAttribute), inherit: true)
+                        || property.GetCustomAttribute<DataMemberAttribute>()
+                            is { IsNameSetExplicitly: true, IsRequired: true }
+                )),
+        ];
     }
 
-    // Binding finds a list of files in every form, empty when the form holds none, and so finds the object around it.
-    private static bool _IsAlwaysFound(Type type, HashSet<Type> visited)
+    private static string? _FieldOf(PropertyInfo? property) =>
+        property?.GetCustomAttribute<DataMemberAttribute>() is { IsNameSetExplicitly: true } field ? field.Name : null;
+
+    // Two members read from one field are sent, and missed, together.
+    private static bool _SameField(FormMember first, FormMember second) =>
+        string.Equals(first.Field, second.Field, StringComparison.OrdinalIgnoreCase);
+
+    // What binding makes of a value when the form holds none of its fields.
+    private static UnsentValue _WithoutFields(Type type)
     {
-        if (type == typeof(IFormFileCollection) || type == typeof(IReadOnlyList<IFormFile>))
+        // Binding finds a list of files in every form, empty when the form holds none, and so finds the object around it.
+        if (_IsFileList(type))
         {
-            return true;
+            return UnsentValue.Bound;
         }
 
+        // Binding looks for a field before it enters a type that holds itself, or it would never stop.
         if (
             _IsFormValue(type)
             || Nullable.GetUnderlyingType(type) is not null
             || typeof(IEnumerable).IsAssignableFrom(type)
-            || !visited.Add(type)
+            || _IsRecursive(type)
         )
+        {
+            return UnsentValue.Absent;
+        }
+
+        var members = _FormMembers(type).ConvertAll(static x => (x.IsRequired, Value: _WithoutFields(x.Type)));
+
+        if (members.TrueForAll(static x => x.Value is UnsentValue.Absent))
+        {
+            return UnsentValue.Absent;
+        }
+
+        return members.Exists(static x =>
+            x.Value is UnsentValue.Refused || (x.IsRequired && x.Value is UnsentValue.Absent)
+        )
+            ? UnsentValue.Refused
+            : UnsentValue.Bound;
+    }
+
+    private static bool _IsRecursive(Type type)
+    {
+        HashSet<Type> visited = [];
+
+        return holds(type);
+
+        bool holds(Type current)
+        {
+            if (visited.Count > 0 && (current == type || current.IsSubclassOf(type)))
+            {
+                return true;
+            }
+
+            if (_IsFormValue(current) || !visited.Add(current))
+            {
+                return false;
+            }
+
+            return _ItemType(current) is { } item ? holds(item) : _FormMembers(current).Exists(x => holds(x.Type));
+        }
+    }
+
+    // Whether any form can fill a value of the type.
+    private static bool _CanBeFound(Type type, HashSet<Type> visited)
+    {
+        if (_IsFormValue(type) || _IsFileList(type))
+        {
+            return true;
+        }
+
+        if (Nullable.GetUnderlyingType(type) is not null || !visited.Add(type))
         {
             return false;
         }
 
-        var (parameters, properties) = _FormMembers(type);
-
-        return parameters.Any(x => _IsAlwaysFound(x.ParameterType, visited))
-            || properties.Any(x => _IsAlwaysFound(x.PropertyType, visited));
+        return _ItemType(type) is { } item
+            ? _CanBeFound(item, visited)
+            : _FormMembers(type).Exists(x => _CanBeFound(x.Type, visited));
     }
+
+    private static bool _IsFileList(Type type) =>
+        type == typeof(IFormFileCollection) || type == typeof(IReadOnlyList<IFormFile>);
 
     // What a collection or a dictionary holds, found through the interface as binding does, so a subclass of one counts.
     private static Type? _ItemType(Type type)
@@ -423,6 +503,16 @@ public static class EndpointBindingAssertions
             _ when type.IsValueType => !value.Equals(RuntimeHelpers.GetUninitializedObject(value.GetType()))
                 || Nullable.GetUnderlyingType(type) is not null,
             _ => true,
+        };
+    }
+
+    private static bool _IsOptional(ICustomAttributeProvider declaration)
+    {
+        return declaration switch
+        {
+            ParameterInfo parameter => parameter.HasDefaultValue || _IsDeclaredNullable(parameter),
+            PropertyInfo property => _IsDeclaredNullable(property),
+            _ => false,
         };
     }
 
@@ -466,13 +556,11 @@ public static class EndpointBindingAssertions
             return _IsNullable(parameter);
         }
 
-        var constructor = (ConstructorInfo)
+        var method = (MethodBase)
             owner.GetGenericTypeDefinition().GetMemberWithSameMetadataDefinitionAs(parameter.Member);
-        var definition = constructor.GetParameters()[parameter.Position];
+        var definition = method.GetParameters()[parameter.Position];
 
-        return definition.ParameterType.IsGenericParameter
-            ? _IsAnnotated(definition, constructor)
-            : _IsNullable(parameter);
+        return definition.ParameterType.IsGenericParameter ? _IsAnnotated(definition, method) : _IsNullable(parameter);
     }
 
     // The compiler writes the annotation on the member, or once on the nearest scope whose members mostly share it.
@@ -600,5 +688,31 @@ public static class EndpointBindingAssertions
     {
         AssertionEngine.TestFramework.Throw(message);
         throw new InvalidOperationException(message);
+    }
+
+    /// <summary>A value form mapping reads into a form type.</summary>
+    /// <param name="Declaration">The constructor parameter or the property that declares it.</param>
+    /// <param name="Type">The declared type.</param>
+    /// <param name="Name">The declared name.</param>
+    /// <param name="Field">The name of the form field.</param>
+    /// <param name="IsRequired">Whether binding refuses an object without it.</param>
+    private sealed record FormMember(
+        ICustomAttributeProvider Declaration,
+        Type Type,
+        string Name,
+        string Field,
+        bool IsRequired
+    );
+
+    private enum UnsentValue
+    {
+        /// <summary>Binding finds nothing and leaves the value out.</summary>
+        Absent = 0,
+
+        /// <summary>Binding creates the value anyway.</summary>
+        Bound = 1,
+
+        /// <summary>Binding creates the value anyway and misses a member it requires.</summary>
+        Refused = 2,
     }
 }

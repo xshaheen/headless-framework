@@ -367,6 +367,27 @@ public sealed class BlankFormValuesTests : TestBase
         response.StatusCode.Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData("/forms/note", "Note.Title", "none")]
+    [InlineData("/forms/scanned-note", "Note.Title", null)]
+    [InlineData("/forms/titled-scans", "Scans.Title", "none with 0 files")]
+    public async Task should_bind_null_to_a_blank_object_unless_it_holds_a_list_of_files(
+        string url,
+        string blank,
+        string? expected
+    )
+    {
+        // given
+        await using var app = await _StartAsync();
+
+        // when
+        using var response = await _PostAsync(app, url, multipart: true, ("Name", "Ada"), (blank, ""));
+
+        // then
+        response.StatusCode.Should().Be(expected is null ? HttpStatusCode.BadRequest : HttpStatusCode.OK);
+        (await response.Content.ReadAsStringAsync(AbortToken)).Should().Be(expected ?? "");
+    }
+
     [Fact]
     public async Task should_show_the_original_form_again_after_the_endpoint_ran()
     {
@@ -475,6 +496,11 @@ public sealed class BlankFormValuesTests : TestBase
         group.MapPost("/profile", ([FromForm] Profile profile, HandlerCalls calls) => calls.Ran(profile));
         group.MapPost("/name", ([FromForm] string name, HandlerCalls calls) => calls.Ran(name));
         group.MapPost("/visitor", ([FromForm] Visitor visitor) => $"{visitor.Nickname} {visitor.Note ?? "none"}");
+        group.MapPost("/note", ([FromForm] Noted<Note> form) => form.Note?.Title ?? "none");
+        group.MapPost("/scanned-note", ([FromForm] Noted<ScannedNote> form) => form.Note?.Title ?? "none");
+        group.MapPost("/titled-scans", ([FromForm] TitledScansForm form) =>
+            $"{form.Scans?.Title ?? "none"} with {form.Scans?.Files?.Count} files"
+        );
         group.MapPost("/member", ([AsParameters] ProfileForm form, HandlerCalls calls) => calls.Ran(form.Name));
         group.MapPost("/optional", ([FromForm] Profile? profile) => profile?.FirstName ?? "none");
         group.MapPost("/size", ([FromForm] Size? size) => size?.ToString() ?? "none");
@@ -519,6 +545,32 @@ public sealed class BlankFormValuesTests : TestBase
     public sealed record Visitor(string Name, string? Nickname)
     {
         public string? Note { get; init; }
+    }
+
+    public sealed class Noted<T>
+        where T : class
+    {
+        public string? Name { get; init; }
+
+        public T? Note { get; init; }
+    }
+
+    public sealed record Note(string Title);
+
+    public sealed record ScannedNote(string Title, IFormFileCollection Scans);
+
+    public sealed class TitledScansForm
+    {
+        public string? Name { get; init; }
+
+        public TitledScans? Scans { get; init; }
+    }
+
+    public sealed class TitledScans
+    {
+        public string? Title { get; init; }
+
+        public IFormFileCollection? Files { get; init; }
     }
 
     public sealed class Address

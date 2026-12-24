@@ -223,6 +223,11 @@ public static class RouteBuilderExtensions
     /// blank one answers 400. Declare the optional fields of a positional record as properties:
     /// <c>record Profile(string Name) { public string? Nickname { get; init; } }</c>.
     /// </para>
+    /// <para>
+    /// An object whose fields are all blank binds <see langword="null"/>, unless it holds an
+    /// <see cref="IFormFileCollection"/> or an <c>IReadOnlyList&lt;IFormFile&gt;</c>. ASP.NET Core finds those in every form
+    /// and creates the object around them, so it answers 400 when a member it requires is blank.
+    /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
     /// <param name="builder">The builder to configure.</param>

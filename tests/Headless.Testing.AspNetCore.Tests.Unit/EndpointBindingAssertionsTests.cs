@@ -177,6 +177,17 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     [InlineData("required member", "Name=a", "RequiredNickForm.Nick", true)]
     [InlineData("only required member of a nested object", "Name=a", "RequiredLabel.Text", false)]
     [InlineData("required collection of files", "Name=a", "RequiredPhotosForm.Photos", false)]
+    [InlineData("member its contract requires", "Name=a", "ContractForm.Nick", true)]
+    [InlineData("optional parameter that holds files", "Name=a", "AttachedForm.Attachment", true)]
+    [InlineData("optional member that holds files", "Name=a", "AttachingForm.Attachment", true)]
+    [InlineData("optional member around one that holds files", "Name=a", "ForwardingForm.Forward", true)]
+    [InlineData("optional form that holds files", "Other=a", "form", true)]
+    [InlineData("object that holds itself and files", "Name=a", "FolderForm.Folder", true)]
+    [InlineData("beside an empty type", "Name=a&Only.Extra=1", "Only<Nothing>.Text", false)]
+    [InlineData("beside an untyped member", "Name=a&Only.Extra=1", "Only<Object>.Text", false)]
+    [InlineData("beside a nullable struct", "Name=a&Only.Extra.X=1&Only.Extra.Y=2", "Only<Point?>.Text", false)]
+    [InlineData("beside a member it hides", "Name=a", "Renumbered.Number", false)]
+    [InlineData("beside a member of the same field", "Name=a", "Mirrored.First", false)]
     public async Task should_report_a_form_member_exactly_when_a_form_without_it_is_refused(
         string shape,
         string formWithoutIt,
@@ -195,6 +206,24 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 
         response.StatusCode.Should().Be(refused ? HttpStatusCode.BadRequest : HttpStatusCode.OK);
         findings.Contains($"'{member}' is ", StringComparison.Ordinal).Should().Be(refused, findings);
+    }
+
+    [Fact]
+    public async Task should_report_a_member_beside_files_that_bind_by_their_index()
+    {
+        await using var app = await _StartAsync(static app =>
+            app.MapPost("/shoot", ([FromForm] ShootForm form) => form.Shoot is null ? "null" : "bound")
+                .DisableAntiforgery()
+        );
+        using var repeated = _Files("Shoot.Photos", "Shoot.Photos");
+        using var indexed = _Files("Shoot.Photos[0]", "Shoot.Photos[1]");
+
+        using var unread = await app.GetTestClient().PostAsync("/shoot", repeated, AbortToken);
+        using var refused = await app.GetTestClient().PostAsync("/shoot", indexed, AbortToken);
+
+        (await unread.Content.ReadAsStringAsync(AbortToken)).Should().Be("null");
+        refused.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        _Failure(app).Should().Contain("1 declaration(s)").And.Contain("'Shoot.Place' is required and nullable");
     }
 
     [Fact]
@@ -417,6 +446,18 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     private static FormUrlEncodedContent _Form(params (string Name, string Value)[] fields) =>
         new(fields.Select(static x => KeyValuePair.Create(x.Name, x.Value)));
 
+    private static MultipartFormDataContent _Files(params string[] fields)
+    {
+        var form = new MultipartFormDataContent { { new StringContent("a"), "Name" } };
+
+        foreach (var field in fields)
+        {
+            form.Add(new ByteArrayContent([1]), field, "photo.png");
+        }
+
+        return form;
+    }
+
     private static string _FindingsOf(WebApplication app)
     {
         try
@@ -562,6 +603,17 @@ public sealed class EndpointBindingAssertionsTests : TestBase
         ["required member"] = ([FromForm] RequiredNickForm form) => form.Name,
         ["only required member of a nested object"] = ([FromForm] RequiredLabelForm form) => form.Name,
         ["required collection of files"] = ([FromForm] RequiredPhotosForm form) => form.Name,
+        ["member its contract requires"] = ([FromForm] ContractForm form) => form.Name,
+        ["optional parameter that holds files"] = ([FromForm] AttachedForm form) => form.Name,
+        ["optional member that holds files"] = ([FromForm] AttachingForm form) => form.Name,
+        ["optional member around one that holds files"] = ([FromForm] ForwardingForm form) => form.Name,
+        ["optional form that holds files"] = ([FromForm] Attachment? form) => form?.Note ?? "null",
+        ["object that holds itself and files"] = ([FromForm] FolderForm form) => form.Name,
+        ["beside an empty type"] = ([FromForm] OnlyForm<Only<Nothing>> form) => form.Name,
+        ["beside an untyped member"] = ([FromForm] OnlyForm<Only<object>> form) => form.Name,
+        ["beside a nullable struct"] = ([FromForm] OnlyForm<Only<Point?>> form) => form.Name,
+        ["beside a member it hides"] = ([FromForm] OnlyForm<Renumbered> form) => form.Name,
+        ["beside a member of the same field"] = ([FromForm] OnlyForm<Mirrored> form) => form.Name,
     };
 
     private sealed record NickForm(string Name, string? Nick);
@@ -667,6 +719,91 @@ public sealed class EndpointBindingAssertionsTests : TestBase
         public string? Name { get; init; }
 
         public required IFormFileCollection? Photos { get; init; }
+    }
+
+    private sealed class ContractForm
+    {
+        public string? Name { get; init; }
+
+        [DataMember(Name = "nick", IsRequired = true)]
+        public string? Nick { get; init; }
+    }
+
+    private sealed record Attachment(string Note, IFormFileCollection Files);
+
+    private sealed record AttachedForm(string Name, Attachment? Attachment = null);
+
+    private sealed class AttachingForm
+    {
+        public string? Name { get; init; }
+
+        public Attachment? Attachment { get; init; }
+    }
+
+    private sealed class ForwardingForm
+    {
+        public string? Name { get; init; }
+
+        public AttachingForm? Forward { get; init; }
+    }
+
+    private sealed record FolderForm(string Name, Folder? Folder);
+
+    private sealed class Folder
+    {
+        public IReadOnlyList<IFormFile>? Files { get; init; }
+
+        public Dictionary<string, Folder>? Folders { get; init; }
+    }
+
+    private sealed class OnlyForm<T>
+        where T : class
+    {
+        public string? Name { get; init; }
+
+        public T? Only { get; init; }
+    }
+
+    private sealed class Only<T>
+    {
+        public required string? Text { get; init; }
+
+        public T? Extra { get; init; }
+    }
+
+    private sealed class Nothing;
+
+    private class Numbered
+    {
+        public int? Number { get; init; }
+    }
+
+    private sealed class Renumbered : Numbered
+    {
+        public new required string? Number { get; init; }
+    }
+
+    private sealed class Mirrored
+    {
+        [DataMember(Name = "value")]
+        public required string? First { get; init; }
+
+        [DataMember(Name = "Value")]
+        public string? Second { get; init; }
+    }
+
+    private sealed class ShootForm
+    {
+        public string? Name { get; init; }
+
+        public Shoot? Shoot { get; init; }
+    }
+
+    private sealed class Shoot
+    {
+        public required string? Place { get; init; }
+
+        public List<IFormFile>? Photos { get; init; }
     }
 
     private sealed class PlaceForm
