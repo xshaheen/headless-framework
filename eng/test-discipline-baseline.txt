@@ -17,8 +17,6 @@ wall-clock 4 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/Entity
 wall-clock 1 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/PostgreSqlAuditLogLeastPrivilegeTests.cs
 wall-clock 1 tests/Headless.AuditLog.Storage.SqlServer.Tests.Integration/SqlServerEntityFrameworkAuditLogAppendOnlyTests.cs
 create-timer 1 tests/Headless.Caching.Tests.Harness/TimerSignalingTimeProvider.cs
-wall-clock 1 tests/Headless.Checks.Tests.Unit/ComparableTypesTests.cs
-wall-clock 1 tests/Headless.Checks.Tests.Unit/IsNotNullOrDefaultTests.cs
 wall-clock 1 tests/Headless.Coordination.Tests.Harness/MembershipOracleTests.cs
 create-timer 2 tests/Headless.Coordination.Tests.Unit/MembershipHeartbeatBackgroundServiceTests.cs
 create-timer 1 tests/Headless.Coordination.Tests.Unit/MembershipServiceTests.cs
