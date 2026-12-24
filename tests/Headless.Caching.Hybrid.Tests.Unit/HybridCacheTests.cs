@@ -1248,7 +1248,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
     }
 
     [Fact]
-    public async Task should_propagate_exception_and_clear_l1_when_remove_all_l2_fails_mid_batch()
+    public async Task should_propagate_exception_clear_l1_and_notify_peers_when_remove_all_l2_fails_mid_batch()
     {
         // given — the L2 bulk removal throws
         var l1 = CreateLocalCache();
@@ -1268,7 +1268,7 @@ public sealed class HybridCacheTests : HybridCacheTestBase
         // when
         var act = async () => await cache.RemoveAllAsync(keys, AbortToken);
 
-        // then — failure propagates, L1 is cleaned before rethrow, nothing published, nothing queued
+        // then — failure propagates, L1 is cleaned before rethrow, nothing queued
         await act.Should().ThrowAsync<InvalidOperationException>();
 
         foreach (var key in keys)
@@ -1278,7 +1278,13 @@ public sealed class HybridCacheTests : HybridCacheTestBase
                 .BeFalse("L1 is cleaned before the rethrow to avoid stale entries");
         }
 
-        await publisher.DidNotReceive().PublishAsync(Arg.Any<CacheInvalidationMessage>(), Arg.Any<CancellationToken>());
+        // L2 may have removed some keys before it failed, so the peers drop their copies of all of them
+        await publisher
+            .Received(1)
+            .PublishAsync(
+                Arg.Is<CacheInvalidationMessage>(message => message.Keys!.SequenceEqual(keys)),
+                Arg.Any<CancellationToken>()
+            );
         cache.RecoveryQueue!.Count.Should().Be(0);
     }
 

@@ -492,6 +492,10 @@ public interface ICache
     ValueTask<bool> RemoveIfEqualAsync<T>(string key, T? expected, CancellationToken cancellationToken = default);
 
     /// <summary>Removes all specified keys. Returns the number of keys that were present and removed.</summary>
+    /// <remarks>
+    /// A provider that cannot remove some of the keys still tries the others, then throws the first failure, so a
+    /// returned count always means every key is gone.
+    /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="cacheKeys"/> is <see langword="null"/>.</exception>
     ValueTask<int> RemoveAllAsync(IEnumerable<string> cacheKeys, CancellationToken cancellationToken = default);
 

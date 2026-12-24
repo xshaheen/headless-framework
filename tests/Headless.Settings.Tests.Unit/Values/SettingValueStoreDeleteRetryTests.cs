@@ -53,14 +53,20 @@ public sealed class SettingValueStoreDeleteRetryTests : TestBase
     }
 
     [Theory]
-    [InlineData("name", false)]
-    [InlineData("name", true)]
-    [InlineData("scope", false)]
-    [InlineData("scope", true)]
-    public async Task should_keep_failing_until_the_shared_tier_drops_the_deleted_value(string call, bool withBreaker)
+    [InlineData("name", false, false)]
+    [InlineData("name", true, false)]
+    [InlineData("name", false, true)]
+    [InlineData("scope", false, false)]
+    [InlineData("scope", true, false)]
+    [InlineData("scope", false, true)]
+    public async Task should_keep_failing_until_the_shared_tier_drops_the_deleted_value(
+        string call,
+        bool withBreaker,
+        bool withRecovery
+    )
     {
         // given a value both tiers hold, and a shared tier that goes down before the delete
-        var node = _CreateNode(withBreaker);
+        var node = _CreateNode(withBreaker, withRecovery);
         await _StoreAndCacheAsync(node, "A");
         _shared.IsDown = true;
         Func<Task> delete = string.Equals(call, "name", StringComparison.Ordinal)
@@ -157,9 +163,9 @@ public sealed class SettingValueStoreDeleteRetryTests : TestBase
 
     private static SettingValueRecord _Row(string name) => new(Guid.NewGuid(), name, "on", _Provider, _Key);
 
-    private SettingValueStore _CreateNode(bool withBreaker = false)
+    private SettingValueStore _CreateNode(bool withBreaker = false, bool withRecovery = false)
     {
-        var options = new HybridCacheOptions();
+        var options = new HybridCacheOptions { EnableAutoRecovery = withRecovery };
 
         if (withBreaker)
         {

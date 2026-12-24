@@ -1049,6 +1049,14 @@ public sealed partial class HybridCache
 
             _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
             await _L1ForAll().RemoveAllAsync(items, cancellationToken).ConfigureAwait(false);
+
+            // L2 may have removed some of the keys before it failed, and the peers still hold those in L1.
+            await _PublishInvalidationAsync(
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = items },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+
             throw;
         }
 
