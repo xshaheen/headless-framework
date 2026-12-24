@@ -35,10 +35,11 @@ public sealed class RedisEnvelopeFormatTests(RedisCacheFixture fixture) : RedisC
     public async Task should_reject_factory_store_write_when_concurrency_stamp_changed()
     {
         await FlushAsync();
-        using var cache = CreateCache();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
         var store = (IFactoryCacheStore)cache;
         var key = Faker.Random.AlphaNumeric(10);
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var originalEntry = new CacheStoreEntryWrite<string>
         {
             Value = "original",
@@ -215,31 +216,30 @@ public sealed class RedisEnvelopeFormatTests(RedisCacheFixture fixture) : RedisC
     public async Task should_encode_logical_expiration_header_as_now_plus_duration()
     {
         await FlushAsync();
-        using var cache = CreateCache();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
         var key = Faker.Random.AlphaNumeric(10);
         var duration = TimeSpan.FromMinutes(5);
-        var before = DateTimeOffset.UtcNow;
 
         await cache.UpsertAsync(key, "value", duration, AbortToken);
 
-        var after = DateTimeOffset.UtcNow;
         var stored = await _GetRawBytesAsync(key);
         var logicalMs = BinaryPrimitives.ReadInt64LittleEndian(stored.AsSpan(3, sizeof(long)));
         var logical = DateTimeOffset.FromUnixTimeMilliseconds(logicalMs);
 
-        logical.Should().BeOnOrAfter(before + duration - TimeSpan.FromSeconds(5));
-        logical.Should().BeOnOrBefore(after + duration + TimeSpan.FromSeconds(5));
+        logical.Should().Be(clock.GetUtcNow() + duration);
     }
 
     [Fact]
     public async Task should_round_trip_entry_metadata_through_factory_store()
     {
         await FlushAsync();
-        using var cache = CreateCache();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
         var store = (IFactoryCacheStore)cache;
         var key = Faker.Random.AlphaNumeric(10);
         var value = Faker.Lorem.Word();
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var entry = new CacheStoreEntryWrite<string>
         {
             Value = value,
@@ -269,9 +269,10 @@ public sealed class RedisEnvelopeFormatTests(RedisCacheFixture fixture) : RedisC
         // #554: the bulk framed cold read must return one snapshot per key, position-aligned, resolving the batch's
         // tag markers with a single prefetch rather than a per-key marker MGET fan-out.
         await FlushAsync();
-        using var cache = CreateCache();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
         var store = (IFactoryCacheStore)cache;
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
 
         var presentKey = Faker.Random.AlphaNumeric(10);
         var invalidatedKey = Faker.Random.AlphaNumeric(10);
@@ -313,7 +314,7 @@ public sealed class RedisEnvelopeFormatTests(RedisCacheFixture fixture) : RedisC
         // when — one bulk read; keys include a duplicate and a genuine miss.
         var keys = new[] { presentKey, missingKey, invalidatedKey, presentKey };
         var entries = await store.TryGetAllEntriesAsync<string>(keys, cancellationToken: AbortToken);
-        var readNow = DateTime.UtcNow;
+        var readNow = clock.GetUtcNow().UtcDateTime;
 
         // then — position-aligned, one element per key.
         entries.Should().HaveCount(4);
