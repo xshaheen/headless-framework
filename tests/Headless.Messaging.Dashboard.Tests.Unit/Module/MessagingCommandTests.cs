@@ -416,6 +416,79 @@ public sealed class MessagingCommandTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(MessagingCommands.PurgeId, 1, false)]
+    [InlineData(MessagingCommands.PurgeId, 2, false)]
+    [InlineData(MessagingCommands.PurgeId, 2, true)]
+    [InlineData(MessagingCommands.DeleteId, 1, false)]
+    [InlineData(MessagingCommands.DeleteId, 2, false)]
+    [InlineData(MessagingCommands.DeleteId, 2, true)]
+    public async Task should_publish_each_row_as_gone_when_a_purge_or_delete_removes_it(
+        string commandId,
+        int rowCount,
+        bool asOperation
+    )
+    {
+        // given
+        var published = new RecordingEventPublisher();
+        await using var app = await MessagingCommandHost.StartAsync(_time, _log, AbortToken, configure: services =>
+            services.AddSingleton<IDashboardEventPublisher>(published)
+        );
+        var storage = app.Services.GetRequiredService<IDataStorage>();
+        var isPurge = string.Equals(commandId, MessagingCommands.PurgeId, StringComparison.Ordinal);
+        var ids = new List<string>();
+
+        for (var i = 0; i < rowCount; i++)
+        {
+            var messageId = "order-" + i.ToString(CultureInfo.InvariantCulture);
+            var row = isPurge
+                ? await MessagingCommandHost.InboxFailureAsync(storage, messageId, AbortToken)
+                : await MessagingRows.PublishedAsync(storage, messageId, StatusName.Failed, AbortToken);
+            ids.Add($"node-a~primary~{row.StorageId:D}");
+        }
+
+        using var client = MessagingCommandHost.Client(app);
+        var cookie = await MessagingCommandHost.SignInAsync(client, "ops", AbortToken);
+
+        // when
+        using var response = asOperation
+            ? await MessagingCommandHost.RunOperationAsync(
+                client,
+                commandId,
+                new { status = "Failed" },
+                rowCount,
+                cookie,
+                AbortToken
+            )
+            : await MessagingCommandHost.PostAsync(
+                client,
+                $"{_Commands}/{commandId}",
+                new
+                {
+                    ids,
+                    reason = "poison message",
+                    confirmed = true,
+                },
+                cookie,
+                AbortToken
+            );
+
+        // then
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        _Done(await MessagingCommandHost.ReadAsync(response, AbortToken)).Should().BeEquivalentTo(ids);
+        published
+            .Changes.Should()
+            .OnlyContain(change =>
+                change.Projection == null
+                && change.AffectsAttention
+                && change.Target.Node == null
+                && change.Target.Kind == (isPurge ? MessagingViews.ReceivedKind : MessagingViews.PublishedKind)
+            )
+            .And.Subject.Select(change => change.Target.Id)
+            .Should()
+            .BeEquivalentTo(ids);
+    }
+
     private static string _ReceivedId(MediumMessage row) => $"node-a~primary~{row.StorageId:D}";
 
     private static string _StorageIdOf(string id) => id[(id.LastIndexOf('~', StringComparison.Ordinal) + 1)..];

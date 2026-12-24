@@ -496,8 +496,9 @@ internal sealed class MessagingCommands(
         return new DashboardOperationChunk { Rows = rows, NextCursor = chunk.Next?.ToString("D") };
     }
 
-    // An Operation's rows reach the streams through the change reader, which every node runs over the shared stores;
-    // a read-back per row here would double the chunk's round trips for a change the reader delivers anyway.
+    // The rows an Operation keeps reach the streams through the change reader, which every node runs over the shared
+    // stores; a read-back per row here would double the chunk's round trips for a change the reader delivers anyway.
+    // The reader never sees a deleted row, so its removal, which needs no read, is published here.
     private async Task<DashboardRowResult> _ApplyOperationAsync(
         MessagingStore store,
         MessageOperationKind kind,
@@ -548,10 +549,25 @@ internal sealed class MessagingCommands(
                     )
                     .ConfigureAwait(false);
 
+                if (kind == MessageOperationKind.Delete && published.Outcome == InboxOperationOutcome.Applied)
+                {
+                    _PublishRemoved(type, target.StorageId, store);
+                }
+
                 return _PublishedRow(id, published, receiptFailure);
             }
 
-            return outcome == InboxOperationOutcome.Applied ? _Done(id) : _Skipped(id, _OutcomeReason(outcome));
+            if (outcome != InboxOperationOutcome.Applied)
+            {
+                return _Skipped(id, _OutcomeReason(outcome));
+            }
+
+            if (kind == MessageOperationKind.Delete)
+            {
+                _PublishRemoved(type, target.StorageId, store);
+            }
+
+            return _Done(id);
         }
         catch (NotSupportedException)
         {
@@ -645,10 +661,13 @@ internal sealed class MessagingCommands(
             return (_Skipped(id, _OutcomeReason(result.Outcome)), true);
         }
 
-        // A purged row is gone; the change reader tells the views so.
         if (keepsRow)
         {
             _Publish(MessageType.Subscribe, objectId.StorageId, view.MessageId, store);
+        }
+        else
+        {
+            _PublishRemoved(MessageType.Subscribe, objectId.StorageId, store);
         }
 
         if (result.ChildStorageId is { } child)
@@ -691,12 +710,21 @@ internal sealed class MessagingCommands(
         var (result, receiptFailure) = await _WritePublishedAsync(store, isResend, write, id, cancellationToken)
             .ConfigureAwait(false);
 
-        if (result.Outcome == InboxOperationOutcome.Applied && isResend)
+        if (result.Outcome != InboxOperationOutcome.Applied)
+        {
+            return (_PublishedRow(id, result, receiptFailure), true);
+        }
+
+        if (isResend)
         {
             _Publish(MessageType.Publish, objectId.StorageId, view.MessageId, store);
         }
+        else
+        {
+            _PublishRemoved(MessageType.Publish, objectId.StorageId, store);
+        }
 
-        return (_PublishedRow(id, result, receiptFailure), result.Outcome != InboxOperationOutcome.Applied);
+        return (_PublishedRow(id, result, receiptFailure), false);
     }
 
     /// <summary>
@@ -1080,6 +1108,11 @@ internal sealed class MessagingCommands(
     private void _Publish(MessageType type, Guid storageId, string messageId, MessagingStore store)
     {
         _services.GetService<MessagingChangePublisher>()?.Enqueue(type, storageId, messageId, store);
+    }
+
+    private void _PublishRemoved(MessageType type, Guid storageId, MessagingStore store)
+    {
+        _services.GetService<MessagingChangePublisher>()?.PublishRemoved(type, storageId, store);
     }
 
     private DashboardRowResult _Failure(string id, Exception exception)
