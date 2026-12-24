@@ -34,8 +34,6 @@ wall-clock 2 tests/Headless.Coordination.Tests.Harness/MembershipConformanceTest
 wall-clock 1 tests/Headless.Coordination.Tests.Harness/MembershipOracleTests.cs
 create-timer 2 tests/Headless.Coordination.Tests.Unit/MembershipHeartbeatBackgroundServiceTests.cs
 create-timer 1 tests/Headless.Coordination.Tests.Unit/MembershipServiceTests.cs
-wall-clock 4 tests/Headless.DataProtection.Blobs.Tests.Integration/BlobStorageDataProtectionIntegrationTests.cs
-wall-clock 2 tests/Headless.DataProtection.Blobs.Tests.Unit/BlobStorageDataProtectionXmlRepositoryTests.cs
 create-timer 1 tests/Headless.DistributedLocks.Composition.Tests.Unit/DistributedLockTestSupport.cs
 create-timer 1 tests/Headless.DistributedLocks.Composition.Tests.Unit/Fakes/CallbackCapturingTimeProvider.cs
 create-timer 1 tests/Headless.DistributedLocks.Composition.Tests.Unit/InMemory/WallClockSteppingTimeProvider.cs
