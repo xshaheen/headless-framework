@@ -402,6 +402,70 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         _AssertPlanSeeksIndex(jsonListPlan, parentIndexName, "depth-2 discovery over a JSON list");
     }
 
+    /// <summary>
+    /// The scheduler's read of the next workflow deadline names the index it finds a workflow's jobs by. The optimizer picks
+    /// that index on most tables by itself, but on some statistics it scans the jobs instead, and a scan waits for every job
+    /// row an open transaction has written. So the check is that both statements leave it no choice, not which plan it chose.
+    /// </summary>
+    [Fact]
+    public async Task workflow_deadline_read_is_pinned_to_the_workflow_index()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "claim-index-deadline",
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+        var deadline = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var workflow = JobWorkflow
+            .Named("deadline-plan")
+            .Deadline(deadline)
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+        await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
+
+        var peek = await host.Persistence.GetNextWorkflowDeadlineAsync(ct);
+        peek.NextWakeUtc.Should().Be(deadline.UtcDateTime);
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(ct);
+        var workflowIndexName = db
+            .Model.FindEntityType(typeof(TimeJobEntity))!
+            .GetIndexes()
+            .Single(index =>
+                index.Properties.Count == 1
+                && string.Equals(index.Properties[0].Name, nameof(TimeJobEntity.WorkflowId), StringComparison.Ordinal)
+            )
+            .GetDatabaseName()!;
+
+        var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%SELECT TOP (1) @readyDue = %@backedOffDue%",
+            ct
+        );
+        plan.Should().NotBeNullOrWhiteSpace("the deadline read must produce a cached SQL Server plan");
+        var reads = XDocument
+            .Parse(plan!)
+            .Descendants(_ShowPlanNs + "IndexScan")
+            .Where(x =>
+                string.Equals(
+                    x.Element(_ShowPlanNs + "Object")?.Attribute("Index")?.Value,
+                    $"[{workflowIndexName}]",
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+            .ToArray();
+        reads.Should().HaveCount(2, "the due and the backed-off statement each look a workflow up; plan:\n{0}", plan);
+        reads
+            .Should()
+            .OnlyContain(
+                x => (bool?)x.Attribute("ForcedIndex") == true && (bool?)x.Attribute("ForceSeek") == true,
+                "both statements must force a seek on {0}; plan:\n{1}",
+                workflowIndexName,
+                plan
+            );
+    }
+
     private static (string Op, string Index)[] _ReadTimeJobsOperators(string plan)
     {
         var doc = XDocument.Parse(plan);

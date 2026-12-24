@@ -558,6 +558,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
     {
         var wf = WorkflowInstanceRelationalMapping.Create(dbContext);
         var tj = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+        // READPAST skips only the workflows an open transaction holds. A scan of the jobs would still wait for its job rows.
+        var byWorkflow = JobsSqlDialects.SqlServerSeekHint(tj.WorkflowIdIndex);
         var connection = JobsLeaseRows.Connection(dbContext);
         var openedHere = connection.State != ConnectionState.Open;
         if (openedHere)
@@ -579,7 +581,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                 SELECT TOP (1) @readyDue = wf.{wf.DeadlineAt}
                 FROM {wf.Table} AS wf WITH (READPAST)
-                INNER LOOP JOIN {tj.Table} AS t
+                INNER LOOP JOIN {tj.Table} AS t {byWorkflow}
                     ON t.{tj.WorkflowId} = wf.{wf.Id}
                    AND t.{tj.Function} = @completionFunction
                 WHERE wf.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
@@ -603,7 +605,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     FROM (
                         SELECT TOP ({scanLimit}) wf2.{wf.DeadlineAt} AS deadline_at, t2.{tj.ExecutionTime} AS execution_time
                         FROM {wf.Table} AS wf2 WITH (READPAST)
-                        INNER LOOP JOIN {tj.Table} AS t2
+                        INNER LOOP JOIN {tj.Table} AS t2 {byWorkflow}
                             ON t2.{tj.WorkflowId} = wf2.{wf.Id}
                            AND t2.{tj.Function} = @completionFunction
                         WHERE wf2.{wf.Status} = '{nameof(JobWorkflowStatus.Running)}'
