@@ -12,7 +12,7 @@ packages: Permissions.Abstractions, Permissions, Permissions.Storage.EntityFrame
 - `Headless.Permissions.Abstractions`: the contracts for domain and application code. `IPermissionManager`, `IPermissionDefinitionProvider`, the definition model, and `unit.Permissions`.
 - `Headless.Permissions`: the runtime. Grant resolution, the grant cache, the definitions seeder, and the ASP.NET Core authorization integration.
 - One storage provider: `Headless.Permissions.Storage.EntityFramework` (schema through your EF migrations), `Headless.Permissions.Storage.PostgreSql`, or `Headless.Permissions.Storage.SqlServer` (schema through `resources provision`).
-- `Headless.Permissions.Testing`: always-allow doubles for integration tests, and an assertion that every endpoint declares a permission.
+- `Headless.Permissions.Testing`: always-allow doubles for integration tests, an assertion that every endpoint declares a permission, and `SeedPermissionGrantsAsync`, which seeds a subject's grants in one statement.
 
 Register the prerequisites, the definitions, and the runtime with one storage provider:
 
@@ -55,6 +55,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
 - In integration tests that do not test authorization, call `services.AddAlwaysAllowAuthorization()` from `Headless.Permissions.Testing`.
+- To give a test role many real grants, call `db.SeedPermissionGrantsAsync(...)` from `Headless.Permissions.Testing`, not raw SQL against the grants table and not one `PermissionGrantRecord` per permission through `SaveChangesAsync`. Never call it in production code, because it skips the audit log and the tenant write guard.
 - To catch an endpoint that ships without a permission name, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services, options => options.RequirePermissionName = true)` in one test. Mark an endpoint that any signed-in user may call with `[ExemptFromPermissions("<reason>")]` beside its `[Authorize]`. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
 
 ## Core Concepts
@@ -757,7 +758,7 @@ Configure schema and table names through `PermissionsStorageOptions` with `setup
 
 ## Headless.Permissions.Testing
 
-Test helpers for permissions: always-allow doubles for integration tests that do not test authorization, and an assertion that every endpoint declares a permission. It is a separate package so production code never references an authorization bypass.
+Test helpers for permissions: always-allow doubles for integration tests that do not test authorization, an assertion that every endpoint declares a permission, and bulk seeding of real grants through a `DbContext`. It is a separate package so production code never references an authorization bypass.
 
 ### Install
 
@@ -780,6 +781,33 @@ builder.Services.AddAlwaysAllowAuthorization();
 - `AlwaysAllowPermissionManager` reports every permission as granted. `GetVersionedAsync` reports every requested permission as granted under one fixed version. `SetAsync`, `SetVersionedAsync`, and `DeleteAsync` do nothing.
 - `AlwaysAllowAuthorizationService` returns `AuthorizationResult.Success()` for every call.
 - Policy resolution is unchanged. On the endpoint path, `[Authorize("<name>")]` still resolves the policy first, so an undefined name still throws "policy not found". A direct `IAuthorizationService.AuthorizeAsync(user, name)` call succeeds for any name, typos included.
+
+### Seeding real grants in bulk
+
+A test that exercises real authorization often creates a role holding every permission. Saving those grants through EF Core writes one row, and one audit row when grants are audited, per permission. `SeedPermissionGrantsAsync` writes them in one `INSERT` per 1,000 names instead:
+
+```csharp
+// Save the role first: the grants are written immediately, not on the next SaveChangesAsync.
+await db.SaveChangesAsync(ct);
+
+await db.SeedPermissionGrantsAsync(
+    ["Orders.Read", "Orders.Edit"],
+    PermissionGrantProviderNames.Role,
+    providerKey: "admin",
+    tenantId: "acme",
+    ct
+);
+```
+
+`db` is any `DbContext` whose model calls `modelBuilder.ConfigureHeadlessPermissions(...)`, on PostgreSQL or SQL Server. The table and column names come from that model. A context without the mapping throws `InvalidOperationException`.
+
+- **It bypasses `SaveChanges`.** It writes no audit rows, raises no domain events, applies no tenant write guard, and does not check that a name is a defined permission. To test grant auditing, grant through `IPermissionManager`.
+- **The tenant is explicit.** The rows belong to `tenantId`, and `null` means the host. An empty string is refused. The ambient tenant is ignored.
+- **It only inserts.** When the subject already holds a grant or a denial for a name, the database rejects the statement with its unique-key exception. A name repeated in one call is granted once.
+- **It joins the context's current transaction.** Without one, each statement commits on its own.
+- **It drops the subject's cached statuses** for those names when the context comes from the application's container. Inside a transaction, commit before the first permission check. An earlier check caches the uncommitted grants as undefined.
+
+**Verify:** in the test, `IPermissionManager.GetAsync("Orders.Edit", user)` for a user in the role returns `IsGranted` as `true`.
 
 ### Asserting every endpoint declares a permission
 
