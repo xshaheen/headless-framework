@@ -361,6 +361,23 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
         return workflowManager.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
     }
 
+    public Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+
+        if (_workflowTimeJobManager is not { } workflowManager)
+        {
+            return Task.FromResult(false);
+        }
+
+        return workflowManager.RetryWorkflowAsync(workflowId, repair, cancellationToken);
+    }
+
     public Task<JobSignalOutcome> SignalAsync<T>(
         JobSignalKey<T> key,
         string occurrence,
@@ -684,6 +701,7 @@ internal sealed partial class JobScheduler<TTimeJob, TCronJob> : IJobScheduler
                         _serializationOptions.MaxDecompressedRequestBytes
                     ),
                 ExecutionTime = node.ExecutionTime?.UtcDateTime,
+                AuthoredExecutionTime = node.ExecutionTime?.UtcDateTime,
                 Description = options.Description,
                 Retries = options.Retries ?? 0,
                 RetryIntervals = options.RetryIntervals,

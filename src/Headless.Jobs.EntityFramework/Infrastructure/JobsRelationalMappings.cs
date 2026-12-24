@@ -155,6 +155,7 @@ internal sealed record TimeJobRelationalMapping(
     string OnNodeDeath,
     string UpdatedAt,
     string ExecutionTime,
+    string AuthoredExecutionTime,
     string ParentId,
     string? ParentIdIndex,
     string RunCondition,
@@ -174,7 +175,10 @@ internal sealed record TimeJobRelationalMapping(
     string AttemptStartedAt,
     string CompensationForStepId,
     string CompensationAttemptTimeoutTicks,
-    string RetryCount
+    string RetryCount,
+    string SkippedReason,
+    string FailureFingerprint,
+    string WaitArmedAt
 )
 {
     public static TimeJobRelationalMapping Create<TDbContext, TTimeJob>(TDbContext dbContext)
@@ -209,6 +213,7 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.OnNodeDeath)),
             Column(nameof(TimeJobEntity.UpdatedAt)),
             Column(nameof(TimeJobEntity.ExecutionTime)),
+            Column(nameof(TimeJobEntity.AuthoredExecutionTime)),
             Column(nameof(TimeJobEntity.ParentId)),
             JobsIndexNames.SingleColumn(entity, nameof(TimeJobEntity.ParentId), store, sql),
             Column(nameof(TimeJobEntity.RunCondition)),
@@ -228,7 +233,10 @@ internal sealed record TimeJobRelationalMapping(
             Column(nameof(TimeJobEntity.AttemptStartedAt)),
             Column(nameof(TimeJobEntity.CompensationForStepId)),
             Column(nameof(TimeJobEntity.CompensationAttemptTimeoutTicks)),
-            Column(nameof(TimeJobEntity.RetryCount))
+            Column(nameof(TimeJobEntity.RetryCount)),
+            Column(nameof(TimeJobEntity.SkippedReason)),
+            Column(nameof(TimeJobEntity.FailureFingerprint)),
+            Column(nameof(TimeJobEntity.WaitArmedAt))
         );
     }
 }
@@ -402,6 +410,7 @@ internal sealed record JobSignalKeyRelationalMapping(
     string TenantId,
     string OwnerJobId,
     string WorkflowId,
+    string? WorkflowIdIndex,
     string ExpectedVersion,
     string State,
     string PayloadVersion,
@@ -446,6 +455,7 @@ internal sealed record JobSignalKeyRelationalMapping(
             Column(nameof(JobSignalKeyEntity.TenantId)),
             Column(nameof(JobSignalKeyEntity.OwnerJobId)),
             Column(nameof(JobSignalKeyEntity.WorkflowId)),
+            JobsIndexNames.SingleColumn(entity, nameof(JobSignalKeyEntity.WorkflowId), store, sql),
             Column(nameof(JobSignalKeyEntity.ExpectedVersion)),
             Column(nameof(JobSignalKeyEntity.State)),
             Column(nameof(JobSignalKeyEntity.PayloadVersion)),
@@ -497,6 +507,83 @@ internal sealed record JobSignalQuotaBucketRelationalMapping(
             Column(nameof(JobSignalQuotaBucketEntity.ScopeKey)),
             Column(nameof(JobSignalQuotaBucketEntity.SignalName)),
             Column(nameof(JobSignalQuotaBucketEntity.Revision))
+        );
+    }
+}
+
+/// <summary>The delimited table, columns, and workflow index of <see cref="JobCompensationDescriptorEntity"/>.</summary>
+internal sealed record JobCompensationDescriptorRelationalMapping(
+    string Table,
+    string WorkflowId,
+    string StepId,
+    string Ordinal,
+    string IsArmed,
+    string State,
+    string? WorkflowIdStepOrdinalIndex
+)
+{
+    public static JobCompensationDescriptorRelationalMapping Create(DbContext dbContext)
+    {
+        var entity = dbContext.Model.FindEntityType(typeof(JobCompensationDescriptorEntity))
+            ?? throw new InvalidOperationException(
+                $"{nameof(JobCompensationDescriptorEntity)} is not mapped by the Jobs DbContext."
+            );
+        var tableName = entity.GetTableName()
+            ?? throw new InvalidOperationException(
+                $"{nameof(JobCompensationDescriptorEntity)} is not mapped to a relational table."
+            );
+        var store = StoreObjectIdentifier.Table(tableName, entity.GetSchema());
+        var sql = dbContext.GetService<ISqlGenerationHelper>();
+
+        string Column(string propertyName)
+        {
+            var property = entity.FindProperty(propertyName)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobCompensationDescriptorEntity)}.{propertyName} is not mapped."
+                );
+            var column = property.GetColumnName(store)
+                ?? throw new InvalidOperationException(
+                    $"{nameof(JobCompensationDescriptorEntity)}.{propertyName} has no column mapping."
+                );
+            return sql.DelimitIdentifier(column);
+        }
+
+        string? workflowIndex = null;
+        foreach (var index in entity.GetIndexes())
+        {
+            if (
+                index.Properties.Count == 3
+                && string.Equals(
+                    index.Properties[0].Name,
+                    nameof(JobCompensationDescriptorEntity.WorkflowId),
+                    StringComparison.Ordinal
+                )
+                && string.Equals(
+                    index.Properties[1].Name,
+                    nameof(JobCompensationDescriptorEntity.StepId),
+                    StringComparison.Ordinal
+                )
+                && string.Equals(
+                    index.Properties[2].Name,
+                    nameof(JobCompensationDescriptorEntity.Ordinal),
+                    StringComparison.Ordinal
+                )
+                && index.GetDatabaseName(store) is { } indexName
+            )
+            {
+                workflowIndex = sql.DelimitIdentifier(indexName);
+                break;
+            }
+        }
+
+        return new JobCompensationDescriptorRelationalMapping(
+            sql.DelimitIdentifier(tableName, entity.GetSchema()),
+            Column(nameof(JobCompensationDescriptorEntity.WorkflowId)),
+            Column(nameof(JobCompensationDescriptorEntity.StepId)),
+            Column(nameof(JobCompensationDescriptorEntity.Ordinal)),
+            Column(nameof(JobCompensationDescriptorEntity.IsArmed)),
+            Column(nameof(JobCompensationDescriptorEntity.State)),
+            workflowIndex
         );
     }
 }

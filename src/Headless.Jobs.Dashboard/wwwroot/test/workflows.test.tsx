@@ -682,4 +682,198 @@ describe('jobs workflows view and repair panel', () => {
     expect(await within(panel).findByText('Deadline exceeded')).toBeTruthy()
     expect(within(panel).getAllByText('Cause: Deadline').length).toBeGreaterThanOrEqual(2)
   })
+
+  it('offers Retry workflow for eligible Failed workflows, submits jobs.retry-workflow with reason, handles 409, and shows Workflow retried in Timeline', async () => {
+    const actor = user()
+    const workflowId = '33333333-4444-5555-6666-777777777777'
+    let currentItem = makeWorkflow({
+      id: workflowId,
+      name: 'order-retryable',
+      status: 'Failed',
+      endReason: 'Failure',
+      revision: 2,
+      currentCompensationRound: 0,
+      failedCompensationCount: 0,
+      waivedCompensationCount: 0,
+      completedAt: '2026-11-05T09:55:00Z',
+    })
+    let currentDetail = makeDetail({
+      id: workflowId,
+      name: 'order-retryable',
+      status: 'Failed',
+      endReason: 'Failure',
+      revision: 2,
+      completedAt: '2026-11-05T09:55:00Z',
+      stepCounts: { Succeeded: 1, Failed: 1, Skipped: 1 },
+      compensationStepCounts: {},
+      availableActions: ['retry'],
+      failedCompensationJobIds: [],
+      totalFailedCompensationCount: 0,
+      waivedCompensations: [],
+    })
+    let currentEvents: WorkflowEventItem[] = [
+      makeEvent(1, { kind: 'Enqueued', status: 'Running' }),
+      makeEvent(2, { kind: 'Completed', status: 'Failed', endReason: 'Failure' }),
+    ]
+    let retryCalls = 0
+    let failFirstWithConflict = true
+
+    const view = open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return { items: [currentItem], count: 1, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}`) {
+            return currentDetail
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}/compensations`) {
+            return { items: [], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}/events`) {
+            return {
+              items: currentEvents,
+              hasMore: false,
+              nextAfterRevision: currentEvents[currentEvents.length - 1]?.revision,
+              snapshotAt: now.toISOString(),
+            }
+          }
+          if (request.method === 'POST' && request.path === 'jobs/commands/jobs.retry-workflow') {
+            retryCalls += 1
+            if (failFirstWithConflict) {
+              failFirstWithConflict = false
+              currentItem = { ...currentItem, revision: 3 }
+              currentDetail = { ...currentDetail, revision: 3 }
+              throw new DashboardApiError(409, 'Workflow revision changed.')
+            }
+
+            currentItem = {
+              ...currentItem,
+              status: 'Running',
+              endReason: undefined,
+              revision: 4,
+              completedAt: undefined,
+            }
+            currentDetail = {
+              ...currentDetail,
+              status: 'Running',
+              endReason: undefined,
+              revision: 4,
+              completedAt: undefined,
+              availableActions: ['cancel'],
+            }
+            currentEvents = [
+              ...currentEvents,
+              makeEvent(4, {
+                kind: 'WorkflowRetried',
+                status: 'Running',
+                actor: 'ops@acme',
+                reason: 'Gateway recovered',
+                diagnostics: 'Reset 2 step(s) from 1 frontier root(s).',
+              }),
+            ]
+            return { rows: [{ id: workflowId, outcome: 'Done' }] }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows' },
+    )
+
+    const row = await screen.findByRole('row', { name: /order-retryable/ })
+    await actor.click(row)
+    const panel = await screen.findByRole('region', { name: `Workflow ${workflowId}` })
+
+    // Retry button is shown on eligible Failed workflow; compensation buttons are absent.
+    expect(within(panel).getByRole('button', { name: 'Retry workflow' })).toBeTruthy()
+    expect(within(panel).queryByRole('button', { name: 'Resume compensation' })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: 'Resolve workflow' })).toBeNull()
+
+    // First attempt hits 409 revision conflict and reloads revision 3.
+    await actor.click(within(panel).getByRole('button', { name: 'Retry workflow' }))
+    const reasonInput = await within(panel).findByRole('textbox', { name: 'Reason' })
+    await actor.type(reasonInput, 'Gateway recovered')
+    await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
+
+    expect(
+      await within(panel).findByText(
+        'Workflow state changed before your action was applied (revision conflict). Reloaded latest state.',
+      ),
+    ).toBeTruthy()
+
+    // Second attempt submits against reloaded revision 3 and succeeds.
+    await actor.click(within(panel).getByRole('button', { name: 'Retry workflow' }))
+    const retryReasonInput = await within(panel).findByRole('textbox', { name: 'Reason' })
+    await actor.type(retryReasonInput, 'Gateway recovered')
+    await actor.click(within(panel).getByRole('button', { name: 'Confirm' }))
+
+    expect(await within(panel).findByText('Workflow reopened for retry.')).toBeTruthy()
+    expect(retryCalls).toBe(2)
+
+    const lastRetryCall = view.requests.filter((r) => r.path === 'jobs/commands/jobs.retry-workflow').at(-1)
+    expect(lastRetryCall?.body).toEqual({
+      ids: [workflowId],
+      arguments: { expectedRevision: 3 },
+      reason: 'Gateway recovered',
+      confirmed: true,
+    })
+
+    // Timeline renders Workflow retried with actor, reason, and diagnostics.
+    await actor.click(within(panel).getByRole('tab', { name: /Timeline/ }))
+    expect(await within(panel).findByText('Workflow retried')).toBeTruthy()
+    expect(within(panel).getByText('ops@acme')).toBeTruthy()
+    expect(within(panel).getByText('Gateway recovered')).toBeTruthy()
+  })
+
+  it('disables Retry workflow for viewers without operate permission', async () => {
+    const actor = user()
+    const workflowId = '44444444-5555-6666-7777-888888888888'
+    const item = makeWorkflow({
+      id: workflowId,
+      name: 'order-retry-viewer',
+      status: 'Failed',
+      endReason: 'Failure',
+      revision: 2,
+      failedCompensationCount: 0,
+      waivedCompensationCount: 0,
+    })
+    const detail = makeDetail({
+      id: workflowId,
+      name: 'order-retry-viewer',
+      status: 'Failed',
+      endReason: 'Failure',
+      revision: 2,
+      availableActions: ['retry'],
+      failedCompensationJobIds: [],
+      totalFailedCompensationCount: 0,
+      waivedCompensations: [],
+    })
+
+    open(
+      {
+        extra: (request) => {
+          if (request.method === 'GET' && request.path === 'jobs/workflows') {
+            return { items: [item], count: 1, countCapped: false, snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}`) {
+            return detail
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}/compensations`) {
+            return { items: [], snapshotAt: now.toISOString() }
+          }
+          if (request.method === 'GET' && request.path === `jobs/workflows/${workflowId}/events`) {
+            return { items: [makeEvent(1)], hasMore: false, nextAfterRevision: 1, snapshotAt: now.toISOString() }
+          }
+          return undefined
+        },
+      },
+      { path: 'workflows', permissions: { canOperate: false } },
+    )
+
+    const row = await screen.findByRole('row', { name: /order-retry-viewer/ })
+    await actor.click(row)
+    const panel = await screen.findByRole('region', { name: `Workflow ${workflowId}` })
+    const retryButton = within(panel).getByRole('button', { name: 'Retry workflow' })
+    expect(retryButton.getAttribute('aria-disabled')).toBe('true')
+  })
 })

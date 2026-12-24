@@ -1444,4 +1444,333 @@ public sealed class JobWorkflowTestHarnessTests : TestBase
             retryRun.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
         }
     }
+
+    [Fact]
+    public async Task retry_workflow_reruns_failed_frontier_preserves_upstream_and_checkpoints_rearms_wait_and_emits_metrics()
+    {
+        var checkpointKey = new JobCheckpointKey<int>("retry-progress", "v1");
+        var observedRetries = 0;
+        var observedCompletions = new List<string>();
+
+        using var meterListener = new System.Diagnostics.Metrics.MeterListener();
+        meterListener.InstrumentPublished = (instrument, listener) =>
+        {
+            if (
+                string.Equals(instrument.Meter.Name, JobsDiagnostics.SourceName, StringComparison.Ordinal)
+                && (
+                    string.Equals(instrument.Name, JobsMetrics.WorkflowRetriesName, StringComparison.Ordinal)
+                    || string.Equals(instrument.Name, JobsMetrics.WorkflowCompletionsName, StringComparison.Ordinal)
+                )
+            )
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+        meterListener.SetMeasurementEventCallback<long>(
+            (instrument, measurement, tags, _) =>
+            {
+                if (string.Equals(instrument.Name, JobsMetrics.WorkflowRetriesName, StringComparison.Ordinal))
+                {
+                    observedRetries += (int)measurement;
+                }
+                else if (string.Equals(instrument.Name, JobsMetrics.WorkflowCompletionsName, StringComparison.Ordinal))
+                {
+                    foreach (var tag in tags)
+                    {
+                        if (string.Equals(tag.Key, JobsMetrics.TagWorkflowOutcome, StringComparison.Ordinal))
+                        {
+                            observedCompletions.Add(tag.Value?.ToString() ?? string.Empty);
+                        }
+                    }
+                }
+            }
+        );
+        meterListener.Start();
+
+        var chargeAttempt = 0;
+        ReservationResult? upstreamSeenOnRetry = null;
+        int? checkpointSeenOnRetry = null;
+        PaymentSignal? signalSeenAfterRetry = null;
+
+        await using var harness = JobWorkflowTestHarness
+            .Create()
+            .AddJob<ReserveArgs>("orders.reserve", (ctx, _) =>
+            {
+                ctx.SetResult(_ReserveKey, new ReservationResult("res-retry-1"));
+                return ValueTask.CompletedTask;
+            })
+            .AddJob<CaptureArgs>("orders.charge", async (ctx, ct) =>
+            {
+                chargeAttempt++;
+                var upstream = await ctx.GetStepResultAsync(_ReserveKey, ct);
+                upstream.TryGetValue(out upstreamSeenOnRetry).Should().BeTrue();
+
+                var cp = await ctx.GetCheckpointAsync(checkpointKey, ct);
+                if (cp.TryGetValue(out var existing))
+                {
+                    checkpointSeenOnRetry = existing;
+                }
+
+                if (chargeAttempt == 1)
+                {
+                    await ctx.SaveCheckpointAsync(checkpointKey, 42, ct);
+                    ctx.Fail("gateway down attempt 1");
+                    return;
+                }
+
+                if (chargeAttempt == 2)
+                {
+                    ctx.Fail("gateway down attempt 2");
+                }
+            })
+            .AddJob<SummaryArgs>("orders.ship", async (ctx, ct) =>
+            {
+                var sig = await ctx.GetSignalAsync(_PaymentSignalKey, ct);
+                sig.TryGetValue(out signalSeenAfterRetry).Should().BeTrue();
+            })
+            .Build();
+
+        var futureShipTime = harness.Clock.GetUtcNow().AddMinutes(20);
+        var builder = JobWorkflow
+            .Named("harness-retry-full")
+            .Deadline(TimeSpan.FromHours(2))
+            .Start(new ReserveArgs("ord-r1"), new JobOptions { Retries = 0 });
+        builder
+            .Root.Named(_ReserveKey)
+            .Named("reserve")
+            .Then(new CaptureArgs("ord-r1"), new JobOptions { Retries = 0 })
+            .Named("charge")
+            .WaitFor(_PaymentSignalKey, "ord-r1", TimeSpan.FromMinutes(30))
+            .Named("await-pay")
+            .Then(new SummaryArgs("ord-r1"), futureShipTime, new JobOptions { Retries = 0 })
+            .Named("ship");
+
+        var wfId = await harness.Scheduler.EnqueueAsync(builder.Build(), AbortToken);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var failed1 = await harness.GetWorkflowAsync(wfId, AbortToken);
+        failed1!.Status.Should().Be(JobWorkflowStatus.Failed);
+        failed1.EndReason.Should().Be(JobWorkflowEndReason.Failure);
+        failed1.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeTrue();
+        harness.InvocationCount("reserve").Should().Be(1);
+        harness.InvocationCount("charge").Should().Be(1);
+
+        // First retry: charge sees upstream result & saved checkpoint, then fails a second time.
+        (
+            await harness.RetryWorkflowAsync(
+                wfId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = failed1.Revision,
+                    Actor = "ops-1",
+                    Reason = "gateway back attempt 1",
+                },
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var failed2 = await harness.GetWorkflowAsync(wfId, AbortToken);
+        failed2!.Status.Should().Be(JobWorkflowStatus.Failed);
+        failed2.EndReason.Should().Be(JobWorkflowEndReason.Failure);
+        failed2.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeTrue();
+        upstreamSeenOnRetry.Should().Be(new ReservationResult("res-retry-1"));
+        checkpointSeenOnRetry.Should().Be(42);
+        harness.InvocationCount("reserve").Should().Be(1, "succeeded root must not rerun");
+        harness.InvocationCount("charge").Should().Be(2);
+
+        // Second retry: charge succeeds, untouched wait arms and receives signal, future-authored ship waits until due.
+        (
+            await harness.RetryWorkflowAsync(
+                wfId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = failed2.Revision,
+                    Actor = "ops-2",
+                    Reason = "gateway recovered",
+                },
+                AbortToken
+            )
+        )
+            .Should()
+            .BeTrue();
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        var runningAfterRetry2 = await harness.GetWorkflowAsync(wfId, AbortToken);
+        runningAfterRetry2!.Status.Should().Be(JobWorkflowStatus.Running);
+
+        var expectedSignal = new PaymentSignal("tx-after-retry", 99m);
+        (await harness.Scheduler.SignalAsync(_PaymentSignalKey, "ord-r1", expectedSignal, AbortToken))
+            .Should()
+            .Be(JobSignalOutcome.Delivered);
+        await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+        // Future authored time inside the reset set was preserved: ship has not run yet.
+        harness.InvocationCount("ship").Should().Be(0);
+        await harness.AdvanceClockAsync(TimeSpan.FromMinutes(21), cancellationToken: AbortToken);
+
+        var succeeded = await harness.GetWorkflowAsync(wfId, AbortToken);
+        succeeded!.Status.Should().Be(JobWorkflowStatus.Succeeded);
+        succeeded.EndReason.Should().BeNull();
+        succeeded.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeFalse();
+        harness.InvocationCount("reserve").Should().Be(1);
+        harness.InvocationCount("charge").Should().Be(3);
+        harness.InvocationCount("ship").Should().Be(1);
+        signalSeenAfterRetry.Should().Be(expectedSignal);
+
+        // Metrics: 2 retries counted, and all 3 observed final transitions (failed, failed, succeeded) counted.
+        observedRetries.Should().Be(2);
+        observedCompletions
+            .Should()
+            .ContainInOrder(JobsMetrics.OutcomeFailed, JobsMetrics.OutcomeFailed, JobsMetrics.OutcomeSucceeded);
+    }
+
+    [Fact]
+    public async Task retry_workflow_honors_original_deadline_cancellation_and_newly_armed_compensation()
+    {
+        // 1. Retry followed by original deadline passing -> Failed (Deadline), and second retry refused.
+        var failStep = true;
+        await using (
+            var harness = JobWorkflowTestHarness
+                .Create()
+                .AddJob<ReserveArgs>("orders.reserve", (ctx, _) =>
+                {
+                    if (failStep)
+                    {
+                        ctx.Fail("boom");
+                    }
+
+                    return ValueTask.CompletedTask;
+                })
+                .Build()
+        )
+        {
+            var futureChild = harness.Clock.GetUtcNow().AddMinutes(10);
+            var wf = JobWorkflow
+                .Named("harness-retry-deadline")
+                .Deadline(TimeSpan.FromMinutes(5))
+                .Start(new ReserveArgs("ord-rd1"), new JobOptions { Retries = 0 });
+            wf.Root.Named("reserve").Then(new ReserveArgs("ord-rd2"), futureChild, new JobOptions { Retries = 0 });
+
+            var wfId = await harness.Scheduler.EnqueueAsync(wf.Build(), AbortToken);
+            await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+            var failed = (await harness.GetWorkflowAsync(wfId, AbortToken))!;
+            failed.Status.Should().Be(JobWorkflowStatus.Failed);
+            var originalDeadline = failed.DeadlineAt!.Value;
+
+            failStep = false;
+            (
+                await harness.RetryWorkflowAsync(
+                    wfId,
+                    new JobWorkflowRepair
+                    {
+                        ExpectedRevision = failed.Revision,
+                        Actor = "ops",
+                        Reason = "retry",
+                    },
+                    AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+            await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+            // Original deadline was never extended.
+            (await harness.GetWorkflowAsync(wfId, AbortToken))!.DeadlineAt.Should().Be(originalDeadline);
+
+            await harness.AdvanceClockAsync(TimeSpan.FromMinutes(6), cancellationToken: AbortToken);
+            var deadlineEnded = (await harness.GetWorkflowAsync(wfId, AbortToken))!;
+            deadlineEnded.Status.Should().Be(JobWorkflowStatus.Failed);
+            deadlineEnded.EndReason.Should().Be(JobWorkflowEndReason.Deadline);
+            deadlineEnded.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeFalse();
+
+            (
+                await harness.RetryWorkflowAsync(
+                    wfId,
+                    new JobWorkflowRepair
+                    {
+                        ExpectedRevision = deadlineEnded.Revision,
+                        Actor = "ops",
+                        Reason = "too late",
+                    },
+                    AbortToken
+                )
+            )
+                .Should()
+                .BeFalse();
+        }
+
+        // 2. Retry followed by a failure on a later step after arming dynamic + static compensation -> Compensated.
+        var failReserve = true;
+        await using (
+            var harness = JobWorkflowTestHarness
+                .Create()
+                .AddJob<ReserveArgs>("orders.reserve", async (ctx, ct) =>
+                {
+                    if (failReserve)
+                    {
+                        ctx.Fail("reserve down");
+                        return;
+                    }
+
+                    await ctx.RegisterCompensationAsync(
+                        new UndoReserveArgs("ord-rc1-dyn"),
+                        new JobCompensationOptions { OperationKey = "dyn-1", Retries = 0 },
+                        ct
+                    );
+                })
+                .AddJob<CaptureArgs>("orders.capture", (_, _) => ValueTask.CompletedTask)
+                .AddJob<SummaryArgs>("orders.ship", (ctx, _) =>
+                {
+                    ctx.Fail("ship down");
+                    return ValueTask.CompletedTask;
+                })
+                .AddJob<UndoReserveArgs>("orders.release-stock", (_, _) => ValueTask.CompletedTask)
+                .Build()
+        )
+        {
+            var wf = JobWorkflow
+                .Named("harness-retry-compensates")
+                .Start(new ReserveArgs("ord-rc1"), new JobOptions { Retries = 0 });
+            wf.Root.Named("reserve")
+                .Then(new CaptureArgs("ord-rc1"), new JobOptions { Retries = 0 })
+                .Named("capture")
+                .CompensateWith(new UndoReserveArgs("ord-rc1-static"), new JobCompensationOptions { Retries = 0 })
+                .Then(new SummaryArgs("ord-rc1"), new JobOptions { Retries = 0 })
+                .Named("ship");
+
+            var wfId = await harness.Scheduler.EnqueueAsync(wf.Build(), AbortToken);
+            await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+            var failed = (await harness.GetWorkflowAsync(wfId, AbortToken))!;
+            failed.Status.Should().Be(JobWorkflowStatus.Failed);
+            failed.EndReason.Should().Be(JobWorkflowEndReason.Failure);
+
+            failReserve = false;
+            (
+                await harness.RetryWorkflowAsync(
+                    wfId,
+                    new JobWorkflowRepair
+                    {
+                        ExpectedRevision = failed.Revision,
+                        Actor = "ops",
+                        Reason = "retry",
+                    },
+                    AbortToken
+                )
+            )
+                .Should()
+                .BeTrue();
+            await harness.RunUntilIdleAsync(cancellationToken: AbortToken);
+
+            var compensated = (await harness.GetWorkflowAsync(wfId, AbortToken))!;
+            compensated.Status.Should().Be(JobWorkflowStatus.Compensated);
+            compensated.EndReason.Should().Be(JobWorkflowEndReason.Failure);
+            harness.GetCompensationOrder(wfId).Should().Equal("orders.release-stock", "orders.release-stock");
+            compensated.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeFalse();
+        }
+    }
 }

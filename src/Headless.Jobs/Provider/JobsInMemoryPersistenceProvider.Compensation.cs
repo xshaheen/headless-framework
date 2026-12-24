@@ -1355,6 +1355,329 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
+    // Test seams: invoked inside RetryWorkflowAsync (while holding _keyedOperations) right before any mutation is
+    // published or after a staged row is published, allowing deterministic atomicity and sweep-race tests.
+    internal Action? OnRetryWorkflowBeforePublish { get; set; }
+
+    internal Action<Guid>? OnRetryWorkflowAfterRowPublish { get; set; }
+
+    public Task<WorkflowRepairResult> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Argument.IsNotNull(repair);
+        repair.Validate();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        lock (_keyedOperations)
+        {
+            if (!_workflowInstances.TryGetValue(workflowId, out var instance))
+            {
+                return Task.FromResult(WorkflowRepairResult.Refused);
+            }
+
+            if (!JobContract.IsWorkflowTenantAllowed(instance.TenantId, callerTenantId, rejectCrossTenant))
+            {
+                return Task.FromResult(WorkflowRepairResult.Refused);
+            }
+
+            if (instance.Revision != repair.ExpectedRevision)
+            {
+                return Task.FromResult(WorkflowRepairResult.Refused);
+            }
+
+            var now = _timeProvider.GetUtcNow();
+            var plan = _PlanWorkflowRetryLocked(workflowId, instance, now, out var completionJob, out var forwardById);
+
+            if (!plan.CanRetry || completionJob is null)
+            {
+                return Task.FromResult(WorkflowRepairResult.Refused);
+            }
+
+            var frontierSet = new HashSet<Guid>(plan.FrontierRootIds);
+            var selectedSet = new HashSet<Guid>(plan.SelectedIds);
+            var stagedJobs = new List<TTimeJob>(plan.SelectedIds.Count + 2);
+
+            for (var i = 0; i < plan.SelectedIds.Count; i++)
+            {
+                var id = plan.SelectedIds[i];
+                var original = forwardById[id];
+                var reset = _CloneTicker(original);
+                _ClearRuntimeFieldsForWorkflowRetry(reset, original.Lease, now);
+
+                if (frontierSet.Contains(id))
+                {
+                    reset.ExecutionTime = now.UtcDateTime;
+                    reset.EligibleAt = now;
+                }
+                else if (JobContract.IsWorkflowWaitFunction(original.Function))
+                {
+                    reset.ExecutionTime = null;
+                    reset.EligibleAt = null;
+                }
+                else if (original.AuthoredExecutionTime is { } authored)
+                {
+                    reset.ExecutionTime = authored > now.UtcDateTime ? authored : now.UtcDateTime;
+                    reset.EligibleAt = null;
+                }
+                else if (original.JoinId is not null || original.JoinPolicy is not null)
+                {
+                    reset.ExecutionTime = now.UtcDateTime;
+                    reset.EligibleAt = null;
+                }
+                else
+                {
+                    reset.ExecutionTime = null;
+                    reset.EligibleAt = null;
+                }
+
+                stagedJobs.Add(reset);
+            }
+
+            // Advance the root change token even when the root step itself is untouched and outside the reset set.
+            if (!selectedSet.Contains(workflowId) && forwardById.TryGetValue(workflowId, out var rootRow))
+            {
+                stagedJobs.Add(_CloneTicker(rootRow));
+            }
+
+            var resetCompletion = _CloneTicker(completionJob);
+            _ClearRuntimeFieldsForWorkflowRetry(resetCompletion, completionJob.Lease, now);
+            resetCompletion.ExecutionTime = now.UtcDateTime;
+            resetCompletion.EligibleAt = null;
+            stagedJobs.Add(resetCompletion);
+
+            var updatedInstance = _CloneWorkflowInstance(instance);
+            updatedInstance.Status = JobWorkflowStatus.Running;
+            updatedInstance.EndReason = null;
+            updatedInstance.CompletedAt = null;
+            updatedInstance.PurgeAfter = null;
+            updatedInstance.Revision = instance.Revision + 1;
+
+            var diagnostics = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Reset {plan.SelectedIds.Count} step(s) from {plan.FrontierRootIds.Count} frontier root(s)."
+            );
+
+            // Publish parents before children and only index reconcile candidates after every staged row is live so
+            // no reader can ever observe a reset child beside an old terminal parent.
+            stagedJobs.Sort(
+                (a, b) =>
+                {
+                    var depthA = _DepthInWorkflow(a, forwardById);
+                    var depthB = _DepthInWorkflow(b, forwardById);
+                    var cmp = depthA.CompareTo(depthB);
+                    return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+                }
+            );
+
+            // Stage complete: allow fault injection before touching any shared dictionary or index.
+            OnRetryWorkflowBeforePublish?.Invoke();
+
+            updatedInstance.ChangedAt = _NextChangeMarker();
+            _workflowInstances[workflowId] = updatedInstance;
+            _SyncPurgeIndex(updatedInstance, workflowId);
+            _SyncDeadlineIndex(updatedInstance, workflowId);
+
+            for (var i = 0; i < stagedJobs.Count; i++)
+            {
+                var staged = stagedJobs[i];
+                staged.ChangedAt = _NextChangeMarker();
+                _timeJobs[staged.Id] = staged;
+                OnRetryWorkflowAfterRowPublish?.Invoke(staged.Id);
+            }
+
+            for (var i = 0; i < stagedJobs.Count; i++)
+            {
+                _SyncReconcileCandidate(stagedJobs[i]);
+            }
+
+            _RecordWorkflowEventLocked(
+                workflowId,
+                updatedInstance.Revision,
+                JobWorkflowEventKind.WorkflowRetried,
+                JobWorkflowStatus.Running,
+                endReason: null,
+                now,
+                actor: repair.Actor,
+                reason: repair.Reason,
+                diagnostics: diagnostics
+            );
+
+            return Task.FromResult(
+                new WorkflowRepairResult
+                {
+                    Accepted = true,
+                    WakeScheduler = true,
+                    RootFunction = updatedInstance.RootFunction,
+                }
+            );
+        }
+    }
+
+    private WorkflowRetryPlan _PlanWorkflowRetryLocked(
+        Guid workflowId,
+        JobWorkflowInstanceEntity instance,
+        DateTimeOffset now,
+        out TTimeJob? completionJob,
+        out Dictionary<Guid, TTimeJob> forwardById
+    )
+    {
+        completionJob = null;
+        forwardById = [];
+
+        if (instance.Status != JobWorkflowStatus.Failed || instance.EndReason != JobWorkflowEndReason.Failure)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        if (instance.DeadlineAt is { } deadlineAt && now >= deadlineAt)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        if (_workflowCompensations.TryGetValue(workflowId, out var descriptors))
+        {
+            for (var i = 0; i < descriptors.Count; i++)
+            {
+                var d = descriptors[i];
+                if (d.IsArmed || d.State != JobCompensationDescriptorState.Pending)
+                {
+                    return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+                }
+            }
+        }
+
+        if (!_workflowMembers.TryGetValue(workflowId, out var memberIds))
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        var retryMembers = new List<WorkflowRetryMember>(memberIds.Count);
+        Dictionary<Guid, JobSignalKeyState>? signalStates = null;
+
+        foreach (var memberId in memberIds.Keys)
+        {
+            if (!_timeJobs.TryGetValue(memberId, out var member))
+            {
+                continue;
+            }
+
+            if (JobContract.IsWorkflowCompletionFunction(member.Function))
+            {
+                if (!ChainRunConditionRules.IsTerminal(member.Status) || _IsLeaseLive(member.Lease, now))
+                {
+                    return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.NonTerminalMember);
+                }
+
+                completionJob = member;
+                continue;
+            }
+
+            if (member.IsCompensationJob)
+            {
+                return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+            }
+
+            if (!ChainRunConditionRules.IsTerminal(member.Status) || _IsLeaseLive(member.Lease, now))
+            {
+                return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.NonTerminalMember);
+            }
+
+            forwardById[member.Id] = member;
+            retryMembers.Add(
+                new WorkflowRetryMember
+                {
+                    Id = member.Id,
+                    ParentId = member.ParentId,
+                    RunCondition = member.RunCondition,
+                    JoinId = member.JoinId,
+                    JoinPolicy = member.JoinPolicy,
+                    Status = member.Status,
+                    SkippedReason = member.SkippedReason,
+                    FailureFingerprint = member.FailureFingerprint,
+                    Function = member.Function,
+                    WaitArmedAt = member.WaitArmedAt,
+                }
+            );
+
+            if (JobContract.IsWorkflowWaitFunction(member.Function))
+            {
+                signalStates ??= [];
+                if (
+                    _signalKeyByOwner.TryGetValue(member.Id, out var keyId)
+                    && _signalKeys.TryGetValue(keyId, out var keyRow)
+                )
+                {
+                    signalStates[member.Id] = keyRow.State;
+                }
+            }
+        }
+
+        if (completionJob is null || retryMembers.Count == 0)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        return JobWorkflowOutcomeEvaluator.PlanRetry(retryMembers, signalStates);
+    }
+
+    private static int _DepthInWorkflow(TTimeJob row, Dictionary<Guid, TTimeJob> forwardById)
+    {
+        if (JobContract.IsWorkflowCompletionFunction(row.Function))
+        {
+            return int.MaxValue;
+        }
+
+        var depth = 0;
+        var current = row;
+        while (current.ParentId is { } parentId && forwardById.TryGetValue(parentId, out var parent) && depth < 1024)
+        {
+            depth++;
+            current = parent;
+        }
+
+        return depth;
+    }
+
+    private static void _ClearRuntimeFieldsForWorkflowRetry(
+        TTimeJob row,
+        RowLeaseSnapshot previousLease,
+        DateTimeOffset now
+    )
+    {
+        row.Status = JobStatus.Idle;
+        row.CancelRequested = false;
+        row.CancelRequestedAt = null;
+        row.ExecutedAt = null;
+        row.ElapsedTime = 0;
+        row.AttemptStartedAt = null;
+        row.ProgressPercent = null;
+        row.ProgressMessage = null;
+        row.ProgressUpdatedAt = null;
+        row.ExceptionMessage = null;
+        row.FailureFingerprint = null;
+        row.SkippedReason = null;
+        row.SelectedDecisionPath = null;
+        row.WaitArmedAt = null;
+        row.RetryCount = 0;
+        row.IncompatibleBackoffUntil = null;
+        row.Lease = _RevokedClearedHolder(previousLease);
+        row.UpdatedAt = now;
+    }
+
+    private static RowLeaseSnapshot _RevokedClearedHolder(RowLeaseSnapshot lease) =>
+        lease with
+        {
+            State = lease.Generation > 0 ? RowLeaseState.Revoked : RowLeaseState.Idle,
+            Holder = null,
+            ExpiresAt = null,
+            TakeoverCount = 0,
+        };
+
     private bool _TryValidateRepairPreconditionsLocked(
         Guid workflowId,
         JobWorkflowRepair repair,
@@ -1838,6 +2161,25 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 updated.DeadlineAt = deadlineAt;
                 _workflowInstances[workflowId] = updated;
                 _SyncDeadlineIndex(updated, workflowId);
+            }
+        }
+    }
+
+    internal void SetTimeJobExecutionTimeForTest(Guid jobId, DateTime executionTime)
+    {
+        lock (_keyedOperations)
+        {
+            if (_timeJobs.TryGetValue(jobId, out var job))
+            {
+                var clone = _CloneTicker(job);
+                var utc = DateTime.SpecifyKind(executionTime, DateTimeKind.Utc);
+                clone.ExecutionTime = utc;
+                if (clone.WaitArmedAt is not null && clone.WaitTimeoutTicks is { } timeoutTicks)
+                {
+                    clone.WaitArmedAt = new DateTimeOffset(utc, TimeSpan.Zero) - TimeSpan.FromTicks(timeoutTicks);
+                }
+
+                _TryReplaceTimeJobRow(jobId, clone, job);
             }
         }
     }
