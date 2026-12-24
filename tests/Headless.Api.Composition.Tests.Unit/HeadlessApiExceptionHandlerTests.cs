@@ -1296,7 +1296,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
 
     private static ProblemDetailsCreator _CreateRealCreator()
     {
-        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var timeProvider = new FakeTimeProvider(new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero));
         var buildInfo = Substitute.For<IBuildInformationAccessor>();
         buildInfo.GetVersion().Returns("1.0.0");
         buildInfo.GetCommitNumber().Returns("abc123");
