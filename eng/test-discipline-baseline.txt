@@ -28,10 +28,6 @@ create-timer 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsDurableRetryTests.
 create-timer 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsRetryPipelineTests.cs
 create-timer 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsTaskSchedulerWorkerPoolTests.cs
 create-timer 1 tests/Headless.Jobs.Composition.Tests.Unit/JobsWakeClockDomainTests.cs
-wall-clock 6 tests/Headless.Jobs.EntityFramework.PostgreSql.Tests.Integration/PostgreSqlClaimStrategyTests.cs
-wall-clock 2 tests/Headless.Jobs.EntityFramework.PostgreSql.Tests.Integration/PostgreSqlConcurrentStopTests.cs
-wall-clock 1 tests/Headless.Jobs.EntityFramework.PostgreSql.Tests.Integration/PostgreSqlSchedulePositionTests.cs
-wall-clock 10 tests/Headless.Jobs.EntityFramework.SqlServer.Tests.Integration/SqlServerClaimStrategyTests.cs
 wall-clock 2 tests/Headless.Jobs.EntityFramework.Tests.Harness/JobsKeyLockConformanceTests.cs
 create-timer 1 tests/Headless.Messaging.InMemory.Tests.Unit/InMemoryProviderConformanceTests.cs
 create-timer 1 tests/Headless.Messaging.Redis.Tests.Unit/RedisConsumerClientTests.cs
