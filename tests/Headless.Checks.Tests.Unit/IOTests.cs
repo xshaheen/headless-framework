@@ -31,10 +31,18 @@ public sealed class IoTests
             );
 
         using var nonReadable = new NonReadableStream();
-        ((Action)(() => Argument.CanRead(nonReadable))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.CanRead(nonReadable)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage(
+                "Stream \"nonReadable\" (NonReadableStream) doesn't support reading. (Parameter 'nonReadable')"
+            );
 
         using var nonWritable = new MemoryStream([], writable: false);
-        ((Action)(() => Argument.CanWrite(nonWritable))).Should().ThrowExactly<ArgumentException>();
+        ((Action)(() => Argument.CanWrite(nonWritable)))
+            .Should()
+            .ThrowExactly<ArgumentException>()
+            .WithMessage("Stream \"nonWritable\" (MemoryStream) doesn't support writing. (Parameter 'nonWritable')");
 
         using var nonSeekable = new NonSeekableStream();
         ((Action)(() => Argument.CanSeek(nonSeekable)))

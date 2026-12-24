@@ -70,6 +70,40 @@ public sealed class NullableOverloadTests
     }
 
     [Fact]
+    public void nullable_numbers_follow_the_same_sign_rules_as_plain_numbers()
+    {
+        double? positive = 1.5;
+        double? negative = -1.5;
+        double? zero = 0;
+        double? notANumber = double.NaN;
+
+        Argument.IsPositive(positive).Should().Be(positive);
+        Argument.IsPositiveOrZero(positive).Should().Be(positive);
+        Argument.IsPositiveOrZero(zero).Should().Be(zero);
+        Argument.IsNegative(negative).Should().Be(negative);
+        Argument.IsNegativeOrZero(negative).Should().Be(negative);
+        Argument.IsNegativeOrZero(zero).Should().Be(zero);
+
+        ((Action)(() => Argument.IsPositive(zero))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(zero))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositive(notANumber))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsPositiveOrZero(notANumber))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(notANumber))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegativeOrZero(notANumber))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
+    public void nullable_zero_time_span_passes_only_the_or_zero_guards()
+    {
+        TimeSpan? zero = TimeSpan.Zero;
+
+        Argument.IsPositiveOrZero(zero).Should().Be(zero);
+        Argument.IsNegativeOrZero(zero).Should().Be(zero);
+        ((Action)(() => Argument.IsPositive(zero))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+        ((Action)(() => Argument.IsNegative(zero))).Should().ThrowExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Fact]
     public void is_positive_with_datetime_and_datetimeoffset_ticks_throws()
     {
         ((Action)(() => Argument.IsPositive(DateTime.MinValue.Ticks)))

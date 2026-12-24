@@ -19,6 +19,9 @@ public sealed class IsOneOfTests
             .IsOneOf("headless", ["zad", "headless", "storm"], StringComparer.OrdinalIgnoreCase)
             .Should()
             .Be("headless");
+
+        List<string> list = ["zad", "headless"];
+        Argument.IsOneOf("HEADLESS", list, StringComparer.OrdinalIgnoreCase).Should().Be("HEADLESS");
     }
 
     [Fact]
@@ -58,6 +61,7 @@ public sealed class IsOneOfTests
 
     [Theory]
     [InlineData("zad,headless,storm", "[zad,headless,storm]")]
+    [InlineData("1,2,3,4,5", "[1,2,3,4,5]")]
     [InlineData("1,2,3,4,5,6,7,8,9", "[1,2,3,4,5,...]")]
     public void should_throw_when_is_one_of_string_invalid(string csv, string expectedList)
     {
