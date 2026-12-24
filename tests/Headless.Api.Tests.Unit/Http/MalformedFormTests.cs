@@ -3,6 +3,7 @@
 using System.Text;
 using Headless.Api;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
@@ -91,6 +92,22 @@ public sealed class MalformedFormTests : TestBase
 
         // then - a malformed upstream reply is the server's failure, not the client's 400
         MalformedForm.Is(exception, request).Should().BeFalse();
+    }
+
+    [Fact]
+    public void should_not_read_the_form_of_a_request_that_failed_the_cross_site_check()
+    {
+        // given - the state the cross-site middleware leaves behind, where asking for the form throws
+        var rejected = Substitute.For<IAntiforgeryValidationFeature>();
+        rejected.IsValid.Returns(false);
+        var request = _FormRequest();
+        request.HttpContext.Features.Set(rejected);
+        request.HttpContext.Items["__CsrfProtectionMiddlewareWithEndpointInvoked"] = true;
+        var read = () => request.HasFormContentType;
+        var refusal = read.Should().Throw<InvalidOperationException>().Which;
+
+        // then - the exception handler asks this about that very exception, so it must answer instead of throwing again
+        MalformedForm.Is(refusal, request).Should().BeFalse();
     }
 
     private static HttpRequest _FormRequest()

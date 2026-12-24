@@ -187,6 +187,28 @@ public sealed class CaptchaFilterTests : TestBase
     }
 
     [Fact]
+    public async Task cross_site_form_is_refused_without_calling_the_verifier()
+    {
+        await using var app = await _host.StartAsync(
+            a => a.MapPost("/form", ([FromForm] string name) => name).RequireCaptcha(),
+            cancellationToken: AbortToken
+        );
+
+        using var request = _Post(
+            "/form",
+            content: new FormUrlEncodedContent(
+                new Dictionary<string, string> { ["g-recaptcha-response"] = _Token, ["name"] = "bound" }
+            )
+        );
+        request.Headers.Add("Origin", "https://other.example");
+        request.Headers.Add("Sec-Fetch-Site", "cross-site");
+        using var response = await app.GetTestClient().SendAsync(request, AbortToken);
+
+        await _AssertProblemAsync(response, HttpStatusCode.BadRequest, CaptchaErrors.Codes.InvalidCaptcha);
+        _host.DefaultRequests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task configured_form_field_names_replace_the_defaults()
     {
         await using var app = await _host.StartAsync(

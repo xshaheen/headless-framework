@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
@@ -24,7 +25,20 @@ internal static class CaptchaTokenExtractor
             return CaptchaToken.Found(header[0]!);
         }
 
-        if (!options.AllowFormToken || !request.HasFormContentType)
+        if (!options.AllowFormToken)
+        {
+            return CaptchaToken.Missing;
+        }
+
+        // ASP.NET Core throws when anything reads the form of a request that failed its cross-site or antiforgery check,
+        // HasFormContentType included. The request is refused here, because an endpoint that binds no form would otherwise
+        // run without its captcha check.
+        if (request.HttpContext.Features.Get<IAntiforgeryValidationFeature>() is { IsValid: false })
+        {
+            return CaptchaToken.Unreadable;
+        }
+
+        if (!request.HasFormContentType)
         {
             return CaptchaToken.Missing;
         }

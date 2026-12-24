@@ -3,6 +3,7 @@
 using System.Text.Json.Serialization;
 using Headless.Api;
 using Headless.Testing.Tests;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -140,6 +141,29 @@ public sealed class EnumNumberGuardTests : TestBase
                 request.Body = new MemoryStream(
                     "--cut\r\nContent-Disposition: form-data; name=\"status\"\r\n\r\nActive"u8.ToArray()
                 );
+            }
+        );
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+    }
+
+    [Fact]
+    public async Task should_leave_a_form_that_failed_the_cross_site_check_to_asp_net_core_400()
+    {
+        var rejected = Substitute.For<IAntiforgeryValidationFeature>();
+        rejected.IsValid.Returns(false);
+
+        var context = await _InvokeAsync(
+            group => group.MapPost("/form", ([FromForm] MemberStatus status) => status.ToString()),
+            request =>
+            {
+                // A body rather than a ready form: reading it is what ASP.NET Core refuses.
+                request.Method = HttpMethods.Post;
+                request.ContentType = "application/x-www-form-urlencoded";
+                request.Body = new MemoryStream("status=Active"u8.ToArray());
+                request.HttpContext.Features.Set(rejected);
+                // What the cross-site middleware leaves behind; without it, ASP.NET Core lets the form be read.
+                request.HttpContext.Items["__CsrfProtectionMiddlewareWithEndpointInvoked"] = true;
             }
         );
 
