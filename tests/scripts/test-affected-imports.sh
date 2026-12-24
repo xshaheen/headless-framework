@@ -35,7 +35,11 @@ write_project src/Headless.Relative/Headless.Relative.csproj '  <Import Project=
 write_project src/Headless.Spa.Consumer/Headless.Spa.Consumer.csproj \
   '  <ItemGroup><ProjectReference Include="..\Headless.Spa\Headless.Spa.csproj" /></ItemGroup>'
 write_project src/Headless.Unrelated/Headless.Unrelated.csproj '  <Import Project="$(SomeRoot)/eng/Other.targets" />'
-mkdir -p tests
+mkdir -p src/Shared/lib tests
+printf '<Project>\n%s\n</Project>\n' \
+  '  <ItemGroup><Compile Include="$(MSBuildThisFileDirectory)**\*.cs" /></ItemGroup>' > src/Shared/Shared.props
+printf 'class Shared;\n' > src/Shared/lib/Shared.cs
+write_project src/Headless.Generator/Headless.Generator.csproj '  <Import Project="..\Shared\Shared.props" />'
 printf '{}\n' > tests/runner.json
 printf 'T:Banned\n' > eng/Banned.txt
 printf 'unread\n' > eng/Unread.txt
@@ -80,17 +84,28 @@ echo 'PASS: file linked by a Directory.Build file selects every project below it
   || fail "a file tests/Directory.Build.props links should select the test projects only: $(changed_by tests/runner.json)"
 echo 'PASS: the selection stays below the Directory.Build file'
 
+[ "$(changed_by src/Shared/lib/Shared.cs)" = "src/Headless.Generator/Headless.Generator.csproj " ] \
+  || fail "a file an imported build file compiles should select the importer: $(changed_by src/Shared/lib/Shared.cs)"
+[ "$(changed_by src/Shared/lib/Deleted.cs)" = "src/Headless.Generator/Headless.Generator.csproj " ] \
+  || fail "a file deleted from a compiled folder should select the importer: $(changed_by src/Shared/lib/Deleted.cs)"
+echo 'PASS: source an imported build file compiles selects the importer'
+
 [ -z "$(changed_by eng/Unread.txt)" ] || fail "a file nothing links should select nothing: $(changed_by eng/Unread.txt)"
 echo 'PASS: file nothing links selects nothing'
 
 # A test result is reused by the key of what its module reads, so the shared file must be part of that key.
-python3 - <<'PY' || fail "a proof key should cover a file a Directory.Build file links"
+python3 - <<'PY' || fail "a proof key should cover what a Directory.Build file or an imported build file links"
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("graph", "scripts/project-graph.py")
 graph = importlib.util.module_from_spec(spec)
 sys.modules["graph"] = graph
 spec.loader.exec_module(graph)
-key = "tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj"
-sys.exit("tests/runner.json" not in graph.closure_input_paths({key}, graph.load_graph()))
+projects = graph.load_graph()
+def covers(key, file):
+    return file in graph.input_blobs(graph.closure_input_paths({key}, projects))
+sys.exit(not (
+    covers("tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj", "tests/runner.json")
+    and covers("src/Headless.Generator/Headless.Generator.csproj", "src/Shared/lib/Shared.cs")
+))
 PY
-echo 'PASS: proof key covers a file linked by a Directory.Build file'
+echo 'PASS: proof key covers what a shared build file links'

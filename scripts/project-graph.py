@@ -25,6 +25,7 @@ import difflib
 import fnmatch
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -70,7 +71,8 @@ class Project:
     dependents: set[str] = field(default_factory=set)
     # Files outside the project directory that the project links as items, such as the guides a docs-example
     # test compiles, or imports, such as eng/DashboardSpa.targets. A change to one changes what the project builds
-    # or tests, but no directory match finds it.
+    # or tests, but no directory match finds it. Also what an imported build file links by its own directory, where a
+    # wildcard is recorded as the directory it starts from.
     linked_inputs: set[str] = field(default_factory=set)
     # Files that a Directory.Build.props or .targets above the project hands to every project below it as items, such as
     # eng/BannedSymbols.Clocks.txt. No project file names them, and a change to one reaches as far as the build file.
@@ -156,6 +158,7 @@ def load_graph() -> dict[str, Project]:
     _add_implicit_resources_generator_references(projects)
     _add_implicit_configuration_schema_references(projects)
     _add_nested_probe_references(projects)
+    _add_imported_items(projects)
     _add_shared_inputs(projects)
     # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
@@ -238,31 +241,47 @@ def _add_nested_probe_references(projects: dict[str, Project]) -> None:
                 project.dependents.add(host)
 
 
-def _add_shared_inputs(projects: dict[str, Project]) -> None:
-    """Record the items each Directory.Build file links by its own directory, on every project below that file.
+def _build_file_items(file: str) -> set[str]:
+    """The files a shared build file links as items by its own directory, such as the generator source that
+    Headless.SourceGenerators.Shared.props compiles into every generator.
 
-    Conditions are not evaluated, so a project that opts out of an item is still selected. An item that names its file
-    through another property is skipped, as in a project file, and the change stays unmapped."""
+    A wildcard gives the directory it starts from, so a file deleted from there still counts. Conditions and Exclude are
+    not evaluated, so a project that opts out of an item is still selected. An item that names its file through another
+    property is skipped, as in a project file, and the change stays unmapped."""
+    path = REPO_ROOT / file
+    items: set[str] = set()
+    if not path.is_file():
+        return items
+    for element in read_project_xml(path).iter():
+        if element.tag.rsplit("}", 1)[-1] not in LINKED_ITEM_TAGS:
+            continue
+        for item in (element.get("Include") or "").split(";"):
+            item = item.strip()
+            # A bare relative path here resolves against each project's directory, which already owns it.
+            if not item.startswith(THIS_FILE_DIRECTORY):
+                continue
+            relative = item[len(THIS_FILE_DIRECTORY) :].replace("\\", "/")
+            if "$(" in relative:
+                continue
+            fixed = itertools.takewhile(lambda part: "*" not in part and "?" not in part, relative.split("/"))
+            target = path.parent.joinpath(*fixed).resolve()
+            if target.is_relative_to(REPO_ROOT):
+                items.add(target.relative_to(REPO_ROOT).as_posix())
+    return items
+
+
+def _add_imported_items(projects: dict[str, Project]) -> None:
+    items = functools.cache(_build_file_items)
+    for project in projects.values():
+        for file in [file for file in project.linked_inputs if file.endswith((".props", ".targets"))]:
+            project.linked_inputs.update(items(file))
+
+
+def _add_shared_inputs(projects: dict[str, Project]) -> None:
+    """Record the items each Directory.Build file links by its own directory, on every project below that file."""
     globs = [f":(glob)**/{name}" for name in DIRECTORY_BUILD_FILES]
     for file in {*git_lines("ls-files", "--", *globs), *git_lines("ls-files", "--others", "--exclude-standard", "--", *globs)}:
-        path = REPO_ROOT / file
-        if not path.is_file():
-            continue
-        shared: set[str] = set()
-        for element in read_project_xml(path).iter():
-            if element.tag.rsplit("}", 1)[-1] not in LINKED_ITEM_TAGS:
-                continue
-            for item in (element.get("Include") or "").split(";"):
-                item = item.strip()
-                # A bare relative path here resolves against each project's directory, which already owns it.
-                if not item.startswith(THIS_FILE_DIRECTORY):
-                    continue
-                relative = item[len(THIS_FILE_DIRECTORY) :].replace("\\", "/")
-                if "$(" in relative or "*" in relative or "?" in relative:
-                    continue
-                target = (path.parent / relative).resolve()
-                if target.is_relative_to(REPO_ROOT):
-                    shared.add(target.relative_to(REPO_ROOT).as_posix())
+        shared = _build_file_items(file)
         scope = PurePosixPath(file).parent
         for project in projects.values():
             if shared and scope in project.path.parents:
@@ -439,11 +458,14 @@ def select_affected(
                 global_triggers.append(file)
             changed.update(hits)
             continue
-        if file in by_shared_input:
+        # An input is a file, or the directory a build file's wildcard starts from.
+        inputs = (file, *(parent.as_posix() for parent in path.parents))
+        sharing = {key for name in inputs for key in by_shared_input.get(name, ())}
+        if sharing:
             global_triggers.append(file)
-            changed.update(by_shared_input[file])
+            changed.update(sharing)
             continue
-        owners = owning_projects(file, by_directory) | by_linked_input.get(file, set())
+        owners = owning_projects(file, by_directory) | {key for name in inputs for key in by_linked_input.get(name, ())}
         if owners:
             changed.update(owners)
             edited.update(owners)
