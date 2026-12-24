@@ -1780,7 +1780,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 x.WorkflowId != null
                                 && x.Function != JobContract.WorkflowCompletionFunction
                                 && x.Function != JobContract.WorkflowWaitFunction
-                                    ? (DateTimeOffset?)strandedNow
+                                    ? x.EligibleAt ?? strandedNow
                                     : x.EligibleAt
                         )
                         .EndLease(RowLeaseState.Abandoned)
@@ -2271,6 +2271,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         var isSqlite = string.Equals(provider, JobsSqlDialects.Sqlite, StringComparison.Ordinal);
         var isSqlServer = !isPostgres && !isSqlite;
         var activeState = ((int)RowLeaseState.Active).ToString(CultureInfo.InvariantCulture);
+        // Abandoning a lapsed lease counts a takeover; every other end resets the count, as EndLease does.
+        var endedTakeoverCount = endLeaseState == RowLeaseState.Abandoned ? $"{mapping.Lease.TakeoverCount} + 1" : "0";
         var guardSql = _BuildSkipIdleGuardSql(mapping, guardKind, isSqlServer);
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
@@ -2313,7 +2315,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     SET {mapping.Status} = 'Skipped',
                         {executedAt} = clock_timestamp(),
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
-                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = clock_timestamp(),
                         {mapping.ChangedAt} = GREATEST(clock_timestamp(), {mapping.ChangedAt} + INTERVAL '1 microsecond')
@@ -2336,7 +2338,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     SET {mapping.Status} = 'Skipped',
                         {executedAt} = {sqliteDateTimeOffsetNow},
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
-                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = {sqliteDateTimeOffsetNow},
                         {mapping.ChangedAt} = {sqliteChangedAtNow}
@@ -2357,7 +2359,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                     SET {mapping.Status} = 'Skipped',
                         {executedAt} = TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
                         {mapping.Lease.State} = CASE WHEN {mapping.Lease.State} = {activeState} THEN @endLeaseState ELSE {mapping.Lease.State} END,
-                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN 0 ELSE {mapping.Lease.TakeoverCount} END,
+                        {mapping.Lease.TakeoverCount} = CASE WHEN {mapping.Lease.State} = {activeState} THEN {endedTakeoverCount} ELSE {mapping.Lease.TakeoverCount} END,
                         {skippedReason} = @reason,
                         {mapping.UpdatedAt} = TODATETIMEOFFSET(SYSUTCDATETIME(), 0),
                         {mapping.ChangedAt} = CASE WHEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) > SYSUTCDATETIME()
@@ -2514,7 +2516,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
                         .SetProperty(
                             x => x.EligibleAt,
-                            x => x.WorkflowId != null ? (DateTimeOffset?)joinNow : x.EligibleAt
+                            x => x.WorkflowId != null ? x.EligibleAt ?? joinNow : x.EligibleAt
                         )
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
@@ -3659,6 +3661,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.ExecutedAt, deadNodeNow)
                                     .SetProperty(x => x.UpdatedAt, deadNodeNow),
@@ -3692,6 +3695,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     setter
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                         .EndLease(RowLeaseState.Revoked)
                                         .SetProperty(x => x.ExecutedAt, deadNodeNow)
                                         .SetProperty(x => x.UpdatedAt, deadNodeNow),

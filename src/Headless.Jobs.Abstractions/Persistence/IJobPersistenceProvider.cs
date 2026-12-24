@@ -627,8 +627,9 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </param>
     /// <param name="cancellationToken">Token that aborts the batch.</param>
     /// <returns>
-    /// The ids of <paramref name="rows"/> that passed the fence and were stamped, in no guaranteed order. Empty when
-    /// none survived.
+    /// The ids of <paramref name="rows"/> that passed the fence, in no guaranteed order. Empty when none survived. A
+    /// replayed end (a terminal status, <c>Idle</c>, or a lock release from the generation that already ended the
+    /// claim that way) is included, and writes nothing.
     /// </returns>
     /// <remarks>
     /// This is also the claim-to-start recheck. When <paramref name="functionContext"/> carries an
@@ -1232,7 +1233,8 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     /// </param>
     /// <param name="cancellationToken">Token that aborts the batch.</param>
     /// <returns>
-    /// The ids of <paramref name="rows"/> that passed the fence and were stamped, in no guaranteed order.
+    /// The ids of <paramref name="rows"/> that passed the fence, in no guaranteed order. A replayed end is included and
+    /// writes nothing, as in <see cref="UpdateTimeJobsWithUnifiedContextAsync"/>.
     /// </returns>
     /// <remarks>
     /// The cron mirror of <see cref="UpdateTimeJobsWithUnifiedContextAsync"/>, including the claim-owner fence and the

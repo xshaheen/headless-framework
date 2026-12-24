@@ -1528,7 +1528,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             cancellationToken: ct
         );
 
-        var backend = new _ChainReclaimBackend(fixture, deadHost, liveHost);
+        var backend = new ChainReclaimBackend<TFixture>(fixture, deadHost, liveHost);
         await (
             deadNode
                 ? JobsChainReclaimScenarios.DeadNodeChildRunsOnAnotherNodeAsync(backend, ct)
@@ -1565,7 +1565,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
 
         await JobsChainReclaimScenarios.RootEndedOutsideExecutorSettlesUntimedChildrenAsync(
-            new _ChainReclaimBackend(fixture, deadHost, liveHost),
+            new ChainReclaimBackend<TFixture>(fixture, deadHost, liveHost),
             path,
             policy,
             ct
@@ -1600,7 +1600,7 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
         );
 
         await JobsChainReclaimScenarios.StrandedUntimedChildrenSettleWhileOwnerStaysAliveAsync(
-            new _ChainReclaimBackend(fixture, deadHost, liveHost),
+            new ChainReclaimBackend<TFixture>(fixture, deadHost, liveHost),
             leasePath,
             parentStatus,
             ct
@@ -1762,33 +1762,6 @@ public abstract class JobsChainConformanceTests<TFixture>(TFixture fixture) : Te
             if (command.Transaction is not null)
             {
                 Interlocked.Increment(ref _commandsWithTransaction);
-            }
-        }
-    }
-
-    // Two hosts on one database are two nodes. A lease is judged on the database clock, so a lapse rewrites the
-    // stored deadline into the past instead of moving an application clock.
-    private sealed class _ChainReclaimBackend(TFixture fixture, StartedJobsHost deadHost, StartedJobsHost liveHost)
-        : IChainReclaimScenarioBackend
-    {
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> DeadNode { get; } = deadHost.Persistence;
-
-        public IJobPersistenceProvider<TimeJobEntity, CronJobEntity> LiveNode { get; } = liveHost.Persistence;
-
-        public async Task LapseLeasesAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
-        {
-            foreach (var id in ids)
-            {
-                var lease = (await LiveNode.GetTimeJobByIdAsync(id, cancellationToken))!.Lease;
-                await fixture.OverwriteLeaseAsync(
-                    fixture.QualifiedTimeJobsTable,
-                    id,
-                    lease with
-                    {
-                        ExpiresAt = lease.ExpiresAt!.Value.AddHours(-1),
-                    },
-                    cancellationToken
-                );
             }
         }
     }

@@ -266,7 +266,10 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                                 parentTerminalAt.UtcDateTime,
                                 TimeSpan.FromTicks(reservedTimeoutTicks)
                             );
-                            if (now.UtcDateTime >= strandedDueUtc)
+                            // A reply already held is judged by when it arrived, so a later send cannot close a wait
+                            // whose reply came in time.
+                            var arrivedAt = existing.PayloadDigest is null ? now : existing.ReceivedAt;
+                            if (arrivedAt is { } arrived && arrived.UtcDateTime >= strandedDueUtc)
                             {
                                 var strandedChanged = new List<Guid>();
                                 var strandedWake = _TimeoutArmedWaitLocked(
