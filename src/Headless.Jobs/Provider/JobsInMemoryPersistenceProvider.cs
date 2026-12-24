@@ -3591,8 +3591,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // The reveal is the write readers see, so it carries its own marker: the barrier's marker stamped a row
             // that is now replaced, and a change read that already passed it must still see the revealed row.
             node.ChangedAt = _NextChangeMarker();
-            _TryUpdateTimeJob(node.Id, node, barriers[index]);
-            _SyncReconcileCandidate(node);
+            var stored = _CloneTicker(node);
+            _TryUpdateTimeJob(node.Id, stored, barriers[index]);
+            _SyncReconcileCandidate(stored);
         }
 
         return flattened.Count;
@@ -3821,8 +3822,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
             var replacesWork = _ReplacesWork(existing, job);
             _KeepStoredStateAndRelease(job, existing, now);
+            var stored = _CloneTicker(job);
 
-            if (_TryUpdateTimeJob(job.Id, job, existing))
+            if (_TryUpdateTimeJob(job.Id, stored, existing))
             {
                 if (replacesWork)
                 {
@@ -3832,6 +3834,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                     }
                 }
 
+                _SyncReconcileCandidate(stored);
                 break;
             }
 
@@ -3840,8 +3843,6 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 throw TimeJobEditGuard.Refused();
             }
         }
-
-        _SyncReconcileCandidate(job);
 
         if (existing.ParentId != job.ParentId)
         {

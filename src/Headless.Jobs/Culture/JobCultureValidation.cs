@@ -10,6 +10,37 @@ namespace Headless.Jobs;
 /// </summary>
 internal static partial class JobCultureValidation
 {
+    private static readonly AsyncLocal<bool> _PreserveStoredCulture = new();
+
+    internal static bool IsPreservingStoredCulture => _PreserveStoredCulture.Value;
+
+    /// <summary>
+    /// Preserves an existing row's exact <see cref="BaseJobEntity.Culture"/> and
+    /// <see cref="BaseJobEntity.UICulture"/> pair (including <see langword="null"/> and single-slot values)
+    /// across the schedule pipeline without capturing ambient culture or expanding a single slot.
+    /// </summary>
+    [MustDisposeResource]
+    internal static IDisposable PreserveStoredCultureScope()
+    {
+        var previous = _PreserveStoredCulture.Value;
+        _PreserveStoredCulture.Value = true;
+
+        return DisposableFactory.Create(previous, static prior => _PreserveStoredCulture.Value = prior);
+    }
+
+    internal static void ValidateFinalTags(BaseJobEntity entity)
+    {
+        if (entity.Culture is not null)
+        {
+            entity.Culture = ValidateExplicitTag(entity.Culture, nameof(BaseJobEntity.Culture));
+        }
+
+        if (entity.UICulture is not null)
+        {
+            entity.UICulture = ValidateExplicitTag(entity.UICulture, nameof(BaseJobEntity.UICulture));
+        }
+    }
+
     internal static (string? Culture, string? UICulture) ResolveForSchedule(
         string? explicitCulture,
         string? explicitUICulture,

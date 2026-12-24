@@ -241,6 +241,41 @@ public sealed class JobsModuleTimeJobCommandsTests : TestBase
         node.Published.For(copyId).Should().NotBeEmpty();
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(null, "ar-EG")]
+    [InlineData("fr-FR", null)]
+    [InlineData("fr-FR", "ar-EG")]
+    public async Task should_preserve_absent_and_partial_culture_pairs_when_duplicating_under_ambient_culture(
+        string? sourceCulture,
+        string? sourceUICulture
+    )
+    {
+        // given
+        await using var node = JobsModuleNode.Create(_time);
+        var source = JobsModuleNode.FailedJob(_time.GetUtcNow());
+        source.Culture = sourceCulture;
+        source.UICulture = sourceUICulture;
+        await node.Store.AddTimeJobsAsync([source], AbortToken);
+
+        // when
+        DashboardCommandResult result;
+        using (CultureHelper.Use("de-DE", "ja-JP"))
+        {
+            result = await node.Module.ExecuteAsync(
+                _Request("jobs.duplicate", source.Id, "executionTime", "2026-11-05T13:00:00Z"),
+                AbortToken
+            );
+        }
+
+        // then
+        result.Refusal.Should().BeNull();
+        var copyId = Guid.Parse(result.Rows.Should().ContainSingle().Subject.Created!.Id);
+        var copy = (await node.Store.GetTimeJobByIdAsync(copyId, AbortToken))!;
+        copy.Culture.Should().Be(sourceCulture);
+        copy.UICulture.Should().Be(sourceUICulture);
+    }
+
     [Fact]
     public async Task should_duplicate_a_job_to_run_now_when_no_execution_time_is_given()
     {

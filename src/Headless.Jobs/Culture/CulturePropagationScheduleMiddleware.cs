@@ -29,10 +29,21 @@ public sealed class CulturePropagationScheduleMiddleware(SchedulerOptionsBuilder
         Argument.IsNotNull(next);
 
         var job = context.Job;
-        var captureAmbient = job is not CronJobEntity && _schedulerOptions.PropagateCulture && !job.IsSystemJob;
-        var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(job.Culture, job.UICulture, captureAmbient);
-        job.Culture = culture;
-        job.UICulture = uiCulture;
+        if (JobCultureValidation.IsPreservingStoredCulture)
+        {
+            JobCultureValidation.ValidateFinalTags(job);
+        }
+        else
+        {
+            var captureAmbient = job is not CronJobEntity && _schedulerOptions.PropagateCulture && !job.IsSystemJob;
+            var (culture, uiCulture) = JobCultureValidation.ResolveForSchedule(
+                job.Culture,
+                job.UICulture,
+                captureAmbient
+            );
+            job.Culture = culture;
+            job.UICulture = uiCulture;
+        }
 
         await next(cancellationToken).ConfigureAwait(false);
     }
