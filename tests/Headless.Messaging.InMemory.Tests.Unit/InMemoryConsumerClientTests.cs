@@ -805,6 +805,45 @@ public sealed class InMemoryConsumerClientTests : TestBase
     }
 
     [Fact]
+    public async Task should_wait_for_a_handler_started_but_not_yet_tracked_before_disposing()
+    {
+        // given a concurrent handler that runs while the listening loop has not reached the call that tracks it
+        var client = new InMemoryConsumerClient(_queue, "untracked-group", 2, redeliveryClock: new FakeTimeProvider());
+        await client.SubscribeAsync(["untracked-messageName"], AbortToken);
+
+        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.OnMessageCallback = async (_, _) =>
+        {
+            handlerStarted.TrySetResult();
+            await releaseHandler.Task.Bounded();
+        };
+        var loopHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseLoop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.HandlerStartedHookForTest = () =>
+        {
+            loopHeld.TrySetResult();
+            return releaseLoop.Task.Bounded();
+        };
+
+        using var cts = new CancellationTokenSource();
+        _StartListening(client, cts.Token);
+        _queue.SendBus(_CreateTestMessage("msg-1", "untracked-messageName"));
+        await Task.WhenAll(handlerStarted.Task, loopHeld.Task).Bounded();
+
+        // when the client is disposed inside that gap
+        var disposing = client.DisposeAsync().AsTask();
+        var completedInsideTheGap = disposing.IsCompleted;
+        releaseLoop.SetResult();
+        releaseHandler.SetResult();
+        await disposing.Bounded();
+        await cts.CancelAsync();
+
+        // then
+        completedInsideTheGap.Should().BeFalse("disposal must wait for a handler that is running but not yet tracked");
+    }
+
+    [Fact]
     public async Task should_keep_the_handler_outcome_when_it_outlives_the_shutdown_drain()
     {
         // given a concurrent handler that finishes, with a fault of its own, only after the drain gave up on it

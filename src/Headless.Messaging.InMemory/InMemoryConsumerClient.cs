@@ -50,6 +50,9 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     // its callback starts.
     private Delivery? _deliveryAwaitingStart;
 
+    // Holds the listening loop between starting a concurrent handler and tracking it.
+    internal Func<Task>? HandlerStartedHookForTest { get; set; }
+
     /// <summary>
     /// Initializes a new instance of the InMemoryConsumerClient class.
     /// </summary>
@@ -288,6 +291,11 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
                         CancellationToken.None // Ensure semaphore release even if cancellation is requested during handler execution
                     );
                     handlerOwnsDelivery = true;
+
+                    if (HandlerStartedHookForTest is { } handlerStarted)
+                    {
+                        await handlerStarted().ConfigureAwait(false);
+                    }
 
                     // Tracked so shutdown waits for the handler before it disposes the semaphore the handler releases.
                     _inFlightHandlers.Track(handler);
