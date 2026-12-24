@@ -143,11 +143,13 @@ public static class HeadlessExceptionExtensions
                 count++;
             }
 
-            if (count >= max)
+            var omitted = e.InnerExceptions.Count - count;
+
+            if (omitted > 0)
             {
                 sb.Append(Environment.NewLine);
                 sb.Append("... and ");
-                sb.Append(e.InnerExceptions.Count - max);
+                sb.Append(omitted);
                 sb.Append(" more");
             }
 
