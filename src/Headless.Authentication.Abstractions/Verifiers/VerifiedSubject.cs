@@ -85,7 +85,7 @@ public sealed record VerifiedSubject
             }
             else if (category == AuthenticationFactorCategory.None)
             {
-                (distinctCustomMethods ??= new HashSet<string>(StringComparer.Ordinal)).Add(proof.Method);
+                (distinctCustomMethods ??= [with(StringComparer.Ordinal)]).Add(proof.Method);
             }
         }
 

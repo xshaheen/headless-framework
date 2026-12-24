@@ -33,8 +33,6 @@ public sealed class CloudflareIpRanges
     {
         Argument.IsNotNull(address);
 
-        // Unwrapping also keeps a mapped address away from IPNetwork.Contains on .NET 10, which can report it inside
-        // an unrelated IPv6 network (2400:cb00::/32 "contains" ::ffff:0:0), so a spoofable IPv4 peer would pass.
         if (address.IsIPv4MappedToIPv6)
         {
             address = address.MapToIPv4();

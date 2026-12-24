@@ -11,13 +11,7 @@ namespace Headless.Messaging;
 /// </summary>
 internal sealed class MessageLanePolicy
 {
-    public static MessageLanePolicy Empty { get; } =
-        new(
-            FrozenDictionary<Type, MessageLane>.Empty,
-            FrozenDictionary<string, MessageLaneRestriction>.Empty,
-            FrozenDictionary<string, MessageLaneRestriction>.Empty,
-            []
-        );
+    public static MessageLanePolicy Empty { get; } = new([], [], [], []);
 
     private readonly FrozenDictionary<Type, MessageLane> _allowedLaneByType;
     private readonly FrozenDictionary<string, MessageLaneRestriction> _excludedBusNames;

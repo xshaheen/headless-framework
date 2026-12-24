@@ -9,4 +9,7 @@
     <ProjectReference Include="..\Headless.Caching\Headless.Caching.csproj" />
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Headless.Primitives\Internal\InvariantConvert.cs" Link="Internal\InvariantConvert.cs" />
+  </ItemGroup>
 </Project>

@@ -2,6 +2,7 @@
 
 using Headless.Sms;
 using Headless.Sms.Twilio;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
@@ -9,7 +10,7 @@ using Microsoft.Extensions.Options;
 
 namespace Tests;
 
-public sealed class TwilioSetupTests
+public sealed class TwilioSetupTests : TestBase
 {
     private const string _ValidSid = "AC0000000000000000000000000000000";
     private const string _ValidMessagingServiceSid = "MG0123456789abcdef0123456789abcdef";
@@ -307,7 +308,7 @@ public sealed class TwilioSetupTests
     }
 
     [Fact]
-    public void should_name_configuration_key_when_twilio_bound_from_section_with_invalid_from()
+    public async Task should_name_configuration_key_when_twilio_bound_from_section_with_invalid_from()
     {
         // given
         var configuration = _Config(
@@ -319,14 +320,14 @@ public sealed class TwilioSetupTests
         using var provider = _BuildProvider(setup => setup.UseTwilio(configuration.GetSection("Sms:Twilio")));
 
         // when
-        var act = () => provider.GetRequiredService<IStartupValidator>().Validate();
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        act.Should().Throw<OptionsValidationException>().WithMessage("*Sms:Twilio:From*");
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("*Sms:Twilio:From*");
     }
 
     [Fact]
-    public void should_name_distinct_configuration_keys_for_named_twilio_instances()
+    public async Task should_name_distinct_configuration_keys_for_named_twilio_instances()
     {
         // given
         var configuration = _Config(
@@ -345,18 +346,17 @@ public sealed class TwilioSetupTests
         );
 
         // when
-        var act = () => provider.GetRequiredService<IStartupValidator>().Validate();
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        act.Should()
-            .Throw<OptionsValidationException>()
+        (await act.Should().ThrowAsync<OptionsValidationException>())
             .WithMessage("*Sms:Fallback:From*")
             .Which.Message.Should()
             .NotContain("Sms:Primary");
     }
 
     [Fact]
-    public void should_keep_type_and_property_name_when_twilio_configured_only_by_delegate()
+    public async Task should_keep_type_and_property_name_when_twilio_configured_only_by_delegate()
     {
         // given
         using var provider = _BuildProvider(setup =>
@@ -369,10 +369,10 @@ public sealed class TwilioSetupTests
         );
 
         // when
-        var act = () => provider.GetRequiredService<IStartupValidator>().Validate();
+        var act = () => provider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
 
         // then
-        act.Should().Throw<OptionsValidationException>().WithMessage("*TwilioSmsOptions.From*");
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage("*TwilioSmsOptions.From*");
     }
 
     private static void _ValidateOptions(Action<TwilioSmsOptions> configure)

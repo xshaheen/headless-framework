@@ -34,7 +34,7 @@ internal sealed class MessageObservationStore(TimeProvider? timeProvider = null)
     private readonly Lock _waitersLock = new();
 
     private readonly Lock _publishedArrivalsLock = new();
-    private readonly Dictionary<string, PublishedArrival> _publishedArrivals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PublishedArrival> _publishedArrivals = [with(StringComparer.Ordinal)];
 
     private long _generation;
 

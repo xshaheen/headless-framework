@@ -169,17 +169,11 @@ public static class SqlAutonomousTransaction
         }
         // SqlClient reports a command it cancelled mid-flight as a provider error ("Operation cancelled by user", "the
         // batch is aborted"); surface the cancellation the caller asked for. A commit fault keeps its own type, because
-        // that commit may have landed and a cancellation would tell the caller it did not. The inner exception is the
-        // driver's own fault, not a wrapper around it such as EF's DbUpdateException, so a caller reads the provider's
-        // error from InnerException whatever the body wrapped it in.
+        // that commit may have landed and a cancellation would tell the caller it did not.
         catch (Exception ex)
-            when (cancellationToken.IsCancellationRequested
-                && ex is not OperationCanceledException
-                && current is { CommitStarted: false }
-                && RelationalFaults.FindDatabaseException(ex) is { } databaseException
-            )
+            when (current is { CommitStarted: false } && SqlCancellation.IsCancellation(ex, cancellationToken))
         {
-            throw new OperationCanceledException(databaseException.Message, databaseException, cancellationToken);
+            throw SqlCancellation.ToOperationCanceled(ex, cancellationToken);
         }
     }
 

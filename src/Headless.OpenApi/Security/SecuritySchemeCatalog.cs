@@ -72,7 +72,7 @@ internal sealed class SecuritySchemeCatalog
 
             if (names is not null)
             {
-                (byHandler ??= new(StringComparer.Ordinal))[scheme.Name] = names;
+                (byHandler ??= [with(StringComparer.Ordinal)])[scheme.Name] = names;
             }
         }
 

@@ -1421,7 +1421,7 @@ internal class S3BlobStorage(
 
     private static bool _IsDirectory(BlobInfo file)
     {
-        return file.Size is 0 && file.BlobKey.EndsWith('/');
+        return file.Size is 0 && file.BlobKey.EndsWith('/', StringComparison.Ordinal);
     }
 
     #endregion

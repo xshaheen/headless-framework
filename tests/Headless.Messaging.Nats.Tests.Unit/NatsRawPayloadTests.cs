@@ -257,9 +257,9 @@ public sealed class NatsRawPayloadTests : TestBase
             rawPayload: raw
         );
 
-    private static Dictionary<string, string?> _EmptyHeaders() => new(StringComparer.Ordinal);
+    private static Dictionary<string, string?> _EmptyHeaders() => [with(StringComparer.Ordinal)];
 
-    private static HashSet<string> _NoShards() => new(StringComparer.Ordinal);
+    private static HashSet<string> _NoShards() => [with(StringComparer.Ordinal)];
 
     private static INatsJSMsg<ReadOnlyMemory<byte>> _JetStreamMsgWithoutMetadata(string subject)
     {

@@ -71,7 +71,7 @@ public sealed class JwtTokenOptions
 
     /// <summary>Optional per-account-type access token lifetime overrides keyed by account type.</summary>
     public Dictionary<string, TimeSpan> AccountTypeAccessTokenLifetimes { get; set; } =
-        new(StringComparer.OrdinalIgnoreCase);
+    [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// Controls whether the <c>nbf</c> (Not Before) claim is emitted on issued JWTs. When <see langword="null"/>

@@ -48,7 +48,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -215,7 +215,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <Nullable>enable</Nullable>
                 <GenerateDocumentationFile>true</GenerateDocumentationFile>
                 <IncludeInternalConfigurationSchemaAttribute>true</IncludeInternalConfigurationSchemaAttribute>
@@ -358,7 +358,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <Nullable>enable</Nullable>
               </PropertyGroup>
               <Import Project="{pkg1Targets}" />
@@ -478,7 +478,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -571,8 +571,8 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         Directory.CreateDirectory(Path.Combine(pkg1Root, "buildTransitive"));
         Directory.CreateDirectory(Path.Combine(pkg2Root, "buildTransitive"));
 
-        var pkg1Targets = Path.Combine(pkg1Root, "buildTransitive", "Headless.Net9Pkg.targets");
-        var pkg2Targets = Path.Combine(pkg2Root, "buildTransitive", "Headless.Net10Pkg.targets");
+        var pkg1Targets = Path.Combine(pkg1Root, "buildTransitive", "Headless.Net10Pkg.targets");
+        var pkg2Targets = Path.Combine(pkg2Root, "buildTransitive", "Headless.Net11Pkg.targets");
         File.Copy(packageTargetsTemplate, pkg1Targets);
         File.Copy(packageTargetsTemplate, pkg2Targets);
 
@@ -586,7 +586,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
                 "Headless": {
                   "type": "object",
                   "properties": {
-                    "Net9Only": {
+                    "Net10Only": {
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
@@ -611,7 +611,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
                 "Headless": {
                   "type": "object",
                   "properties": {
-                    "Net10Only": {
+                    "Net11Only": {
                       "type": "object",
                       "additionalProperties": false,
                       "properties": {
@@ -635,11 +635,11 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
+                <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
                 <Nullable>enable</Nullable>
               </PropertyGroup>
-              <Import Project="{pkg1Targets}" Condition="'$(TargetFramework)' == 'net9.0'" />
-              <Import Project="{pkg2Targets}" Condition="'$(TargetFramework)' == 'net10.0'" />
+              <Import Project="{pkg1Targets}" Condition="'$(TargetFramework)' == 'net10.0'" />
+              <Import Project="{pkg2Targets}" Condition="'$(TargetFramework)' == 'net11.0'" />
             </Project>
             """,
             TestContext.Current.CancellationToken
@@ -664,8 +664,8 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
         using (var doc = JsonDocument.Parse(mergedJson))
         {
             var headless = doc.RootElement.GetProperty("properties").GetProperty("Headless").GetProperty("properties");
-            headless.TryGetProperty("Net9Only", out _).Should().BeTrue("net9.0 conditional segment must survive");
             headless.TryGetProperty("Net10Only", out _).Should().BeTrue("net10.0 conditional segment must survive");
+            headless.TryGetProperty("Net11Only", out _).Should().BeTrue("net11.0 conditional segment must survive");
         }
 
         var schema = await JsonSchema.FromJsonAsync(mergedJson, TestContext.Current.CancellationToken);
@@ -674,8 +674,8 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
                 """
                 {
                   "Headless": {
-                    "Net9Only": { "Endpoint": "https://a.test" },
-                    "Net10Only": { "Port": 2525 }
+                    "Net10Only": { "Endpoint": "https://a.test" },
+                    "Net11Only": { "Port": 2525 }
                   }
                 }
                 """
@@ -683,16 +683,16 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             .Should()
             .BeEmpty();
 
-        // Dropping the net9.0 conditional schema import without cleaning obj/ must evict Net9Only from the merged schema.
+        // Dropping the net10.0 conditional schema import without cleaning obj/ must evict Net10Only from the merged schema.
         await File.WriteAllTextAsync(
             consumerCsproj,
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFrameworks>net9.0;net10.0</TargetFrameworks>
+                <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
                 <Nullable>enable</Nullable>
               </PropertyGroup>
-              <Import Project="{pkg2Targets}" Condition="'$(TargetFramework)' == 'net10.0'" />
+              <Import Project="{pkg2Targets}" Condition="'$(TargetFramework)' == 'net11.0'" />
             </Project>
             """,
             TestContext.Current.CancellationToken
@@ -712,8 +712,8 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
                 .RootElement.GetProperty("properties")
                 .GetProperty("Headless")
                 .GetProperty("properties");
-            headless.TryGetProperty("Net9Only", out _).Should().BeFalse("removed net9.0 segment must be pruned");
-            headless.TryGetProperty("Net10Only", out _).Should().BeTrue("remaining net10.0 segment must stay");
+            headless.TryGetProperty("Net10Only", out _).Should().BeFalse("removed net10.0 segment must be pruned");
+            headless.TryGetProperty("Net11Only", out _).Should().BeTrue("remaining net11.0 segment must stay");
         }
     }
 
@@ -737,7 +737,7 @@ public sealed class ConfigurationSchemaMsBuildTests : IDisposable
             $"""
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
+                <TargetFramework>net11.0</TargetFramework>
                 <Nullable>enable</Nullable>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <ConfigurationSchemaGeneratorProjectPath>{generatorProjectPath}</ConfigurationSchemaGeneratorProjectPath>

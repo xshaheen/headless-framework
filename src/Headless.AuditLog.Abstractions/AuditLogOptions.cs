@@ -28,7 +28,7 @@ public sealed class AuditLogOptions
     /// JSON property names to protect in <see cref="AuditLogWriteRequest.Data"/> at any depth, including inside
     /// arrays. Matches whole names ignoring case. Empty by default, leaving explicit payloads unchanged.
     /// </summary>
-    public HashSet<string> SensitiveDataKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> SensitiveDataKeys { get; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// Called when the effective strategy is <see cref="SensitiveDataStrategy.Transform"/>.
@@ -59,18 +59,18 @@ public sealed class AuditLogOptions
     /// Consumers can add, remove, or clear entries to match their model.
     /// </summary>
     public HashSet<string> DefaultExcludedProperties { get; } =
-        new(StringComparer.Ordinal)
-        {
-            "ConcurrencyStamp",
-            "CreatedAt",
-            "UpdatedAt",
-            "DeletedAt",
-            "RestoredAt",
-            "CreatedById",
-            "UpdatedById",
-            "DeletedById",
-            "RestoredById",
-        };
+    [
+        with(StringComparer.Ordinal),
+        "ConcurrencyStamp",
+        "CreatedAt",
+        "UpdatedAt",
+        "DeletedAt",
+        "RestoredAt",
+        "CreatedById",
+        "UpdatedById",
+        "DeletedById",
+        "RestoredById",
+    ];
 
     /// <summary>
     /// Strategy applied when audit capture (<c>IAuditChangeCapture.CaptureChanges</c>) throws,

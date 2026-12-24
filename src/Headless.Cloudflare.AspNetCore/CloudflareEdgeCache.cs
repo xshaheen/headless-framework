@@ -168,7 +168,7 @@ internal static class CloudflareEdgeCache
 internal sealed class CacheTagSet : IEnumerable<string>
 {
     private readonly List<string> _tags = [];
-    private readonly HashSet<string> _seen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _seen = [with(StringComparer.OrdinalIgnoreCase)];
 
     public CacheTagSet(IEnumerable<string> tags) => AddRange(tags);
 

@@ -21,7 +21,7 @@ When a host uses ASP.NET Core Identity (`AddIdentityCore<TUser>()` and optionall
 
 | Responsibility | Owner |
 | --- | --- |
-| User aggregate in app `DbContext`, password hashing/rehash, password validators, lockout counters, external login links (`AspNetUserLogins`), .NET 10 WebAuthn passkeys | **ASP.NET Core Identity** (`AddIdentityCore<TUser>()`, bridged via `AddIdentityVerifiers<TUser>()`) |
+| User aggregate in app `DbContext`, password hashing/rehash, password validators, lockout counters, external login links (`AspNetUserLogins`), WebAuthn passkeys | **ASP.NET Core Identity** (`AddIdentityCore<TUser>()`, bridged via `AddIdentityVerifiers<TUser>()`) |
 | OTP / magic-link / invitation / contact challenges, encrypted TOTP & recovery codes, rotating sessions, JWT/JWKS, impersonation, step-up gates, refresh cookies, same-origin CSRF | **`Headless.Authentication.*`** (`AddChallenges`, `AddTotp`, `AddSessions`, `AddJwtTokens`, `AddAspNetCore`, `AddRefreshTokenCookie`, `AddSameOriginGuard`) |
 
 ### Where Headless fits with OAuth 2.0 and OIDC
@@ -466,7 +466,7 @@ Overloads: `UseSqlServer()`, `UseSqlServer(string connectionString)`, `UseSqlSer
 
 ## Headless.Authentication.Identity
 
-ASP.NET Core Identity credential verifiers: `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>` (with atomic replay protection), and `ICredentialVerifier<PasskeyCredential>` (.NET 10 WebAuthn assertions).
+ASP.NET Core Identity credential verifiers: `ICredentialVerifier<PasswordCredential>`, `ICredentialVerifier<TotpCredential>` (with atomic replay protection), and `ICredentialVerifier<PasskeyCredential>` (WebAuthn assertions).
 
 ### Setup
 

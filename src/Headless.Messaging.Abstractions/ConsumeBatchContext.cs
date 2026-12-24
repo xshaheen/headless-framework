@@ -146,7 +146,7 @@ public abstract class ConsumeBatchContext
                 );
             }
 
-            _failures ??= new Dictionary<ConsumeContext, Exception>(ReferenceEqualityComparer.Instance);
+            _failures ??= [with(ReferenceEqualityComparer.Instance)];
 
             if (!_failures.TryAdd(message, exception))
             {

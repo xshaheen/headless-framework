@@ -85,7 +85,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
         {
             if (
                 Armed
-                && command.CommandText.StartsWith("UPDATE", StringComparison.Ordinal)
+                && SqlStatementKind.IsUpdate(command.CommandText)
                 && Contexts.Add(eventData.Context!.ContextId)
                 && Contexts.Count == 1
             )

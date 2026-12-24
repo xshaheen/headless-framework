@@ -840,6 +840,7 @@ public sealed class GeneratedSourceCompilationTests : TestBase
         // when
         CSharpGeneratorDriver
             .Create(new PrimitiveGenerator())
+            .WithUpdatedParseOptions(GeneratorCompilation.ParseOptions)
             .WithUpdatedAnalyzerConfigOptions(new TestHelpers.JsonPropertyOptionsProvider(property))
             .RunGeneratorsAndUpdateCompilation(compilation, out var output, out _, AbortToken);
 

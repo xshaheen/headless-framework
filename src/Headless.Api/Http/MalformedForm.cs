@@ -34,10 +34,12 @@ internal static class MalformedForm
     /// because it could not parse it.
     /// </summary>
     public static bool Is([NotNullWhen(true)] Exception? exception, HttpRequest request) =>
-        request.HasFormContentType
-        && exception?.GetType() == typeof(InvalidDataException)
+        exception?.GetType() == typeof(InvalidDataException)
         // FormFeature lives in Microsoft.AspNetCore.Http; FormReader, FormPipeReader, and MultipartReader in
         // Microsoft.AspNetCore.WebUtilities.
         && exception.Source is "Microsoft.AspNetCore.Http" or "Microsoft.AspNetCore.WebUtilities"
-        && !FormLimitExceeded.Is(exception);
+        && !FormLimitExceeded.Is(exception)
+        // Last, because ASP.NET Core throws from HasFormContentType when the request failed its cross-site or antiforgery
+        // check, and the error of such a request is never the form reader's.
+        && request.HasFormContentType;
 }

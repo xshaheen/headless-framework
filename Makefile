@@ -64,7 +64,7 @@ SEQUENCES_DASHBOARD_DIR ?= src/Headless.Sequences.Dashboard/wwwroot
 NOTIFICATIONS_DASHBOARD_DIR ?= src/Headless.Notifications.Dashboard/wwwroot
 MESSAGING_COMPATIBILITY_DIR ?= tests/Headless.Messaging.PackageReference.Tests.Unit/Probes/Compatibility
 CONFIGURATION ?= Release
-TARGET_FRAMEWORK ?= net10.0
+TARGET_FRAMEWORK ?= net11.0
 ARTIFACTS_DIR ?= artifacts
 PACKAGES_DIR ?= $(ARTIFACTS_DIR)/packages-results
 PACK_LOG_DIR ?= $(ARTIFACTS_DIR)/pack-logs
@@ -191,11 +191,17 @@ TEST_MAX_PARALLEL ?= $(if $(_BUILD_CPUS_BUDGET),2,3)
 # and 92 s at 8 parallel modules on a 14-core machine. TEST_MAX_PARALLEL stays at 3 for integration
 # modules (2 under BUILD_CPUS), which each start containers, and for CI's smaller runners.
 UNIT_TEST_MAX_PARALLEL ?= $(if $(_BUILD_CPUS_BUDGET),$(_BUILD_CPUS_BUDGET),6)
+# A run of several modules ends by merging their TRX files into one more, merged/merged-<guid>.trx. Every reader here works
+# per module and would count each result twice, so the merge is off.
+PER_MODULE_RESULTS_ARGS = --no-artifact-post-processing
 # Per test module. The affected test stages pass it too (unless TEST_ARGS already carries a --timeout); the longest
 # module in recent proof runs took about 7 min under load. It only cancels the session's token, so a test blocked
 # where it never observes cancellation runs past it: a broker suite was still running 7 min into a 4m --timeout.
 TEST_TIMEOUT ?= 15m
-AFFECTED_TIMEOUT_ARGS = $(if $(findstring --timeout,$(TEST_ARGS)),,--timeout $(TEST_TIMEOUT))
+# After `--`, dotnet test hands --timeout to each test application. Before it, the option is one budget for every module
+# of the run: a whole-solution integration run stopped at 15 min with 12 of 81 modules never started. It goes last, so
+# every option before it still reaches dotnet test itself; a TEST_ARGS that already holds a `--` gets no second one.
+AFFECTED_TIMEOUT_ARGS = $(if $(findstring --timeout,$(TEST_ARGS)),,$(if $(filter --,$(TEST_ARGS)),,-- )--timeout $(TEST_TIMEOUT))
 # The hang bound that does hold: the Test SDK's dumps run the test host under a controller process that dumps and kills
 # its whole process tree once no test has progressed for 10 min. The SDK turns them on only in CI, so a local hang,
 # often in an unattended agent run, held its container slot until something outside killed it. Every target that runs
@@ -373,7 +379,7 @@ AFFECTED_UNIT_STAGE = units="$${units:-unit}"; \
 	if [ $$status -ne 0 ]; then $(PROOF) skip --dir "$$run" --name unit-tests --reason "an earlier stage (build or analyzers) failed; fix it first, since the fix re-runs these tests anyway"; \
 	elif [ -s "$$run/$$units.txt" ]; then \
 		$(COVERAGE_ARGS_FN) \
-		$(PROOF) run --dir "$$run" --name unit-tests -- env EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --solution "$$run/$$units.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/unit-tests" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} || status=1; \
+		$(PROOF) run --dir "$$run" --name unit-tests -- env EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --solution "$$run/$$units.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/unit-tests" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} $(AFFECTED_TIMEOUT_ARGS) || status=1; \
 	elif [ -s "$$run/$$units.reused.txt" ]; then $(PROOF) skip --dir "$$run" --name unit-tests --reason "reused: every selected module matched an earlier pass; see the reused modules below"; \
 	else printf '\033[33m[affected]\033[0m %s.txt selects no unit-test project; no unit tests ran.\n' "$$units"; fi;
 # The integration suites start their containers through Docker, so an unreachable daemon fails every fixture only after
@@ -392,7 +398,7 @@ AFFECTED_DOCKER_POSTCHECK = if [ $$status -ne 0 ] && [ "$${docker_count:-0}" -gt
 AFFECTED_INTEGRATION_STAGE = if [ $$status -ne 0 ]; then $(PROOF) skip --dir "$$run" --name integration-tests --reason "an earlier stage (build or analyzers) failed; fix it first, since the fix re-runs these tests anyway"; \
 	elif [ -s "$$run/integration.txt" ]; then \
 		$(COVERAGE_ARGS_FN) \
-		$(PROOF) run --dir "$$run" --name integration-tests -- $(DOTNET) test --solution "$$run/integration.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/integration-tests" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} || status=1; \
+		$(PROOF) run --dir "$$run" --name integration-tests -- $(DOTNET) test --solution "$$run/integration.slnf" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$$run/integration-tests" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $${coverage_args[@]+"$${coverage_args[@]}"} $(AFFECTED_TIMEOUT_ARGS) || status=1; \
 	elif [ -s "$$run/integration.reused.txt" ]; then $(PROOF) skip --dir "$$run" --name integration-tests --reason "reused: every selected module matched an earlier pass; see the reused modules below"; \
 	else printf '\033[33m[affected]\033[0m no integration-test project covers the affected set; nothing ran.\n'; fi;
 # One merged report over whichever suites ran, so the gate reads a line as covered when any test reached it. MTP
@@ -449,7 +455,7 @@ PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 4
+PROOF_GATE_VERSION = 5
 PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
 PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" $${locks:+--lock-files} --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \
@@ -698,7 +704,7 @@ test-failed: ## Re-run only the test projects whose modules failed in the last v
 	filter="$(FAILED_DIR)/failed.slnf"; $(GRAPH) solution-filter --out "$$filter" --solution "$(SOLUTION)" "$${keep[@]}"; \
 	if [ $$stale -eq 1 ]; then $(DOTNET) restore "$$filter" --locked-mode $(SLNF_RESTORE_ARGS) -v:q -nologo; for project in $$projects; do mark_restored "$$project"; done; fi; \
 	$(DOTNET) build "$$filter" --configuration "$(CONFIGURATION)" --no-restore -v:q -nologo /clp:ErrorsOnly $(MSBUILD_PARALLEL_ARGS) $(MSBUILD_ARGS); \
-	EnableTestDumps=$$dumps $(DOTNET) test --solution "$$filter" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(FAILED_DIR)/results" --max-parallel-test-modules $$parallel $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) \
+	EnableTestDumps=$$dumps $(DOTNET) test --solution "$$filter" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(FAILED_DIR)/results" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $$parallel $(TEST_ARGS) $(TEST_FILTER) $(AFFECTED_TIMEOUT_ARGS) \
 		|| { echo "[test-failed] still failing; the failed tests are listed above" >&2; exit 3; }; \
 	echo "[test-failed] every previously failed module passes. Finish with the gate that failed, usually: make verify-affected"
 
@@ -1417,13 +1423,13 @@ format-check: ## Check C# and MSBuild file formatting without writing changes.
 test: build ## Build, then run all tests except the chaos tier. Use TEST_FILTER='--filter-class X' for MTP filters.
 	@mkdir -p "$(TEST_RESULTS_DIR)"
 	@$(WRITE_NO_CHAOS_SOLUTION)
-	$(DOTNET) test --solution "$(NO_CHAOS_SOLUTION)" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
+	$(DOTNET) test --solution "$(NO_CHAOS_SOLUTION)" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 .PHONY: test-fast
 test-fast: ## Run all tests except the chaos tier without restore/build. Requires existing $(CONFIGURATION) build outputs.
 	@mkdir -p "$(TEST_RESULTS_DIR)"
 	@$(WRITE_NO_CHAOS_SOLUTION)
-	$(DOTNET) test --solution "$(NO_CHAOS_SOLUTION)" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
+	$(DOTNET) test --solution "$(NO_CHAOS_SOLUTION)" --configuration "$(CONFIGURATION)" --no-build --no-restore --results-directory "$(TEST_RESULTS_DIR)" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 .PHONY: ci-test
 ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE=false skips coverage; CI_TEST_SOLUTION=<slnf> limits the modules). Requires existing $(CONFIGURATION) build outputs.
@@ -1437,7 +1443,7 @@ ci-test: ## Run prebuilt unit tests with TRX and Cobertura coverage (CI_COVERAGE
 		fi; \
 		coverage_args=(--coverage --coverage-output-format cobertura --coverage-settings "$$coverage_settings"); \
 	fi; \
-	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test $(CI_TEST_SELECTION) --results-directory "$(TEST_RESULTS_DIR)" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) $(CI_REPORT_ARGS) $(CI_TEST_ARGS) $${coverage_args[@]+"$${coverage_args[@]}"}
 
 # Only a pull request narrows the scope, to the changed projects and every transitive dependent plus their
 # tests; pushes, releases, dispatches, and any change the project graph cannot attribute to a project (a
@@ -1484,7 +1490,7 @@ build-messaging-conformance-evidence: ## Restore and build only the messaging co
 test-modules: build ## Run prebuilt unit and integration test DLLs via MTP --test-modules, one run per glob. Override TEST_MODULES (space-separated globs) if needed.
 	@mkdir -p "$(TEST_RESULTS_DIR)"
 	@set -f; status=0; for modules in $(TEST_MODULES); do \
-		$(DOTNET) test --test-modules "$$modules" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) || status=1; \
+		$(DOTNET) test --test-modules "$$modules" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER) || status=1; \
 	done; exit $$status
 
 # ATTACH=true on test-project or a filter target debugs the tests: the module prints its process id and waits for a
@@ -1634,18 +1640,18 @@ test-discipline-baseline: ## Write the lower counts back to eng/test-discipline-
 invariants: check-layering ## Run the repository-level invariants (check-layering); exit 3 on a violation.
 
 .PHONY: test-timeout
-test-timeout: ## Run all tests with an explicit MTP timeout. SDK defaults still provide TRX and dumps.
-	$(MAKE) test TEST_ARGS='$(TEST_ARGS) --timeout $(TEST_TIMEOUT)'
+test-timeout: ## Run all tests with an explicit MTP timeout per test module (TEST_TIMEOUT). SDK defaults still provide TRX and dumps.
+	$(MAKE) test TEST_FILTER='$(TEST_FILTER) $(AFFECTED_TIMEOUT_ARGS)'
 
 .PHONY: test-unit
 test-unit: build ## Run every *.Tests.Unit module in parallel (honors UNIT_TEST_MAX_PARALLEL, default 6).
 	@mkdir -p "$(TEST_RESULTS_DIR)/unit"
-	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --test-modules "$(UNIT_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/unit" --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
+	EnableTestDumps=$(UNIT_TEST_DUMPS) $(DOTNET) test --test-modules "$(UNIT_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/unit" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(UNIT_TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 .PHONY: test-integration
 test-integration: build ## Run every *.Tests.Integration module (honors TEST_MAX_PARALLEL; needs Docker). Lower TEST_MAX_PARALLEL on memory-constrained hosts.
 	@mkdir -p "$(TEST_RESULTS_DIR)/integration"
-	$(DOTNET) test --test-modules "$(INTEGRATION_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/integration" --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
+	$(DOTNET) test --test-modules "$(INTEGRATION_TEST_MODULES)" --root-directory "$(CURDIR)" --results-directory "$(TEST_RESULTS_DIR)/integration" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) $(TEST_ARGS) $(TEST_FILTER)
 
 # The chaos tier is the one place multi-host delivery guarantees meet real faults, so no other target runs it: the
 # affected targets never select a *.Tests.Chaos project to execute, and the whole-solution targets filter it out.
@@ -1684,7 +1690,7 @@ test-messaging-integration: ## Run the messaging integration suites with no retr
 	@status=0; for project in $(MESSAGING_INTEGRATION_PROJECTS); do \
 		printf '\033[36m[integration]\033[0m %s\n' "$$project"; \
 		HEADLESS_CONFORMANCE_EXPORT_DIR="$(abspath $(MESSAGING_INTEGRATION_RESULTS_DIR))/conformance" \
-			$(DOTNET) test --project "$$project" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(MESSAGING_INTEGRATION_RESULTS_DIR)" $(AFFECTED_TIMEOUT_ARGS) $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS) || status=1; \
+			$(DOTNET) test --project "$$project" --configuration "$(CONFIGURATION)" --no-restore --results-directory "$(MESSAGING_INTEGRATION_RESULTS_DIR)" $(TEST_ARGS) $(TEST_FILTER) $(MSBUILD_ARGS) $(AFFECTED_TIMEOUT_ARGS) || status=1; \
 	done; \
 	if [ "$(MESSAGING_INTEGRATION_REPORT)" = "true" ]; then $(MAKE) --no-print-directory messaging-drift-report MESSAGING_DRIFT_REPORT_ROOT="$(MESSAGING_INTEGRATION_RESULTS_DIR)" || status=1; fi; \
 	exit $$status
@@ -1728,7 +1734,7 @@ coverage: tools build ## Collect Cobertura coverage via MTP's in-process coverag
 	@mkdir -p "$(COVERAGE_DIR)" "$(TEST_RESULTS_DIR)"
 	@$(WRITE_NO_CHAOS_SOLUTION)
 	$(DOTNET) test --solution "$(NO_CHAOS_SOLUTION)" --configuration "$(CONFIGURATION)" --no-build \
-		--results-directory "$(TEST_RESULTS_DIR)" --max-parallel-test-modules $(TEST_MAX_PARALLEL) \
+		--results-directory "$(TEST_RESULTS_DIR)" $(PER_MODULE_RESULTS_ARGS) --max-parallel-test-modules $(TEST_MAX_PARALLEL) \
 		$(TEST_ARGS) $(TEST_FILTER) $(COVERAGE_ARGS)
 
 .PHONY: coverage-html

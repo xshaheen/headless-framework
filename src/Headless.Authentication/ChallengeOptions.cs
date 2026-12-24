@@ -41,7 +41,7 @@ public sealed class ChallengeOptions
     /// <summary>
     /// Optional previous pepper keys keyed by key id, kept readable during zero-downtime key rotation.
     /// </summary>
-    public Dictionary<string, string> PreviousPeppers { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> PreviousPeppers { get; set; } = [with(StringComparer.Ordinal)];
 }
 
 internal sealed class ChallengeOptionsValidator : AbstractValidator<ChallengeOptions>

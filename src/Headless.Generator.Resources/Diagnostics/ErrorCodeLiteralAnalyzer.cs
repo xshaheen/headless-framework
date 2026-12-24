@@ -22,15 +22,16 @@ namespace Headless.Generator.Resources.Diagnostics;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
 {
-    private static readonly HashSet<string> _ApiResultCodeMethods = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _ApiResultCodeMethods =
+    [
+        with(StringComparer.Ordinal),
         "Conflict",
         "Forbidden",
         "Unauthorized",
         "PreconditionFailed",
         "TooManyRequests",
         "ServiceUnavailable",
-    };
+    ];
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [DiagnosticDescriptors.RawErrorCodeLiteral, DiagnosticDescriptors.DuplicateWireCode];

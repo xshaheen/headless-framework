@@ -58,7 +58,7 @@ public sealed class UserPermissionGrantProviderTests : TestBase
         var currentUser = _CreateCurrentUser(userId is null ? null : new UserId(userId));
         _grantStore
             .IsGrantedAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<string>(), Arg.Any<string>(), AbortToken)
-            .Returns(new Dictionary<string, PermissionGrantStatus>(StringComparer.Ordinal));
+            .Returns([with(StringComparer.Ordinal)]);
 
         // when
         var result = await _sut.CheckAsync([permission, permission], currentUser, AbortToken);
@@ -128,7 +128,7 @@ public sealed class UserPermissionGrantProviderTests : TestBase
                 userId.ToString(),
                 AbortToken
             )
-            .Returns(new Dictionary<string, PermissionGrantStatus>(StringComparer.Ordinal));
+            .Returns([with(StringComparer.Ordinal)]);
 
         // when
         var result = await _sut.CheckAsync([permission], currentUser, AbortToken);

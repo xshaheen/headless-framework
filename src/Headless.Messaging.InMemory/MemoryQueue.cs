@@ -19,7 +19,7 @@ internal sealed class MemoryQueue(ILogger<MemoryQueue> logger)
 
     // Reply addresses live here rather than on a transport instance, so hosts that share one MemoryQueue also share
     // reply addresses, as processes sharing one broker do.
-    private readonly Dictionary<string, InMemoryReplyListener> _replyListeners = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, InMemoryReplyListener> _replyListeners = [with(StringComparer.Ordinal)];
 
     // A delivery written to a consumer client has no received row until that consumer takes it in, so these counts are
     // the only sign it is still in flight: every delivery handed over, and those no consumer has taken in yet.

@@ -674,9 +674,9 @@ public sealed class OptionsBuilderFluentValidationExtensionsTests
 
         public List<string> Tags { get; set; } = [];
 
-        public Dictionary<string, int> Purposes { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, int> Purposes { get; set; } = [with(StringComparer.Ordinal)];
 
-        public Dictionary<string, string> Keys { get; set; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> Keys { get; set; } = [with(StringComparer.Ordinal)];
     }
 
     private sealed class NestedOptions

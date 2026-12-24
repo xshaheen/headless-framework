@@ -2,6 +2,7 @@
 
 using System.Text.Json;
 using Headless.Cloudflare;
+using Headless.Testing.Tests;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -9,7 +10,7 @@ using NJsonSchema;
 
 namespace Tests;
 
-public sealed class CloudflareConfigurationSchemaTests
+public sealed class CloudflareConfigurationSchemaTests : TestBase
 {
     private static readonly string _RepoRoot = _FindRepoRoot();
 
@@ -22,7 +23,7 @@ public sealed class CloudflareConfigurationSchemaTests
         var schemaPath = Path.Combine(_RepoRoot, "src", "Headless.Cloudflare", "ConfigurationSchema.json");
         File.Exists(schemaPath).Should().BeTrue();
 
-        var schemaJson = await File.ReadAllTextAsync(schemaPath, TestContext.Current.CancellationToken);
+        var schemaJson = await File.ReadAllTextAsync(schemaPath, AbortToken);
         using var doc = JsonDocument.Parse(schemaJson);
 
         var cfProps = doc
@@ -50,7 +51,7 @@ public sealed class CloudflareConfigurationSchemaTests
             property.Value.GetProperty("description").GetString().Should().NotBeNullOrWhiteSpace();
         }
 
-        var schema = await JsonSchema.FromJsonAsync(schemaJson, TestContext.Current.CancellationToken);
+        var schema = await JsonSchema.FromJsonAsync(schemaJson, AbortToken);
 
         schema
             .Validate(
@@ -95,7 +96,7 @@ public sealed class CloudflareConfigurationSchemaTests
     }
 
     [Fact]
-    public void should_bind_ip_ranges_and_cache_purge_zones_from_canonical_sections()
+    public async Task should_bind_ip_ranges_and_cache_purge_zones_from_canonical_sections()
     {
         // Bare DI for UseIpRanges() works with defaults.
         var bareServices = new ServiceCollection();
@@ -140,8 +141,10 @@ public sealed class CloudflareConfigurationSchemaTests
         invalidServices.AddHeadlessCloudflare(cf => cf.UseCachePurge());
 
         using var invalidProvider = invalidServices.BuildServiceProvider();
-        var act = () => invalidProvider.GetRequiredService<IStartupValidator>().Validate();
-        act.Should().Throw<OptionsValidationException>().WithMessage("*Headless:Cloudflare:CachePurge:ZoneId*");
+        var act = () => invalidProvider.GetRequiredService<IAsyncStartupValidator>().ValidateAsync(AbortToken);
+        (await act.Should().ThrowAsync<OptionsValidationException>()).WithMessage(
+            "*Headless:Cloudflare:CachePurge:ZoneId*"
+        );
     }
 
     private static string _FindRepoRoot()

@@ -159,7 +159,7 @@ public sealed class FluentValidationRule
                 return;
             }
 
-            var valueToCompare = Convert.ToDecimal(comparisonValidator.ValueToCompare, CultureInfo.InvariantCulture);
+            var valueToCompare = comparisonValidator.ValueToCompare.ToOpenApiNumber();
 
             switch (comparisonValidator.Comparison)
             {
@@ -203,18 +203,12 @@ public sealed class FluentValidationRule
 
             if (betweenValidator.From.IsSupportedOpenApiNumeric())
             {
-                propertySchema.SetMinimum(
-                    Convert.ToDecimal(betweenValidator.From, CultureInfo.InvariantCulture),
-                    exclusive
-                );
+                propertySchema.SetMinimum(betweenValidator.From.ToOpenApiNumber(), exclusive);
             }
 
             if (betweenValidator.To.IsSupportedOpenApiNumeric())
             {
-                propertySchema.SetMaximum(
-                    Convert.ToDecimal(betweenValidator.To, CultureInfo.InvariantCulture),
-                    exclusive
-                );
+                propertySchema.SetMaximum(betweenValidator.To.ToOpenApiNumber(), exclusive);
             }
         },
     };

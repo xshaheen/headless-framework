@@ -166,7 +166,7 @@ internal sealed class HttpIdempotencyContext(string headerKey, string scope, str
 
     private void _AddValidatedTag(string tag, string paramName)
     {
-        _tagSet ??= new HashSet<string>(StringComparer.Ordinal);
+        _tagSet ??= [with(StringComparer.Ordinal)];
         _tags ??= [];
 
         if (_tagSet.Contains(tag))

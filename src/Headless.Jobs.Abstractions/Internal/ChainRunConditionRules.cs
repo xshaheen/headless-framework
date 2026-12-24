@@ -324,7 +324,7 @@ internal static class ChainRunConditionRules
 
         if (waits.Count > 1)
         {
-            _EnsureNoDuplicateSignalPerAncestorChain(root, new HashSet<string>(StringComparer.Ordinal));
+            _EnsureNoDuplicateSignalPerAncestorChain(root, [with(StringComparer.Ordinal)]);
         }
 
         return waits;

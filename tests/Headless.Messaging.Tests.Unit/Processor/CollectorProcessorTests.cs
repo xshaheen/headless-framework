@@ -443,8 +443,8 @@ public sealed class CollectorProcessorTests : TestBase
     private sealed class ScriptedDutyElection(params string[] held) : IClusterDutyElection
     {
         private readonly Lock _gate = new();
-        private readonly HashSet<string> _declared = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, int> _progress = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _declared = [with(StringComparer.Ordinal)];
+        private readonly Dictionary<string, int> _progress = [with(StringComparer.Ordinal)];
 
         public IReadOnlyList<string> Declared
         {

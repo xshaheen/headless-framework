@@ -2,6 +2,7 @@
 
 using System.Reflection;
 using Headless.Api.Resources;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -89,7 +90,13 @@ internal sealed class EnumNumberGuard
             return _WriteInvalidAsync(context, failed);
         }
 
-        if (_form.Length == 0 || !_HasFormContentType(request.ContentType))
+        // ASP.NET Core throws when anything reads the form of a request that failed its cross-site or antiforgery check, and
+        // answers that request 400 itself when it binds.
+        if (
+            _form.Length == 0
+            || !_HasFormContentType(request.ContentType)
+            || context.Features.Get<IAntiforgeryValidationFeature>() is { IsValid: false }
+        )
         {
             return _next(context);
         }

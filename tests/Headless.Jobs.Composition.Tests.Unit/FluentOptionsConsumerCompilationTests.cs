@@ -439,7 +439,7 @@ public sealed class FluentOptionsConsumerCompilationTests : TestBase
             [
                 CSharpSyntaxTree.ParseText(
                     source,
-                    CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp14)
+                    CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp15)
                 ),
             ],
             references,

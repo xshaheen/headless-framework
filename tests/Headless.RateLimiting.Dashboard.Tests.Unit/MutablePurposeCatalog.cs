@@ -7,7 +7,7 @@ namespace Tests;
 /// <summary>A purpose catalog whose quotas a test changes while the host runs, as an operator setting would.</summary>
 internal sealed class MutablePurposeCatalog : IAttemptPurposeCatalog
 {
-    private readonly Dictionary<string, AttemptQuota> _purposes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AttemptQuota> _purposes = [with(StringComparer.Ordinal)];
 
     public AttemptQuota this[string purpose]
     {

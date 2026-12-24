@@ -21,14 +21,15 @@ internal static class RepositoryFiles
 
     private static readonly string _ProjectName = typeof(RepositoryFiles).Assembly.GetName().Name!;
     private static readonly string _ProjectDirectory = $"tests/{_ProjectName}";
-    private static readonly HashSet<string> _LinkedItems = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _LinkedItems =
+    [
+        with(StringComparer.Ordinal),
         "None",
         "Content",
         "Compile",
         "EmbeddedResource",
         "AdditionalFiles",
-    };
+    ];
 
     private static readonly Lazy<string> _Root = new(_FindRoot);
     private static readonly Lazy<Declarations> _Declared = new(_ReadDeclarations);
@@ -91,7 +92,7 @@ internal static class RepositoryFiles
         var referenced = _Includes(project, static name =>
                 string.Equals(name, "ProjectReference", StringComparison.Ordinal)
             )
-            .Select(path => $"{path[..path.LastIndexOf('/')]}/**");
+            .Select(path => $"{path[..path.LastIndexOf('/', StringComparison.Ordinal)]}/**");
 
         IEnumerable<string> files =
         [

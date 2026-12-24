@@ -56,7 +56,7 @@ public sealed class S3BlobStorageOptions
     /// When non-empty, the resolved <see cref="IBlobStorage"/> also implements <see cref="IPublicUrlBlobStorage"/>;
     /// unmapped containers return <see langword="null"/> from <see cref="IPublicUrlBlobStorage.GetPublicUrl"/>.
     /// </summary>
-    public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// A bucket the readiness check lists one key of (<c>ListObjectsV2</c>, needs <c>s3:ListBucket</c> on it), instead

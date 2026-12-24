@@ -540,7 +540,7 @@ internal sealed class RedisDistributedLockStorage(
                 continue;
             }
 
-            tasks ??= new List<(string LogicalKey, Task<RedisValue> ValueTask)>(batch.Count);
+            tasks ??= [with(batch.Count)];
             tasks.Add((logicalKey, Db.StringGetAsync(key)));
         }
 
@@ -586,7 +586,7 @@ internal sealed class RedisDistributedLockStorage(
                 continue;
             }
 
-            tasks ??= new List<(string LogicalKey, Task<RedisValue> ValueTask, Task<TimeSpan?> TtlTask)>(batch.Count);
+            tasks ??= [with(batch.Count)];
             tasks.Add((logicalKey, Db.StringGetAsync(key), Db.KeyTimeToLiveAsync(key)));
         }
 

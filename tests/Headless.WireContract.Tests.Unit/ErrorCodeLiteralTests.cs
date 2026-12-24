@@ -27,13 +27,13 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
     };
 
     /// <summary>Codes an allowed file spells that no response carries, so no error-code table lists them.</summary>
-    private static readonly HashSet<string> _NotOnTheWire = new(StringComparer.Ordinal) { "g:bad_request" };
+    private static readonly HashSet<string> _NotOnTheWire = [with(StringComparer.Ordinal), "g:bad_request"];
 
     /// <summary>
     /// Files that construct an <c>ErrorDescriptor</c> from an inline string literal instead of a <c>*ErrorCodes</c>
     /// constant, with the reason.
     /// </summary>
-    private static readonly Dictionary<string, string> _AllowedInlineDescriptors = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, string> _AllowedInlineDescriptors = [with(StringComparer.Ordinal)];
 
     [Fact]
     public void should_keep_g_codes_inside_error_codes_classes()

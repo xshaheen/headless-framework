@@ -10,9 +10,6 @@
   <ItemGroup>
     <PackageReference Include="CsvHelper" />
     <PackageReference Include="FluentValidation" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
-    <PackageReference Include="Microsoft.Extensions.Options" />
     <PackageReference Include="Sylvan.Data.Excel" />
   </ItemGroup>
   <ItemGroup>

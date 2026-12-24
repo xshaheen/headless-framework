@@ -399,7 +399,7 @@ internal sealed class AwsTopologyProvisioner : ITransportTopologyProvisioner
     {
         if (!queues.TryGetValue(name, out var queue))
         {
-            queue = new AwsTopologyQueue(name, new SortedSet<string>(StringComparer.Ordinal));
+            queue = new AwsTopologyQueue(name, [with(StringComparer.Ordinal)]);
             queues[name] = queue;
         }
 

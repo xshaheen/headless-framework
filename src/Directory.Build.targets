@@ -48,7 +48,7 @@
     Project="$(_HeadlessResourcesGeneratorDir)buildTransitive\Headless.Generator.Resources.targets"
     Condition="'$(HeadlessUseResourcesGenerator)' == 'true'"
   />
-  <!-- A package with ConfigurationSchema.json (or /p:UpdateConfigurationSchema=true on a packable net10.0 package)
+  <!-- A package with ConfigurationSchema.json (or /p:UpdateConfigurationSchema=true on a packable net11.0 package)
        generates, drift-checks, and packs its configuration schema with Headless.ConfigurationSchema.Generator
        without per-project <Import> boilerplate. scripts/project-graph.py mirrors this rule so edits to the
        generator or eng/ConfigurationSchema*.targets only affect opted-in packages. -->
@@ -63,7 +63,7 @@
   />
   <Target Name="PinILLinkPackVersion" BeforeTargets="ProcessFrameworkReferences">
     <ItemGroup>
-      <KnownILLinkPack Condition="'%(KnownILLinkPack.TargetFramework)' == 'net10.0'" ILLinkPackVersion="10.0.13" />
+      <KnownILLinkPack Condition="'%(KnownILLinkPack.TargetFramework)' == 'net11.0'" ILLinkPackVersion="11.0.1" />
     </ItemGroup>
   </Target>
 </Project>

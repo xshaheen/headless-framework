@@ -12,6 +12,9 @@
     <ProjectReference Include="..\Headless.Api\Headless.Api.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\Headless.Primitives\Internal\InvariantConvert.cs" Link="Internal\InvariantConvert.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <None Include="buildTransitive\*.props" Pack="true" PackagePath="buildTransitive\" />
   </ItemGroup>
   <Import Project="..\..\eng\OpenApiXmlComments.targets" />

@@ -15,7 +15,7 @@ internal sealed class DefaultValueExtractor : IDisposable
     private readonly string _inputAssemblyPath;
     private readonly Dictionary<string, string> _runtimeAssemblyPaths;
     private readonly SchemaAssemblyLoadContext _loadContext;
-    private readonly Dictionary<string, IReadOnlyDictionary<string, object?>> _cache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyDictionary<string, object?>> _cache = [with(StringComparer.Ordinal)];
     private Assembly? _inputAssembly;
     private bool _inputLoadAttempted;
 
@@ -26,7 +26,7 @@ internal sealed class DefaultValueExtractor : IDisposable
     )
     {
         _inputAssemblyPath = Path.GetFullPath(inputAssemblyPath);
-        _runtimeAssemblyPaths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        _runtimeAssemblyPaths = [with(StringComparer.OrdinalIgnoreCase)];
 
         foreach (var path in runtimeReferencePaths)
         {

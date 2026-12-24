@@ -25,5 +25,6 @@ internal static class CloudflareDefaults
     /// Returns <paramref name="url"/> as a base address that ends in <c>/</c>: without it, a relative path such as
     /// <c>ips</c> replaces the last segment (<c>v4</c>) instead of going under it.
     /// </summary>
-    internal static Uri BaseAddress(string url) => new(url.EndsWith('/') ? url : url + "/", UriKind.Absolute);
+    internal static Uri BaseAddress(string url) =>
+        new(url.EndsWith('/', StringComparison.Ordinal) ? url : url + "/", UriKind.Absolute);
 }

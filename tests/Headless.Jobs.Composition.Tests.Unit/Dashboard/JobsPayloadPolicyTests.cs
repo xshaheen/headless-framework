@@ -474,7 +474,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             Ids = [workflowId.ToString("D")],
             Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
             {
-                [JobsCommands.ExpectedRevisionArgument] = JsonDocument.Parse("3").RootElement.Clone(),
+                [JobsCommands.ExpectedRevisionArgument] = JsonElement.Parse("3"),
             },
             Reason = "accepted risk",
             Channel = DashboardChannels.Ui,

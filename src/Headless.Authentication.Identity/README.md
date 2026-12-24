@@ -1,6 +1,6 @@
 # Headless.Authentication.Identity
 
-ASP.NET Core Identity credential verifiers for Headless authentication: password, replay-guarded TOTP, and .NET 10 passkeys.
+ASP.NET Core Identity credential verifiers for Headless authentication: password, replay-guarded TOTP, and passkeys.
 
 ## Why use this package
 

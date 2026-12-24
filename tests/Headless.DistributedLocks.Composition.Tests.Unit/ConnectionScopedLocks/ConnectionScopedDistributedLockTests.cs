@@ -428,7 +428,7 @@ public sealed class ConnectionScopedDistributedLockTests : TestBase
         private int _acquireCount;
 
         public Queue<bool> AcquireResults { get; } = new();
-        public HashSet<string> RemoteLockedResources { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> RemoteLockedResources { get; } = [with(StringComparer.Ordinal)];
         public CancellationToken ConnectionLostToken { get; set; } = CancellationToken.None;
         public LockFencingToken? GrantFencingToken { get; set; }
         public int AcquireCount => Volatile.Read(ref _acquireCount);

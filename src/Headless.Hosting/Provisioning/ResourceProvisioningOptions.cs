@@ -35,7 +35,8 @@ public sealed class ResourceProvisioningOptions
     /// checking its broker topology when it starts. A kind with no entry uses <see cref="DefaultStartupCheck" /> when
     /// set, otherwise the provisioner's own choice.
     /// </summary>
-    public Dictionary<string, ResourceStartupCheck> StartupChecks { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ResourceStartupCheck> StartupChecks { get; set; } =
+    [with(StringComparer.OrdinalIgnoreCase)];
 
     internal ResourceStartupCheck StartupCheckOf(IResourceProvisioner provisioner) =>
         StartupChecks.TryGetValue(provisioner.Kind, out var check)

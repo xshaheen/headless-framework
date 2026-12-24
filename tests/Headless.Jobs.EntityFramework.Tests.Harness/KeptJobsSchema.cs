@@ -127,7 +127,7 @@ public sealed class KeptJobsSchema
         {
             using var scope = host.Services.CreateScope();
             var model = scope.ServiceProvider.GetRequiredService<TDbContext>().Model.GetRelationalModel();
-            HashSet<string> features = new(StringComparer.Ordinal);
+            HashSet<string> features = [with(StringComparer.Ordinal)];
             if (start)
             {
                 features.UnionWith(

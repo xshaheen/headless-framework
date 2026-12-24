@@ -67,12 +67,12 @@ internal sealed class AmazonSqsConsumerClient(
 
     // The running receive loop of each polled queue URL, and the signal that the URL set changed. Both are guarded by
     // _queueUrlsLock together with _queueUrls.
-    private readonly Dictionary<string, Task> _receiveLoops = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> _receiveLoops = [with(StringComparer.Ordinal)];
     private TaskCompletionSource _queueUrlsChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // The message name each polled queue belongs to, built when the client subscribes: on the Queue lane a queue URL
     // maps to its message, and on the Bus lane the identity queue maps to its message only when it carries one.
-    private FrozenDictionary<string, string> _arrivalNames = FrozenDictionary<string, string>.Empty;
+    private FrozenDictionary<string, string> _arrivalNames = [];
     private string? _busArrivalName;
 
     // Every received message the core has not settled yet, keyed by receipt handle: the heartbeat extends their
@@ -1220,7 +1220,8 @@ internal sealed class AmazonSqsConsumerClient(
     }
 
     // An SQS queue URL ends with the queue's name: https://sqs.{region}.amazonaws.com/{account}/{name}.
-    private static string _QueueName(string queueUrl) => queueUrl[(queueUrl.LastIndexOf('/') + 1)..];
+    private static string _QueueName(string queueUrl) =>
+        queueUrl[(queueUrl.LastIndexOf('/', StringComparison.Ordinal) + 1)..];
 
     // Both lanes read one envelope: the Queue lane sends the header bag itself, and the Bus lane's SNS subscriptions use
     // raw message delivery, which hands the published body and its one bag attribute to SQS unchanged. A JsonException

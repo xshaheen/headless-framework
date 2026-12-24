@@ -66,6 +66,18 @@ public sealed class FluentValidationSchemaTransformerTests : TestBase
     }
 
     [Fact]
+    public async Task should_publish_a_floating_point_limit_as_its_rule_spells_it()
+    {
+        var document = await _GetDocumentAsync();
+        var properties = document.Schema("MeasureRequest")["properties"]!;
+
+        properties["ratio"]!["exclusiveMinimum"]!.ToJsonString().Should().Be("0.1");
+        properties["ratio"]!["maximum"]!.ToJsonString().Should().Be("0.00001234567890123");
+        properties["weight"]!["minimum"]!.ToJsonString().Should().Be("0.1");
+        properties["weight"]!["maximum"]!.ToJsonString().Should().Be("14.1");
+    }
+
+    [Fact]
     public async Task should_constrain_the_items_of_a_collection_rule_and_not_the_collection()
     {
         var document = await _GetDocumentAsync();
@@ -236,6 +248,7 @@ internal static class ValidatedApi
     public static void AddServices(WebApplicationBuilder builder)
     {
         builder.Services.AddScoped<IValidator<ContactRequest>, ContactRequestValidator>();
+        builder.Services.AddScoped<IValidator<MeasureRequest>, MeasureRequestValidator>();
         builder.Services.AddScoped<IValidator<ContactQuery>, ContactQueryValidator>();
         builder.Services.AddScoped<IValidator<PositionalPagedQuery>, PositionalPagedQueryValidator>();
         builder.Services.AddScoped<IValidator<BasePagedQuery>, BasePagedQueryValidator>();
@@ -251,6 +264,7 @@ internal static class ValidatedApi
     public static void Map(WebApplication app)
     {
         app.MapPost("/contacts", (ContactRequest request) => TypedResults.Ok(request.FirstName));
+        app.MapPost("/measures", (MeasureRequest request) => TypedResults.Ok(request.Ratio));
         app.MapGet("/contacts", ([AsParameters] ContactQuery query) => TypedResults.Ok(query.Page));
         app.MapGet("/contacts/positional", ([AsParameters] PositionalPagedQuery query) => TypedResults.Ok(query.Page));
         app.MapGet("/contacts/derived", ([AsParameters] DerivedPagedQuery query) => TypedResults.Ok(query.Size));
@@ -275,6 +289,23 @@ public sealed class ContactRequestValidator : AbstractValidator<ContactRequest>
     {
         RuleFor(x => x.FirstName).MaximumLength(40);
         RuleForEach(x => x.Aliases).NotNull();
+    }
+}
+
+public sealed class MeasureRequest
+{
+    public double Ratio { get; init; }
+
+    public float Weight { get; init; }
+}
+
+public sealed class MeasureRequestValidator : AbstractValidator<MeasureRequest>
+{
+    public MeasureRequestValidator()
+    {
+        // The maximum is a value whose text form uses an exponent.
+        RuleFor(x => x.Ratio).GreaterThan(0.1).LessThanOrEqualTo(1.234567890123E-05);
+        RuleFor(x => x.Weight).InclusiveBetween(0.1f, 14.1f);
     }
 }
 

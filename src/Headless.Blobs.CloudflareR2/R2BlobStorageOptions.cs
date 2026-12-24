@@ -67,7 +67,7 @@ public sealed class R2BlobStorageOptions
     /// When non-empty, the resolved <see cref="IBlobStorage"/> also implements <see cref="IPublicUrlBlobStorage"/>;
     /// unmapped buckets return <see langword="null"/> from <see cref="IPublicUrlBlobStorage.GetPublicUrl"/>.
     /// </summary>
-    public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> PublicContainerBaseUrls { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// Resolves the S3 endpoint URL for this configuration. Returns <see cref="EndpointUrl"/> (with

@@ -18,9 +18,9 @@ public sealed class DevInboxTemplatePreviewBuilder
     internal const int MaxKeyLength = 128;
 
     private readonly List<DevInboxTemplateCultureEntry> _defaultCultures = [];
-    private readonly HashSet<string> _defaultCultureKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _defaultCultureKeys = [with(StringComparer.Ordinal)];
     private readonly List<DevInboxTemplateDefinition> _templates = [];
-    private readonly HashSet<string> _templateIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _templateIds = [with(StringComparer.Ordinal)];
 
     internal DevInboxTemplatePreviewBuilder() { }
 
@@ -199,7 +199,7 @@ public sealed class DevInboxTemplateBuilder
     private readonly string _id;
     private readonly string _name;
     private readonly List<DevInboxTemplateCultureEntry> _cultures = [];
-    private readonly HashSet<string> _cultureKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cultureKeys = [with(StringComparer.Ordinal)];
     private string? _category;
     private string? _description;
     private Func<DevInboxTemplateContext, string?>? _subjectFactory;
@@ -356,9 +356,9 @@ public sealed class DevInboxTemplateBuilder<TModel>
     private readonly string _id;
     private readonly string _name;
     private readonly List<(string Key, string Label, Func<DevInboxTemplateContext, TModel> Factory)> _samples = [];
-    private readonly HashSet<string> _sampleKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _sampleKeys = [with(StringComparer.Ordinal)];
     private readonly List<DevInboxTemplateCultureEntry> _cultures = [];
-    private readonly HashSet<string> _cultureKeys = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _cultureKeys = [with(StringComparer.Ordinal)];
     private string? _category;
     private string? _description;
     private Func<TModel, DevInboxTemplateContext, string?>? _subjectFactory;

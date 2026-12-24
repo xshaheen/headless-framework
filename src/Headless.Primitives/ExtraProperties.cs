@@ -265,7 +265,7 @@ public static class HasExtraPropertiesExtensions
             return new DateTimeOffset(dateTime);
         }
 
-        return Convert.ChangeType(value, conversionType, CultureInfo.InvariantCulture);
+        return InvariantConvert.ChangeType(value, conversionType);
     }
 
     private static object _Parse(string text, Type conversionType)

@@ -10,9 +10,17 @@ namespace Tests;
 /// One relational provider under the EF Core conflict-replay conformance suite. <paramref name="useProvider" />
 /// points every context at the provider's database, and <paramref name="resetSql" /> creates the
 /// <c>conflict_counters</c> table when it is absent and empties it, in the provider's own DDL.
+/// <paramref name="replaysDeadlock" /> says whether the provider reports a deadlocked save as a lost concurrency
+/// check, which <c>EntityFrameworkConflictRetry</c> then replays.
 /// </summary>
-public sealed class EntityFrameworkConflictReplayFixture(Action<DbContextOptionsBuilder> useProvider, string resetSql)
+public sealed class EntityFrameworkConflictReplayFixture(
+    Action<DbContextOptionsBuilder> useProvider,
+    string resetSql,
+    bool replaysDeadlock
+)
 {
+    public bool ReplaysDeadlock { get; } = replaysDeadlock;
+
     /// <summary>
     /// Builds a host whose scopes each own one <see cref="ConflictCounterDbContext" /> on its own connection, so
     /// concurrent units hold concurrent transactions on the server.

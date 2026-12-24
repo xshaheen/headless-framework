@@ -118,7 +118,7 @@ internal sealed record TusUploadStamp(string Endpoint, string OwnerKey, string? 
                 static entry => entry.Value.GetString(Encoding.UTF8),
                 StringComparer.Ordinal
             )
-            : new Dictionary<string, string>(StringComparer.Ordinal);
+            : [with(StringComparer.Ordinal)];
     }
 
     /// <summary>

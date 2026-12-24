@@ -199,11 +199,20 @@ def trx_seconds(root: ET.Element) -> float:
         return 0.0
 
 
+def module_trx_files(directory: Path) -> list[Path]:
+    """The TRX file each test module wrote.
+
+    After a run of several modules, dotnet test also merges their files into merged/merged-<guid>.trx, which would count
+    every result a second time under a module that does not exist.
+    """
+    return sorted(trx for trx in directory.rglob("*.trx") if trx.parent.name != "merged")
+
+
 def test_modules(directory: Path) -> list[TestModule]:
     modules: list[TestModule] = []
-    for trx in sorted(directory.rglob("*.trx")):
+    for trx in module_trx_files(directory):
         root = ET.parse(trx).getroot()
-        module = TestModule(module=re.sub(r"_net[\d.]+_\w+$", "", trx.stem))
+        module = TestModule(module=trx_module(trx))
         if trx.parent.name != REUSED_TESTS:
             module.seconds = trx_seconds(root)
         for result in root.iterfind(".//t:Results/t:UnitTestResult", TRX_NS):
@@ -634,6 +643,41 @@ def empty_selection_stage(affected: dict) -> Stage | None:
     return Stage("affected-selection", [], 1, 0.0, "", note)
 
 
+def unreported_modules(modules: list[TestModule], stages: list[Stage]) -> tuple[Stage | None, dict[str, list[str]]]:
+    """Fail a bundle whose test stage ran but left modules without a result.
+
+    A module that never wrote a TRX crashed, or never started because the session's time budget ran out first: a
+    whole-solution integration run once stopped at its 15 min `--timeout` with 12 of 81 modules unreported, and the
+    summary still read as a short failure list. Each suite stage's own solution filter names the modules it was asked to
+    run, so the modules missing from its results are named here instead of silently dropping out of the totals.
+
+    A module that found no test is missing too, unless a filter may have excluded them all: dotnet test judges "no tests
+    ran" once over the whole run, so a suite whose discovery broke passes beside the suites that did run.
+    """
+    missing: dict[str, list[str]] = {}
+    for stage in stages:
+        if stage.name not in TEST_SUITES or stage.exit_code < 0 or "--solution" not in stage.command:
+            continue
+        listing = (REPO_ROOT / stage.command[stage.command.index("--solution") + 1]).with_suffix(".txt")
+        if not listing.is_file():
+            continue
+        expected = [PurePosixPath(line).stem for line in listing.read_text(encoding="utf-8").split()]
+        filtered = any(argument.startswith("--filter") for argument in stage.command)
+        reported = {module.module for module in modules if filtered or module.passed + module.failed + module.skipped}
+        absent = [module for module in expected if module not in reported]
+        if absent:
+            missing[stage.name] = absent
+    if not missing:
+        return None, missing
+    count = sum(len(names) for names in missing.values())
+    listed = "; ".join(f"{suite}: {', '.join(names)}" for suite, names in missing.items())
+    note = (
+        f"{count} test module(s) never reported a result (a crash, no test found, or the session stopped first): {listed}; "
+        "read the suite's log, then re-run them with make test-failed"
+    )
+    return Stage("unreported-modules", [], 1, 0.0, "", note), missing
+
+
 def summarize(
     directory: Path,
     gate_scope: str = "none",
@@ -675,6 +719,9 @@ def summarize(
     selection_stage = empty_selection_stage(affected)
     if selection_stage is not None:
         stages.append(selection_stage)
+    unreported_stage, unreported = unreported_modules(modules, stages)
+    if unreported_stage is not None:
+        stages.append(unreported_stage)
     failed_stages = [stage.name for stage in stages if stage.exit_code > 0]
     write_module_results(directory, modules)
     reused_modules = read_json(directory / REUSED_MODULES)
@@ -693,6 +740,8 @@ def summarize(
             "failed": sum(m.failed for m in modules),
             "skipped": sum(m.skipped for m in modules),
             "modules": [asdict(m) for m in modules],
+            # Modules a suite stage was asked to run that left no result, by stage; they count in no total above.
+            "unreported": unreported,
         },
         "compiler_diagnostics": diagnostics,
         "analyzer_findings": findings,
@@ -789,6 +838,10 @@ def render_markdown(summary: dict) -> str:
         lines += [f"- `{m['module']}`: {m['passed']} passed, {m['failed']} failed, {m['skipped']} skipped" for m in noteworthy]
         if clean:
             lines.append(f"- {clean} other module{'s' if clean != 1 else ''} passed with no skips.")
+    unreported = tests.get("unreported") or {}
+    if unreported:
+        lines += ["", "Test modules that never reported a result (counted in no total above):", ""]
+        lines += [f"- `{module}` ({suite})" for suite, modules in unreported.items() for module in modules]
     failures = [(m["module"], f) for m in tests["modules"] for f in m["failures"]]
     if failures:
         lines += ["", "Failed tests:", ""]
@@ -998,7 +1051,7 @@ def write_module_results(directory: Path, modules: list[TestModule]) -> None:
         return
     reused = read_json(directory / REUSED_MODULES)
     by_name = {module.module: module for module in modules}
-    trx_by_name = {trx_module(trx): trx for trx in directory.rglob("*.trx")}
+    trx_by_name = {trx_module(trx): trx for trx in module_trx_files(directory)}
     origin = {"bundle": relative(str(directory)), "commit": git("rev-parse", "HEAD"), "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     results: dict[str, dict[str, object]] = {}
     for project, key in keys.items():
@@ -1113,11 +1166,16 @@ def failed_projects(bundle: Path | None, root: Path) -> int:
             print(f"[proof] {name} failed, but no test project was found for it at {project}", file=sys.stderr)
             return 1
         projects.append(project)
+    # A module that never reported has no failed result to select, but it proved nothing either.
+    for name in (module for modules in (summary["tests"].get("unreported") or {}).values() for module in modules):
+        project = by_module.get(name, f"tests/{name}/{name}.csproj")
+        if (REPO_ROOT / project).is_file() and project not in projects:
+            projects.append(project)
 
     stages = {stage["name"]: stage["exit_code"] for stage in summary["stages"]}
-    test_stages = ("unit-tests", "integration-tests")
+    test_stages = ("unit-tests", "integration-tests", "unreported-modules")
     others = [name for name, code in stages.items() if code > 0 and name not in test_stages]
-    print(f"[proof] {bundle}: verdict {summary['verdict']}, {len(projects)} failed test module(s)", file=sys.stderr)
+    print(f"[proof] {bundle}: verdict {summary['verdict']}, {len(projects)} failed or unreported test module(s)", file=sys.stderr)
     for name in others:
         rerun = STAGE_RERUN.get(name, f"make {name}-test" if name.startswith("dashboard-") else "make verify-affected")
         print(f"[proof]   stage {name} failed; re-run it with: {rerun}", file=sys.stderr)

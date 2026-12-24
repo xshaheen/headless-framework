@@ -268,7 +268,7 @@ public static class EmailCompatibilityValidator
         }
 
         var trimmed = rawHref.Trim();
-        if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+        if (trimmed.Length == 0 || trimmed.StartsWith('#', StringComparison.Ordinal))
         {
             return;
         }

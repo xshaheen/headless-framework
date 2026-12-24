@@ -20,7 +20,7 @@ internal sealed class InMemoryTotpStore(
         optionsMonitor
     );
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Entry> _entries = [with(StringComparer.Ordinal)];
 
     public Task<TotpAuthenticatorStoreRecord?> GetAsync(string subjectId, CancellationToken cancellationToken)
     {
@@ -312,7 +312,7 @@ internal sealed class InMemoryTotpStore(
         public DateTimeOffset? ConfirmedAt { get; set; }
         public Guid? SetupSessionId { get; set; }
         public long? LastUsedStep { get; set; }
-        public HashSet<string> RecoveryCodeHashes { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> RecoveryCodeHashes { get; } = [with(StringComparer.Ordinal)];
 
         public TotpAuthenticatorStoreRecord ToRecord(DateTimeOffset storeNow) =>
             new()

@@ -141,7 +141,16 @@ public static class HeadlessHostRunExtensions
 
                 await using (stopping.ConfigureAwait(false))
                 {
-                    await host.RunAsync(cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await host.RunAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    // The host rethrows a background service's fault when it stops. The count above already decided
+                    // whether that fault fails the run, so only a fault from elsewhere escapes.
+                    catch (Exception exception) when (_IsBackgroundServiceFault(exception, backgroundServices))
+                    {
+                        // Reported through the exit code and the line written below.
+                    }
                 }
             }
             finally
@@ -151,16 +160,34 @@ public static class HeadlessHostRunExtensions
 
             foreach (var service in faulted)
             {
+                // The host has already stopped, and the token that stopped it may be the caller's: the report must
+                // still reach the log, so it does not take that token.
                 await Console
                     .Error.WriteLineAsync(
                         $"Host stopped: {service.GetType().Name} failed: "
-                            + service.ExecuteTask!.Exception!.GetBaseException().Message
+                            + service.ExecuteTask!.Exception!.GetBaseException().Message,
+                        CancellationToken.None
                     )
                     .ConfigureAwait(false);
             }
 
             return faulted.Count == 0 ? 0 : 1;
         }
+    }
+
+    private static bool _IsBackgroundServiceFault(Exception exception, List<BackgroundService> backgroundServices)
+    {
+        // Matched by reference before any unwrapping: a service that throws an AggregateException itself (several
+        // processors failing at once, say) faults with that aggregate, and the host rethrows it as it is.
+        if (backgroundServices.Exists(s => s.ExecuteTask?.Exception?.InnerExceptions.Contains(exception) == true))
+        {
+            return true;
+        }
+
+        // The host wraps several services' faults in one aggregate. An empty one wraps no fault, and one that also
+        // carries a failure from elsewhere (a hosted service's StopAsync, say) must still escape.
+        return exception is AggregateException { InnerExceptions.Count: > 0 } aggregate
+            && aggregate.InnerExceptions.All(inner => _IsBackgroundServiceFault(inner, backgroundServices));
     }
 
     // Runs one command with standard output reserved for its result, then disposes the host.
@@ -188,7 +215,8 @@ public static class HeadlessHostRunExtensions
                         "Warning: this host's console logger cannot be moved off standard output (a Host.CreateDefaultBuilder "
                             + "host), so log lines may precede the command's output. Build the host with "
                             + "Host.CreateApplicationBuilder or WebApplication.CreateBuilder, or turn console logging off "
-                            + "for the command."
+                            + "for the command.",
+                        cancellationToken
                     )
                     .ConfigureAwait(false);
             }

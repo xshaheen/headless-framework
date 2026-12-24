@@ -436,7 +436,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
 
-            signalStates = new Dictionary<Guid, JobSignalKeyState>(keys.Length);
+            signalStates = [with(keys.Length)];
             for (var i = 0; i < keys.Length; i++)
             {
                 signalStates[keys[i].OwnerJobId] = keys[i].State;

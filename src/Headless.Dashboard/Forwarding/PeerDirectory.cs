@@ -38,7 +38,7 @@ internal sealed class PeerDirectory(
     private readonly ConcurrentDictionary<string, PeerStatus> _status = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _refresh = new(1, 1);
     private readonly string? _identityName = services.GetService<CurrentNodeIdentity>()?.Name;
-    private readonly HashSet<string> _localNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _localNames = [with(StringComparer.Ordinal)];
     private IReadOnlyList<DiscoveredPeer>? _peers;
     private DateTimeOffset _readAt;
 

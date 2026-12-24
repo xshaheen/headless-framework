@@ -155,7 +155,7 @@ lock() { # project directory, then the package ids its lock file resolves
   local dir=$1; shift
   python3 - "$dir/packages.lock.json" "$@" <<'PY'
 import json, sys
-json.dump({"version": 1, "dependencies": {"net10.0": {name: {"type": "Direct"} for name in sys.argv[2:]}}}, open(sys.argv[1], "w"))
+json.dump({"version": 1, "dependencies": {"net11.0": {name: {"type": "Direct"} for name in sys.argv[2:]}}}, open(sys.argv[1], "w"))
 PY
 }
 setup_shared() {

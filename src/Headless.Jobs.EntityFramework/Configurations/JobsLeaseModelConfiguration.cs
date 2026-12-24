@@ -55,8 +55,8 @@ internal static class JobsLeaseModelConfiguration
             return;
         }
 
-        // EF Core 10 cannot declare an index directly over ComplexProperty members, so the index keys on Status
-        // and filters on the active LeaseState column. Because only currently leased rows have LeaseState = Active,
+        // The filter on the active LeaseState column does the work, so the index keys on Status, a plain entity
+        // property. Because only currently leased rows have LeaseState = Active,
         // the index stays O(active concurrency) regardless of table history or future-scheduled Idle backlog,
         // serving GetTimeJobLockedOwnerCountsAsync, GetActiveOwnerIdsAsync, and stalled/dead-node reclaim queries.
         var style = JobsStorageNaming.StyleOf(context);

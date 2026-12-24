@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using FluentValidation;
 using FluentValidation.Internal;
 using FluentValidation.Validators;
+using Headless.Primitives.Internal;
 using Headless.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi;
@@ -176,6 +177,14 @@ internal static class ValidationExtensions
     public static bool IsSupportedOpenApiNumeric(this object value)
     {
         return value is int or long or float or double or decimal;
+    }
+
+    /// <summary>
+    /// Reads a validator's bound as the decimal its rule spells: <c>GreaterThan(0.1)</c> publishes <c>0.1</c>.
+    /// </summary>
+    public static decimal ToOpenApiNumber(this object value)
+    {
+        return (decimal)InvariantConvert.ChangeType(value, typeof(decimal));
     }
 
     /// <summary>

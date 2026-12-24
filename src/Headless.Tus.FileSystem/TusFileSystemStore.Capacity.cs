@@ -12,7 +12,7 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
 
     private readonly SemaphoreSlim _capacityGate = new(1, 1);
     private readonly Lock _owedLock = new();
-    private readonly Dictionary<string, (long Declared, long Offset)> _trackedUploads = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long Declared, long Offset)> _trackedUploads = [with(StringComparer.Ordinal)];
     private HashSet<string>? _mutatedDuringSeed;
     private long _pendingBytes;
     private long _trackedOwedBytes;
@@ -443,7 +443,7 @@ public sealed partial class TusFileSystemStore : ITusCapacityStore, IDisposable
         lock (_owedLock)
         {
             _owedScanCount++;
-            _mutatedDuringSeed = new HashSet<string>(StringComparer.Ordinal);
+            _mutatedDuringSeed = [with(StringComparer.Ordinal)];
             Volatile.Write(ref _seedState, 1);
         }
 

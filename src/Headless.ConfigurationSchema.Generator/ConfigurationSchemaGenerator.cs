@@ -328,7 +328,7 @@ internal static class ConfigurationSchemaGenerator
         }
 
         var json = Encoding.UTF8.GetString(stream.ToArray()).ReplaceLineEndings("\n");
-        return json.EndsWith('\n') ? json : json + "\n";
+        return json.EndsWith('\n', StringComparison.Ordinal) ? json : json + "\n";
     }
 
     private static void _WriteNode(Utf8JsonWriter writer, JsonNode? node, bool sortObjectKeys)

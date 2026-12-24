@@ -47,7 +47,7 @@ internal static class ReceivedRowBatches
         {
             var row = rows[i];
             var storageId = message(row).StorageId;
-            positions ??= new Dictionary<Guid, int>(rows.Count);
+            positions ??= [with(rows.Count)];
             if (!positions.TryGetValue(storageId, out var at))
             {
                 positions.Add(storageId, kept?.Count ?? i);

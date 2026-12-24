@@ -107,7 +107,11 @@ public sealed class ArabicSearchNormalizerTests : TestBase
         {
             var key = ArabicSearchNormalizer.Normalize(input, ArabicSearchVersion.V1);
 
-            if (key.StartsWith(' ') || key.EndsWith(' ') || key.Contains("  ", StringComparison.Ordinal))
+            if (
+                key.StartsWith(' ', StringComparison.Ordinal)
+                || key.EndsWith(' ', StringComparison.Ordinal)
+                || key.Contains("  ", StringComparison.Ordinal)
+            )
             {
                 AssertionChain
                     .GetOrCreate()

@@ -208,7 +208,7 @@ internal static class AuthenticationJsonSerializer
         if (incoming.Properties is { Count: > 0 })
         {
             var dict = existing.Properties is null
-                ? new Dictionary<string, string>(StringComparer.Ordinal)
+                ? [with(StringComparer.Ordinal)]
                 : new Dictionary<string, string>(existing.Properties, StringComparer.Ordinal);
 
             foreach (var (key, value) in incoming.Properties)
@@ -240,7 +240,7 @@ internal static class AuthenticationJsonSerializer
         }
 
         var dict = existing is null
-            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            ? [with(StringComparer.Ordinal)]
             : new Dictionary<string, string>(existing, StringComparer.Ordinal);
 
         if (updates is not null)

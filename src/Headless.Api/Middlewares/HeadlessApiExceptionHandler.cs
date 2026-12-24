@@ -227,7 +227,10 @@ internal sealed partial class HeadlessApiExceptionHandler(
 
                     // A request that sent an If-Match tag guarded the write with a precondition, so a stale tag is that
                     // precondition evaluating to false: 412, as RFC 9110 says. Without one it is a plain conflict.
-                    if (_SentIfMatchTag(httpContext))
+                    // Npgsql's EF Core provider also reports a deadlock or a serialization failure with this type. The
+                    // database rolled that write back without judging the tag, which may still be current, so a 412
+                    // would send the client to fetch a version it already has.
+                    if (_SentIfMatchTag(httpContext) && !_IsTransactionConflict(exception))
                     {
                         problemDetails = PreconditionProblems.Failed(problemDetailsCreator);
                         statusCode = StatusCodes.Status412PreconditionFailed;
@@ -334,6 +337,16 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         mapping.Describe?.Invoke(exception)
                     );
                     statusCode = mapping.StatusCode;
+                    break;
+
+                // A deadlock or a serialization failure that did not arrive as a DbUpdateConcurrencyException: SQL
+                // Server's, and any database's outside SaveChanges. The transaction was rolled back, so the same request
+                // can be sent again. It follows the application's mappings because the exception thrown may be the
+                // application's own, wrapping the driver's.
+                case not null when _IsTransactionConflict(exception):
+                    _LogDbConcurrencyException(logger, exception);
+                    problemDetails = problemDetailsCreator.Conflict([GeneralErrors.ConcurrencyFailure()]);
+                    statusCode = StatusCodes.Status409Conflict;
                     break;
 
                 default:
@@ -454,6 +467,12 @@ internal sealed partial class HeadlessApiExceptionHandler(
     private static bool _IsDbUpdateConcurrencyException(Exception ex)
     {
         return FrameworkMappedExceptions.IsDbUpdateConcurrencyException(ex);
+    }
+
+    // The classifier also counts a unique violation, which sending the request again does not cure.
+    private static bool _IsTransactionConflict(Exception ex)
+    {
+        return RelationalFaults.IsConcurrencyConflict(ex) && !RelationalFaults.IsUniqueViolation(ex);
     }
 
     // The If-Match check marks the request only after accepting the tag, and only on an endpoint that requires it. It

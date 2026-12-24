@@ -236,6 +236,23 @@ public abstract class CacheConformanceTestsBase : TestBase
         cached.Value.Should().Be(5);
     }
 
+    // A cache that stores JSON reads the number's text back; one that keeps the object must agree with it.
+    [Fact]
+    public virtual async Task should_read_a_floating_point_number_as_the_decimal_its_text_spells()
+    {
+        await ResetAsync();
+        var cache = CreateCache(Faker.Random.AlphaNumeric(8));
+        var doubleKey = Faker.Random.AlphaNumeric(10);
+        var floatKey = Faker.Random.AlphaNumeric(11);
+
+        await cache.UpsertAsync(doubleKey, 0.1d, TimeSpan.FromMinutes(5), AbortToken);
+        await cache.UpsertAsync(floatKey, 0.1f, TimeSpan.FromMinutes(5), AbortToken);
+
+        (await cache.GetAsync<decimal>(doubleKey, AbortToken)).Value.Should().Be(0.1m);
+        (await cache.GetAsync<decimal?>(doubleKey, AbortToken)).Value.Should().Be(0.1m);
+        (await cache.GetAsync<decimal>(floatKey, AbortToken)).Value.Should().Be(0.1m);
+    }
+
     [Fact]
     public virtual async Task should_keep_the_expiration_when_incrementing_without_one()
     {

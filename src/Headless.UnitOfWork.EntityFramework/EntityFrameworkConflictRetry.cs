@@ -16,6 +16,11 @@ namespace Headless.UnitOfWork;
 /// Pass <see cref="Create" /> as the call's <c>retry:</c> argument, or build a <see cref="RetryStrategyOptions" /> of
 /// your own with <see cref="DefaultShouldHandle" />. A replay repeats every effect of the block that is not in the
 /// unit's transaction, so keep those effects inside it (<c>unit.Outbox</c>, <c>unit.Jobs</c>).
+/// <para>
+/// On PostgreSQL the policy also replays a block whose save hit a deadlock or a serialization failure, because the
+/// Npgsql provider reports those as <see cref="DbUpdateConcurrencyException" /> too. SQL Server reports them as other
+/// exceptions, which only a retrying execution strategy (<c>EnableRetryOnFailure</c>) replays.
+/// </para>
 /// </remarks>
 [PublicAPI]
 public static class EntityFrameworkConflictRetry
@@ -26,7 +31,8 @@ public static class EntityFrameworkConflictRetry
 
     /// <summary>
     /// Gets the conflict classification: replay a lost optimistic-concurrency check
-    /// (<see cref="DbUpdateConcurrencyException" />) and nothing else. Reuse (or compose) this predicate when supplying
+    /// (<see cref="DbUpdateConcurrencyException" />), or whatever else the provider reports with that type, and nothing
+    /// else. Reuse (or compose) this predicate when supplying
     /// a <see cref="RetryStrategyOptions" /> of your own; Polly's own default replays every exception that is not a
     /// cancellation.
     /// </summary>

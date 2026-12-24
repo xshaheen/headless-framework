@@ -75,7 +75,7 @@ public sealed class FileResponseDocumentTests : TestBase
                     options.AddOperationTransformer(
                         (operation, _, _) =>
                         {
-                            var media = operation.Responses!["200"].Content!["application/xml"];
+                            var media = (OpenApiMediaType)operation.Responses!["200"].Content!["application/xml"];
                             media.Schema = new OpenApiSchema
                             {
                                 Type = JsonSchemaType.String,

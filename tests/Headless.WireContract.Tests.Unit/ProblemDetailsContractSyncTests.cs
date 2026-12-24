@@ -35,16 +35,18 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     /// Guarded <c>case ... when ...</c> expressions in <c>HeadlessApiExceptionHandler</c>, each audited with why it is
     /// either framework-guarded or intentionally conditional.
     /// </summary>
-    private static readonly HashSet<string> _AuditedWhenGuards = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _AuditedWhenGuards =
+    [
+        with(StringComparer.Ordinal),
         "_IsCancellationException",
         "_IsDbUpdateConcurrencyException",
         "_IsUniqueConstraintViolation",
+        "_IsTransactionConflict",
         "_IsLockAcquisitionTimeout",
         "FormLimitExceeded.Is",
         "MalformedForm.Is",
         "problemMappings.Value.TryGetMapping",
-    };
+    ];
 
     [Fact]
     public void should_reject_mapping_every_builtin_api_result_error_subtype()

@@ -43,8 +43,10 @@ internal static class HostCommandRunner
         // Before validation, so a mistyped command and --help answer even on a host whose configuration is broken.
         if (!syntax.TryParse(args, out var arguments, out var error))
         {
+            // Written without the caller's token: an operator who cancels a mistyped command still needs to see why it
+            // was rejected.
             await HostCommandLine
-                .WriteAsync(stderr, $"{error}\n{syntax.Usage}\n", cancellationToken)
+                .WriteAsync(stderr, $"{error}\n{syntax.Usage}\n", CancellationToken.None)
                 .ConfigureAwait(false);
 
             return HostCommandExitCodes.Usage;
@@ -79,12 +81,13 @@ internal static class HostCommandRunner
         catch (Exception exception)
         {
             // The message only: validators and commands write it for the operator, and a stack trace adds noise to a
-            // CLI error. An AggregateException's message already names each inner failure.
+            // CLI error. An AggregateException's message already names each inner failure. Written without the caller's
+            // token, so a cancel that arrives during the failure does not hide it.
             await HostCommandLine
                 .WriteAsync(
                     stderr,
                     $"{syntax.Verb} failed: {HostCommandLine.SingleLine(exception.Message)}\n",
-                    cancellationToken
+                    CancellationToken.None
                 )
                 .ConfigureAwait(false);
 
@@ -96,7 +99,10 @@ internal static class HostCommandRunner
     private static async Task _ValidateStartupAsync(IServiceProvider services, CancellationToken cancellationToken)
     {
         // The same order as a real start: the host validates ValidateOnStart options before any lifecycle service.
-        services.GetService<IStartupValidator>()?.Validate();
+        foreach (var validator in services.GetServices<IAsyncStartupValidator>())
+        {
+            await validator.ValidateAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         // Without the resource check: these commands run before, or instead of, the deployment that creates the
         // resources, so a missing table must not stop 'resources provision' from creating it.

@@ -24,7 +24,7 @@ internal sealed class DataKeyCache(TimeProvider timeProvider, EncryptionOptions 
     // Serialize publication with invalidation so an old load cannot replace a newer entry, even briefly.
     // Cache hits and the store and key-service calls stay outside the lock.
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, long> _shreddedAt = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _shreddedAt = [with(StringComparer.Ordinal)];
     private readonly Dictionary<(string Scope, DataKeyKind Kind), long> _activeInvalidatedAt = [];
     private long _clearedAt;
     private long _generation;

@@ -19,7 +19,7 @@ public static class SetupAuthenticationIdentity
     extension(HeadlessAuthenticationSetupBuilder setup)
     {
         /// <summary>
-        /// Registers password, replay-guarded TOTP, and .NET 10 passkey credential verifiers for
+        /// Registers password, replay-guarded TOTP, and passkey credential verifiers for
         /// <typeparamref name="TUser"/>. Works with or without Headless sessions (OpenIddict-compatible).
         /// </summary>
         public HeadlessAuthenticationSetupBuilder AddIdentityVerifiers<TUser>(
@@ -32,7 +32,7 @@ public static class SetupAuthenticationIdentity
         }
 
         /// <summary>
-        /// Registers password, replay-guarded TOTP, and .NET 10 passkey credential verifiers for
+        /// Registers password, replay-guarded TOTP, and passkey credential verifiers for
         /// <typeparamref name="TUser"/>, bound from <paramref name="configuration"/>.
         /// </summary>
         public HeadlessAuthenticationSetupBuilder AddIdentityVerifiers<TUser>(IConfiguration configuration)
@@ -47,7 +47,7 @@ public static class SetupAuthenticationIdentity
         }
 
         /// <summary>
-        /// Registers keyed password, replay-guarded TOTP, and .NET 10 passkey credential verifiers for
+        /// Registers keyed password, replay-guarded TOTP, and passkey credential verifiers for
         /// <typeparamref name="TUser"/> under the named <paramref name="realm"/> so multi-user-type hosts can resolve
         /// distinct verifiers side by side via <c>[FromKeyedServices(realm)]</c>.
         /// </summary>
@@ -64,7 +64,7 @@ public static class SetupAuthenticationIdentity
         }
 
         /// <summary>
-        /// Registers keyed password, replay-guarded TOTP, and .NET 10 passkey credential verifiers for
+        /// Registers keyed password, replay-guarded TOTP, and passkey credential verifiers for
         /// <typeparamref name="TUser"/> under the named <paramref name="realm"/>, bound from
         /// <paramref name="configuration"/>.
         /// </summary>

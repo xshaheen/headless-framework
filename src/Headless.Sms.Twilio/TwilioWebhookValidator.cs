@@ -83,7 +83,7 @@ public sealed class TwilioWebhookValidator(IOptionsMonitor<TwilioSmsOptions> opt
             return baseUrl;
         }
 
-        var normalizedQuery = queryString.StartsWith('?') ? queryString : "?" + queryString;
+        var normalizedQuery = queryString.StartsWith('?', StringComparison.Ordinal) ? queryString : "?" + queryString;
 
         return baseUrl + normalizedQuery;
     }

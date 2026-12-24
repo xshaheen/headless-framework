@@ -113,12 +113,8 @@ public sealed class JobWorkflowBuilder
 
         _EnsureFanOutsJoined(Root);
         _EnsureValidDecisionPaths(Root);
-        _EnsureUniqueOutputNames(Root, new HashSet<string>(StringComparer.Ordinal));
-        _EnsureValidWaits(
-            Root,
-            new HashSet<string>(StringComparer.Ordinal),
-            new HashSet<(string SignalName, string Occurrence)>(SignalOccurrenceKeyComparer.Instance)
-        );
+        _EnsureUniqueOutputNames(Root, [with(StringComparer.Ordinal)]);
+        _EnsureValidWaits(Root, [with(StringComparer.Ordinal)], [with(SignalOccurrenceKeyComparer.Instance)]);
         var depth = _MaxDepth(Root);
 
         if (depth > JobWorkflow.MaxStructuralDepth)

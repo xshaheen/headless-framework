@@ -10,6 +10,7 @@ public sealed class PostgreSqlEntityFrameworkConflictReplayConformanceTests(Post
     : EntityFrameworkConflictReplayConformanceTests(
         new EntityFrameworkConflictReplayFixture(
             options => options.UseNpgsql(fixture.ConnectionString),
-            "CREATE TABLE IF NOT EXISTS conflict_counters (id serial PRIMARY KEY, counter int NOT NULL, version int NOT NULL); DELETE FROM conflict_counters;"
+            "CREATE TABLE IF NOT EXISTS conflict_counters (id serial PRIMARY KEY, counter int NOT NULL, version int NOT NULL); DELETE FROM conflict_counters;",
+            replaysDeadlock: true
         )
     );
