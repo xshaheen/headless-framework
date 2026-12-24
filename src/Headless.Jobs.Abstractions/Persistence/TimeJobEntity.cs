@@ -80,6 +80,15 @@ public class TimeJobEntity<TTicker> : BaseJobEntity
     /// </summary>
     public virtual DateTime? ExecutionTime { get; set; }
 
+    /// <summary>
+    /// Frozen UTC execution instant explicitly authored on a workflow step via a timed builder overload, or
+    /// <see langword="null"/> when authored without an explicit instant. Never mutated after enqueue so forward
+    /// workflow retry can restore future timed boundaries and distinguish originally timed steps from untimed
+    /// descendants even after releases, backoffs, or deferred retries rewrite <see cref="ExecutionTime"/>.
+    /// </summary>
+    /// <remarks>The setter is public so third-party persistence providers can hydrate and copy the column.</remarks>
+    public virtual DateTime? AuthoredExecutionTime { get; set; }
+
     /// <summary>UTC timestamp when execution completed, or <see langword="null"/> if not yet completed.</summary>
     public virtual DateTimeOffset? ExecutedAt { get; internal set; }
 

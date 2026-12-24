@@ -1817,6 +1817,21 @@ public partial interface IJobPersistenceProvider<TTimeJob, TCronJob>
     );
 
     /// <summary>
+    /// Atomically reopens a <see cref="JobWorkflowStatus.Failed"/> workflow (with
+    /// <see cref="JobWorkflowEndReason.Failure"/>, no rollback jobs, and an absent or unexpired deadline on the store
+    /// clock) by resetting the unhandled failure frontier, its causal descendants, and the workflow completion row,
+    /// clearing <c>EndReason</c>, <c>CompletedAt</c>, and <c>PurgeAfter</c>, advancing <c>Revision</c> and the root
+    /// change token, and appending a <see cref="JobWorkflowEventKind.WorkflowRetried"/> event.
+    /// </summary>
+    Task<WorkflowRepairResult> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        string? callerTenantId,
+        bool rejectCrossTenant,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Reads an ordered, bounded page of persisted workflow transition events strictly after
     /// <paramref name="afterRevision"/>, returning <see langword="null"/> when missing or tenant access is refused.
     /// </summary>

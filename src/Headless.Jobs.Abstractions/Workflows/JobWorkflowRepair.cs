@@ -5,7 +5,9 @@ using Headless.Checks;
 namespace Headless.Jobs;
 
 /// <summary>
-/// Optimistically concurrency-checked operator repair input for workflow compensation recovery commands.
+/// Optimistically concurrency-checked operator repair input for workflow repair commands
+/// (<see cref="IJobScheduler.ResumeCompensationAsync"/>, <see cref="IJobScheduler.SkipCompensationAsync"/>,
+/// <see cref="IJobScheduler.ResolveWorkflowAsync"/>, and <see cref="IJobScheduler.RetryWorkflowAsync"/>).
 /// </summary>
 /// <remarks>
 /// <see cref="Actor"/> is trusted host input: the caller (or dashboard authorization layer) fills it from its
