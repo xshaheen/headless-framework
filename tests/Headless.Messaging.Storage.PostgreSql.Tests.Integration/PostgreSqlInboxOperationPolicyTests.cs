@@ -50,7 +50,9 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     [InlineData(365)]
     public async Task should_use_database_history_clock_and_exact_cutoff(int skewDays)
     {
-        await using var provider = _CreateProvider(new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(skewDays)));
+        await using var provider = _CreateProvider(
+            new FakeTimeProvider((await _GetDatabaseUtcNowAsync()).AddDays(skewDays))
+        );
         var (storage, schema) = await _InitializeAsync(provider);
         await storage.GetInboxOperationsApi().HoldAsync(_Request(Guid.NewGuid(), StatusName.Succeeded), AbortToken);
         var cutoffs = await storage.GetInboxHistoryRetentionCutoffsAsync(AbortToken);
@@ -174,7 +176,7 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
     [InlineData(MessageLane.Queue)]
     public async Task should_use_store_clock_for_orphan_operation_claims(MessageLane lane)
     {
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddDays(30));
+        var clock = new FakeTimeProvider((await _GetDatabaseUtcNowAsync()).AddDays(30));
         await using var provider = _CreateProvider(clock);
         var (storage, _) = await _InitializeAsync(provider);
         var message = await _PrepareDeferredOrphanAsync(storage, lane);
@@ -191,12 +193,12 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
             new { Id = message.StorageId }
         );
         affected.Should().Be(1);
-        clock.AdjustTime(DateTimeOffset.UtcNow.AddDays(-30));
+        clock.AdjustTime((await _GetDatabaseUtcNowAsync()).AddDays(-30));
         (await operations.HoldAsync(_Request(incarnation, StatusName.Scheduled), AbortToken))
             .Outcome.Should()
             .Be(InboxOperationOutcome.Applied);
         // Retry due times use the scheduling clock; only ownership decisions were under skew.
-        clock.AdjustTime(DateTimeOffset.UtcNow);
+        clock.AdjustTime(await _GetDatabaseUtcNowAsync());
         var recovered = (await storage.GetReceivedInboxOrphansOfNeedRetryAsync(lane, null, AbortToken))
             .Should()
             .ContainSingle()
@@ -291,6 +293,9 @@ public sealed partial class PostgreSqlInboxOperationPolicyTests(PostgreSqlTestFi
         await connection.OpenAsync(AbortToken);
         return await connection.ExecuteAsync(_Cmd(sql, param));
     }
+
+    private async Task<DateTimeOffset> _GetDatabaseUtcNowAsync() =>
+        new(await _ExecuteScalarAsync<DateTime>("SELECT clock_timestamp()"), TimeSpan.Zero);
 
     private async Task<T?> _ExecuteScalarAsync<T>(string sql, object? param = null)
     {

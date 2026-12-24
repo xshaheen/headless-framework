@@ -1,7 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data.Common;
-using System.Diagnostics;
 using System.Threading.Channels;
 using Headless.Messaging.Internal;
 using Headless.Messaging.Persistence;
@@ -161,7 +160,8 @@ internal sealed class Dispatcher
         _scopeFactory = scopeFactory;
         _hostApplicationLifetime = hostApplicationLifetime;
         _methodMatcherCache = methodMatcherCache;
-        // The bound on a lease call waits out a store that stopped answering, so it runs apart from the app clock.
+        // The bound on a lease call waits out a store that stopped answering, and the committed capacity wait a sender
+        // that fell behind, so both run apart from the app clock.
         _backoffClock = serviceProvider is null ? TimeProvider.System : BackoffClock.Resolve(serviceProvider);
         _circuitBreaker = serviceProvider?.GetService<ICircuitBreakerStateManager>();
         _batchExecutor = serviceProvider?.GetService<IConsumeBatchExecutor>();
@@ -371,6 +371,8 @@ internal sealed class Dispatcher
         return ((ICommittedDelayedMessageDispatcher)this).EnqueueCommittedDelayedMessage(message);
     }
 
+    long ICommittedMessageDispatcher.StartCommittedCapacityWait() => _backoffClock.GetTimestamp();
+
     async ValueTask ICommittedMessageDispatcher.EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
     {
         IMessageWorkObserver.Notify(_workObserver, _logger, MessageType.Publish, message.StorageId);
@@ -390,16 +392,16 @@ internal sealed class Dispatcher
 
         // A full channel is not a publish failure: the row already committed, so the relay is the recovery
         // authority. But a dropped signal leaves the row idle for InitialDispatchGrace plus a retry poll, so a burst
-        // that briefly outruns the sender waits a short, bounded time for a free slot instead. The bound is real time
-        // and shared by every message of one committing operation.
-        var remaining = CommittedCapacityWait - Stopwatch.GetElapsedTime(waitStartedAt);
+        // that briefly outruns the sender waits a short, bounded time for a free slot instead. The bound runs on
+        // the back-off clock, not the app clock, and is shared by every message of one committing operation.
+        var remaining = CommittedCapacityWait - _backoffClock.GetElapsedTime(waitStartedAt);
 
         if (remaining <= TimeSpan.Zero)
         {
             return;
         }
 
-        using var budget = new CancellationTokenSource(remaining);
+        using var budget = new CancellationTokenSource(remaining, _backoffClock);
 
         try
         {

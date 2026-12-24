@@ -44,15 +44,25 @@ public sealed class NatsRawPayloadTests(NatsFixture fixture) : TestBase
         var first = received.Single(r => string.Equals(r.Value, "first", StringComparison.Ordinal));
         var second = received.Single(r => string.Equals(r.Value, "second", StringComparison.Ordinal));
 
+        var js = await _GetJsAsync();
+        var stream = await js.GetStreamAsync(host.StreamName, cancellationToken: AbortToken);
+        var storedFirst = await stream.GetAsync(new StreamMsgGetRequest { Seq = 1 }, AbortToken);
+
         first.MessageId.Should().MatchRegex($"^nats:{host.StreamName}:1:[0-9]+$");
         first.MessageName.Should().Be(host.MessageName);
         first.CorrelationId.Should().Be(first.MessageId);
         first.ContractVersion.Should().Be("2");
-        first.Timestamp.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1));
+        // NATS.Net reads the stored time in whole milliseconds, so the two can differ by less than one.
+        first
+            .Timestamp.Should()
+            .BeCloseTo(
+                storedFirst.Message.Time,
+                TimeSpan.FromMilliseconds(1),
+                "a headerless message carries the time JetStream stored it"
+            );
         second.MessageId.Should().Be(producerId);
 
         // when: deleting and re-provisioning the durable redelivers both stored messages
-        var js = await _GetJsAsync();
         await js.DeleteConsumerAsync(host.StreamName, host.DurableName, AbortToken);
         await host.Services.ProvisionResourcesAsync(AbortToken);
         await _WaitUntilAsync(

@@ -118,7 +118,7 @@ public abstract partial class DataStorageTestsBase
                 CreateMessage(),
                 AbortToken
             );
-        var ahead = DateTimeOffset.UtcNow.AddHours(1);
+        var ahead = (await _StorageNowAsync()).AddHours(1);
         await SetChangeMarkerAsync(published, message.StorageId, ahead, AbortToken);
 
         // when: two state writes run before the clock reaches the marker

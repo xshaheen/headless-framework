@@ -389,7 +389,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         (
             await storage.DeleteExpiresAsync(
                 _tableNames!.GetReceivedTableName(),
-                DateTimeOffset.UtcNow,
+                await GetDatabaseUtcNowOrSkipAsync(),
                 cancellationToken: AbortToken
             )
         )
@@ -419,7 +419,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     public async Task should_persist_scheduled_message_only_when_transaction_commits(bool commit)
     {
         var storage = GetStorage();
-        var publishAt = TimeProvider.System.GetUtcNow().AddMinutes(30);
+        var publishAt = (await GetDatabaseUtcNowOrSkipAsync()).AddMinutes(30);
         await using var connection = new SqlConnection(fixture.ConnectionString);
         await connection.OpenAsync(AbortToken);
         await using var transaction = await connection.BeginTransactionAsync(AbortToken);
@@ -478,7 +478,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
             cancellationToken: AbortToken
         );
 
-        var beforeClaim = DateTimeOffset.UtcNow;
+        var beforeClaim = await GetDatabaseUtcNowOrSkipAsync();
         var claimed = (await storage.GetPublishedMessagesOfNeedRetryAsync(MessageLane.Bus, AbortToken))
             .Should()
             .ContainSingle(m => m.StorageId == storedMessage.StorageId)
@@ -935,7 +935,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     {
         var storage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
         var serializer = GetSerializer();
-        var now = DateTimeOffset.UtcNow;
+        var now = await GetDatabaseUtcNowOrSkipAsync();
         var delayedId = Guid.NewGuid();
         var queuedId = Guid.NewGuid();
 
@@ -983,7 +983,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
         var firstStorage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
         var secondStorage = _CreateStorage(new MessagingOptions { Version = "v1", SchedulerBatchSize = 1 });
         var serializer = GetSerializer();
-        var now = DateTimeOffset.UtcNow;
+        var now = await GetDatabaseUtcNowOrSkipAsync();
 
         await using (var connection = new SqlConnection(fixture.ConnectionString))
         {
@@ -1052,7 +1052,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
     {
         var storage = _CreateStorage(new MessagingOptions { Version = "v1", RetryBatchSize = 2 });
         var serializer = GetSerializer();
-        var now = DateTimeOffset.UtcNow;
+        var now = await GetDatabaseUtcNowOrSkipAsync();
         var oldestId = Guid.NewGuid();
         var middleId = Guid.NewGuid();
         var newestId = Guid.NewGuid();
@@ -1138,7 +1138,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                     tableName,
                     retryId,
                     GetSerializer().Serialize(CreateMessage("sql-rcsi-recovery")),
-                    nextRetryAt: DateTimeOffset.UtcNow.AddMinutes(-1)
+                    nextRetryAt: (await GetDatabaseUtcNowOrSkipAsync()).AddMinutes(-1)
                 );
             }
 
@@ -1324,7 +1324,7 @@ public partial class SqlServerStorageTests(SqlServerTestFixture fixture) : DataS
                 Name = published ? "sql-provider-test" : "healthy-received",
                 Content = content,
                 IntentType = rawLane,
-                Added = added ?? nextRetryAt ?? DateTimeOffset.UtcNow,
+                Added = added ?? nextRetryAt ?? new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
                 ExpiresAt = expiresAt,
                 NextRetryAt = nextRetryAt,
                 StatusName = statusName.ToString("G"),

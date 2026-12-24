@@ -106,7 +106,7 @@ public sealed class TenantPropagationConsumeMiddlewareTests : TestBase
             CorrelationId = null,
             TenantId = tenantId,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = "test.messageName",
         };
     }

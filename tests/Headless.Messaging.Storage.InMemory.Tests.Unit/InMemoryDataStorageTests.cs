@@ -25,6 +25,8 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
     private InMemoryStorageTableNames? _tableNames;
     private InMemoryDataStorage? _storage;
     private IMessageSerializer? _serializer;
+    private static readonly DateTimeOffset _StartedAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private FakeTimeProvider? _fakeTimeProvider;
     private IOptions<MessagingOptions>? _messagingOptions;
 
@@ -1006,9 +1008,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             return;
         }
 
-        // Seed the FakeTimeProvider at the real current UTC instant so legacy tests that mix
-        // `DateTimeOffset.UtcNow.AddHours(...)` literals with the storage's injected clock stay consistent.
-        (_storage, _messagingOptions) = _BuildStorage(DateTimeOffset.UtcNow, retryBatchSize: null);
+        (_storage, _messagingOptions) = _BuildStorage(_StartedAt, retryBatchSize: null);
         _tableNames = new InMemoryStorageTableNames();
     }
 
@@ -1036,8 +1036,7 @@ public sealed partial class InMemoryDataStorageTests : DataStorageTestsBase
             cancellationToken: AbortToken
         );
 
-    private InMemoryDataStorage _CreateStorage(int retryBatchSize) =>
-        _BuildStorage(DateTimeOffset.UtcNow, retryBatchSize).Storage;
+    private InMemoryDataStorage _CreateStorage(int retryBatchSize) => _BuildStorage(_StartedAt, retryBatchSize).Storage;
 
     private (InMemoryDataStorage Storage, IOptions<MessagingOptions> Options) _BuildStorage(
         DateTimeOffset now,

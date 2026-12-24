@@ -128,7 +128,7 @@ public sealed class ConsumeTelemetryPipelineTests : TestBase
             Origin = new Message(headers, "{}"),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
         };
     }
 

@@ -183,7 +183,7 @@ public sealed class ConsumeContextAccessorTests
             MessageId = Guid.NewGuid().ToString(),
             CorrelationId = correlationId,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = "test",
             Lane = MessageLane.Bus,
         };

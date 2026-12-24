@@ -524,24 +524,19 @@ public abstract partial class MessagingIntegrationTestsBase : MessagingIntegrati
         // given
         var subscriber = _GetFreshSubscriber();
         var message = new TestMessage { Id = Guid.NewGuid().ToString(), Name = "DelayedTest" };
-        var startTime = DateTimeOffset.UtcNow;
 
         // when
+        // Started before the publish, so a slow publish cannot push the wait into the time the message is due.
+        var arrivedEarly = subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(1), AbortToken);
         await _PublishDurableAsync(message, "test-message", delay: TimeSpan.FromSeconds(2));
 
-        // Message should not be received immediately
-        (await subscriber.WaitForMessageAsync(TimeSpan.FromMilliseconds(500), AbortToken))
-            .Should()
-            .BeFalse("delayed message should not arrive immediately");
+        (await arrivedEarly).Should().BeFalse("message should be delayed");
 
         // Wait for the delayed message
         var delayedCheck = await subscriber.WaitForMessageAsync(TimeSpan.FromSeconds(10), AbortToken);
 
         // then
         delayedCheck.Should().BeTrue("delayed message should eventually arrive");
-        (DateTimeOffset.UtcNow - startTime)
-            .Should()
-            .BeGreaterThan(TimeSpan.FromSeconds(1), "message should be delayed");
     }
 
     [Fact]

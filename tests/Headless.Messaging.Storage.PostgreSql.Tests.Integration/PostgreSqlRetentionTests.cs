@@ -75,6 +75,13 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
             )
         );
 
+        var databaseNow = new DateTimeOffset(
+            await connection.ExecuteScalarAsync<DateTime>(
+                new CommandDefinition("SELECT clock_timestamp()", cancellationToken: AbortToken)
+            ),
+            TimeSpan.Zero
+        );
+
         // Applying the schema again must be a no-op that leaves the retention index in place.
         await TestMessagingSchema.ApplyAsync(_postgreSqlOptions.Value, _schema, AbortToken);
 
@@ -90,14 +97,7 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
         _postgreSqlOptions!.Value.DataSource = dataSource;
         try
         {
-            (
-                await _storage!.DeleteExpiresAsync(
-                    _tableNames.GetReceivedTableName(),
-                    DateTimeOffset.UtcNow,
-                    3,
-                    AbortToken
-                )
-            )
+            (await _storage!.DeleteExpiresAsync(_tableNames.GetReceivedTableName(), databaseNow, 3, AbortToken))
                 .Should()
                 .Be(3);
             var command = capture
@@ -114,31 +114,17 @@ public sealed class PostgreSqlRetentionTests(PostgreSqlTestFixture fixture) : Te
                 connection,
                 transaction
             );
-            explain.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = DateTimeOffset.UtcNow });
+            explain.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = databaseNow });
             explain.Parameters.Add(new NpgsqlParameter<int> { TypedValue = 3 });
             var plan = (string)(await explain.ExecuteScalarAsync(AbortToken))!;
             Logger.LogInformation("PostgreSQL cleanup plan: {Plan}", plan);
             plan.Should().Contain("idx_messaging_received_inbox_retention");
             plan.Should().NotContain("\"Node Type\": \"Seq Scan\"");
             await transaction.RollbackAsync(AbortToken);
-            (
-                await _storage.DeleteExpiresAsync(
-                    _tableNames.GetReceivedTableName(),
-                    DateTimeOffset.UtcNow,
-                    20,
-                    AbortToken
-                )
-            )
+            (await _storage.DeleteExpiresAsync(_tableNames.GetReceivedTableName(), databaseNow, 20, AbortToken))
                 .Should()
                 .Be(7);
-            (
-                await _storage.DeleteExpiresAsync(
-                    _tableNames.GetReceivedTableName(),
-                    DateTimeOffset.UtcNow,
-                    20,
-                    AbortToken
-                )
-            )
+            (await _storage.DeleteExpiresAsync(_tableNames.GetReceivedTableName(), databaseNow, 20, AbortToken))
                 .Should()
                 .Be(0);
             var counts = await connection.QuerySingleAsync<(long Rows, long Receipts, long Audits)>(

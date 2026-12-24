@@ -551,12 +551,12 @@ public abstract partial class DataStorageTestsBase
         var rows = await _AdmitFreshAsync(storage, 3, "bulk-skew");
 
         // when
-        var leasedFrom = await _GetDatabaseUtcNowOrSkipAsync();
+        var leasedFrom = await GetDatabaseUtcNowOrSkipAsync();
         var leased = await skewedStorage.LeaseReceivesAndReserveAttemptsAsync(rows, _BatchLease, AbortToken);
-        var leasedTo = await _GetDatabaseUtcNowOrSkipAsync();
-        var renewedFrom = await _GetDatabaseUtcNowOrSkipAsync();
+        var leasedTo = await GetDatabaseUtcNowOrSkipAsync();
+        var renewedFrom = await GetDatabaseUtcNowOrSkipAsync();
         var renewed = await skewedStorage.RenewReceiveLeasesAsync(rows, _BatchLease, AbortToken);
-        var renewedTo = await _GetDatabaseUtcNowOrSkipAsync();
+        var renewedTo = await GetDatabaseUtcNowOrSkipAsync();
 
         // then
         leased.Select(r => r.Outcome).Should().AllBeEquivalentTo(ReceivedRowOutcome.Applied);

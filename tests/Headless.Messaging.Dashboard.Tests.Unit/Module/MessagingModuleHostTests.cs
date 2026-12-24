@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using System.Net;
 using Headless.Dashboard;
 using Headless.Messaging;
@@ -9,6 +8,7 @@ using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -222,9 +222,12 @@ public sealed class MessagingModuleHostTests : TestBase
     [Fact]
     public async Task should_report_no_value_for_the_seconds_before_the_listener_started()
     {
-        // given: the clock starts before the host, because the listener starts inside StartAsync
-        var started = Stopwatch.StartNew();
-        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken);
+        // given: a listener that no counter has reached yet
+        await using var app = await MessagingModuleTestHost.StartAsync(_time, AbortToken, configure: services =>
+            services.Replace(
+                ServiceDescriptor.Singleton(_ => new MessagingMetricsEventListener(_time, subscribe: false))
+            )
+        );
         using var client = app.GetTestClient();
 
         // when
@@ -234,14 +237,14 @@ public sealed class MessagingModuleHostTests : TestBase
             AbortToken
         );
 
-        // then: only the newest seconds since the host started can hold a measured value
-        var measurable = (int)Math.Ceiling(started.Elapsed.TotalSeconds) + 2;
+        // then
         var published = metrics.GetProperty("publishedPerSecond").EnumerateArray().ToArray();
         var consumed = metrics.GetProperty("consumedPerSecond").EnumerateArray().ToArray();
         metrics.GetProperty("seconds").GetArrayLength().Should().Be(MessagingMetricsEventListener.HistorySize);
         published.Should().HaveCount(MessagingMetricsEventListener.HistorySize);
-        published[..^measurable].Should().AllSatisfy(value => value.ValueKind.Should().Be(JsonValueKind.Null));
-        consumed[..^measurable].Should().AllSatisfy(value => value.ValueKind.Should().Be(JsonValueKind.Null));
+        consumed.Should().HaveCount(MessagingMetricsEventListener.HistorySize);
+        published.Should().AllSatisfy(value => value.ValueKind.Should().Be(JsonValueKind.Null));
+        consumed.Should().AllSatisfy(value => value.ValueKind.Should().Be(JsonValueKind.Null));
     }
 
     [Fact]

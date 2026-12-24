@@ -209,7 +209,13 @@ public sealed class ClaimedBatchLeaseRenewalTests : TestBase
             Origin = new Message(new Dictionary<string, string?>(StringComparer.Ordinal), null),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Lease = new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddSeconds(30), "node-a", 0),
+            Lease = new RowLeaseSnapshot(
+                1,
+                RowLeaseState.Active,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(30),
+                "node-a",
+                0
+            ),
         };
     }
 }
