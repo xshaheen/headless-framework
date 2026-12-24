@@ -123,13 +123,12 @@ public sealed class RedisMessagingOptionsTests : TestBase
     public void should_keep_documented_redis_options_aligned_with_public_api()
     {
         // given
-        var repositoryRoot = _FindRepositoryRoot();
         var currentDocumentation = string.Join(
             '\n',
-            File.ReadAllText(Path.Combine(repositoryRoot, "docs", "llms", "messaging.md")),
-            File.ReadAllText(Path.Combine(repositoryRoot, "docs", "llms", "messaging", "redis.md")),
-            File.ReadAllText(Path.Combine(repositoryRoot, "docs", "llms", "index.md")),
-            File.ReadAllText(Path.Combine(repositoryRoot, "src", "Headless.Messaging.Redis", "README.md"))
+            File.ReadAllText(RepositoryFiles.FullPath("docs/llms/messaging.md")),
+            File.ReadAllText(RepositoryFiles.FullPath("docs/llms/messaging/redis.md")),
+            File.ReadAllText(RepositoryFiles.FullPath("docs/llms/index.md")),
+            File.ReadAllText(RepositoryFiles.FullPath("src/Headless.Messaging.Redis/README.md"))
         );
         var documentedOptionTypes = currentDocumentation
             .Split('`')
@@ -326,18 +325,5 @@ public sealed class RedisMessagingOptionsTests : TestBase
             BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly
         );
         return (string)property!.GetValue(options)!;
-    }
-
-    private static string _FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
     }
 }

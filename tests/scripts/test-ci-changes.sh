@@ -39,6 +39,12 @@ before=$(git rev-parse HEAD)
 add_path docs/llms/jobs.md
 assert_checks 'guide with compiled examples' pull_request "$before" HEAD true false false
 before=$(git rev-parse HEAD)
+add_path docs/llms/unit-of-work.md
+assert_checks 'guide whose text a test checks' pull_request "$before" HEAD true false false
+before=$(git rev-parse HEAD)
+add_path docs/llms/messaging/new-topic.md
+assert_checks 'guide a wildcard item matches' pull_request "$before" HEAD true false false
+before=$(git rev-parse HEAD)
 add_path $'src/Core/File with\nnewline.cs'
 assert_checks 'backend with unusual filename' push "$before" HEAD true false false
 before=$(git rev-parse HEAD)

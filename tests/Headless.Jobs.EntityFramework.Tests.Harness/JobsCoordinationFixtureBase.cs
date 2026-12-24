@@ -125,6 +125,11 @@ public interface IJobsCoordinationFixture
     /// <summary>Provider DDL that drops every Jobs and Coordination table so each test starts empty.</summary>
     string ResetSql { get; }
 
+    /// <summary>
+    /// The tables kept from the previous test, or null when every host of this fixture starts on a rebuilt database.
+    /// </summary>
+    KeptJobsSchema? KeptSchema => null;
+
     /// <summary>Provider DDL that creates the atomicity probe table if absent and clears its rows.</summary>
     string CreateProbeTableSql { get; }
 
@@ -683,16 +688,15 @@ public static partial class JobsCoordinationFixtureExtensions
         );
 
     /// <summary>Resets the database, builds and starts a coordinated-enqueue host, optionally creating the probe table.</summary>
-    internal static async Task<StartedJobsHost> StartCoordinatedEnqueueHostAsync(
+    internal static Task<StartedJobsHost> StartCoordinatedEnqueueHostAsync(
         this IJobsCoordinationFixture fixture,
         string nodeId,
         bool createProbeTable = false,
         bool includeMessaging = false,
         JobsSideEffectsProbe? sideEffectsProbe = null,
         CancellationToken cancellationToken = default
-    )
-    {
-        var handle = await _BootstrapHostAsync<JobsDbContext>(
+    ) =>
+        _BootstrapHostAsync<JobsDbContext>(
             fixture,
             () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe),
             resetDatabase: true,
@@ -700,24 +704,9 @@ public static partial class JobsCoordinationFixtureExtensions
             start: true,
             waitForStampOwner: false,
             stopBackgroundRecovery: false,
-            cancellationToken: cancellationToken
+            cancellationToken: cancellationToken,
+            createProbeTable: createProbeTable
         );
-        if (!createProbeTable)
-        {
-            return handle;
-        }
-
-        try
-        {
-            await fixture.CreateProbeTableAsync(cancellationToken);
-            return handle;
-        }
-        catch
-        {
-            await handle.DisposeAsync();
-            throw;
-        }
-    }
 
     private static async Task<StartedJobsHost> _BootstrapHostAsync<TDbContext>(
         IJobsCoordinationFixture fixture,
@@ -727,19 +716,28 @@ public static partial class JobsCoordinationFixtureExtensions
         bool start,
         bool waitForStampOwner,
         bool stopBackgroundRecovery,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool createProbeTable = false
     )
         where TDbContext : DbContext
     {
-        if (resetDatabase)
-        {
-            await fixture.ResetDatabaseAsync(cancellationToken);
-        }
-
         var handle = new StartedJobsHost(buildHost(), started: false);
         try
         {
-            if (createSchema)
+            var keptSchema = resetDatabase && createSchema ? fixture.KeptSchema : null;
+            var kept =
+                keptSchema is not null
+                && await keptSchema.TryEmptyAsync(
+                    fixture,
+                    KeptJobsSchema.Tables.Of<TDbContext>(handle.Host, start, createProbeTable),
+                    cancellationToken
+                );
+            if (resetDatabase && !kept)
+            {
+                await fixture.ResetDatabaseAsync(cancellationToken);
+            }
+
+            if (createSchema && !kept)
             {
                 await CreateJobsSchemaAsync<TDbContext>(handle.Host, cancellationToken);
             }
@@ -748,6 +746,16 @@ public static partial class JobsCoordinationFixtureExtensions
             {
                 await handle.Host.StartAsync(cancellationToken);
                 handle.MarkStarted();
+            }
+
+            if (createProbeTable && !kept)
+            {
+                await fixture.CreateProbeTableAsync(cancellationToken);
+            }
+
+            if (keptSchema is not null && !kept)
+            {
+                await keptSchema.KeepAsync(fixture, cancellationToken);
             }
 
             if (stopBackgroundRecovery)

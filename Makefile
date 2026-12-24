@@ -449,7 +449,7 @@ PROOF_REUSE ?= true
 # The gate's own code (this file, scripts/) is not in the key, so a tooling change that only speeds a gate up or rewords
 # its output leaves every open branch's proof valid. Bump this when a tooling change can turn a verdict: a new or
 # stricter stage, or a fix to a stage that passed what it should have failed. The bump reruns every gate once.
-PROOF_GATE_VERSION = 3
+PROOF_GATE_VERSION = 4
 PROOF_KEY_SETTINGS = $(subst ",,$(subst ',,gate-v$(PROOF_GATE_VERSION) $(CONFIGURATION) $(TEST_ARGS) $(TEST_FILTER) $(TEST_TIMEOUT) $(MSBUILD_ARGS) $(COVERAGE_FLOOR_ARGS) $(VERIFY_COVERAGE) $(INTEGRATION_COVERAGE) $(QUALITY_SEVERITY) $(QUALITY_DIAGNOSTICS) $(AFFECTED_SCOPE_ARGS)))
 # Sets `key` for the bundle in `run`, then exits the recipe with the reused bundle's report when one matches.
 PROOF_REUSE_STAGE = key="$$($(GRAPH) input-key --dir "$$run" $${locks:+--lock-files} --salt "$${run\#\#*-} $(PROOF_KEY_SETTINGS)")" || key=""; \

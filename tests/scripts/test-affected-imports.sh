@@ -102,7 +102,8 @@ sys.modules["graph"] = graph
 spec.loader.exec_module(graph)
 projects = graph.load_graph()
 def covers(key, file):
-    return file in graph.input_blobs(graph.closure_input_paths({key}, projects))
+    paths = graph.closure_input_paths({key}, projects)
+    return file in graph.input_blobs(paths, graph.closure_input_patterns({key}, projects))
 sys.exit(not (
     covers("tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj", "tests/runner.json")
     and covers("src/Headless.Generator/Headless.Generator.csproj", "src/Shared/lib/Shared.cs")

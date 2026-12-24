@@ -5,6 +5,7 @@ set -euo pipefail
 dotnet=false
 dashboards=false
 tus=false
+documents=()
 all_checks() {
   dotnet=true
   dashboards=true
@@ -21,9 +22,7 @@ case "${GITHUB_EVENT_NAME:-}" in
     else
       while IFS= read -r -d '' path; do
         case "$path" in
-          # Their C# examples compile in a unit test project, so an edit to them must build and test.
-          docs/llms/messaging.md | docs/llms/jobs.md | docs/llms/dashboards.md | docs/llms/messaging/* | docs/llms/jobs/* | docs/llms/dashboards/*) dotnet=true ;;
-          docs/* | .github/ISSUE_TEMPLATE/* | .github/*.md) ;;
+          docs/* | .github/ISSUE_TEMPLATE/* | .github/*.md) documents+=("$path") ;;
           src/Headless.Dashboard/wwwroot/* | src/Headless.DevInbox.Dashboard/* | src/Headless.Jobs.Dashboard/* | src/Headless.Messaging.Dashboard/* | src/Headless.Notifications.Dashboard/* | src/Headless.RateLimiting.Dashboard/* | src/Headless.Cluster.Dashboard/* | src/Headless.Idempotency.Dashboard/* | src/Headless.Leases.Dashboard/* | src/Headless.Sequences.Dashboard/*)
             dotnet=true
             dashboards=true
@@ -34,10 +33,18 @@ case "${GITHUB_EVENT_NAME:-}" in
             # Only root Markdown is documentation; unknown build inputs run everything.
             if [[ "$path" == */* || "$path" != *.md ]]; then
               all_checks
+            else
+              documents+=("$path")
             fi
             ;;
         esac
       done < "$changed"
+      # A unit test may compile a document's examples or check its text; the project files say which ones.
+      if [[ "$dotnet" == false && ${#documents[@]} -gt 0 ]]; then
+        readers=$(printf '%s\n' "${documents[@]}" \
+          | python3 "$(dirname -- "${BASH_SOURCE[0]}")/project-graph.py" affected --base HEAD --files-from - --list build)
+        [[ -z "$readers" ]] || dotnet=true
+      fi
     fi
     ;;
   *) all_checks ;;

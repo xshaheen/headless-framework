@@ -72,17 +72,8 @@ public sealed class DiagnosticDescriptorMetadataTests : TestBase
         (await _ReadGuideAsync()).Should().Contain($"""<a id="{anchor}"></a>{id}""");
     }
 
-    private static Task<string> _ReadGuideAsync()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        directory.Should().NotBeNull("the tests run inside the repository checkout");
-        return File.ReadAllTextAsync(Path.Combine(directory!.FullName, "docs", "llms", "unit-of-work.md"), AbortToken);
-    }
+    private static Task<string> _ReadGuideAsync() =>
+        File.ReadAllTextAsync(RepositoryFiles.FullPath("docs/llms/unit-of-work.md"), AbortToken);
 
     private static DiagnosticDescriptor _Descriptor(string id) =>
         _Descriptors().Single(descriptor => string.Equals(descriptor.Id, id, StringComparison.Ordinal));

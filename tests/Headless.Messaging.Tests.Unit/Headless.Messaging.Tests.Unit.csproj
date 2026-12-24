@@ -25,4 +25,13 @@
   <ItemGroup>
     <None Include="..\..\src\Headless.Messaging\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
+  <PropertyGroup Label="Files outside the project that its tests scan, relative to the repository root">
+    <RepositoryScans>
+      tests/Headless.Messaging*.Tests.Unit/**/*.cs;
+      tests/Headless.Messaging*.Tests.Unit/*.csproj
+    </RepositoryScans>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
 </Project>

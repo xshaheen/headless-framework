@@ -13,4 +13,10 @@
     <ProjectReference Include="..\..\src\Headless.Testing\Headless.Testing.csproj" />
     <ProjectReference Include="..\..\src\Headless.Testing.Testcontainers\Headless.Testing.Testcontainers.csproj" />
   </ItemGroup>
+  <PropertyGroup Label="Files outside the project that its tests scan, relative to the repository root">
+    <RepositoryScans>tests/**/*.cs</RepositoryScans>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
 </Project>

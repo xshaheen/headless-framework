@@ -127,6 +127,8 @@ public class SqlServerJobsCoordinationFixture
         + "DROP TABLE IF EXISTS [mapped_jobs].[CronJobs];"
         + "IF EXISTS (SELECT 1 FROM sys.schemas WHERE name = 'mapped_jobs') DROP SCHEMA [mapped_jobs];";
 
+    public KeptJobsSchema KeptSchema { get; } = new();
+
     public string CreateProbeTableSql => "DROP TABLE IF EXISTS jobs_probe; CREATE TABLE jobs_probe (id int);";
 
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup)

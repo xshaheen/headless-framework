@@ -1046,6 +1046,7 @@
           "Headless.Messaging.InMemory": "[1.0.0, )",
           "Headless.MultiTenancy": "[1.0.0, )",
           "Headless.Testing": "[1.0.0, )",
+          "Headless.Testing.Database": "[1.0.0, )",
           "Headless.Testing.Testcontainers": "[1.0.0, )",
           "Headless.UnitOfWork.EntityFramework": "[1.0.0, )",
           "Microsoft.EntityFrameworkCore.Relational": "[10.0.16, )",
@@ -1220,6 +1221,14 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )",
           "Microsoft.Extensions.Logging": "[10.0.16, )",
           "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )",
+          "xunit.v3.extensibility.core": "[4.0.4, )"
+        }
+      },
+      "headless.testing.database": {
+        "type": "Project",
+        "dependencies": {
+          "Headless.Checks": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
           "xunit.v3.extensibility.core": "[4.0.4, )"
         }
       },

@@ -82,15 +82,14 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
 
     private static IEnumerable<(string File, int Line, string Code)> _Literals()
     {
-        foreach (var path in RepositoryFiles.SourceFiles())
+        foreach (var file in RepositoryFiles.Scan("src/**/*.cs"))
         {
-            if (Path.GetFileNameWithoutExtension(path).EndsWith("ErrorCodes", StringComparison.Ordinal))
+            if (Path.GetFileNameWithoutExtension(file).EndsWith("ErrorCodes", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var relative = RepositoryFiles.Relative(path);
-            var lines = File.ReadAllLines(path);
+            var lines = File.ReadAllLines(RepositoryFiles.FullPath(file));
 
             for (var index = 0; index < lines.Length; index++)
             {
@@ -101,7 +100,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
 
                 foreach (Match match in _CodeLiteral.Matches(lines[index]))
                 {
-                    yield return (relative, index + 1, match.Groups["code"].Value);
+                    yield return (file, index + 1, match.Groups["code"].Value);
                 }
             }
         }
@@ -109,15 +108,14 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
 
     private static IEnumerable<(string File, int Line, string Code)> _InlineErrorDescriptors()
     {
-        foreach (var path in RepositoryFiles.SourceFiles())
+        foreach (var file in RepositoryFiles.Scan("src/**/*.cs"))
         {
-            if (Path.GetFileNameWithoutExtension(path).EndsWith("ErrorCodes", StringComparison.Ordinal))
+            if (Path.GetFileNameWithoutExtension(file).EndsWith("ErrorCodes", StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var relative = RepositoryFiles.Relative(path);
-            var lines = File.ReadAllLines(path);
+            var lines = File.ReadAllLines(RepositoryFiles.FullPath(file));
             var codeOnly = string.Join(
                 '\n',
                 lines.Select(line => line.TrimStart().StartsWith("//", StringComparison.Ordinal) ? string.Empty : line)
@@ -126,7 +124,7 @@ public sealed partial class ErrorCodeLiteralTests : TestBase
             foreach (Match match in _InlineDescriptorLiteral.Matches(codeOnly))
             {
                 var lineNumber = 1 + codeOnly.AsSpan(0, match.Index).Count('\n');
-                yield return (relative, lineNumber, match.Groups["code"].Value);
+                yield return (file, lineNumber, match.Groups["code"].Value);
             }
         }
     }

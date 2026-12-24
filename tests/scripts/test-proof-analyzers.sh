@@ -2,7 +2,8 @@
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises `scripts/proof.py analyzers`: findings come from a project's compiler log when the log is as new as its
 # assembly, suppressed, hidden, compiler (CS*) and below-severity results are dropped, and a project whose log is
-# missing or older than its assembly runs the fallback command instead.
+# missing or older than its assembly runs the fallback command instead. Exercises `analyzers-clean` too: a finding in
+# a file the changed projects link from outside their folders fails it, and one in an unchanged project does not.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -75,3 +76,25 @@ for expected in 1 2; do
   [ "$rc" -eq "$expected" ] || fail "a fallback exiting $expected should exit $expected, got $rc"
 done
 echo 'PASS: fallback exit code reaches the stage'
+
+# Two changed projects link one file that sits beside the project folders, so both of their compilers report it.
+root=$(python3 -c 'import pathlib; print(pathlib.Path.cwd().resolve())')
+mkdir -p src/Unchanged
+touch src/Unchanged/Unchanged.csproj
+printf '{"changed_projects": ["src/Fresh/Fresh.csproj", "src/Stale/Stale.csproj"]}\n' > run/affected.json
+report() { # report <analyzers/ folder> <file>...
+  mkdir -p "run/analyzers/$1"
+  python3 -c 'import json,sys; print(json.dumps([{"FilePath": f, "FileChanges": [{"LineNumber": 4, "CharNumber": 2, "DiagnosticId": "IDE0305", "FormatDescription": "info IDE0305: Simplify"}]} for f in sys.argv[1:]]))' "${@:2}" > "run/analyzers/$1/format-report.json"
+}
+for folder in build fallback-1; do
+  rm -rf run/analyzers
+  report "$folder" "$root/src/Shared.cs" "$root/src/Shared.cs"
+  rc=0
+  out=$(python3 scripts/proof.py analyzers-clean --dir run 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "$folder: a finding in a linked file should exit 1, got $rc"
+  [ "$out" = "[proof] info IDE0305 src/Shared.cs:4 Simplify" ] || fail "$folder: a linked file's finding should be listed once, got: $out"
+done
+rm -rf run/analyzers
+report fallback-1 "$root/src/Unchanged/B.cs" /elsewhere/C.cs
+python3 scripts/proof.py analyzers-clean --dir run || fail "dotnet format's findings in an unchanged project should not count"
+echo 'PASS: linked files count once, unchanged projects do not'

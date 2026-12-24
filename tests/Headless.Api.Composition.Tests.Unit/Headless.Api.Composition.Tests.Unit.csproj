@@ -30,4 +30,10 @@
   <ItemGroup>
     <None Include="..\..\src\Headless.Api.UserAgent\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
+  <PropertyGroup Label="Files outside the project that its tests scan, relative to the repository root">
+    <RepositoryScans>src/**/*.ar*.res.json</RepositoryScans>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
 </Project>

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
-"""Ratchet on test code that waits real time, reads the wall clock, sets its own timeout or retry, skips silently, or
-hand-rolls a timer-signaling clock.
+"""Ratchet on test code that waits real time, reads the wall clock, sets its own timeout or retry, skips silently,
+hand-rolls a timer-signaling clock, or looks for the repository root itself.
 
 A real wait costs wall time on every run and turns into a flake once a loaded runner misses the margin; a wall-clock
 read makes the result depend on when the test ran; a per-test timeout or retry hides a race the code under test may
-really have; a skip with no issue or capability behind it never comes back; and a local clock that overrides
-CreateTimer to learn when a timer is armed drifts from the shared one and races the advance it gates. The repository
+really have; a skip with no issue or capability behind it never comes back; a local clock that overrides CreateTimer
+to learn when a timer is armed drifts from the shared one and races the advance it gates; and a test that finds the
+repository root itself can read a file its project does not declare, so a change to that file does not run it. The repository
 had hundreds of these before the rules existed, so they are frozen rather than fixed: eng/test-discipline-baseline.txt
 holds the count per file and rule, a file may not rise above its line, a file without a line may have none, and a
 count that falls must be written back (`make test-discipline-baseline`) so the gain is kept.
@@ -24,10 +25,13 @@ Rules, matched in test code (C# under tests/, and the dashboard SPAs' test files
   create-timer  A C# class deriving from TimeProvider or FakeTimeProvider that overrides CreateTimer, counted once per
                 class on its declaration line; use Headless.Testing's TimerSignalingFakeTimeProvider instead. That
                 clock lives under src/, outside the scanned files.
+  repository-root
+                The solution file's name in C#, which a test looks for to find the repository root; read files through
+                tests/RepositoryFiles.cs instead, which refuses one the project does not declare.
 
 A line opts out with a reason on it or on the line above: `// real-wait: <why>`, `// wall-clock: <why>`,
-`// test-timeout: <why>`, `// skip: <capability>`, `// create-timer: <why>`, or `// quarantine: #123 <why>` (the issue
-is required). Use it for a test of real timeout behavior, a subprocess or network fixture, or a clock that needs timer
+`// test-timeout: <why>`, `// skip: <capability>`, `// create-timer: <why>`, `// repository-root: <why>`, or
+`// quarantine: #123 <why>` (the issue is required). Use it for a test of real timeout behavior, a subprocess or network fixture, or a clock that needs timer
 semantics the shared one lacks, never to pass the check; a create-timer reason goes on or above the class line. The
 messaging fast tier (its core and in-memory unit projects and its harness) runs in-process on simulated time, so a
 real-wait opt-out does not count there.
@@ -70,7 +74,7 @@ STRICT_REAL_WAIT_PREFIXES = (
     "tests/Headless.Messaging.Tests.Harness/",
 )
 
-RULES = ("real-wait", "wall-clock", "test-timeout", "skip", "create-timer")
+RULES = ("real-wait", "wall-clock", "test-timeout", "skip", "create-timer", "repository-root")
 
 FIXES = {
     "real-wait": "await the signal the test is waiting for (a TaskCompletionSource, a channel read, a persisted row) "
@@ -84,11 +88,13 @@ FIXES = {
     "create-timer": "use TimerSignalingFakeTimeProvider from Headless.Testing (WhenTimerCreated, WaitForTimerAsync) "
     "and advance it once the timer exists; a clock that needs other timer semantics takes `// create-timer: <why>` "
     "on or above its class line",
+    "repository-root": "link tests/RepositoryFiles.cs and read through RepositoryFiles.Scan or FullPath, which serve only "
+    "the files the test project declares, so a change to one runs the test",
 }
 
 # A quarantine is a skip held against a defect, so its marker must name the issue that tracks the defect.
 OPT_OUT = re.compile(
-    r"//\s*(?:(real-wait|wall-clock|test-timeout|skip|create-timer)\s*:\s*\S|"
+    r"//\s*(?:(real-wait|wall-clock|test-timeout|skip|create-timer|repository-root)\s*:\s*\S|"
     r"(quarantine)\s*:\s*(?:#\d|\S*/(?:issues|pull)/\d))"
 )
 
@@ -106,6 +112,7 @@ CS_PATTERNS = {
         r"\[\s*(?:Fact|Theory|InlineData|MemberData|ClassData|Retry(?:Fact|Theory))\b[^\]]*\bSkip\s*=|"
         r"\bAssert\.Skip\s*\("
     ),
+    "repository-root": re.compile(r"\bheadless-framework\.slnx\b"),
 }
 
 TS_PATTERNS = {
