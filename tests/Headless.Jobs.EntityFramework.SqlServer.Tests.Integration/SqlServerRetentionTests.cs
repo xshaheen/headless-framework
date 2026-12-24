@@ -83,7 +83,7 @@ public sealed class SqlServerRetentionTests(SqlServerJobsCoordinationFixture fix
         )
         {
             if (
-                command.CommandText.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+                SqlStatementKind.Is(command.CommandText, "DELETE")
                 && command.CommandText.Contains("WorkflowInstances", StringComparison.OrdinalIgnoreCase)
             )
             {
