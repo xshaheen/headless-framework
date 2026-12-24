@@ -471,6 +471,42 @@ public sealed class ConsumerRegisterTests : TestBase
     }
 
     [Fact]
+    public async Task should_bound_the_wait_for_a_running_restart_by_the_backoff_clock_when_shutting_down()
+    {
+        // given: a restart that holds the gate and never ends
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        await using var provider = _CreateReadyConsumerProvider(configureServices: services =>
+            services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, backoffClock)
+        );
+        var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
+        var restartGate = ConsumerRegisterReflection.GetRestartGate(register);
+        await restartGate.WaitAsync(AbortToken);
+        var timeout = TimeSpan.FromMinutes(4);
+
+        // when
+        var budgetArmed = backoffClock.WatchForTimer(timeout);
+        var stopping = ((IProcessingServerShutdown)register).StopAsync(timeout).AsTask();
+
+        // then
+        try
+        {
+            await budgetArmed.Bounded();
+            stopping.IsCompleted.Should().BeFalse();
+            backoffClock.Advance(timeout);
+            await stopping.Bounded();
+        }
+        finally
+        {
+            restartGate.Release();
+        }
+
+        await Eventually.UntilAsync(
+            () => ConsumerRegisterReflection.GetState(register) == 4,
+            cancellationToken: AbortToken
+        );
+    }
+
+    [Fact]
     public async Task repeated_disposal_keeps_the_register_disposed()
     {
         // given
@@ -530,7 +566,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         var fakeTime = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var provider = _CreateProvider(configureServices: services =>
-            services.AddSingleton<TimeProvider>(fakeTime)
+            services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, fakeTime)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
 
@@ -2143,6 +2179,11 @@ public sealed class ConsumerRegisterTests : TestBase
         private static readonly FieldInfo _Handles = typeof(ConsumerRegister).GetField("_subscriptionHandles", _Flags)!;
 
         private static readonly FieldInfo _State = typeof(ConsumerRegister).GetField("_state", _Flags)!;
+
+        private static readonly FieldInfo _RestartGate = typeof(ConsumerRegister).GetField("_restartGate", _Flags)!;
+
+        internal static SemaphoreSlim GetRestartGate(ConsumerRegister register) =>
+            (SemaphoreSlim)_RestartGate.GetValue(register)!;
 
         private static readonly FieldInfo _PendingRefresh = typeof(ConsumerRegister).GetField(
             "_pendingTopologyRefresh",

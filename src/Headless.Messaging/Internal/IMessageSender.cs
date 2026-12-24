@@ -17,7 +17,7 @@ internal interface IMessageSender
 {
     /// <summary>
     /// Publishes a single outbox message using the sender's root service provider for
-    /// scoped service resolution. Prefer <see cref="SendAsync(MediumMessage, IServiceProvider)"/>
+    /// scoped service resolution. Prefer <see cref="SendAsync(MediumMessage, IServiceProvider, CancellationToken)"/>
     /// to surface the live per-message dispatch scope to the terminal callback.
     /// </summary>
     Task<OperateResult> SendAsync(MediumMessage message);
@@ -28,12 +28,24 @@ internal interface IMessageSender
     /// reflects the SAME scope used while sending. The caller (Dispatcher) owns this scope's
     /// lifetime.
     /// </summary>
-    Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices);
+    /// <param name="message">The outbox message to publish.</param>
+    /// <param name="dispatchServices">The caller's per-message scope.</param>
+    /// <param name="stoppingToken">
+    /// Cancelled when the caller stops, with or without the host's own stop signal. It ends the wait for the next
+    /// in-process retry and every step before the hand-over to the transport, and writes no state, so the row stays due
+    /// for persisted retry.
+    /// </param>
+    Task<OperateResult> SendAsync(
+        MediumMessage message,
+        IServiceProvider dispatchServices,
+        CancellationToken stoppingToken
+    );
 
     Task<OperateResult> SendRetryAsync(
         MediumMessage message,
         IServiceProvider dispatchServices,
-        RetryExecutionState executionState
+        RetryExecutionState executionState,
+        CancellationToken stoppingToken
     );
 }
 
@@ -89,27 +101,33 @@ internal sealed class MessageSender : IMessageSender
 
     public Task<OperateResult> SendAsync(MediumMessage message)
     {
-        return SendAsync(message, _serviceProvider);
+        return SendAsync(message, _serviceProvider, CancellationToken.None);
     }
 
-    public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices)
+    public Task<OperateResult> SendAsync(
+        MediumMessage message,
+        IServiceProvider dispatchServices,
+        CancellationToken stoppingToken
+    )
     {
-        return _SendAsync(message, dispatchServices, executionState: null);
+        return _SendAsync(message, dispatchServices, executionState: null, stoppingToken);
     }
 
     public Task<OperateResult> SendRetryAsync(
         MediumMessage message,
         IServiceProvider dispatchServices,
-        RetryExecutionState executionState
+        RetryExecutionState executionState,
+        CancellationToken stoppingToken
     )
     {
-        return _SendAsync(message, dispatchServices, executionState);
+        return _SendAsync(message, dispatchServices, executionState, stoppingToken);
     }
 
-    private Task<OperateResult> _SendAsync(
+    private async Task<OperateResult> _SendAsync(
         MediumMessage message,
         IServiceProvider dispatchServices,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken stoppingToken
     )
     {
         Argument.IsNotNull(dispatchServices);
@@ -132,30 +150,34 @@ internal sealed class MessageSender : IMessageSender
             capabilities.ValidateRoutingAffinityKey(message.Origin.Name, message.Lane, key, message.Origin.Headers);
         }
 
+        using var stopCts = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken, stoppingToken);
+
         // Outbox sender doesn't propagate user cancellation; messages should be delivered.
-        // We DO honor host shutdown (_shutdownToken from IHostApplicationLifetime.ApplicationStopping)
-        // so a SIGTERM during a long inline delay can abort cleanly: the resulting OCE is detected
-        // by RetryHelper.IsCancellation in _SetFailedState, which returns without writing terminal
-        // state. The row keeps its prior NextRetryAt/Status and the persisted retry processor picks
-        // it up on restart.
-        return _retryPipeline.ExecuteAsync(
-            (_, ct) => _SendWithoutRetryAsync(message, dispatchServices, executionState, ct),
-            (inlineRetries, exception, delay, strategyFailed, ct) =>
-                _HandleRetryAsync(
-                    message,
-                    exception,
-                    dispatchServices,
-                    inlineRetries,
-                    delay,
-                    strategyFailed,
-                    executionState,
-                    ct
-                ),
-            (inlineRetries, exception, ct) =>
-                _HandleNonRetryableAsync(message, exception, dispatchServices, inlineRetries, executionState, ct),
-            message.StorageId,
-            _shutdownToken
-        );
+        // We DO honor shutdown, from the host (ApplicationStopping) and from the dispatcher (stoppingToken), because a
+        // host disposed without being stopped raises only the second. Either one ends a long inline delay cleanly:
+        // RetryHelper.IsCancellation detects the resulting OCE in _SetFailedState, which returns without writing
+        // terminal state. The row keeps its prior NextRetryAt/Status and the persisted retry processor picks it up on
+        // restart.
+        return await _retryPipeline
+            .ExecuteAsync(
+                (_, ct) => _SendWithoutRetryAsync(message, dispatchServices, executionState, ct),
+                (inlineRetries, exception, delay, strategyFailed, ct) =>
+                    _HandleRetryAsync(
+                        message,
+                        exception,
+                        dispatchServices,
+                        inlineRetries,
+                        delay,
+                        strategyFailed,
+                        executionState,
+                        ct
+                    ),
+                (inlineRetries, exception, ct) =>
+                    _HandleNonRetryableAsync(message, exception, dispatchServices, inlineRetries, executionState, ct),
+                message.StorageId,
+                stopCts.Token
+            )
+            .ConfigureAwait(false);
     }
 
     private async Task<MessagingRetryAttempt> _SendWithoutRetryAsync(
@@ -192,7 +214,7 @@ internal sealed class MessageSender : IMessageSender
             // deadline it ends as expired instead, as at any other dispatch.
             if (DeliverByEnvelope.IsExpired(message.Origin.Headers, _timeProvider.GetUtcNow()))
             {
-                return await _EndDeliverByExceededAsync(message, dispatchServices, executionState)
+                return await _EndDeliverByExceededAsync(message, dispatchServices, executionState, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -217,7 +239,8 @@ internal sealed class MessageSender : IMessageSender
         // passed can never be delivered, so it ends here instead of spending a transport attempt.
         if (DeliverByEnvelope.IsExpired(message.Origin.Headers, _timeProvider.GetUtcNow()))
         {
-            return await _EndDeliverByExceededAsync(message, dispatchServices, executionState).ConfigureAwait(false);
+            return await _EndDeliverByExceededAsync(message, dispatchServices, executionState, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var transportMsg = _TryReusePreparedTransport(message)
@@ -226,7 +249,8 @@ internal sealed class MessageSender : IMessageSender
                     .SerializeToTransportMessageAsync(message.Origin, cancellationToken)
                     .ConfigureAwait(false)
             );
-        var selected = await _ResolveTransportAsync(message, dispatchServices, executionState).ConfigureAwait(false);
+        var selected = await _ResolveTransportAsync(message, dispatchServices, executionState, cancellationToken)
+            .ConfigureAwait(false);
         if (selected.Result is { } failure)
         {
             return MessagingRetryAttempt.Completed(failure);
@@ -282,7 +306,7 @@ internal sealed class MessageSender : IMessageSender
         {
             // A send the publish timeout cut off is a broker that does not answer; a stopping host no longer reports
             // readiness, so the failure says nothing there.
-            if (!_shutdownToken.IsCancellationRequested)
+            if (!cancellationToken.IsCancellationRequested)
             {
                 connectivity.ReportBrokerFailure();
             }
@@ -303,7 +327,7 @@ internal sealed class MessageSender : IMessageSender
             // (or be re-claimed every poll) with no back-off. As a failed attempt it takes the normal retry path.
             // During shutdown the cancellation is rethrown instead: the attempt writes nothing, and the row is due for
             // its next pickup once its lease runs out.
-            if (publishCts.IsCancellationRequested && !_shutdownToken.IsCancellationRequested)
+            if (publishCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
             {
                 return MessagingRetryAttempt.Retryable(
                     OperateResult.Failed(
@@ -425,7 +449,8 @@ internal sealed class MessageSender : IMessageSender
     )> _ResolveTransportAsync(
         MediumMessage message,
         IServiceProvider dispatchServices,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
     )
     {
         if (!Enum.IsDefined(message.Lane))
@@ -436,14 +461,20 @@ internal sealed class MessageSender : IMessageSender
                     $"Stored message {message.StorageId} has unsupported MessageLane value '{(short)message.Lane}'."
                 )
             );
-            await _MarkMissingLaneTransportFailedAsync(message, ex, dispatchServices, executionState)
+            await _MarkMissingLaneTransportFailedAsync(message, ex, dispatchServices, executionState, cancellationToken)
                 .ConfigureAwait(false);
             return (null, null, OperateResult.Failed(ex));
         }
 
         if (message.TransportName is { } transportName)
         {
-            return await _ResolveNamedTransportAsync(message, transportName, dispatchServices, executionState)
+            return await _ResolveNamedTransportAsync(
+                    message,
+                    transportName,
+                    dispatchServices,
+                    executionState,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -455,14 +486,16 @@ internal sealed class MessageSender : IMessageSender
                     message,
                     nameof(IBusTransport),
                     dispatchServices,
-                    executionState
+                    executionState,
+                    cancellationToken
                 )
                 .ConfigureAwait(false),
             MessageLane.Queue => await _MissingTransportAsync(
                     message,
                     nameof(IQueueTransport),
                     dispatchServices,
-                    executionState
+                    executionState,
+                    cancellationToken
                 )
                 .ConfigureAwait(false),
             _ => throw new UnreachableException(),
@@ -477,13 +510,15 @@ internal sealed class MessageSender : IMessageSender
         MediumMessage message,
         string transportType,
         IServiceProvider dispatchServices,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
     )
     {
         var ex = new InvalidOperationException(
             $"Stored message {message.StorageId} requires {transportType}, but no matching transport is registered."
         );
-        await _MarkMissingLaneTransportFailedAsync(message, ex, dispatchServices, executionState).ConfigureAwait(false);
+        await _MarkMissingLaneTransportFailedAsync(message, ex, dispatchServices, executionState, cancellationToken)
+            .ConfigureAwait(false);
         return (null, null, OperateResult.Failed(ex));
     }
 
@@ -498,7 +533,8 @@ internal sealed class MessageSender : IMessageSender
         MediumMessage message,
         string transportName,
         IServiceProvider dispatchServices,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
     )
     {
         if (_transports.Value is { } transports && transports.TryGet(transportName, out var named))
@@ -512,7 +548,8 @@ internal sealed class MessageSender : IMessageSender
                     message,
                     $"a {message.Lane} transport on transport '{named.DisplayName}'",
                     dispatchServices,
-                    executionState
+                    executionState,
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
         }
@@ -522,7 +559,8 @@ internal sealed class MessageSender : IMessageSender
                 + "does not register. Every host that shares the messaging storage must register the same named "
                 + "transports with setup.AddTransport(name)."
         );
-        await _MarkMissingLaneTransportFailedAsync(message, ex, dispatchServices, executionState).ConfigureAwait(false);
+        await _MarkMissingLaneTransportFailedAsync(message, ex, dispatchServices, executionState, cancellationToken)
+            .ConfigureAwait(false);
         return (null, null, OperateResult.Failed(ex));
     }
 
@@ -530,7 +568,8 @@ internal sealed class MessageSender : IMessageSender
         MediumMessage message,
         Exception ex,
         IServiceProvider dispatchServices,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
     )
     {
         var originalInlineAttempts = message.InlineAttempts;
@@ -570,7 +609,13 @@ internal sealed class MessageSender : IMessageSender
                 message.Lane,
                 MessagingTelemetry.ErrorTypeOf(ex)
             );
-            await _RunOnTerminalAsync(message, ex, dispatchServices, MessageTerminalReason.NoTransport)
+            await _RunOnTerminalAsync(
+                    message,
+                    ex,
+                    dispatchServices,
+                    MessageTerminalReason.NoTransport,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
     }
@@ -584,7 +629,8 @@ internal sealed class MessageSender : IMessageSender
     private async Task<MessagingRetryAttempt> _EndDeliverByExceededAsync(
         MediumMessage message,
         IServiceProvider dispatchServices,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
     )
     {
         var deadline = DeliverByEnvelope.GetDeadline(message.Origin.Headers);
@@ -639,7 +685,13 @@ internal sealed class MessageSender : IMessageSender
                 );
             }
 
-            await _RunOnTerminalAsync(message, expired, dispatchServices, MessageTerminalReason.DeliveryDeadlineExpired)
+            await _RunOnTerminalAsync(
+                    message,
+                    expired,
+                    dispatchServices,
+                    MessageTerminalReason.DeliveryDeadlineExpired,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
         }
 
@@ -782,11 +834,11 @@ internal sealed class MessageSender : IMessageSender
         CancellationToken cancellationToken
     )
     {
-        // Host shutdown: an OCE bound to the host's stopping token means the dispatch was aborted,
+        // Shutdown: an OCE bound to the send's stop token means the dispatch was aborted,
         // not that the message failed. Returning without writing state preserves the row's existing
         // NextRetryAt/Status, and the persisted retry processor will pick the row up on restart.
-        // cancellationToken on this path IS _shutdownToken — see the Polly pipeline wiring in
-        // SendAsync above, which forwards _shutdownToken as the Polly pipeline CT.
+        // cancellationToken on this path carries both stop signals — see the Polly pipeline wiring in
+        // _SendAsync above, which links them into the Polly pipeline CT.
         if (RetryHelper.IsCancellation(ex, cancellationToken))
         {
             _logger.StoredMessageNonRetryableFailure(message.StorageId, "HostShutdown");
@@ -824,7 +876,8 @@ internal sealed class MessageSender : IMessageSender
                     state,
                     originalRetries,
                     originalInlineAttempts,
-                    executionState
+                    executionState,
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
             return MessagingRetryDecision.Stop;
@@ -842,7 +895,8 @@ internal sealed class MessageSender : IMessageSender
                 state,
                 originalRetries: message.Retries,
                 originalInlineAttempts,
-                executionState
+                executionState,
+                cancellationToken
             )
             .ConfigureAwait(false);
     }
@@ -855,7 +909,8 @@ internal sealed class MessageSender : IMessageSender
         RetryNextState state,
         int originalRetries,
         int originalInlineAttempts,
-        RetryExecutionState? executionState
+        RetryExecutionState? executionState,
+        CancellationToken cancellationToken
     )
     {
         // #14 — Preserve the active pickup lease on inline-in-flight transitions; clear it on
@@ -909,7 +964,8 @@ internal sealed class MessageSender : IMessageSender
                     dispatchServices,
                     decision.Outcome == MessagingRetryDecision.Kind.Exhausted
                         ? MessageTerminalReason.RetriesExhausted
-                        : MessageTerminalReason.PermanentFailure
+                        : MessageTerminalReason.PermanentFailure,
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
         }
@@ -928,13 +984,14 @@ internal sealed class MessageSender : IMessageSender
         return decision;
     }
 
-    // Forward _shutdownToken so the callback's token honors host shutdown, matching the contract documented on
+    // Forward the send's stop token so the callback's token honors shutdown, matching the contract documented on
     // RetryPolicyOptions.OnTerminal and the consume path. Callers invoke this only after their terminal write landed.
     private Task _RunOnTerminalAsync(
         MediumMessage message,
         Exception exception,
         IServiceProvider dispatchServices,
-        MessageTerminalReason reason
+        MessageTerminalReason reason,
+        CancellationToken cancellationToken
     )
     {
         return RetryHelper.RunOnTerminalAsync(
@@ -946,7 +1003,7 @@ internal sealed class MessageSender : IMessageSender
             reason,
             _logger,
             _backoffClock,
-            _shutdownToken
+            cancellationToken
         );
     }
 

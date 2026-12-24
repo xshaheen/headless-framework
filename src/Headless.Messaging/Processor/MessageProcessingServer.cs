@@ -21,6 +21,9 @@ internal sealed class MessageProcessingServer(
     private readonly MessageNeedToRetryProcessor _retryProcessor =
         provider.GetRequiredService<MessageNeedToRetryProcessor>();
 
+    // The shutdown budget waits out work that stopped answering, so an app clock nobody advances cannot hold it.
+    private readonly TimeProvider _backoffClock = BackoffClock.Resolve(provider);
+
     private readonly MessagingOptions _options = provider.GetRequiredService<IOptions<MessagingOptions>>().Value;
 
     private Task? _compositeTask;
@@ -133,7 +136,7 @@ internal sealed class MessageProcessingServer(
 
         try
         {
-            await cleanupTask.WaitAsync(timeout, timeProvider, CancellationToken.None).ConfigureAwait(false);
+            await cleanupTask.WaitAsync(timeout, _backoffClock, CancellationToken.None).ConfigureAwait(false);
         }
         catch (TimeoutException ex)
         {

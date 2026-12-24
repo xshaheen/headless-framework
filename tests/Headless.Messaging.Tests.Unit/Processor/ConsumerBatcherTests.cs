@@ -327,6 +327,31 @@ public sealed class ConsumerBatcherTests : TestBase
     }
 
     [Fact]
+    public async Task should_end_the_stop_at_its_deadline_when_the_app_clock_is_frozen()
+    {
+        // given: a batch that runs until it is cancelled, on an app clock nobody advances
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        var sut = _CreateSut(backoffClock);
+        var consumer = _Descriptor(maxSize: 1);
+        _executor.Behavior = static (_, cancellationToken) =>
+            new(new TaskCompletionSource().Task.WaitAsync(cancellationToken));
+        await sut.EnqueueAsync(_Message("a-1"), consumer, AbortToken);
+        await _executor.NextAsync();
+
+        // when
+        var deadline = TimeSpan.FromSeconds(5);
+        var deadlineArmed = backoffClock.WatchForTimer(deadline);
+        var stopping = sut.StopAsync(deadline);
+        await deadlineArmed.Bounded();
+        var stoppedEarly = stopping.IsCompleted;
+        backoffClock.Advance(deadline);
+
+        // then
+        await stopping.Bounded();
+        stoppedEarly.Should().BeFalse("the batch still runs inside the deadline");
+    }
+
+    [Fact]
     public async Task should_put_back_a_batch_that_closes_while_its_circuit_is_open_without_calling_the_handler()
     {
         // given
@@ -786,7 +811,7 @@ public sealed class ConsumerBatcherTests : TestBase
         result.Should().Be(expected);
     }
 
-    private ConsumerBatcher _CreateSut()
+    private ConsumerBatcher _CreateSut(TimeProvider? backoffClock = null)
     {
         return new ConsumerBatcher(
             _executor,
@@ -796,7 +821,7 @@ public sealed class ConsumerBatcherTests : TestBase
             _ReleaseAsync,
             _Policy,
             _clock,
-            TimeProvider.System,
+            backoffClock ?? _clock,
             _circuitBreaker,
             NullLogger.Instance
         );

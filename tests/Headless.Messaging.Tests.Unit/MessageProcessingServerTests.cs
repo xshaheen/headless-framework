@@ -74,7 +74,7 @@ public sealed class MessageProcessingServerTests : TestBase
             setup.UseInMemory();
             setup.UseProcessLocalInMemoryStorage();
         });
-        services.AddSingleton<TimeProvider>(fakeTime);
+        services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, fakeTime);
 
         await using var provider = services.BuildServiceProvider();
         var server = provider.GetServices<IProcessingServer>().OfType<MessageProcessingServer>().Single();
