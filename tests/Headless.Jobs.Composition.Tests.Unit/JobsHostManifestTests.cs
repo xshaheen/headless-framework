@@ -35,6 +35,7 @@ public sealed class JobsHostManifestTests : TestBase
             ($"Headless:Jobs:Jobs:{_Cleanup}:Concurrency", "3"),
             ($"Headless:Jobs:Jobs:{_Cleanup}:ClusterConcurrency", "2"),
             ($"Headless:Jobs:Jobs:{_Cleanup}:Priority", "LongRunning"),
+            ($"Headless:Jobs:Jobs:{_Cleanup}:Timeout", "00:02:30"),
             ($"Headless:Jobs:Jobs:{_Cleanup}:FailurePolicy:DelayedRetries", "4"),
             ($"Headless:Jobs:Jobs:{_Cleanup}:FailurePolicy:DelayedInitialDelay", "00:00:05"),
             ($"Headless:Jobs:Jobs:{_Cleanup}:FailurePolicy:DelayedMaxDelay", "00:01:00")
@@ -45,6 +46,9 @@ public sealed class JobsHostManifestTests : TestBase
         cleanup.GetProperty("maxConcurrency").GetInt32().Should().Be(3);
         cleanup.GetProperty("clusterMaxConcurrency").GetInt32().Should().Be(2);
         cleanup.GetProperty("priority").GetString().Should().Be("long-running");
+        cleanup.GetProperty("timeoutSeconds").GetDouble().Should().Be(150);
+        var notify = _Function(_Describe(provider), _Notify);
+        notify.TryGetProperty("timeoutSeconds", out _).Should().BeFalse();
         var failurePolicy = cleanup.GetProperty("failurePolicy");
         failurePolicy.GetProperty("immediateRetries").GetInt32().Should().Be(0);
         failurePolicy.GetProperty("delayedRetries").GetInt32().Should().Be(4);

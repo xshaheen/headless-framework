@@ -7,7 +7,12 @@ using RabbitMQ.Client;
 namespace Tests;
 
 [CollectionDefinition(DisableParallelization = true)]
-public sealed class RabbitMqOwnershipFixture : HeadlessRabbitMqFixture, ICollectionFixture<RabbitMqOwnershipFixture>;
+public sealed class RabbitMqOwnershipFixture : HeadlessRabbitMqFixture, ICollectionFixture<RabbitMqOwnershipFixture>
+{
+    // These tests sweep the broker and leave virtual hosts without a connection. On a shared broker, that sweep reaches
+    // other runs' virtual hosts, and a virtual host stamped in the future outlives a killed run.
+    protected override bool ShareContainer => false;
+}
 
 [Collection<RabbitMqOwnershipFixture>]
 public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture fixture) : TestBase
@@ -104,12 +109,8 @@ public sealed class RabbitMqVirtualHostOwnershipTests(RabbitMqOwnershipFixture f
         var orphan = TestDatabaseOwner.NewId();
         var fresh = TestDatabaseOwner.NewId();
         await _RabbitMqCtlAsync("add_vhost", orphan, "--description", "0");
-        await _RabbitMqCtlAsync(
-            "add_vhost",
-            fresh,
-            "--description",
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture)
-        );
+        // 2100-01-01T00:00:00Z: created after any sweep, so always inside the grace.
+        await _RabbitMqCtlAsync("add_vhost", fresh, "--description", "4102444800");
 
         var next = await _CreateOwnershipAsync();
         await next.DisposeAsync();

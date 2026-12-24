@@ -32,7 +32,29 @@ internal sealed class DashboardEventPublisher(EventRingBuffer buffer, TimeProvid
     private readonly EventRingBuffer _buffer = Argument.IsNotNull(buffer);
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private ITimer? _flushTimer;
+    private volatile bool _hasOpenStreams;
     private bool _disposed;
+
+    /// <summary>
+    /// Gets or sets whether a stream is open on this node. <see cref="ChangeReaderCoordinator"/> sets it before the
+    /// first stream starts the change readers, and clears it when the last stream closes.
+    /// </summary>
+    internal bool HasOpenStreams
+    {
+        get => _hasOpenStreams;
+        set => _hasOpenStreams = value;
+    }
+
+    /// <summary>
+    /// Whether a change published now reaches nobody, so a module can skip a store read it makes only to build one.
+    /// </summary>
+    /// <remarks>
+    /// Only a module that implements <see cref="IDashboardChangeSource"/> may skip: its reader's restart records a gap
+    /// that resets every resuming stream, and a page refetches the topics a new stream brings it. A substitute
+    /// publisher may deliver somewhere else, so it always counts as reached.
+    /// </remarks>
+    internal static bool ReachesNoStream(IDashboardEventPublisher publisher) =>
+        publisher is DashboardEventPublisher { HasOpenStreams: false };
 
     /// <inheritdoc />
     public void Publish(DashboardChange change)

@@ -1,6 +1,6 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>Test helpers for Headless permissions: an always-allow permission manager and authorization service, and an assertion that every endpoint declares a permission.</Description>
+    <Description>Test helpers for Headless permissions: an always-allow permission manager and authorization service, an assertion that every endpoint declares a permission, and bulk grant seeding.</Description>
     <PackageTags>headless;permissions;testing;dotnet</PackageTags>
     <RootNamespace>Headless.Permissions</RootNamespace>
     <IsTestProject>false</IsTestProject>
@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="AwesomeAssertions" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />

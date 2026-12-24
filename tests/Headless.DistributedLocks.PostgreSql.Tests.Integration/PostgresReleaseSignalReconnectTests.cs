@@ -78,7 +78,7 @@ public sealed class PostgresReleaseSignalReconnectTests(PostgreSqlDistributedLoc
         await using var provider = _CreateProvider(
             keyPrefix,
             pollingFallback: TimeSpan.FromSeconds(30),
-            appClock: new FakeTimeProvider(DateTimeOffset.UtcNow)
+            appClock: new FakeTimeProvider()
         );
         _ = provider.GetRequiredService<IDistributedLock>();
         await _WaitForListenerCountAtLeastAsync(1);

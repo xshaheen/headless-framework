@@ -404,13 +404,13 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
                 CustomerName = "Alice",
                 Email = "a@b.com",
                 Phone = "555",
-                LastComputedAt = DateTime.UtcNow,
+                LastComputedAt = _Timestamp.UtcDateTime,
             };
             db.Orders.Add(order);
             await db.SaveChangesAsync(AbortToken);
 
             order.CustomerName = "Bob";
-            order.LastComputedAt = DateTime.UtcNow.AddMinutes(1);
+            order.LastComputedAt = _Timestamp.UtcDateTime.AddMinutes(1);
             db.ChangeTracker.DetectChanges();
 
             var sut = _CreateSut();
@@ -946,7 +946,7 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             var order = new FrameworkManagedOrder
             {
                 Id = Guid.NewGuid(),
-                CreatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = _Timestamp,
                 Name = "Alice",
             };
             db.FrameworkManagedOrders.Add(order);
@@ -975,7 +975,7 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
             var order = new FrameworkManagedOrder
             {
                 Id = Guid.NewGuid(),
-                CreatedAt = DateTimeOffset.UtcNow,
+                CreatedAt = _Timestamp,
                 Name = "Alice",
             };
             db.FrameworkManagedOrders.Add(order);
@@ -1355,12 +1355,12 @@ public sealed partial class EfAuditChangeCaptureTests : TestBase
                 CustomerName = "Alice",
                 Email = "a@b.com",
                 Phone = "555",
-                LastComputedAt = DateTime.UtcNow,
+                LastComputedAt = _Timestamp.UtcDateTime,
             };
             db.Orders.Add(order);
             await db.SaveChangesAsync(AbortToken);
 
-            order.LastComputedAt = DateTime.UtcNow.AddMinutes(5);
+            order.LastComputedAt = _Timestamp.UtcDateTime.AddMinutes(5);
             db.ChangeTracker.DetectChanges();
 
             var sut = _CreateSut();

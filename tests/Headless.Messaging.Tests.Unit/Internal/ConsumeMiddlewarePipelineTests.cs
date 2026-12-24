@@ -218,7 +218,7 @@ public sealed class ConsumeMiddlewarePipelineTests : TestBase
                 Origin = origin,
                 Content = "{}",
                 Lane = MessageLane.Bus,
-                Added = DateTimeOffset.UtcNow,
+                Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             }
         );
     }

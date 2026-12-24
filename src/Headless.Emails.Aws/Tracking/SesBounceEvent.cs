@@ -35,7 +35,12 @@ public sealed record SesBounceEvent
 
     /// <summary>The recipients of the original mail that bounced.</summary>
     [JsonPropertyName("bouncedRecipients")]
-    public BouncedRecipient[] BouncedRecipients { get; init; } = [];
+    public BouncedRecipient[] BouncedRecipients
+    {
+        get;
+        // Source-generated deserialization assigns null to an init property the JSON omits.
+        init => field = value ?? [];
+    } = [];
 }
 
 /// <summary>A recipient whose email address produced a bounce, as reported in <see cref="SesBounceEvent.BouncedRecipients"/>.</summary>

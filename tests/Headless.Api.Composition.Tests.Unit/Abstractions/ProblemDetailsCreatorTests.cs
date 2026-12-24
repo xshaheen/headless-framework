@@ -40,7 +40,7 @@ public sealed class ProblemDetailsCreatorTests : TestBase
         IOptions<ApiBehaviorOptions>? apiBehaviorOptions = null
     )
     {
-        timeProvider ??= new FakeTimeProvider(DateTimeOffset.UtcNow);
+        timeProvider ??= new FakeTimeProvider(new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero));
 
         if (buildInfo is null)
         {

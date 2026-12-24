@@ -27,7 +27,7 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
     {
         // given — a durable publish with a one-minute deadline that the relay reaches two minutes later
         var name = $"tests.deliver-within.{Guid.NewGuid():N}";
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var transport = new RecordingBusTransport();
         await using var provider = _BuildProvider(name, clock, transport);
         await provider.ApplyMessagingSchemaAsync(AbortToken);
@@ -61,7 +61,7 @@ public abstract class DeliverWithinRelayConformanceTests : TestBase
     {
         // given
         var name = $"tests.deliver-within.{Guid.NewGuid():N}";
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         await using var transport = new RecordingBusTransport();
         await using var provider = _BuildProvider(name, clock, transport);
         await provider.ApplyMessagingSchemaAsync(AbortToken);

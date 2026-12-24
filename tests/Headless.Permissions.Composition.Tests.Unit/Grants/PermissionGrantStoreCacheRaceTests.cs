@@ -259,7 +259,13 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
         // given a cached grant
         _repository.Rows.Add(_Grant(_Permission, isGranted: true));
         await _sut.IsGrantedAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
-        _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+        // The revoke's own read of the stored grant succeeds; the read that refreshes the cache after its write fails.
+        _repository.DuringNextLoad = () =>
+        {
+            _repository.DuringNextLoad = () => throw new InvalidOperationException("store down");
+
+            return Task.CompletedTask;
+        };
 
         // when a revoke lands but its cache refresh cannot read the store
         await _sut.RevokeAsync(_Permission, _ProviderName, _ProviderKey, AbortToken);
@@ -343,7 +349,7 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
 
     /// <summary>
     /// One tenant's rows in memory. A read that loads rows for a cache fill returns what it read before running
-    /// <see cref="DuringNextLoad" />, the write racing it. A single insert lands its row, then runs
+    /// <see cref="DuringNextLoad" />, the write racing it. An insert lands its rows, then runs
     /// <see cref="DuringNextWrite" />, a second writer racing it, before it returns.
     /// </summary>
     private sealed class RacingGrantRepository : IPermissionGrantRepository
@@ -403,12 +409,17 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
             );
         }
 
-        public async Task InsertAsync(
-            PermissionGrantRecord permissionGrant,
+        public Task InsertAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken = default)
+        {
+            return InsertManyAsync([permissionGrant], cancellationToken);
+        }
+
+        public async Task InsertManyAsync(
+            IEnumerable<PermissionGrantRecord> permissionGrants,
             CancellationToken cancellationToken = default
         )
         {
-            Rows.Add(permissionGrant);
+            Rows.AddRange(permissionGrants);
 
             var racingWrite = DuringNextWrite;
             DuringNextWrite = null;
@@ -417,16 +428,6 @@ public sealed class PermissionGrantStoreCacheRaceTests : TestBase
             {
                 await racingWrite();
             }
-        }
-
-        public Task InsertManyAsync(
-            IEnumerable<PermissionGrantRecord> permissionGrants,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Rows.AddRange(permissionGrants);
-
-            return Task.CompletedTask;
         }
 
         public Task DeleteAsync(PermissionGrantRecord permissionGrant, CancellationToken cancellationToken)

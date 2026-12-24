@@ -2,6 +2,7 @@
 
 using Headless.Jobs;
 using Headless.Messaging;
+using Headless.Reliability;
 
 namespace Headless.Dashboards.Sandbox;
 
@@ -67,6 +68,27 @@ public sealed class TimesOutJob : IJob
     public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
     {
         throw new TimeoutException("The warehouse API did not answer within 30 seconds.");
+    }
+}
+
+/// <summary>Retries once immediately so a hung job produces two timed-out attempts in the dashboard history.</summary>
+public sealed class HungTimeoutFailurePolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) => policy.Immediate(1);
+}
+
+/// <summary>
+/// Ignores its cancellation token past its 2-second execution timeout so the executor abandons each attempt with
+/// <see cref="JobTimeoutException"/> and settles the run without waiting for the handler.
+/// </summary>
+[Job(SandboxJobIds.HungTimeout, TimeoutSeconds = 2, FailurePolicy = typeof(HungTimeoutFailurePolicy))]
+public sealed class HungTimeoutJob : IJob
+{
+    public async ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken)
+    {
+        // Deliberately ignores cancellationToken to demonstrate uncooperative handler abandonment; bounded at 10 s so
+        // the sandbox process does not retain tasks indefinitely.
+        await Task.Delay(TimeSpan.FromSeconds(10), CancellationToken.None);
     }
 }
 
@@ -265,6 +287,7 @@ public static class SandboxJobIds
     public const string Quiet = "sandbox.quiet";
     public const string AlwaysFails = "sandbox.always-fails";
     public const string TimesOut = "sandbox.times-out";
+    public const string HungTimeout = "sandbox.hung-timeout";
     public const string OrderSync = "sandbox.order-sync";
     public const string ChainStep = "sandbox.chain-step";
     public const string OverlapFails = "sandbox.overlap-fails";

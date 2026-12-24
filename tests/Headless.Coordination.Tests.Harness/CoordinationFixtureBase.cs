@@ -11,6 +11,13 @@ namespace Tests;
 public interface ICoordinationFixture
 {
     void ConfigureProvider(IServiceCollection services, HeadlessCoordinationSetupBuilder setup);
+
+    /// <summary>
+    /// Reads the store's current instant with the store's own command rather than through the membership store, so a
+    /// provider that stamps the wrong clock cannot agree with itself. The value is cut to the precision the provider
+    /// stamps a heartbeat with, so a beat taken after this read never falls before it.
+    /// </summary>
+    Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken);
 }
 
 public static class CoordinationFixtureExtensions
@@ -71,8 +78,9 @@ public static class CoordinationFixtureExtensions
 
     /// <summary>
     /// Creates a node whose retained state passes the prune threshold <see cref="ShortPruneThreshold"/> after its
-    /// last beat. A node that must still be alive, suspected, or dead-but-retained when the test reads it takes the
-    /// default thresholds instead.
+    /// last beat. A node that must still be alive when the test reads it comes from
+    /// <see cref="CreateLongLivedNodeAsync"/> instead, and one the test ages into the suspected or dead-but-retained
+    /// band takes the default thresholds.
     /// </summary>
     public static ValueTask<CoordinationNodeHandle> CreateShortRetentionNodeAsync(
         this ICoordinationFixture fixture,
@@ -98,6 +106,39 @@ public static class CoordinationFixtureExtensions
     }
 
     /// <summary>
+    /// Sets thresholds no realistic stall reaches, for a node that must still be alive, or dead but retained after a
+    /// leave, when the test reads it. The store ages a node on its own clock and nothing beats for it here, so under
+    /// the default thresholds a pause of <see cref="SuspicionThreshold"/> between two calls drops it from the live set.
+    /// </summary>
+    public static void UseLongThresholds(CoordinationOptions options)
+    {
+        options.HeartbeatInterval = TimeSpan.FromSeconds(5);
+        options.SuspicionThreshold = TimeSpan.FromMinutes(1);
+        options.DeadThreshold = TimeSpan.FromMinutes(2);
+        options.DeadRetentionWindow = TimeSpan.FromMinutes(2);
+    }
+
+    /// <summary>
+    /// Creates a node with <see cref="UseLongThresholds"/>, for a test that does not wait for the node to expire.
+    /// </summary>
+    public static ValueTask<CoordinationNodeHandle> CreateLongLivedNodeAsync(
+        this ICoordinationFixture fixture,
+        string clusterName,
+        string nodeId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return fixture.CreateNodeAsync(
+            clusterName,
+            nodeId,
+            MembershipLostBehavior.StopMembershipOnly,
+            schema: null,
+            UseLongThresholds,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
     /// Creates a node whose membership tables live in <paramref name="schema"/> instead of the default. The
     /// caller asserts through the provider's own catalog that the objects landed there. Its thresholds are long, so
     /// the node stays alive without beats however slowly the host runs the test.
@@ -115,13 +156,7 @@ public static class CoordinationFixtureExtensions
             nodeId,
             MembershipLostBehavior.StopMembershipOnly,
             schema,
-            static options =>
-            {
-                options.HeartbeatInterval = TimeSpan.FromSeconds(5);
-                options.SuspicionThreshold = TimeSpan.FromMinutes(1);
-                options.DeadThreshold = TimeSpan.FromMinutes(2);
-                options.DeadRetentionWindow = TimeSpan.FromMinutes(2);
-            },
+            UseLongThresholds,
             cancellationToken
         );
     }

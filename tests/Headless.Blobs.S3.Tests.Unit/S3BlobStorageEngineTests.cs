@@ -635,26 +635,29 @@ public sealed class S3BlobStorageEngineTests : TestBase
     [Fact]
     public async Task presigned_download_url_uses_get_verb_for_the_blob()
     {
+        var location = new BlobLocation("bucket", "file.txt");
+        var expiry = TimeSpan.FromMinutes(15);
         _s3.GetPreSignedURLAsync(Arg.Any<GetPreSignedUrlRequest>()).Returns("https://example.com/signed-get");
 
-        var url = await _CreateSut()
-            .GetPresignedDownloadUrlAsync(
-                new BlobLocation("bucket", "file.txt"),
-                TimeSpan.FromMinutes(15),
-                cancellationToken: AbortToken
-            );
+        var url = await _CreateSut().GetPresignedDownloadUrlAsync(location, expiry, cancellationToken: AbortToken);
 
         url.Should().Be(new Uri("https://example.com/signed-get"));
         await _s3.Received(1)
             .GetPreSignedURLAsync(
                 Arg.Is<GetPreSignedUrlRequest>(r =>
-                    r.Verb == HttpVerb.GET
-                    && r.BucketName == "bucket"
-                    && r.Key == "file.txt"
-                    && r.Expires > DateTime.UtcNow.AddMinutes(14)
-                    && r.Expires < DateTime.UtcNow.AddMinutes(16)
+                    r.Verb == HttpVerb.GET && r.BucketName == "bucket" && r.Key == "file.txt"
                 )
             );
+
+        // The SDK owns the clock behind Expires, so the lifetime is read from a URL it really signed. It can only shrink,
+        // by the time that passes between computing Expires and signing.
+        await using var signingSut = _CreateSigningSut();
+        var signedUrl = await signingSut.GetPresignedDownloadUrlAsync(location, expiry, cancellationToken: AbortToken);
+        var lifetime = long.Parse(
+            HttpUtility.ParseQueryString(signedUrl.Query)["X-Amz-Expires"]!,
+            CultureInfo.InvariantCulture
+        );
+        lifetime.Should().BeInRange((long)expiry.TotalSeconds - 5, (long)expiry.TotalSeconds);
     }
 
     [Theory]

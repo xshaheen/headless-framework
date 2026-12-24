@@ -96,15 +96,16 @@ public sealed class SqliteDialectTests : TestBase
             // real-wait: a negative check: the waiter stays blocked on SQLite's write lock, which raises no signal
             await Task.Delay(TimeSpan.FromMilliseconds(300), AbortToken);
             waiter.IsCompleted.Should().BeFalse("the waiter's transaction cannot begin while another holds the lock");
-            released = DateTimeOffset.UtcNow;
+            released = await _ReadEngineClockAsync();
             await holding.CommitAsync(AbortToken);
             await waiter;
         }
 
+        var after = await _ReadEngineClockAsync();
         var stamp = await _ScalarAsync<DateTimeOffset>("SELECT stamp FROM stamps");
 
-        // SQLite's clock has millisecond resolution; the stamp can trail the host reading by less than that.
-        stamp.Should().BeOnOrAfter(released.AddMilliseconds(-1), "the clock is read after the lock wait");
+        // All three readings are SQLite's clock cut to its milliseconds, so they compare without a tolerance.
+        stamp.Should().BeOnOrAfter(released, "the clock is read after the lock wait").And.BeOnOrBefore(after);
     }
 
     [Fact]
@@ -185,6 +186,12 @@ public sealed class SqliteDialectTests : TestBase
             _Dialect.AddParameter(command, "at", SqlColumnType.Timestamp, instant);
             _Dialect.AddDuration(command, "by", duration);
         });
+    }
+
+    private Task<DateTimeOffset> _ReadEngineClockAsync()
+    {
+        // SQLite's own SQL, not the dialect's rendering, so a wrong dialect clock cannot agree with itself.
+        return _ScalarAsync<DateTimeOffset>("SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') || '+00:00'");
     }
 
     private async Task<T> _ScalarAsync<T>(string sql, Action<SqliteCommand>? bind = null)

@@ -18,8 +18,9 @@ public sealed class PermissionManagementProvidersOptions
 
     /// <summary>
     /// Ordered list of <see cref="IPermissionGrantProvider"/> types consulted during grant evaluation.
-    /// Providers are called in order; a <see cref="PermissionGrantStatus.Prohibited"/> result from any provider
-    /// stops evaluation.
+    /// Every provider is asked. A <see cref="PermissionGrantStatus.Prohibited"/> result from any of them denies, and
+    /// otherwise a <see cref="PermissionGrantStatus.Granted"/> result from any of them grants, so the order never
+    /// decides the outcome. It only orders <see cref="GrantedPermissionResult.Providers"/>.
     /// </summary>
     public TypeList<IPermissionGrantProvider> GrantProviders { get; } = [];
 

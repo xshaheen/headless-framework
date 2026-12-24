@@ -35,7 +35,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
         // the claim has no owner identity and returns nothing.
         await using var host = await fixture.StartHostAsync(
             "native-cron-batch",
-            timeProvider: new SkewedTimeProvider(TimeSpan.FromHours(-1)),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromHours(-1), ct),
             leaseDuration: leaseDuration,
             interceptor: capture,
             cancellationToken: ct
@@ -105,7 +105,7 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
 
         var previousStatus = reclaimExpiredOwner ? JobStatus.Queued : JobStatus.Idle;
         var previousLease = reclaimExpiredOwner
-            ? new RowLeaseSnapshot(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddHours(-1), "expired-owner@1", 0)
+            ? new RowLeaseSnapshot(1, RowLeaseState.Active, FixedInstants.LongPast, "expired-owner@1", 0)
             : default;
         await db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
             .Where(x => existingIds.Contains(x.Id))
@@ -149,7 +149,9 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
             claim.Lease.State.Should().Be(RowLeaseState.Active);
             claim.Lease.Holder.Should().Contain("/native-cron-batch@");
             claim.Lease.ExpiresAt.Should().Be(claim.UpdatedAt.Add(leaseDuration));
-            claim.UpdatedAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(15));
+            claim
+                .UpdatedAt.Should()
+                .BeCloseTo(new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(ct)), TimeSpan.FromSeconds(15));
             claim.RetryCount.Should().Be(existing ? 3 : 0);
             claim.Function.Should().Be(existing ? "snapshot.original" : "snapshot.updated");
             claim.ContractVersion.Should().Be(existing ? "1" : "2");
@@ -204,11 +206,6 @@ public abstract class JobsNativeCronClaimConformanceTests<TFixture>(TFixture fix
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
         (await db.Set<CronJobOccurrenceEntity<CronJobEntity>>().CountAsync(ct)).Should().Be(definitions.Length);
-    }
-
-    private sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
     }
 
     /// <summary>

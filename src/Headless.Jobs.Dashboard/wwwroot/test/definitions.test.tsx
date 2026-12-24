@@ -72,11 +72,23 @@ describe('jobs functions list', () => {
     const panel = await screen.findByRole('region', { name: 'Function mail.send' })
     expect(view.location().search).toBe('?open=mail.send')
     expect(within(panel).getByText('Contract version', { selector: 'dt' }).nextElementSibling?.textContent).toBe('1')
+    expect(within(panel).getByText('Execution timeout', { selector: 'dt' }).nextElementSibling?.textContent).toBe(
+      'No limit',
+    )
     expect(
       within(within(panel).getByRole('region', { name: 'Where it runs' })).getByText(
         /No live node's run filter claims it/,
       ),
     ).toBeTruthy()
+  })
+
+  it('shows the configured execution timeout on the function panel', async () => {
+    open({ functions: [{ ...unclaimed, timeoutMilliseconds: 30_000 }] }, { path: 'functions/mail.send' })
+
+    const panel = await screen.findByRole('region', { name: 'Function mail.send' })
+    expect(within(panel).getByText('Execution timeout', { selector: 'dt' }).nextElementSibling?.textContent).toBe(
+      '30 sec',
+    )
   })
 
   it('shows the function panel as its own page, with nothing to close or detach', async () => {

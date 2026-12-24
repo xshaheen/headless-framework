@@ -13,6 +13,7 @@ namespace Tests;
 
 public sealed class JobsSchedulerShutdownDrainTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan _waitBudget = TimeSpan.FromSeconds(10);
 
     // Fixed store anchor for the stubbed wake schedules below; only the distance to the wake matters here.
@@ -151,7 +152,7 @@ public sealed class JobsSchedulerShutdownDrainTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "immediate-drain",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             RunCondition = RunCondition.OnSuccess,

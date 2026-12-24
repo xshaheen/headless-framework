@@ -61,7 +61,7 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
                 IJobPersistenceProvider<TimeJobEntity, CronJobEntity>
             >();
             var id = Guid.NewGuid();
-            await persistence.InsertCronJobsAsync([_StaleDefinition(id)], ct);
+            await persistence.InsertCronJobsAsync([_StaleDefinition(id, await fixture.ReadStoreUtcNowAsync(ct))], ct);
 
             var result = await nodeA
                 .Services.GetRequiredService<IInternalJobManager>()
@@ -89,19 +89,19 @@ public abstract class JobsCronFleetAgreementConformanceTests<TFixture>(TFixture 
         });
     }
 
-    private static CronJobEntity _StaleDefinition(Guid id) =>
+    private static CronJobEntity _StaleDefinition(Guid id, DateTime storeNow) =>
         new()
         {
             Id = id,
             Function = $"fleet-{id:N}",
             Expression = "0 * * * * *",
-            ReconciledThroughUtc = DateTime.UtcNow.AddMinutes(-5),
-            NextDueUtc = DateTime.UtcNow.AddDays(20),
+            ReconciledThroughUtc = storeNow.AddMinutes(-5),
+            NextDueUtc = storeNow.AddDays(20),
             EvaluationFingerprint = "stale",
             OnMissedRun = MissedRunPolicy.Coalesce,
             MissedRunGraceSeconds = 60,
             Request = [],
-            CreatedAt = DateTimeOffset.UtcNow,
-            UpdatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = new DateTimeOffset(storeNow),
+            UpdatedAt = new DateTimeOffset(storeNow),
         };
 }

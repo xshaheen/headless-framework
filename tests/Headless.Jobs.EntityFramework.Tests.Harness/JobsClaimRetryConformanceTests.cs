@@ -473,7 +473,7 @@ public abstract class JobsClaimRetryConformanceTests<TFixture>(TFixture fixture)
         {
             Id = Guid.NewGuid(),
             Function = function,
-            ExecutionTime = DateTime.UtcNow.AddMinutes(-1),
+            ExecutionTime = FixedInstants.LongPastUtc,
         };
         await host.Persistence.AddTimeJobsAsync([job], ct);
         fault.Arm();

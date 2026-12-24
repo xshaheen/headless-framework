@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Immutable;
 using System.Text.Json.Serialization.Metadata;
 using Headless.Caching;
 using Headless.Context;
@@ -45,6 +46,13 @@ public sealed class DynamicPermissionDefinitionStore(
     /// to save the changes at a time.
     /// </summary>
     private readonly string _appSaveLockKey = $"permissions:{application.ApplicationName}_update_lock";
+
+    /// <summary>
+    /// The names a save committed and has not announced. A failed announcement fails the save, and the retry finds the
+    /// rows already stored, so only this set still knows what to announce. Replaced under the application's save lock, and
+    /// immutable because a caller that cannot get that lock reads it too.
+    /// </summary>
+    private ImmutableHashSet<string> _unannouncedPermissions = ImmutableHashSet.Create<string>(StringComparer.Ordinal);
 
     /// <summary>A hash of the application permissions to check if there are changes and need to save them.</summary>
     private readonly string _appSavePermissionsHashCacheKey = $"permissions:{application.ApplicationName}_hash";
@@ -318,6 +326,14 @@ public sealed class DynamicPermissionDefinitionStore(
 
         if (appDistributedLock is null)
         {
+            if (_unannouncedPermissions.Count != 0)
+            {
+                // The instance that holds the lock finds these rows stored and announces nothing, so this one retries.
+                throw new InvalidOperationException(
+                    "Could not acquire the application's save lock to announce the saved permissions."
+                );
+            }
+
             return; // Another application instance is already doing it
         }
 
@@ -341,7 +357,11 @@ public sealed class DynamicPermissionDefinitionStore(
             _providers.DeletedPermissions
         );
 
-        if (string.Equals(cachedHash.Value, currentHash, StringComparison.Ordinal))
+        // Another instance can store the hash between this instance's failed announcement and its retry.
+        if (
+            string.Equals(cachedHash.Value, currentHash, StringComparison.Ordinal)
+            && _unannouncedPermissions.Count == 0
+        )
         {
             return; // No changes
         }
@@ -403,22 +423,31 @@ public sealed class DynamicPermissionDefinitionStore(
                 .ConfigureAwait(false);
         }
 
+        // Messaging is optional for Permissions, as it is for PermissionManager: without a bus, the common stamp changed
+        // below is how other instances learn of the change, at their next refresh.
+        if (messagePublisher is not null)
+        {
+            _unannouncedPermissions = _unannouncedPermissions
+                .Union(newPermissions.Select(static x => x.Name))
+                .Union(updatedPermissions.Select(static x => x.Name));
+        }
+
         // An earlier attempt may have committed the rows before failing to publish the stamp.
         await _ChangeCommonStampAsync(cancellationToken).ConfigureAwait(false);
 
-        // Messaging is optional for Permissions, as it is for PermissionManager: without a bus, the common stamp changed
-        // above is how other instances learn of the change, at their next refresh.
-        if (messagePublisher is not null && (newPermissions.Count != 0 || updatedPermissions.Count != 0))
+        if (messagePublisher is not null && _unannouncedPermissions.Count != 0)
         {
             var message = new DynamicPermissionDefinitionsChanged
             {
                 UniqueId = guidGenerator.Create().ToString(),
-                Permissions = [.. newPermissions.Select(x => x.Name), .. updatedPermissions.Select(x => x.Name)],
+                Permissions = [.. _unannouncedPermissions],
             };
 
             await messagePublisher
                 .PublishAsync(message, _ChangedPublishOptions, cancellationToken)
                 .ConfigureAwait(false);
+
+            _unannouncedPermissions = _unannouncedPermissions.Clear();
         }
 
         await distributedCache

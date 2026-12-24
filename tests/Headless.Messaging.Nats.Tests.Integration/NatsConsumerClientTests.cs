@@ -1390,19 +1390,24 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
             _serviceProvider,
             provisionsTopology: true
         );
-        var rejectedAt = System.Diagnostics.Stopwatch.StartNew();
-        var redelivered = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // The first rejection waits about a second (jittered down by at most a quarter), not one pull.
+        var shortestDelay = TimeSpan.FromMilliseconds(700);
+        Task? earlyRedelivery = null;
+        var rejected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var redelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var deliveries = 0;
         client.OnMessageCallback = async (_, sender) =>
         {
             if (Interlocked.Increment(ref deliveries) == 1)
             {
                 await client.RejectAsync(sender, AbortToken);
-                rejectedAt.Restart();
+                // Started here, so the window opens at the rejection however late the test resumes.
+                earlyRedelivery = redelivered.Task.WaitAsync(shortestDelay, AbortToken);
+                rejected.TrySetResult();
                 return;
             }
 
-            redelivered.TrySetResult(rejectedAt.Elapsed);
+            redelivered.TrySetResult();
             await client.CommitAsync(sender, AbortToken);
         };
         client.OnLogCallback = _ => { };
@@ -1415,10 +1420,12 @@ public sealed class NatsConsumerClientTests(NatsFixture fixture) : TransportCons
         {
             // when
             await _PublishAsync(subject, "rejected"u8.ToArray());
-            var delay = await redelivered.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
+            await rejected.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
 
-            // then — the first rejection waits about a second (jittered down by at most a quarter), not one pull
-            delay.Should().BeGreaterThan(TimeSpan.FromMilliseconds(700));
+            // then
+            var redeliveredEarly = () => earlyRedelivery!;
+            await redeliveredEarly.Should().ThrowAsync<TimeoutException>("the broker must hold the redelivery back");
+            await redelivered.Task.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
         }
         finally
         {

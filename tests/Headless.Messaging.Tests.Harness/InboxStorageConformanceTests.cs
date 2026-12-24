@@ -13,6 +13,9 @@ public abstract class InboxStorageConformanceTests : TestBase
 {
     protected abstract void ConfigureStorage(MessagingSetupBuilder setup);
 
+    /// <summary>Reads the clock the store stamps its rows with.</summary>
+    protected abstract Task<DateTimeOffset> GetStoreUtcNowAsync(IServiceProvider provider);
+
     [Theory]
     [InlineData(MessageLane.Bus)]
     [InlineData(MessageLane.Queue)]
@@ -22,7 +25,7 @@ public abstract class InboxStorageConformanceTests : TestBase
         var storage = await _InitStorageAsync(provider);
         var (envelope, winner) = await _AdmitAndLeaseAsync(storage, lane);
         var retries = winner.Retries;
-        var before = DateTimeOffset.UtcNow;
+        var before = await GetStoreUtcNowAsync(provider);
 
         (await storage.DeferReceivedInboxOrphanAsync(winner, AbortToken)).Should().BeTrue();
 

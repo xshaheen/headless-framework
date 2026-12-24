@@ -85,18 +85,19 @@ public sealed class PostgreSqlAuditLogLeastPrivilegeTests(PostgreSqlAuditLogRole
     [Fact]
     public async Task should_refuse_a_purge_inside_the_minimum_retention_whatever_the_caller_asks()
     {
-        // given — the owner function checks pg_catalog.now(), so the recent row is anchored to server wall-clock time
+        // given — the owner function checks pg_catalog.now(), so the recent row and the app clock start from it
         static void Configure(AuditLogStorageOptions o)
         {
             o.PurgeAuthority = AuditLogPurgeAuthority.Owner;
             o.MinimumRetention = TimeSpan.FromDays(30);
         }
 
+        var now = await PostgreSqlTestDatabase.ServerNowAsync(fixture.ConnectionString, AbortToken);
         using var owner = await _ProvisionAsync(Configure);
-        await PostgreSqlTestDatabase.SaveAsync(owner, DateTimeOffset.UtcNow.AddDays(-10), "ten.days.old", AbortToken);
+        await PostgreSqlTestDatabase.SaveAsync(owner, now.AddDays(-10), "ten.days.old", AbortToken);
         await PostgreSqlTestDatabase.SaveAsync(owner, _Expired, "expired", AbortToken);
         await _GrantExecuteAsync("audit_log_entries_purge");
-        using var app = _BuildAppHost(Configure);
+        using var app = _BuildAppHost(Configure, new FakeTimeProvider(now));
         var retention = app.Services.GetRequiredService<IAuditLogRetention<object>>();
 
         // when

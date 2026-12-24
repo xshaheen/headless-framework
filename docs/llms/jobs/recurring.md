@@ -124,7 +124,7 @@ var recurringId = await scheduler.ScheduleRecurringAsync(
 - The call resolves the job's failure policy into the definition's stored retries when it creates the definition.
 - Through `unit.Jobs`, the definition commits with the unit ([atomic-enqueue.md](atomic-enqueue.md)). Through the injected scheduler it is its own commit.
 - `ICronJobManager.AddAsync` and `AddBatchAsync` also insert a new definition per call. On an EF backend other than PostgreSQL and SQL Server they throw `NotSupportedException` ([storage.md](storage.md#backend-support)).
-- Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement.
+- Change a definition's expression, zone, or policies through `ICronJobManager.UpdateAsync`. A schedule edit retires the pending occurrence and creates its replacement, which runs at the new schedule's next instant.
 
 **Verify:** the returned id resolves through `ICronJobManager` or the dashboard's Cron jobs view, with its next fire time.
 
@@ -175,7 +175,7 @@ public static async Task<bool> PauseThenResumeAsync(IJobScheduler scheduler, Gui
 ```
 
 - **Pause** returns `true` only when it marks the definition paused and skips its pending `Idle` and `Queued` occurrences in one write. It never cancels an `InProgress` occurrence. While paused, no node claims an occurrence of the definition, including one a lapsed lease or a dead node returned to `Idle`, which waits for resume.
-- **Resume** returns `true` only when it wins the definition's revision check and creates exactly one occurrence strictly after the resume instant. It never replays the paused interval: missed-run recovery sees no backlog for the paused span.
+- **Resume** returns `true` only when it wins the definition's revision check and creates exactly one occurrence strictly after the resume instant. That occurrence stays `Idle` until the store's clock reaches its instant, and runs then. It never replays the paused interval: missed-run recovery sees no backlog for the paused span.
 
 **Verify:** after a pause, the definition's pending occurrences show `Skipped`, and no new occurrence appears until resume.
 

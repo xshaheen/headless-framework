@@ -551,7 +551,7 @@ public sealed class ConsumerHostControlTests : TestBase
                 Origin = origin,
                 Content = "{}",
                 Lane = descriptor.Lane,
-                Added = DateTimeOffset.UtcNow,
+                Added = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             }
         );
     }

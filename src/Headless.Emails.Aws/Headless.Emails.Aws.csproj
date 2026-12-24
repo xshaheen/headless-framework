@@ -6,6 +6,7 @@
   <ItemGroup>
     <PackageReference Include="AWSSDK.Extensions.NETCore.Setup" />
     <PackageReference Include="AWSSDK.SimpleEmailV2" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Headless.Emails.Aws.Tests.Unit" />
@@ -15,5 +16,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Headless.Emails\Headless.Emails.csproj" />
     <ProjectReference Include="..\Headless.Extensions\Headless.Extensions.csproj" />
+    <ProjectReference Include="..\Headless.Hosting\Headless.Hosting.csproj" />
   </ItemGroup>
 </Project>

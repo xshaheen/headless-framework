@@ -84,6 +84,8 @@ public static class SandboxScenarios
             "Time job scheduled an hour ahead and cancelled at once: a Cancelled row that never ran.",
         ["failing-timeout"] =
             "Time job that fails at once with a TimeoutException, with no retries: a second exception type on the Failed list.",
+        ["execution-timeout"] =
+            "Time job with a 2-second execution timeout whose handler ignores cancellation: times out on attempt 1, retries once, and ends Failed with JobTimeoutException and two timed-out attempts.",
         ["messages"] = "Ten published messages: eight consumed, two failing in the consumer.",
         ["message-failures-by-cause"] =
             "Seven received messages that fail with two causes and a different order id in each: two Needs you groups.",
@@ -190,6 +192,7 @@ public static class SandboxScenarios
             "cancel-stubborn" => [_Id(await jobs.EnqueueAsync<StubbornJob>(_NoRetries, cancellationToken))],
             "cancelled-before-start" => [_Id(await _ScheduleThenCancelAsync(jobs, cancellationToken))],
             "failing-timeout" => [_Id(await jobs.EnqueueAsync<TimesOutJob>(_NoRetries, cancellationToken))],
+            "execution-timeout" => [_Id(await jobs.EnqueueAsync<HungTimeoutJob>(cancellationToken))],
             "messages" => await _PublishOrdersAsync(bus, cancellationToken),
             "message-failures-by-cause" => await _PublishFailuresByCauseAsync(bus, cancellationToken),
             "scheduled-message" =>

@@ -513,7 +513,10 @@ public abstract class DeadOwnerReclaimConformanceTests : TestBase
         {
             { MessagingHeaders.MessageId, id },
             { MessagingHeaders.MessageName, "TestMessage" },
-            { MessagingHeaders.SentTime, DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
+            {
+                MessagingHeaders.SentTime,
+                new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).ToString("O", CultureInfo.InvariantCulture)
+            },
         };
 
         return new Message(headers, new { Data = "test" });

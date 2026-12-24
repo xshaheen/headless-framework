@@ -11,6 +11,8 @@ namespace Tests.MultiTenancy;
 
 public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     [Fact]
     public async Task descriptor_missing_compatibility_delegate_observes_job_tenant_and_restores_ambient()
     {
@@ -48,7 +50,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "descriptor-less-fn",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             TenantId = "t1",
@@ -130,7 +132,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "failing-fn",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             Retries = 0,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
@@ -190,7 +192,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "failing-fn",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             Retries = 0,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
@@ -249,7 +251,7 @@ public sealed class JobsExecutionTaskHandlerTenancyTests : TestBase
             JobId = Guid.NewGuid(),
             FunctionName = "cancelled-fn",
             Type = JobType.TimeJob,
-            ExecutionTime = DateTime.UtcNow,
+            ExecutionTime = _ScheduledAt,
             RetryIntervals = [0],
             Status = JobStatus.Queued,
             TenantId = "t1",

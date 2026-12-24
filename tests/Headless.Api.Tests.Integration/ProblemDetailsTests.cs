@@ -3,7 +3,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
-using AwesomeAssertions.Extensions;
 using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
@@ -16,11 +15,14 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests;
 
 public sealed class ProblemDetailsTests : TestBase
 {
+    private static readonly DateTimeOffset _ServerNow = new(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+
     #region Endpoint Not Found (Middleware rewriter)
 
     /*
@@ -656,11 +658,7 @@ public sealed class ProblemDetailsTests : TestBase
         jsonElement.GetProperty("traceId").GetString().Should().NotBeNullOrWhiteSpace();
         jsonElement.GetProperty("buildNumber").GetString().Should().NotBeNullOrWhiteSpace();
         jsonElement.GetProperty("commitNumber").GetString().Should().NotBeNullOrWhiteSpace();
-        // The server stamps the response before the test reads the clock, so the stamp is at or before now; the lower
-        // bound is wide because a loaded run can stall between the two reads, and the check is "now", not latency.
-        var timestamp = jsonElement.GetProperty("timestamp").GetDateTimeOffset();
-        var now = DateTimeOffset.UtcNow;
-        timestamp.Should().BeOnOrBefore(now).And.BeAfter(now - 1.Minutes());
+        jsonElement.GetProperty("timestamp").GetDateTimeOffset().Should().Be(_ServerNow);
     }
 
     private WebApplicationFactory<Program> _CreateDefaultFactory(string environment)
@@ -705,7 +703,13 @@ public sealed class ProblemDetailsTests : TestBase
                 }
             });
 
-            builder.ConfigureServices((ctx, services) => _configureServices?.Invoke(ctx, services));
+            builder.ConfigureServices(
+                (ctx, services) =>
+                {
+                    services.AddSingleton<TimeProvider>(new FakeTimeProvider(_ServerNow));
+                    _configureServices?.Invoke(ctx, services);
+                }
+            );
 
             _configureHost?.Invoke(builder);
         }

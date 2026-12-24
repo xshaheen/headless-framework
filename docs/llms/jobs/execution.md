@@ -30,7 +30,7 @@ public sealed class PaymentsSync : IJob
 options.Tune("payments.sync", job => job.ClusterConcurrency(3)); // or Headless:Jobs:Jobs:payments.sync:ClusterConcurrency
 ```
 
-- **What counts.** Every live leased run of the job on any node: a time job or cron occurrence in `Queued` or `InProgress` with an unexpired lease. A run takes its slot when a node claims it and keeps it until it finishes or its lease lapses. That includes time spent waiting for the node's per-job limit or for a worker, and an in-process retry backing off. A standalone time job's retry delay of more than one second waits in the store and gives its slot back until the retry is due.
+- **What counts.** Every live leased run of the job on any node: a time job or cron occurrence in `Queued` or `InProgress` with an unexpired lease. A run takes its slot when a node claims it and keeps it until it finishes or its lease lapses. That includes time spent waiting for the node's per-job limit or for a worker, and an in-process retry backing off. A standalone time job's retry delay of more than one second—or any retry after an abandoned execution timeout—waits in the store and gives its slot back until the retry is due.
 - **Recovery.** A crashed node's runs stop counting once their leases lapse (`LeaseDuration`, default 5 minutes). A time job scheduled for later holds no slot until it is due.
 - **Claims** lock each limited job, count its live leased rows, and lease no more than the free slots. On PostgreSQL and SQL Server the lock is a transaction-scoped advisory lock (`pg_try_advisory_xact_lock`, `sp_getapplock`), so claims on different nodes never overshoot. Jobs without a limit take no lock.
 - **Cron.** A due occurrence with no free slot is still created, `Idle`, and runs when a slot frees. The overlap policy counts it as unfinished.
@@ -89,6 +89,55 @@ Every claimed time job and cron occurrence holds a lease: a holder, an expiry, a
 - **Lease writes bypass EF interceptors.** Claims, renewals, settles, and progress run as raw SQL on the context's connection, so application EF interceptors do not see them.
 
 **Verify:** `headless.jobs.execution.outcomes` with `headless.jobs.outcome` = `lease_lost` counts runs that lost their row ([operations.md](operations.md#reading-lease-loss)).
+
+## Execution timeouts
+
+Lease renewal proves the worker process is alive, not that a handler is making progress. Set a per-job execution timeout to end a hung attempt even while the host keeps renewing leases. Execution timeouts are off by default, so jobs without one run with no attempt limit and incur no extra store round trip.
+
+```csharp
+using Headless.Jobs;
+using Headless.Reliability;
+
+public sealed class TimeoutFailFastPolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy.Delayed(3, TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(2)).FailOn<JobTimeoutException>();
+}
+
+[Job("reports.export", TimeoutSeconds = 60, FailurePolicy = typeof(TimeoutFailFastPolicy))]
+public sealed class ExportReportJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+// Opt one job out of a host default on its attribute with TimeoutSeconds = 0.
+[Job("reports.annual-backfill", TimeoutSeconds = 0)]
+public sealed class AnnualBackfillJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+// Host default, per-job tuning, and explicit opt-out:
+builder.Services.AddHeadlessJobs(options =>
+{
+    options.DefaultTimeout(TimeSpan.FromMinutes(5));
+    options.Tune("reports.export", job => job.Timeout(TimeSpan.FromSeconds(90)));
+    options.Tune("reports.annual-backfill", job => job.NoTimeout());
+});
+```
+
+Configuration overrides tuning without a redeploy under `Headless:Jobs:Jobs:{identity}:Timeout` (a positive invariant `TimeSpan` containing `:` up to 30 days, such as `"00:02:00"` or `"1.00:00:00"` for one day, or `"None"` to disable; bare numbers without `:` are rejected, and `"24:00:00"` parses as 24 days in .NET `TimeSpan`).
+
+- **Resolution order.** `Headless:Jobs:Jobs:{identity}:Timeout` wins over `Tune(...).Timeout(...)` / `NoTimeout()`, which wins over `[Job(TimeoutSeconds = ...)]`, which wins over `options.DefaultTimeout(...)`. Leaving all four unset runs with no timeout. An invalid value (`< 0` or `> 2_592_000` seconds on `[Job]`, non-positive or `> 30` days in code or configuration, or a bare number without `:` in configuration) fails build or startup.
+- **Per-attempt scope.** The timer starts on the executing host's monotonic clock once the attempt opens and stops when the attempt settles. Queue wait, retry delays, and earlier attempts do not count. Each retry starts with a full new timeout. Applies to time jobs, cron occurrences, and workflow steps that run a handler.
+- **When the timeout passes.** The executor cancels the handler's `CancellationToken`, invalidates its `JobContext`, stops waiting without blocking on an uncooperative handler, stops renewing the attempt's lease on settlement, and records a failure carrying `JobTimeoutException` with fingerprint `JobFailureFingerprints.ExecutionTimedOut` (`v1:execution-timed-out`). The job's failure policy then decides between retrying and ending `Failed`; declare `FailOn<JobTimeoutException>()` to fail immediately without retries.
+- **Cooperative handlers and races.** A cooperative handler that throws `OperationCanceledException` after the execution timeout cancelled its token counts as `JobTimeoutException` (preserving the cancellation as `InnerException`), not cancellation. Host shutdown, durable cancellation, lease loss, membership loss, and workflow deadlines settle under their own cause when they arrive first; if a step's execution timeout and its workflow deadline pass together, the store clock decides and the workflow deadline wins if it passed first. When a run-level cancel (host stop, durable cancel, lease loss, membership loss, or workflow deadline) already fired before the timeout instant, passing the timeout instant does not cut off cleanup or final `SaveCheckpointAsync(..., CancellationToken.None)` writes; the executor grants a bounded cleanup grace equal to `ShutdownTimeout` (clamped to 30 days) before abandoning an uncooperative handler and releasing its slots.
+- **Compensation undo jobs.** Store-clock `JobCompensationOptions.AttemptTimeout` stays the authoritative ceiling for undo jobs. A job execution timeout strictly shorter than `AttemptTimeout` tightens the undo locally; an equal or longer one has no effect and never lengthens `AttemptTimeout`.
+- **Late writes from an abandoned handler.** Once an attempt times out, any late return, exception, `SetResult`, `Decide`, `Fail`, `ReportProgress`, `SaveCheckpointAsync`, or `RegisterCompensationAsync` from the abandoned handler is refused and changes nothing. Standalone time job retries after abandonment defer through the store so the next attempt runs under a new `ClaimGeneration`. Cron occurrences, chain members, and workflow steps retry in-process under the same claim; the executor waits briefly (~50 ms) for cooperative unwind before classifying the attempt as abandoned, so any handler still running after that window can overlap externally with a short in-process retry even though framework-managed writes remain fenced—keep external side effects idempotent or set retry delays longer than cleanup. Late faults are observed and logged so they never raise unobserved task exceptions.
+- **What the timeout does not do.** .NET cannot safely kill a running thread. A handler that ignores its `CancellationToken` keeps running on the thread pool (or its thread if synchronous/blocking) and keeps its DI scope and scoped services (such as a `DbContext` or unit of work) alive until the handler finishes or the process exits; the executor never disposes a scope the handler may still use. Any call the handler already made to an external service or database may still take effect.
+- **Concurrency slots and overlap.** `MaxConcurrency`, `ClusterMaxConcurrency`, and the scheduler worker are released once the attempt settles, and `OnOverlap = Skip` stops skipping once the timed-out occurrence finishes, so one wedged handler cannot permanently starve retries or later runs. While abandoned handlers remain alive in process, actual in-process work can temporarily exceed those limits.
+
+**Verify:** the `jobs` section of `describe` lists `timeoutSeconds` for jobs with a timeout. When a run times out, the Jobs dashboard shows `JobTimeoutException` and `v1:execution-timed-out` on the run and its attempt history, and `headless.jobs.execution.outcomes` records `headless.jobs.outcome = failed` with `error.type = Headless.Jobs.JobTimeoutException`.
 
 ## Shutdown and drain
 

@@ -50,7 +50,7 @@ public sealed class PostgreSqlSchedulePositionTests(PostgreSqlJobsCoordinationFi
         }
 
         capture.Clear();
-        var untilDue = seeded.NextDueUtc - DateTime.UtcNow + TimeSpan.FromMilliseconds(250);
+        var untilDue = seeded.NextDueUtc - await _fixture.ReadStoreUtcNowAsync(ct) + TimeSpan.FromMilliseconds(250);
         if (untilDue > TimeSpan.Zero)
         {
             // real-wait: the definition's next due instant is judged by the database's clock when the materialization runs, which no host fake moves

@@ -237,6 +237,7 @@ internal sealed partial class ConsumerRegister(
             }
 
             Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            _ShutDownIfHostIsStopping();
             throw;
         }
     }
@@ -574,6 +575,19 @@ internal sealed partial class ConsumerRegister(
         );
     }
 
+    /// <summary>
+    /// Starts the shutdown after a failed start or restart cleaned up, when the host is stopping. The cleanup removes
+    /// the callback that starts it, and a start that the host's stop canceled can clean up before that callback runs.
+    /// A shutdown that already started stays the only one.
+    /// </summary>
+    private void _ShutDownIfHostIsStopping()
+    {
+        if (_hostStoppingToken.IsCancellationRequested)
+        {
+            _OnCancellationRequested();
+        }
+    }
+
     public ValueTask DisposeAsync()
     {
         return new ValueTask(_StartShutdown(_options.ShutdownTimeout));
@@ -618,7 +632,12 @@ internal sealed partial class ConsumerRegister(
     {
         lock (_shutdownLock)
         {
-            Interlocked.Exchange(ref _state, (int)LifecycleState.Disposing);
+            // A later call finds the shutdown running or finished, and must not move Disposed back to Disposing.
+            if (_shutdownTask is null)
+            {
+                Interlocked.Exchange(ref _state, (int)LifecycleState.Disposing);
+            }
+
             _quiesceTask ??= _stoppingCts.CancelAsync();
         }
     }
@@ -1729,6 +1748,7 @@ internal sealed partial class ConsumerRegister(
             _needsFullRestart = true;
             Interlocked.CompareExchange(ref _state, (int)LifecycleState.NotStarted, (int)LifecycleState.Starting);
             Interlocked.Exchange(ref _pendingTopologyRefresh, 0);
+            _ShutDownIfHostIsStopping();
             throw;
         }
 

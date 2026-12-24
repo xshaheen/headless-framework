@@ -227,6 +227,8 @@ public sealed class InMemoryDataStorageCoordinationTests : TestBase
 
         public bool IsSchedulerFull => false;
 
+        public long StartCommittedCapacityWait() => 0;
+
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {
             VisibleAtHandOff.Add(storage.PublishedMessages.ContainsKey(message.StorageId));

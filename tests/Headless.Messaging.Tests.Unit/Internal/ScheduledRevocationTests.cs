@@ -7,6 +7,7 @@ using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Tests.Internal;
 
@@ -17,7 +18,9 @@ public sealed class ScheduledRevocationTests : TestBase
     [InlineData(true)]
     public async Task should_never_send_revoked_schedule_even_when_dispatcher_retains_candidate(bool claimed)
     {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
         services.AddLogging();
         services.ConfigureMessaging(messaging => messaging.Message<Reminder>("test.revocation", MessageLanes.Bus));
         services.AddHeadlessMessaging(setup =>
@@ -32,7 +35,7 @@ public sealed class ScheduledRevocationTests : TestBase
             .GetRequiredService<IBus>()
             .PublishAsync(
                 new Reminder(),
-                new PublishOptions { ScheduledAt = DateTimeOffset.UtcNow.AddSeconds(90) },
+                new PublishOptions { ScheduledAt = clock.GetUtcNow().AddSeconds(90) },
                 AbortToken
             );
         receipt.StorageId.Should().NotBeNull();
@@ -56,7 +59,7 @@ public sealed class ScheduledRevocationTests : TestBase
         senderServices.AddSingleton(storage);
         senderServices.AddSingleton(provider.GetRequiredService<IMessageSerializer>());
         senderServices.AddSingleton(provider.GetRequiredService<IOptions<MessagingOptions>>());
-        senderServices.AddSingleton(TimeProvider.System);
+        senderServices.AddSingleton<TimeProvider>(clock);
         senderServices.AddSingleton(transport);
         senderServices.AddSingleton(new TransportConnectivity());
         await using var senderProvider = senderServices.BuildServiceProvider();

@@ -13,12 +13,15 @@ using Headless.MultiTenancy;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
 using Tests.Helpers;
 
 namespace Tests.Internal;
 
 public sealed class CommitCoordinatorOutboxTests : TestBase
 {
+    private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+
     [Fact]
     public async Task should_buffer_message_and_only_signal_committed_dispatch_after_commit()
     {
@@ -43,7 +46,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
                     Origin = ((MediumMessage)call[1]).Origin,
                     Content = "{}",
                     Lane = MessageLane.Bus,
-                    Added = DateTimeOffset.UtcNow,
+                    Added = _clock.GetUtcNow(),
                 };
                 stored = mediumMessage;
 
@@ -55,7 +58,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             storage,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -64,7 +67,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             requireCoordination: false,
             delay: null,
             DeliveryCoordination.Compatible(unitOfWork, transaction),
-            TimeProvider.System.GetUtcNow()
+            _clock.GetUtcNow()
         );
 
         await writer.WriteAsync(request, decision, AbortToken);
@@ -98,7 +101,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             primary,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -107,7 +110,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             requireCoordination: false,
             delay: null,
             DeliveryCoordination.Compatible(unitOfWork, transaction).WithOutbox(shipping),
-            TimeProvider.System.GetUtcNow()
+            _clock.GetUtcNow()
         );
 
         // when
@@ -149,7 +152,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             Substitute.For<IDataStorage>(),
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -158,7 +161,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             requireCoordination: false,
             delay: null,
             DeliveryCoordination.Compatible(unitOfWork, transaction).WithOutbox(shipping),
-            TimeProvider.System.GetUtcNow()
+            _clock.GetUtcNow()
         );
 
         // when
@@ -204,7 +207,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             storage,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var factory = _CreatePublishRequestFactory();
 
@@ -217,7 +220,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
                 requireCoordination: false,
                 delay: null,
                 DeliveryCoordination.Compatible(unitOfWork, transaction),
-                TimeProvider.System.GetUtcNow()
+                _clock.GetUtcNow()
             );
             await writer.WriteAsync(request, decision, AbortToken);
         }
@@ -243,7 +246,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
                 requireCoordination: false,
                 delay: null,
                 coordination,
-                TimeProvider.System.GetUtcNow()
+                _clock.GetUtcNow()
             );
 
         act.Should().Throw<InvalidOperationException>().WithMessage("*MissingRelationalCapability*");
@@ -262,7 +265,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             storage,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -271,7 +274,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             requireCoordination: true,
             delay: null,
             DeliveryCoordination.Compatible(unitOfWork, transaction: null),
-            TimeProvider.System.GetUtcNow()
+            _clock.GetUtcNow()
         );
 
         var act = () => writer.WriteAsync(request, decision, AbortToken);
@@ -307,7 +310,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         await using var dispatcher = new RecordingCommittedDispatcher();
         var buffer = new MessageOutboxBuffer(dispatcher);
         var message = _BuildMessage();
-        message.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(30);
+        message.ExpiresAt = _clock.GetUtcNow().AddMinutes(30);
         buffer.Add(unitOfWork, message);
 
         await unitOfWork.CompleteAsync(AbortToken);
@@ -334,7 +337,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             storage,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -343,7 +346,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             requireCoordination: false,
             delay: null,
             DeliveryCoordination.None,
-            TimeProvider.System.GetUtcNow()
+            _clock.GetUtcNow()
         );
 
         await writer.WriteAsync(request, decision, AbortToken);
@@ -358,7 +361,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         await using var transaction = new TestDbTransaction();
         await using var unitOfWork = new FakeUnitOfWork();
 
-        var now = TimeProvider.System.GetUtcNow();
+        var now = _clock.GetUtcNow();
         var publishAt = now.AddMinutes(30);
         var storage = Substitute.For<IDataStorage>();
         var stored = _BuildMessage();
@@ -378,7 +381,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             storage,
             dispatcher,
             new JsonUtf8Serializer(Options.Create(new MessagingOptions())),
-            TimeProvider.System
+            _clock
         );
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
@@ -400,7 +403,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         dispatcher.SchedulerCalls.Should().Be(0);
     }
 
-    private static MediumMessage _BuildMessage()
+    private MediumMessage _BuildMessage()
     {
         return new()
         {
@@ -408,7 +411,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             Origin = new Message(new Dictionary<string, string?>(StringComparer.Ordinal), value: null),
             Content = "{}",
             Lane = MessageLane.Bus,
-            Added = DateTimeOffset.UtcNow,
+            Added = _clock.GetUtcNow(),
         };
     }
 
@@ -432,7 +435,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         options.JsonSerializerOptions.Converters.Add(counter);
         var serializer = new JsonUtf8Serializer(Options.Create(options));
         await using var dispatcher = new RecordingCommittedDispatcher();
-        var writer = new OutboxMessageWriter(storage, dispatcher, serializer, TimeProvider.System);
+        var writer = new OutboxMessageWriter(storage, dispatcher, serializer, _clock);
         var request = _CreatePublishRequestFactory().Create(new CoordinatorMessage("value"), lane: MessageLane.Bus);
         var decision = DeliveryDecisionResolver.Resolve(
             MessageLane.Bus,
@@ -440,7 +443,7 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
             requireCoordination: false,
             delay: null,
             DeliveryCoordination.Compatible(unitOfWork, transaction),
-            TimeProvider.System.GetUtcNow()
+            _clock.GetUtcNow()
         );
 
         // when
@@ -497,14 +500,14 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         }
     }
 
-    private static MessagePublishRequestFactory _CreatePublishRequestFactory()
+    private MessagePublishRequestFactory _CreatePublishRequestFactory()
     {
         var registry = new ConsumerRegistry();
         registry.RegisterMessageName(typeof(CoordinatorMessage), "coordinator.message");
 
         return new MessagePublishRequestFactory(
             new SequentialGuidGenerator(SequentialGuidType.SqlServer),
-            TimeProvider.System,
+            _clock,
             Options.Create(new MessagingOptions()),
             registry,
             new NullCurrentTenant()
@@ -525,6 +528,8 @@ public sealed class CommitCoordinatorOutboxTests : TestBase
         public int PublishCalls { get; private set; }
 
         public int SchedulerCalls { get; private set; }
+
+        public long StartCommittedCapacityWait() => 0;
 
         public ValueTask EnqueueCommittedMessageAsync(MediumMessage message, long waitStartedAt)
         {

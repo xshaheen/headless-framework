@@ -238,10 +238,9 @@ public interface IFeatureManager
     );
 
     /// <summary>Deletes all feature values for the given provider and key.</summary>
+    /// <remarks>A provider name that is not registered, or whose provider is read-only, deletes nothing.</remarks>
     /// <param name="providerName">The provider whose values should be deleted.</param>
     /// <param name="providerKey">The provider-specific key identifying the scope to clear (e.g., a tenant ID).</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> or <paramref name="providerKey"/> is <see langword="null"/>.</exception>
-    /// <exception cref="Headless.ConflictException">The specified provider is not registered or is read-only.</exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 }

@@ -83,6 +83,7 @@ internal static class JobParser
                     values.OnMissedRun,
                     values.MissedRunGraceSeconds,
                     values.OnOverlap,
+                    values.TimeoutSeconds,
                     values.ContractVersion,
                     values.FailurePolicy?.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
                 );
@@ -138,6 +139,7 @@ internal sealed record JobAttributeValues(
     int? OnMissedRun,
     int? MissedRunGraceSeconds,
     int? OnOverlap,
+    int? TimeoutSeconds,
     string ContractVersion,
     ITypeSymbol? FailurePolicy
 )
@@ -161,6 +163,7 @@ internal sealed record JobAttributeValues(
         int? onMissedRun = null;
         int? missedRunGraceSeconds = null;
         int? onOverlap = null;
+        int? timeoutSeconds = null;
         ITypeSymbol? failurePolicy = null;
 
         foreach (var named in attribute.NamedArguments)
@@ -201,6 +204,9 @@ internal sealed record JobAttributeValues(
                 case "OnOverlap" when value is int overlapValue:
                     onOverlap = overlapValue;
                     break;
+                case "TimeoutSeconds" when value is int timeoutValue:
+                    timeoutSeconds = timeoutValue;
+                    break;
                 // An unresolved type is already a compiler error at the attribute, so it is not reported again.
                 case "FailurePolicy" when value is ITypeSymbol { TypeKind: not TypeKind.Error } policyValue:
                     failurePolicy = policyValue;
@@ -220,6 +226,7 @@ internal sealed record JobAttributeValues(
             onMissedRun,
             missedRunGraceSeconds,
             onOverlap,
+            timeoutSeconds,
             contractVersion,
             failurePolicy
         );

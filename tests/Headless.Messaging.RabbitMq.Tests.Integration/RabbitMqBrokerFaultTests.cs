@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Messaging.RabbitMq;
+using Headless.Testing;
 
 namespace Tests;
 
@@ -98,43 +99,41 @@ public sealed class RabbitMqBrokerFaultTests(RabbitMqFixture fixture) : BrokerFa
         CancellationToken cancellationToken
     )
     {
-        var deadline = TimeProvider.System.GetTimestamp() + (long)(10 * TimeProvider.System.TimestampFrequency);
-        var lastOutput = string.Empty;
-
-        while (TimeProvider.System.GetTimestamp() < deadline)
-        {
-            // rabbitmqctl occasionally stalls without answering, so each call is bounded and the loop asks again.
-            using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            bounded.CancelAfter(TimeSpan.FromSeconds(5));
-
-            try
-            {
-                var result = await broker.Container.ExecAsync(
-                    ["rabbitmqctl", "list_queues", "-q", "--no-table-headers", "messages_unacknowledged"],
-                    bounded.Token
-                );
-
-                lastOutput = result.Stdout;
-
-                if (
-                    result.ExitCode == 0
-                    && result
-                        .Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .All(static count => string.Equals(count, "0", StringComparison.Ordinal))
-                )
-                {
-                    return;
-                }
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // The bounded call timed out; ask again.
-            }
-
-            // real-wait: polls rabbitmqctl inside the broker container, a subprocess that raises no signal
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
-        }
-
-        throw new TimeoutException($"The broker still held unacknowledged messages before the restart: {lastOutput}");
+        await Eventually.UntilAsync(
+            token => _ListUnacknowledgedAsync(broker, token),
+            static counts => counts is { ExitCode: 0 } && counts.Unacknowledged.All(static count => count is "0"),
+            timeout: TimeSpan.FromSeconds(10),
+            interval: TimeSpan.FromMilliseconds(100),
+            cancellationToken: cancellationToken
+        );
     }
+
+    private static async Task<UnacknowledgedCounts?> _ListUnacknowledgedAsync(
+        FixedPortRabbitMqFixture broker,
+        CancellationToken cancellationToken
+    )
+    {
+        // rabbitmqctl occasionally stalls without answering, so each call is bounded and the poll asks again.
+        using var bounded = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        bounded.CancelAfter(TimeSpan.FromSeconds(5));
+
+        try
+        {
+            var result = await broker.Container.ExecAsync(
+                ["rabbitmqctl", "list_queues", "-q", "--no-table-headers", "messages_unacknowledged"],
+                bounded.Token
+            );
+
+            return new UnacknowledgedCounts(
+                result.ExitCode,
+                result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            );
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private sealed record UnacknowledgedCounts(long? ExitCode, string[] Unacknowledged);
 }

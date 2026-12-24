@@ -46,6 +46,18 @@ public sealed class FakeSettingValueProvider : ISettingValueProvider
         return Task.CompletedTask;
     }
 
+    public Task<IReadOnlyList<string>> DeleteAllAsync(string? providerKey, CancellationToken cancellationToken)
+    {
+        var removed = _values.Keys.Where(x => string.Equals(x.Key, providerKey, StringComparison.Ordinal)).ToList();
+
+        foreach (var key in removed)
+        {
+            _values.Remove(key);
+        }
+
+        return Task.FromResult<IReadOnlyList<string>>(removed.ConvertAll(x => x.Name));
+    }
+
     public Task<List<SettingValue>> GetAllAsync(
         SettingDefinition[] settings,
         string? providerKey = null,

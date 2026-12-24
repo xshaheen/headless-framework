@@ -193,6 +193,7 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
     [Fact]
     public async Task should_peek_and_readmit_under_the_claim_tenant_while_waiting()
     {
+        var time = new TimerSignalingFakeTimeProvider(TestNow);
         using var ambient = _currentTenant.Change(_AmbientTenant);
         var operations = Substitute.For<IIdempotentOperations>();
         AdmitReturns(operations, InFlight, key =>
@@ -214,11 +215,13 @@ public sealed class IdempotencyMiddlewareTenantScopeTests : IdempotencyMiddlewar
             operations: operations,
             currentTenant: _currentTenant,
             currentUser: _Authenticated("u1", _ClaimTenant),
-            timeProvider: TimeProvider.System
+            timeProvider: time
         );
         var context = CreateContext(idempotencyKey: "k1");
 
-        await middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        var invocation = middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        await AdvancePollsAsync(time, 1);
+        await invocation.Bounded();
 
         context.Response.StatusCode.Should().Be(201);
         admitted.Should().Equal(_ClaimTenant, _ClaimTenant);

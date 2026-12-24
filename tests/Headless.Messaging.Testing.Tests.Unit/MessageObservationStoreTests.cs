@@ -25,7 +25,7 @@ public sealed class MessageObservationStoreTests : TestBase
             CorrelationId = null,
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
             MessageName = "test-messageName",
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             Lane = lane,
         };
     }

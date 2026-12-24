@@ -610,7 +610,13 @@ public sealed class ConsumerKeySequencersTests : TestBase
     }
 
     private static RowLeaseSnapshot _ActiveLease() =>
-        new(1, RowLeaseState.Active, DateTimeOffset.UtcNow.AddSeconds(90), "node-a", 0);
+        new(
+            1,
+            RowLeaseState.Active,
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddSeconds(90),
+            "node-a",
+            0
+        );
 
     // Collects the gauge once and keeps only this test's consumer, so sequencers of tests running beside it do not count.
     private static long? _ReadWaiting(string identity)

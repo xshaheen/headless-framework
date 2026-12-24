@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using Headless.Messaging.Transport;
 using Headless.UnitOfWork;
 
@@ -42,7 +41,8 @@ internal sealed class MessageOutboxBuffer(IDispatcher dispatcher) : InMemoryWork
         // commit path; the durable relay remains the correctness mechanism when a signal is dropped. The only wait is
         // for room in a full publish channel, and the whole flush shares one short budget started here, so a
         // saturated host delays the commit by that budget once, not once per buffered message.
-        var waitStartedAt = Stopwatch.GetTimestamp();
+        var committed = dispatcher as ICommittedMessageDispatcher;
+        var waitStartedAt = committed?.StartCommittedCapacityWait() ?? 0;
 
         foreach (var message in Drain())
         {
@@ -53,7 +53,7 @@ internal sealed class MessageOutboxBuffer(IDispatcher dispatcher) : InMemoryWork
                 continue;
             }
 
-            if (dispatcher is ICommittedMessageDispatcher committed)
+            if (committed is not null)
             {
                 await committed.EnqueueCommittedMessageAsync(message, waitStartedAt).ConfigureAwait(false);
             }

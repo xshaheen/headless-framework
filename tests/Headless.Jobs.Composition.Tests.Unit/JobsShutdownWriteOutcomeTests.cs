@@ -16,6 +16,8 @@ namespace Tests;
 /// </summary>
 public sealed class JobsShutdownWriteOutcomeTests : TestBase
 {
+    private static readonly DateTime _ScheduledAt = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
     // The event the handler logs when a stop-time hand-back throws.
     private const int _ShutdownWriteFailedEventId = 3127;
 
@@ -219,7 +221,7 @@ public sealed class JobsShutdownWriteOutcomeTests : TestBase
                 JobId = Guid.NewGuid(),
                 FunctionName = "shutdown.write",
                 Type = JobType.TimeJob,
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = _ScheduledAt,
                 RetryIntervals = [0],
                 Retries = 3,
                 RetryCount = 0,

@@ -601,8 +601,8 @@ public sealed class BlobStorageDataProtectionXmlRepositoryTests : TestBase
         return new BlobInfo
         {
             BlobKey = blobKey,
-            Created = DateTimeOffset.UtcNow,
-            Modified = DateTimeOffset.UtcNow,
+            Created = DateTimeOffset.UnixEpoch,
+            Modified = DateTimeOffset.UnixEpoch,
             Size = size,
         };
     }

@@ -92,9 +92,9 @@ public sealed class RedisDistributedSemaphoreStorageTests(RedisTestFixture fixtu
         var holdersKey = _GetHoldersKey(resource);
         const string leaseId = "expired-lock-1";
         var db = fixture.ConnectionMultiplexer.GetDatabase();
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var pastExpiryScore = nowMs - 60_000;
-        await db.SortedSetAddAsync(holdersKey, leaseId, pastExpiryScore);
+        // Redis compares the score with its own TIME, so any instant long past counts as expired.
+        var pastExpiry = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        await db.SortedSetAddAsync(holdersKey, leaseId, pastExpiry.ToUnixTimeMilliseconds());
 
         var count = await fixture.SemaphoreStorage.GetCountAsync(resource, AbortToken);
         var valid = await fixture.SemaphoreStorage.ValidateAsync(resource, leaseId, AbortToken);
@@ -110,16 +110,25 @@ public sealed class RedisDistributedSemaphoreStorageTests(RedisTestFixture fixtu
         var holdersKey = _GetHoldersKey(resource);
         const string leaseId = "long-ttl-lock";
         var ttl = TimeSpan.FromDays(30);
+        var before = await _ReadRedisTimeMsAsync();
 
         var result = await fixture.SemaphoreStorage.TryAcquireAsync(resource, leaseId, 1, ttl, AbortToken);
 
+        var after = await _ReadRedisTimeMsAsync();
         result.Acquired.Should().BeTrue();
         var db = fixture.ConnectionMultiplexer.GetDatabase();
         var score = await db.SortedSetScoreAsync(holdersKey, leaseId);
         score.Should().NotBeNull();
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         score!.Value.Should().BeGreaterThan(int.MaxValue);
-        score!.Value.Should().BeGreaterThan(nowMs + TimeSpan.FromDays(29).TotalMilliseconds);
+        score!.Value.Should().BeInRange(before + ttl.TotalMilliseconds, after + ttl.TotalMilliseconds);
+    }
+
+    // The acquire script scores a slot by Redis's own TIME, so its expiry is compared with that clock.
+    private async Task<long> _ReadRedisTimeMsAsync()
+    {
+        var time = await fixture.ConnectionMultiplexer.GetServers()[0].TimeAsync();
+
+        return new DateTimeOffset(time).ToUnixTimeMilliseconds();
     }
 
     private static string _GetHoldersKey(string resource)

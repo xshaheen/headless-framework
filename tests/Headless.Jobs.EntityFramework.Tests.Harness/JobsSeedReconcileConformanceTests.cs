@@ -123,7 +123,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         var persistence = host.Persistence;
         await _SeedAsync(persistence, _Owner, [(_Function, _RuntimeExpression)], ct);
         var created = (await persistence.GetCronJobsAsync(predicate: null, ct)).Single();
-        (await persistence.PauseCronJobAsync(created.Id, DateTimeOffset.UtcNow, ct)).Should().NotBeNull();
+        (await persistence.PauseCronJobAsync(created.Id, FixedInstants.LongPast, ct)).Should().NotBeNull();
 
         await _SeedAsync(persistence, _Owner, [(_Function, _SeededExpression)], ct);
 
@@ -188,7 +188,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
         var beforeSeed = (await persistence.GetCronJobByIdAsync(declared.Id, ct))!;
         JobStatus[] statuses = [JobStatus.Idle, JobStatus.Queued, JobStatus.InProgress, JobStatus.Succeeded];
         Guid[] ids = [.. statuses.Select(_ => Guid.NewGuid())];
-        var executionTime = DateTime.UtcNow;
+        var executionTime = await fixture.ReadStoreUtcNowAsync(ct);
         for (var index = 0; index < statuses.Length; index++)
         {
             await fixture.SeedCronOccurrenceAsync(
@@ -346,7 +346,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
             ownerId: null,
             NodeDeathPolicy.Retry,
             lockedUntil: null,
-            DateTime.UtcNow.AddMinutes(5),
+            FixedInstants.FarFutureUtc,
             ct
         );
 
@@ -501,7 +501,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
                 edited.RetryIntervals = [5, 5, 5, 5, 5, 5, 5];
             },
             beforeEdit: async (persistence, id, ct) =>
-                (await persistence.PauseCronJobAsync(id, DateTimeOffset.UtcNow, ct)).Should().NotBeNull()
+                (await persistence.PauseCronJobAsync(id, FixedInstants.LongPast, ct)).Should().NotBeNull()
         );
 
         reseeded.Expression.Should().Be(_SeededExpression, "code wins on the expression");
@@ -666,7 +666,7 @@ public abstract class JobsSeedReconcileConformanceTests<TFixture>(TFixture fixtu
     {
         await persistence.MigrateDefinedCronJobsAsync(_Owner, [declared], cancellationToken);
         var occurrenceId = Guid.NewGuid();
-        var executionTime = DateTime.UtcNow;
+        var executionTime = await fixture.ReadStoreUtcNowAsync(cancellationToken);
         await fixture.SeedCronOccurrenceAsync(
             occurrenceId,
             declared.Id,

@@ -197,6 +197,26 @@ internal sealed class InMemoryConsumerClient : IConsumerClient
     /// <returns>A task representing the listening operation</returns>
     public async ValueTask ListeningAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
+        // The loop is drained with the handlers, so shutdown disposes the semaphore only after the loop stopped
+        // dispatching: a delivery it already took past its shutdown check still gets its handler tracked and waited for.
+        var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_inFlightHandlers.TryTrack(listening.Task))
+        {
+            return;
+        }
+
+        try
+        {
+            await _ConsumeAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            listening.TrySetResult();
+        }
+    }
+
+    private async Task _ConsumeAsync(CancellationToken cancellationToken)
+    {
         while (!cancellationToken.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
         {
             Delivery delivery;

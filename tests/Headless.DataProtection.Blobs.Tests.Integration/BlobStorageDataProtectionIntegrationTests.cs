@@ -93,7 +93,7 @@ public sealed class BlobStorageDataProtectionIntegrationTests(AzuriteFixture fix
                 return new XElement(
                     "key",
                     new XAttribute("id", id),
-                    new XElement("creationDate", DateTimeOffset.UtcNow.ToString("O")),
+                    new XElement("creationDate", "2026-01-01T00:00:00.0000000+00:00"),
                     new XElement("data", Faker.Random.AlphaNumeric(32))
                 );
             })
@@ -146,9 +146,9 @@ public sealed class BlobStorageDataProtectionIntegrationTests(AzuriteFixture fix
                     new XElement("context", "DP Context")
                 )
             ),
-            new XElement("creationDate", DateTimeOffset.UtcNow.ToString("O")),
-            new XElement("activationDate", DateTimeOffset.UtcNow.AddDays(-1).ToString("O")),
-            new XElement("expirationDate", DateTimeOffset.UtcNow.AddDays(90).ToString("O")),
+            new XElement("creationDate", "2026-01-01T00:00:00.0000000+00:00"),
+            new XElement("activationDate", "2025-12-31T00:00:00.0000000+00:00"),
+            new XElement("expirationDate", "2026-04-01T00:00:00.0000000+00:00"),
             new XElement("masterKey", Convert.ToBase64String(Faker.Random.Bytes(32)))
         );
 
