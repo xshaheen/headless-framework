@@ -4,6 +4,7 @@ using System.Data.Common;
 using System.Reflection;
 using System.Transactions;
 using Headless;
+using Headless.Coordination;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
@@ -11,6 +12,7 @@ using Headless.Sql;
 using Headless.Sql.PostgreSql;
 using Headless.Sql.Sqlite;
 using Headless.Sql.SqlServer;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
@@ -27,6 +29,9 @@ namespace Tests.Provider;
 public sealed class JobsDeadlockRetryTests : TestBase
 {
     private static readonly DateTimeOffset _Now = new(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+
+    // The store's wait between the first deadlock and the first retry.
+    private static readonly TimeSpan _FirstBackOff = TimeSpan.FromMilliseconds(10);
 
     [Fact]
     public async Task should_retry_deadlock_on_time_job_renewal_and_report_lost_when_owner_drops_between_attempts()
@@ -47,12 +52,14 @@ public sealed class JobsDeadlockRetryTests : TestBase
             }
         };
 
-        var result = await harness.Store.RenewTimeJobLeaseAsync(
-            JobsLeaseTables.TimeJob(jobId, 1),
-            owner.DisplayOwner,
-            slideDescendants: false,
-            AbortToken
-        );
+        var result = await harness
+            .Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner.DisplayOwner,
+                slideDescendants: false,
+                AbortToken
+            )
+            .Bounded();
 
         attempts.Should().Be(1);
         result.Should().Be(JobLeaseRenewalResult.Lost);
@@ -76,11 +83,9 @@ public sealed class JobsDeadlockRetryTests : TestBase
             }
         };
 
-        var result = await harness.Store.RenewCronJobOccurrenceLeaseAsync(
-            JobsLeaseTables.CronOccurrence(occurrenceId, 1),
-            owner,
-            AbortToken
-        );
+        var result = await harness
+            .Store.RenewCronJobOccurrenceLeaseAsync(JobsLeaseTables.CronOccurrence(occurrenceId, 1), owner, AbortToken)
+            .Bounded();
 
         attempts.Should().Be(2);
         result.Should().Be(JobLeaseRenewalResult.Active);
@@ -185,27 +190,29 @@ public sealed class JobsDeadlockRetryTests : TestBase
             LeaseDuration = TimeSpan.FromMilliseconds(300),
             LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
         };
-        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
+        var retryClock = new TimerSignalingFakeTimeProvider(_Now);
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions, retryClock);
         var owner = harness.Owner.DisplayOwner;
         var jobId = Guid.NewGuid();
         await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
 
         var attempts = 0;
-        harness.OnConnectionOpeningAsync = async ct =>
+        harness.OnConnectionOpening = () =>
         {
             Interlocked.Increment(ref attempts);
-            // real-wait: exercises the monotonic LeaseRenewalInterval retry budget on TimeProvider.System.
-            await Task.Delay(TimeSpan.FromMilliseconds(150), ct);
+            retryClock.Advance(schedulerOptions.LeaseRenewalInterval.Value);
             throw new _FakeDeadlockException();
         };
 
         var act = () =>
-            harness.Store.RenewTimeJobLeaseAsync(
-                JobsLeaseTables.TimeJob(jobId, 1),
-                owner,
-                slideDescendants: false,
-                AbortToken
-            );
+            harness
+                .Store.RenewTimeJobLeaseAsync(
+                    JobsLeaseTables.TimeJob(jobId, 1),
+                    owner,
+                    slideDescendants: false,
+                    AbortToken
+                )
+                .Bounded();
 
         await act.Should().ThrowAsync<_FakeDeadlockException>();
         attempts.Should().Be(1, "once LeaseRenewalInterval has elapsed on attempt 0, no further retry should start");
@@ -223,7 +230,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
             LeaseDuration = TimeSpan.FromSeconds(3),
             LeaseRenewalInterval = TimeSpan.FromSeconds(1),
         };
-        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
+        var retryClock = new TimerSignalingFakeTimeProvider(_Now);
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions, retryClock);
         var owner = harness.Owner.DisplayOwner;
         var jobId = Guid.NewGuid();
         await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
@@ -236,12 +244,11 @@ public sealed class JobsDeadlockRetryTests : TestBase
                 AbortToken
             );
 
-        // The first renewal of a store also compiles its query. On a busy machine that alone can outlast the interval,
-        // which would leave no time for the retry this test cuts off.
-        (await renew()).Should().Be(JobLeaseRenewalResult.Active);
-
         var attempts = 0;
         var firstDeadlock = new _FakeDeadlockException();
+        var retryWaiting = new TaskCompletionSource<CancellationToken>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         harness.OnConnectionOpeningAsync = async ct =>
         {
             var attempt = Interlocked.Increment(ref attempts);
@@ -252,6 +259,7 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
             try
             {
+                retryWaiting.TrySetResult(ct);
                 await Task.Delay(Timeout.Infinite, ct);
             }
             catch (OperationCanceledException) when (throwProviderExceptionOnCancel)
@@ -261,9 +269,216 @@ public sealed class JobsDeadlockRetryTests : TestBase
             }
         };
 
-        var thrown = (await renew.Should().ThrowAsync<_FakeDeadlockException>()).Which;
+        var renewal = renew();
+        await retryClock.WaitForTimerAsync(_FirstBackOff, AbortToken);
+        retryClock.Advance(_FirstBackOff);
+        var retryToken = await retryWaiting.Task.Bounded();
+
+        var lastInstant = TimeSpan.FromMilliseconds(1);
+        retryClock.Advance(TimeSpan.FromSeconds(1) - _FirstBackOff - lastInstant);
+        retryToken.IsCancellationRequested.Should().BeFalse("the interval has not elapsed yet");
+        retryClock.Advance(lastInstant);
+        retryToken.IsCancellationRequested.Should().BeTrue("the interval ends on the retry clock");
+
+        var act = async () => await renewal.Bounded();
+        var thrown = (await act.Should().ThrowAsync<_FakeDeadlockException>()).Which;
         thrown.Should().BeSameAs(firstDeadlock);
         attempts.Should().Be(2, "attempt 0 deadlocked immediately and attempt 1 was cut off by the renewal deadline");
+    }
+
+    [Fact]
+    public async Task should_surface_original_deadlock_without_retrying_when_renewal_interval_elapses_during_back_off()
+    {
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromSeconds(1),
+        };
+        var retryClock = new TimerSignalingFakeTimeProvider(_Now);
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions, retryClock);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        var firstDeadlock = new _FakeDeadlockException();
+        harness.OnConnectionOpening = () =>
+        {
+            Interlocked.Increment(ref attempts);
+            throw firstDeadlock;
+        };
+
+        var renew = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        var renewal = renew();
+        await retryClock.WaitForTimerAsync(_FirstBackOff, AbortToken);
+        retryClock.Advance(schedulerOptions.LeaseRenewalInterval.Value);
+
+        var act = async () => await renewal.Bounded();
+        var thrown = (await act.Should().ThrowAsync<_FakeDeadlockException>()).Which;
+        thrown.Should().BeSameAs(firstDeadlock);
+        attempts.Should().Be(1, "the back-off outlasted the renewal interval, so no time was left for a retry");
+    }
+
+    [Fact]
+    public async Task should_wait_at_most_half_the_remaining_interval_before_retrying_renewal()
+    {
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromSeconds(3),
+            LeaseRenewalInterval = TimeSpan.FromSeconds(1),
+        };
+        var retryClock = new TimerSignalingFakeTimeProvider(_Now);
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions, retryClock);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        harness.OnConnectionOpening = () =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                retryClock.Advance(TimeSpan.FromMilliseconds(994));
+                throw new _FakeDeadlockException();
+            }
+        };
+
+        var renew = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                AbortToken
+            );
+
+        var renewal = renew();
+        var backOff = await retryClock.WaitForTimerAsync(AbortToken);
+        backOff.Should().Be(TimeSpan.FromMilliseconds(3), "6 ms of the interval were left");
+        retryClock.Advance(backOff);
+
+        (await renewal.Bounded()).Should().Be(JobLeaseRenewalResult.Active);
+        attempts.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_surface_cancellation_when_caller_cancels_during_renewal_retry()
+    {
+        var retryClock = new TimerSignalingFakeTimeProvider(_Now);
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, retryClock: retryClock);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var attempts = 0;
+        var retryWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.OnConnectionOpeningAsync = ct =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new _FakeDeadlockException();
+            }
+
+            retryWaiting.TrySetResult();
+            return Task.Delay(Timeout.Infinite, ct);
+        };
+
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var renew = () =>
+            harness.Store.RenewTimeJobLeaseAsync(
+                JobsLeaseTables.TimeJob(jobId, 1),
+                owner,
+                slideDescendants: false,
+                caller.Token
+            );
+
+        var renewal = renew();
+        await retryClock.WaitForTimerAsync(_FirstBackOff, AbortToken);
+        retryClock.Advance(_FirstBackOff);
+        await retryWaiting.Task.Bounded();
+        await caller.CancelAsync();
+
+        var act = async () => await renewal.Bounded();
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        attempts.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task should_back_off_on_real_time_when_registered_app_clock_is_frozen()
+    {
+        var attempts = 0;
+        var interceptor = new _FaultingInterceptor
+        {
+            OnConnectionOpening = () =>
+            {
+                Interlocked.Increment(ref attempts);
+                throw new _FakeDeadlockException();
+            },
+        };
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(_Now));
+        services.AddSingleton(Substitute.For<INodeMembership>());
+        services.AddHeadlessJobs(jobs =>
+            jobs.DisableBackgroundServices()
+                .UseEntityFramework(ef =>
+                    ef.UsePortableClaims(new _DeadlockDialect(SqliteDialect.Instance))
+                        .UseJobsDbContext<JobsDbContext>(db =>
+                            db.UseSqlite("Data Source=:memory:").AddInterceptors(interceptor)
+                        )
+                )
+        );
+        await using var provider = services.BuildServiceProvider();
+        var store = provider.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        var act = () => store.GetJoinBranchesAsync(Guid.NewGuid(), AbortToken).Bounded();
+
+        await act.Should().ThrowAsync<_FakeDeadlockException>();
+        attempts.Should().Be(5, "each back-off elapses although the registered clock never advances");
+    }
+
+    [Fact]
+    public async Task should_bound_renewal_retries_on_real_time_by_default_when_app_clock_is_frozen()
+    {
+        var schedulerOptions = new SchedulerOptionsBuilder
+        {
+            LeaseDuration = TimeSpan.FromMilliseconds(300),
+            LeaseRenewalInterval = TimeSpan.FromMilliseconds(100),
+        };
+        // The harness gives the store an app clock that never advances, and no retry clock.
+        await using var harness = await _SqliteHarness.CreateAsync(AbortToken, schedulerOptions);
+        var owner = harness.Owner.DisplayOwner;
+        var jobId = Guid.NewGuid();
+        await harness.SeedRunningTimeJobAsync(jobId, owner, AbortToken);
+
+        var renew = () =>
+            harness
+                .Store.RenewTimeJobLeaseAsync(
+                    JobsLeaseTables.TimeJob(jobId, 1),
+                    owner,
+                    slideDescendants: false,
+                    AbortToken
+                )
+                .Bounded();
+
+        // Compiles the renewal's query first, so the interval below is normally spent on the retry.
+        (await renew()).Should().Be(JobLeaseRenewalResult.Active);
+
+        var attempts = 0;
+        var firstDeadlock = new _FakeDeadlockException();
+        harness.OnConnectionOpeningAsync = ct =>
+            Interlocked.Increment(ref attempts) == 1 ? throw firstDeadlock : Task.Delay(Timeout.Infinite, ct);
+
+        // A slow machine may spend the interval before the retry starts. Both paths end in the same exception, so this
+        // test asserts no attempt count.
+        var thrown = (await renew.Should().ThrowAsync<_FakeDeadlockException>()).Which;
+        thrown.Should().BeSameAs(firstDeadlock);
     }
 
     [Fact]
@@ -431,7 +646,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
 
         public static async Task<_SqliteHarness> CreateAsync(
             CancellationToken ct,
-            SchedulerOptionsBuilder? schedulerOptions = null
+            SchedulerOptionsBuilder? schedulerOptions = null,
+            TimeProvider? retryClock = null
         )
         {
             var dbPath = Path.Combine(Path.GetTempPath(), $"headless-jobs-deadlock-{Guid.NewGuid():N}.db");
@@ -475,7 +691,8 @@ public sealed class JobsDeadlockRetryTests : TestBase
                     owner,
                     opts
                 ),
-                NullLogger.Instance
+                NullLogger.Instance,
+                autonomousRetryClock: retryClock
             );
 
             return new _SqliteHarness(dbPath, services, options, interceptor, dialect, factory, owner, store);

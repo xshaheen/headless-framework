@@ -59,7 +59,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         IJobsClaimStrategy<TTimeJob, TCronJob> claimStrategy,
         ILogger logger,
         JobsRunFilter? runFilter = null,
-        JobsClusterConcurrency? clusterConcurrency = null
+        JobsClusterConcurrency? clusterConcurrency = null,
+        TimeProvider? autonomousRetryClock = null
     )
         : base(
             dbContextFactory,
@@ -71,7 +72,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             claimStrategy,
             logger,
             runFilter,
-            clusterConcurrency
+            clusterConcurrency,
+            autonomousRetryClock
         )
     {
         _coordinatedWriteOptions = coordinatedWriteOptions;

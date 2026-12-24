@@ -27,7 +27,8 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     IJobsClaimStrategy<TTimeJob, TCronJob> claimStrategy,
     ILogger logger,
     JobsRunFilter? runFilter = null,
-    JobsClusterConcurrency? clusterConcurrency = null
+    JobsClusterConcurrency? clusterConcurrency = null,
+    TimeProvider? autonomousRetryClock = null
 )
     where TDbContext : DbContext
     where TTimeJob : TimeJobEntity<TTimeJob>, new()
@@ -71,6 +72,11 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     protected IJobsOwnerIdentity OwnerIdentity { get; } = ownerIdentity;
 
     protected TimeProvider TimeProvider { get; } = timeProvider;
+
+    // Measures the retry budget and back-off of _ExecuteAutonomousWithDeadlockRetryAsync. A retry rides out a fault, so
+    // it waits real time: the registered clock may never advance, which would stop the budget and hang the back-off.
+    // Registration never supplies this one. Only a test passes another clock.
+    private readonly TimeProvider _autonomousRetryClock = autonomousRetryClock ?? TimeProvider.System;
 
     protected IGuidGenerator GuidGenerator { get; } = guidGenerator;
 
@@ -2834,7 +2840,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
         CancellationToken cancellationToken
     )
     {
-        var startedAt = maxDuration is not null ? TimeProvider.System.GetTimestamp() : 0L;
+        var startedAt = maxDuration is not null ? _autonomousRetryClock.GetTimestamp() : 0L;
         ExceptionDispatchInfo? lastDeadlock = null;
 
         for (var retry = 0; ; retry++)
@@ -2842,20 +2848,22 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
             ISqlDialect? dialect = null;
             var inCallerTransaction = System.Transactions.Transaction.Current is not null;
             TimeSpan? pendingDelay = null;
+            CancellationTokenSource? budgetCts = null;
             CancellationTokenSource? attemptCts = null;
 
             if (retry > 0 && maxDuration is { } budget)
             {
-                var remaining = budget - TimeProvider.System.GetElapsedTime(startedAt);
+                var remaining = budget - _autonomousRetryClock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
                 {
                     lastDeadlock!.Throw();
                 }
 
-                attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                attemptCts.CancelAfter(remaining);
+                budgetCts = _autonomousRetryClock.CreateCancellationTokenSource(remaining);
+                attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budgetCts.Token);
             }
 
+            using (budgetCts)
             using (attemptCts)
             {
                 var attemptToken = attemptCts?.Token ?? cancellationToken;
@@ -2894,7 +2902,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
                     if (maxDuration is { } retryBudget)
                     {
-                        var remaining = retryBudget - TimeProvider.System.GetElapsedTime(startedAt);
+                        var remaining = retryBudget - _autonomousRetryClock.GetElapsedTime(startedAt);
                         if (remaining <= TimeSpan.Zero)
                         {
                             throw;
@@ -2915,9 +2923,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
             if (pendingDelay is { } wait && wait > TimeSpan.Zero)
             {
-                // Backoff waits real time (TimeProvider.System, never the fakeable app TimeProvider) so a frozen test
-                // clock cannot hang deadlock recovery.
-                await Task.Delay(wait, TimeProvider.System, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(wait, _autonomousRetryClock, cancellationToken).ConfigureAwait(false);
             }
         }
     }
