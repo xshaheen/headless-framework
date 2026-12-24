@@ -1048,14 +1048,9 @@ public sealed partial class HybridCache
             }
 
             _logger.LogFailedBulkL2CacheOperation(exception, items.Length);
-            await _L1ForAll().RemoveAllAsync(items, cancellationToken).ConfigureAwait(false);
-
-            // L2 may have removed some of the keys before it failed, and the peers still hold those in L1.
-            await _PublishInvalidationAsync(
-                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = items },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // A caller that cancels now must neither leave stale entries here nor hide the L2 failure.
+            await _L1ForAll().RemoveAllAsync(items, CancellationToken.None).ConfigureAwait(false);
+            await _PublishFailedBulkRemovalAsync(items, cancellationToken).ConfigureAwait(false);
 
             throw;
         }
@@ -1075,6 +1070,33 @@ public sealed partial class HybridCache
         _coordinator.EventsHub.OnRemoveAll(removed);
 
         return removed;
+    }
+
+    /// <summary>
+    /// Tells the peers to drop <paramref name="keys" /> after a bulk removal failed: L2 may have removed some of them
+    /// first, and the peers still hold those in L1. Never throws, so the caller rethrows the L2 failure itself.
+    /// </summary>
+    private async ValueTask _PublishFailedBulkRemovalAsync(string[] keys, CancellationToken cancellationToken)
+    {
+        if (keys.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _PublishInvalidationAsync(
+                    new CacheInvalidationMessage { InstanceId = _instanceId, Keys = keys },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+#pragma warning disable CA1031, ERP022 // The publish logs its own failure, and the L2 failure is the one the caller must see.
+        catch (Exception)
+        {
+            // The caller rethrows the L2 failure.
+        }
+#pragma warning restore CA1031, ERP022
     }
 
     /// <inheritdoc />

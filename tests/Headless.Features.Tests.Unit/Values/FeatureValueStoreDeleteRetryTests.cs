@@ -55,9 +55,11 @@ public sealed class FeatureValueStoreDeleteRetryTests : TestBase
     [InlineData("name", false, false)]
     [InlineData("name", true, false)]
     [InlineData("name", false, true)]
+    [InlineData("name", true, true)]
     [InlineData("scope", false, false)]
     [InlineData("scope", true, false)]
     [InlineData("scope", false, true)]
+    [InlineData("scope", true, true)]
     public async Task should_keep_failing_until_the_shared_tier_drops_the_deleted_value(
         string call,
         bool withBreaker,
