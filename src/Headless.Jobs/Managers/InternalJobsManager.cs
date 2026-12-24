@@ -1300,8 +1300,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             affected = await persistenceProvider
                 .UpdateCronJobOccurrenceAsync(functionContext, cancellationToken)
                 .ConfigureAwait(false);
-            await notificationHubSender
-                .UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext)
+            await _NotifyBestEffortAsync(
+                    () => notificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext),
+                    functionContext.JobId
+                )
                 .ConfigureAwait(false);
         }
         else
@@ -1311,8 +1313,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
             if (!JobContract.IsWorkflowCompletionFunction(functionContext.FunctionName))
             {
-                await notificationHubSender
-                    .UpdateTimeJobFromExecutionState<TTimeJob>(functionContext)
+                await _NotifyBestEffortAsync(
+                        () => notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(functionContext),
+                        functionContext.JobId
+                    )
                     .ConfigureAwait(false);
             }
         }

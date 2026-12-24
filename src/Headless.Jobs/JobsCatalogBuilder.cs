@@ -475,7 +475,9 @@ public sealed class JobsCatalogBuilder
         }
 
         if (
-            TimeSpan.TryParse(setting.Value, CultureInfo.InvariantCulture, out var timeout)
+            setting.Value is not null
+            && setting.Value.Contains(':', StringComparison.Ordinal)
+            && TimeSpan.TryParse(setting.Value, CultureInfo.InvariantCulture, out var timeout)
             && timeout > TimeSpan.Zero
             && timeout != Timeout.InfiniteTimeSpan
             && timeout <= JobContract.MaxExecutionTimeout
@@ -485,7 +487,7 @@ public sealed class JobsCatalogBuilder
         }
 
         errors.Add(
-            $"Configuration '{setting.Path}' must be a positive duration such as '00:00:30' (up to {JobContract.MaxExecutionTimeout}), or 'None' to disable the timeout."
+            $"Configuration '{setting.Path}' must be a positive TimeSpan containing ':' such as '00:00:30' (up to {JobContract.MaxExecutionTimeout}; bare numbers are not accepted), or 'None' to disable the timeout."
         );
         return default;
     }

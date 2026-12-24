@@ -182,22 +182,13 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
     )
         where TAttempt : JobAttemptEntity
     {
-        if (!AttemptsMapped<TAttempt>())
-        {
-            return await _ExecuteAutonomousWithDeadlockRetryAsync(
-                    write,
-                    maxDuration: null,
-                    includeSerializationConflict: false,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
+        var closeAttempts = AttemptsMapped<TAttempt>();
 
         return await ExecuteTransactionWithDeadlockRetryAsync(
                 async (attempt, markCommitStarted, ct) =>
                 {
                     var result = await write(attempt.DbContext, ct).ConfigureAwait(false);
-                    if (wrote(result))
+                    if (closeAttempts && wrote(result))
                     {
                         await closeAttempt(attempt.DbContext, result, ct).ConfigureAwait(false);
                     }

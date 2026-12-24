@@ -730,12 +730,14 @@ public sealed class JobExecutionTimeoutTests : TestBase
             var hook = new TimeoutLifecycleHook();
             var renewalCalls = 0;
 
+            var leaseGrace = TimeSpan.FromSeconds(4);
             try
             {
                 await using var harness = new TimeoutHarness(
                     clock: clock,
                     timeout: TimeSpan.FromSeconds(10),
                     leaseDuration: TimeSpan.FromSeconds(6),
+                    shutdownTimeout: leaseGrace,
                     lifecycleHook: hook,
                     configureManager: manager =>
                     {
@@ -764,9 +766,13 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
                 await hook.WaitForLeaseRenewalWaitingAsync(job.JobId, AbortToken);
 
-                // First renewal runs at 2s and detects lease loss; advancing to 10s must settle as LeaseLost, not timeout.
+                // First renewal runs at 2s and detects lease loss; passing the 10s timeout opens the cleanup grace,
+                // and advancing past the grace abandons the uncooperative handler as LeaseLost (never timeout).
                 clock.Advance(TimeSpan.FromSeconds(2));
                 clock.Advance(TimeSpan.FromSeconds(10));
+                await clock.WaitForTimerAsync(leaseGrace, AbortToken);
+                runTask.IsCompleted.Should().BeFalse("cleanup grace must wait before abandoning");
+                clock.Advance(leaseGrace);
                 await runTask.Bounded();
 
                 job.LeaseLost.Should().BeTrue();
@@ -1709,6 +1715,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
     {
         var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
         var timeout = TimeSpan.FromSeconds(5);
+        var grace = TimeSpan.FromSeconds(8);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hook = new TimeoutLifecycleHook();
@@ -1716,7 +1723,12 @@ public sealed class JobExecutionTimeoutTests : TestBase
 
         try
         {
-            await using var harness = new TimeoutHarness(clock: clock, timeout: timeout, lifecycleHook: hook);
+            await using var harness = new TimeoutHarness(
+                clock: clock,
+                timeout: timeout,
+                shutdownTimeout: grace,
+                lifecycleHook: hook
+            );
 
             var job = _Job(TimeoutHarness.DefaultFunction, async (_, _, _) =>
             {
@@ -1729,9 +1741,14 @@ public sealed class JobExecutionTimeoutTests : TestBase
             await entered.Task.Bounded();
             await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
 
-            // Host stop arrives before the execution timeout expires.
+            // Host stop arrives before the execution timeout expires. Passing the timeout starts the cleanup grace
+            // rather than abandoning immediately; advancing past the grace settles as interrupted, never timeout.
             await hostStopCts.CancelAsync();
             clock.Advance(timeout);
+            await clock.WaitForTimerAsync(grace, AbortToken);
+            runTask.IsCompleted.Should().BeFalse("cleanup grace must hold before abandoning after host stop");
+
+            clock.Advance(grace);
             await runTask.Bounded();
 
             job.Status.Should().NotBe(JobStatus.Failed);
@@ -1741,6 +1758,426 @@ public sealed class JobExecutionTimeoutTests : TestBase
         {
             release.TrySetResult();
         }
+    }
+
+    [Fact]
+    public async Task should_keep_context_valid_for_shutdown_checkpoint_even_past_timeout_instant()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(5);
+        var grace = TimeSpan.FromSeconds(30);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelCaught = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        var checkpointSaved = false;
+        using var hostStopCts = new CancellationTokenSource();
+
+        try
+        {
+            await using var harness = new TimeoutHarness(
+                clock: clock,
+                timeout: timeout,
+                shutdownTimeout: grace,
+                lifecycleHook: hook,
+                configureManager: manager =>
+                {
+                    manager
+                        .SaveCheckpointAsync(
+                            Arg.Any<JobValueOwnerKind>(),
+                            Arg.Any<Guid>(),
+                            Arg.Any<long>(),
+                            Arg.Any<string>(),
+                            Arg.Any<string>(),
+                            Arg.Any<byte[]>(),
+                            Arg.Any<CancellationToken>()
+                        )
+                        .Returns(_ =>
+                        {
+                            checkpointSaved = true;
+                            return Task.FromResult(true);
+                        });
+                }
+            );
+
+            var job = _Job(TimeoutHarness.DefaultFunction, async (_, ctx, ct) =>
+            {
+                entered.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    cancelCaught.TrySetResult();
+                    await resumeCleanup.Task;
+                    await ctx.SaveCheckpointAsync(
+                        new JobCheckpointKey<string>("cursor", "1"),
+                        "after-timeout-instant",
+                        CancellationToken.None
+                    );
+                    throw;
+                }
+            });
+            job.ClaimGeneration = 1;
+
+            var runTask = harness.Handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: hostStopCts.Token);
+            await entered.Task.Bounded();
+            await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+
+            await hostStopCts.CancelAsync();
+            await cancelCaught.Task.Bounded();
+
+            // Advance past the 5s timeout instant while the handler is still preparing its final checkpoint.
+            clock.Advance(timeout);
+            await clock.WaitForTimerAsync(grace, AbortToken);
+            runTask.IsCompleted.Should().BeFalse("timeout instant must not abandon active shutdown cleanup");
+
+            resumeCleanup.TrySetResult();
+            await runTask.Bounded();
+
+            checkpointSaved.Should().BeTrue("shutdown checkpoint must succeed even after the timeout instant passes");
+            job.Status.Should().NotBe(JobStatus.Failed);
+            job.FailureFingerprint.Should().NotBe(JobFailureFingerprints.ExecutionTimedOut);
+        }
+        finally
+        {
+            resumeCleanup.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_preserve_durable_cancel_cleanup_past_timeout_and_abandon_uncooperative_handler_after_grace()
+    {
+        // 1. Cooperative handler finishes durable-cancel cleanup past the timeout instant -> checkpoint saved, Cancelled.
+        {
+            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var timeout = TimeSpan.FromSeconds(5);
+            var grace = TimeSpan.FromSeconds(15);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cancelCaught = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resumeCleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hook = new TimeoutLifecycleHook();
+            var checkpointSaved = false;
+            var renewalCalls = 0;
+
+            try
+            {
+                await using var harness = new TimeoutHarness(
+                    clock: clock,
+                    timeout: timeout,
+                    leaseDuration: TimeSpan.FromSeconds(6),
+                    shutdownTimeout: grace,
+                    lifecycleHook: hook,
+                    configureManager: manager =>
+                    {
+                        manager
+                            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+                            .Returns(_ =>
+                            {
+                                var call = Interlocked.Increment(ref renewalCalls);
+                                return Task.FromResult(
+                                    call == 1 ? JobLeaseRenewalResult.Active : JobLeaseRenewalResult.Cancelled
+                                );
+                            });
+                        manager
+                            .SaveCheckpointAsync(
+                                Arg.Any<JobValueOwnerKind>(),
+                                Arg.Any<Guid>(),
+                                Arg.Any<long>(),
+                                Arg.Any<string>(),
+                                Arg.Any<string>(),
+                                Arg.Any<byte[]>(),
+                                Arg.Any<CancellationToken>()
+                            )
+                            .Returns(_ =>
+                            {
+                                checkpointSaved = true;
+                                return Task.FromResult(true);
+                            });
+                    }
+                );
+
+                var job = _Job(TimeoutHarness.DefaultFunction, async (_, ctx, ct) =>
+                {
+                    entered.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(Timeout.Infinite, ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        cancelCaught.TrySetResult();
+                        await resumeCleanup.Task;
+                        await ctx.SaveCheckpointAsync(
+                            new JobCheckpointKey<string>("cancel-cursor", "1"),
+                            "saved",
+                            CancellationToken.None
+                        );
+                        throw;
+                    }
+                });
+                job.ClaimGeneration = 1;
+
+                var runTask = harness.ExecuteAsync(job);
+                await entered.Task.Bounded();
+                await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+                await hook.WaitForLeaseRenewalWaitingAsync(job.JobId, AbortToken);
+
+                // Renewal at 2s signals durable cancellation; advance past timeout while cleanup runs.
+                clock.Advance(TimeSpan.FromSeconds(2));
+                await cancelCaught.Task.Bounded();
+
+                clock.Advance(timeout);
+                await clock.WaitForTimerAsync(grace, AbortToken);
+                runTask.IsCompleted.Should().BeFalse();
+
+                resumeCleanup.TrySetResult();
+                await runTask.Bounded();
+
+                checkpointSaved.Should().BeTrue();
+                job.Status.Should().Be(JobStatus.Cancelled);
+                job.FailureFingerprint.Should().BeNull();
+            }
+            finally
+            {
+                resumeCleanup.TrySetResult();
+            }
+        }
+
+        // 2. Uncooperative handler ignores durable cancel -> survives timeout instant, then abandoned after grace,
+        //    settles Cancelled, and frees its concurrency slot.
+        {
+            var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+            var timeout = TimeSpan.FromSeconds(5);
+            var grace = TimeSpan.FromSeconds(6);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hook = new TimeoutLifecycleHook();
+            var renewalCalls = 0;
+
+            var job1Id = Guid.NewGuid();
+            try
+            {
+                await using var harness = new TimeoutHarness(
+                    clock: clock,
+                    timeout: timeout,
+                    leaseDuration: TimeSpan.FromSeconds(6),
+                    shutdownTimeout: grace,
+                    maxConcurrency: 1,
+                    lifecycleHook: hook,
+                    configureManager: manager =>
+                    {
+                        manager
+                            .RenewLeaseAsync(Arg.Any<JobExecutionState>(), Arg.Any<CancellationToken>())
+                            .Returns(callInfo =>
+                            {
+                                var state = callInfo.Arg<JobExecutionState>();
+                                if (state.JobId != job1Id)
+                                {
+                                    return Task.FromResult(JobLeaseRenewalResult.Active);
+                                }
+
+                                var call = Interlocked.Increment(ref renewalCalls);
+                                return Task.FromResult(
+                                    call == 1 ? JobLeaseRenewalResult.Active : JobLeaseRenewalResult.Cancelled
+                                );
+                            });
+                    }
+                );
+
+                var job1 = _Job(TimeoutHarness.DefaultFunction, async (_, _, _) =>
+                {
+                    entered.TrySetResult();
+                    await release.Task; // Ignores durable cancellation.
+                });
+                job1.JobId = job1Id;
+                var run1 = harness.ExecuteAsync(job1);
+                await entered.Task.Bounded();
+                await hook.WaitForTimeoutArmedAsync(job1.JobId, AbortToken);
+                await hook.WaitForLeaseRenewalWaitingAsync(job1.JobId, AbortToken);
+
+                clock.Advance(TimeSpan.FromSeconds(2));
+                clock.Advance(timeout);
+                await clock.WaitForTimerAsync(grace, AbortToken);
+                run1.IsCompleted.Should().BeFalse("uncooperative cancelled run waits through cleanup grace");
+
+                clock.Advance(grace);
+                await run1.Bounded();
+                job1.Status.Should().Be(JobStatus.Cancelled);
+
+                // Slot is free even while abandoned handler remains blocked.
+                var job2 = _Job(TimeoutHarness.DefaultFunction, static (_, _, _) => Task.CompletedTask);
+                await harness.ExecuteAsync(job2).Bounded();
+                job2.Status.Should().Be(JobStatus.Succeeded);
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task should_clamp_oversized_shutdown_timeout_for_cancelled_cleanup_grace_without_throwing()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var timeout = TimeSpan.FromSeconds(5);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hook = new TimeoutLifecycleHook();
+        using var hostStopCts = new CancellationTokenSource();
+
+        try
+        {
+            await using var harness = new TimeoutHarness(
+                clock: clock,
+                timeout: timeout,
+                shutdownTimeout: TimeSpan.FromDays(400),
+                lifecycleHook: hook
+            );
+
+            var job = _Job(TimeoutHarness.DefaultFunction, async (_, _, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+            });
+
+            var runTask = harness.Handler.ExecuteTaskAsync(job, isDue: false, cancellationToken: hostStopCts.Token);
+            await entered.Task.Bounded();
+            await hook.WaitForTimeoutArmedAsync(job.JobId, AbortToken);
+
+            await hostStopCts.CancelAsync();
+            clock.Advance(timeout);
+            await clock.WaitForTimerAsync(JobContract.MaxExecutionTimeout, AbortToken);
+
+            clock.Advance(JobContract.MaxExecutionTimeout);
+            await runTask.Bounded();
+
+            job.Status.Should().NotBe(JobStatus.Failed);
+            job.FailureFingerprint.Should().NotBe(JobFailureFingerprints.ExecutionTimedOut);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_start_timed_long_running_job_off_thread_pool_and_normal_job_on_thread_pool()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        await using var harness = new TimeoutHarness(clock: clock, timeout: TimeSpan.FromSeconds(5));
+
+        bool? longRunningOnPool = null;
+        var longRunningJob = _Job(TimeoutHarness.DefaultFunction, (_, _, _) =>
+        {
+            longRunningOnPool = Thread.CurrentThread.IsThreadPoolThread;
+            return Task.CompletedTask;
+        });
+        longRunningJob.CachedPriority = JobPriority.LongRunning;
+        await harness.ExecuteAsync(longRunningJob).Bounded();
+
+        bool? normalOnPool = null;
+        var normalJob = _Job(TimeoutHarness.DefaultFunction, (_, _, _) =>
+        {
+            normalOnPool = Thread.CurrentThread.IsThreadPoolThread;
+            return Task.CompletedTask;
+        });
+        normalJob.CachedPriority = JobPriority.Normal;
+        await harness.ExecuteAsync(normalJob).Bounded();
+
+        longRunningOnPool.Should().BeFalse("LongRunning jobs must keep starting on a dedicated thread");
+        normalOnPool.Should().BeTrue("Normal priority timed jobs should run on the thread pool");
+    }
+
+    [Fact]
+    public async Task should_not_hide_stored_failure_when_dashboard_notification_throws_in_update_ticker_async()
+    {
+        var clock = new TimerSignalingFakeTimeProvider(new DateTimeOffset(_BaseTime, TimeSpan.Zero));
+        var options = new SchedulerOptionsBuilder { NodeId = "node-notify-throw" };
+        var registry = JobFunctionRegistryBuilder.Build(
+            [
+                new KeyValuePair<string, JobFunctionRegistration>(
+                    TimeoutHarness.DefaultFunction,
+                    new()
+                    {
+                        CronExpression = string.Empty,
+                        Priority = JobPriority.Normal,
+                        MaxConcurrency = 0,
+                        ExecutionTimeout = TimeSpan.FromSeconds(2),
+                        Delegate = static (_, _, _) => Task.CompletedTask,
+                    }
+                ),
+            ],
+            [],
+            [
+                new KeyValuePair<string, JobFunctionDescriptor>(
+                    TimeoutHarness.DefaultFunction,
+                    new(TimeoutHarness.DefaultFunction, null, string.Empty, JobPriority.Normal, 0)
+                ),
+            ]
+        );
+
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(clock);
+        services.AddSingleton(options);
+        services.AddSingleton(registry);
+        services.AddSingleton(new JobsFunctionTagBound(registry));
+        services.AddSingleton(Substitute.For<IJobsHostScheduler>());
+        services.AddSingleton(Substitute.For<IJobsInstrumentation>());
+        services.AddHeadlessGuidGenerator();
+        await using var provider = services.BuildServiceProvider();
+
+        var store = new JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>(provider);
+        var throwingHub = Substitute.For<IJobsNotificationHubSender>();
+        throwingHub
+            .UpdateTimeJobFromExecutionState<TimeJobEntity>(Arg.Any<JobExecutionState>())
+            .Returns(_ => Task.FromException(new InvalidOperationException("dashboard push failed")));
+
+        var manager = new InternalJobsManager<TimeJobEntity, CronJobEntity>(
+            store,
+            clock,
+            throwingHub,
+            new CronScheduleCache(TimeZoneInfo.Utc),
+            NullLogger<InternalJobsManager<TimeJobEntity, CronJobEntity>>.Instance,
+            JobsRequestSerializationOptions.Default,
+            provider.GetRequiredService<IGuidGenerator>(),
+            provider,
+            options
+        );
+
+        var entity = new TimeJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = TimeoutHarness.DefaultFunction,
+            ExecutionTime = _BaseTime,
+            Status = JobStatus.Idle,
+            Retries = 0,
+            CreatedAt = new DateTimeOffset(_BaseTime, TimeSpan.Zero),
+            UpdatedAt = new DateTimeOffset(_BaseTime, TimeSpan.Zero),
+        };
+        await store.AddTimeJobsAsync([entity], AbortToken);
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([entity.Id], AbortToken)).Single();
+
+        var state = new JobExecutionState
+        {
+            JobId = claimed.Id,
+            FunctionName = claimed.Function,
+            Type = JobType.TimeJob,
+            ExecutionTime = claimed.ExecutionTime!.Value,
+            Status = JobStatus.InProgress,
+            ClaimOwner = claimed.Lease.Holder,
+            ClaimGeneration = claimed.Lease.Generation,
+        };
+        state.SetProperty(x => x.Status, JobStatus.Failed);
+        state.SetProperty(x => x.FailureFingerprint, JobFailureFingerprints.ExecutionTimedOut);
+
+        var affected = await manager.UpdateTickerAsync(state, AbortToken);
+
+        affected.Should().Be(1, "a throwing notification push must not hide a committed failure write");
+        var stored = await store.GetTimeJobByIdAsync(entity.Id, AbortToken);
+        stored!.Status.Should().Be(JobStatus.Failed);
     }
 
     [Fact]
@@ -1801,6 +2238,7 @@ public sealed class JobExecutionTimeoutTests : TestBase
             TimeProvider clock,
             TimeSpan? timeout,
             TimeSpan? leaseDuration = null,
+            TimeSpan? shutdownTimeout = null,
             int maxConcurrency = 0,
             FailurePolicyDefinition? failurePolicy = null,
             TimeoutLifecycleHook? lifecycleHook = null,
@@ -1896,6 +2334,11 @@ public sealed class JobExecutionTimeoutTests : TestBase
             if (leaseDuration is { } ld)
             {
                 options.LeaseDuration = ld;
+            }
+
+            if (shutdownTimeout is { } st)
+            {
+                options.ShutdownTimeout = st;
             }
 
             Handler = new JobsExecutionTaskHandler(

@@ -61,7 +61,9 @@ internal sealed class JobsRetryPipeline
 
     /// <summary>
     /// Runs the job's attempts, retrying in process until one succeeds, the budget or a fail rule ends the run, or a
-    /// deferrable run reaches a retry whose delay exceeds <see cref="DeferThreshold"/>.
+    /// deferrable run reaches a retry whose delay exceeds <see cref="DeferThreshold"/> or whose
+    /// <paramref name="forceDefer"/> callback requests deferral (used after an abandoned execution timeout so the next
+    /// attempt claims a new <c>ClaimGeneration</c>).
     /// </summary>
     /// <returns>
     /// <see langword="null"/> when the run ended in process (success, or the failure propagated); otherwise the retry

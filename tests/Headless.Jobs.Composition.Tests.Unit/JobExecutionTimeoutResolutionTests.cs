@@ -145,6 +145,8 @@ public sealed class JobExecutionTimeoutResolutionTests : TestBase
     [InlineData("00:00:00")]
     [InlineData("-00:00:05")]
     [InlineData("31.00:00:00")]
+    [InlineData("30")]
+    [InlineData("5")]
     [InlineData("not-a-timeout")]
     [InlineData("")]
     public async Task should_fail_startup_on_invalid_configured_timeout(string rawValue)

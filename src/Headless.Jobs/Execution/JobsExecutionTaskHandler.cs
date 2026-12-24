@@ -32,6 +32,7 @@ internal sealed class JobsExecutionTaskHandler
     private readonly TimeSpan _leaseRenewalInterval;
     private readonly TimeSpan _cancellationObservationInterval;
     private readonly TimeSpan _progressReportInterval;
+    private readonly TimeSpan _cancelledCleanupGrace;
     private readonly int _maxJobValueBytes;
     private readonly JobsRequestSerializationOptions _serializationOptions;
     private readonly IJobsExecutionLifecycleHook? _lifecycleHook;
@@ -90,6 +91,10 @@ internal sealed class JobsExecutionTaskHandler
         _leaseRenewalInterval = schedulerOptions.ResolveLeaseRenewalInterval();
         _cancellationObservationInterval = schedulerOptions.ResolveCancellationObservationInterval();
         _progressReportInterval = schedulerOptions.ProgressReportInterval;
+        _cancelledCleanupGrace =
+            schedulerOptions.ShutdownTimeout > JobContract.MaxExecutionTimeout
+                ? JobContract.MaxExecutionTimeout
+                : schedulerOptions.ShutdownTimeout;
         _maxJobValueBytes = schedulerOptions.MaxJobValueBytes;
         _serializationOptions = serviceProvider.GetService<JobsRequestSerializationOptions>()
             ?? JobsRequestSerializationOptions.Default;
@@ -1584,43 +1589,69 @@ internal sealed class JobsExecutionTaskHandler
                                 );
                                 _lifecycleHook?.OnAttemptTimeoutArmed(context.JobId, attemptTimeout);
 
-                                // Offload onto the ThreadPool so a synchronous thread-blocking handler cannot block
-                                // timeout enforcement and AsyncLocal / tenant / culture mutations never flow back to
-                                // the executor or the next attempt.
-                                var attemptTask = Task.Run(
-                                    async () =>
+                                // Offload onto the ThreadPool (or a dedicated thread for LongRunning jobs, matching
+                                // JobsTaskScheduler) so a synchronous thread-blocking handler cannot block timeout
+                                // enforcement and AsyncLocal / tenant / culture mutations never flow back to the
+                                // executor or the next attempt.
+                                async Task runAttemptAsync()
+                                {
+                                    try
                                     {
-                                        try
+                                        handlerToken.ThrowIfCancellationRequested();
+
+                                        using var causalScope = JobCausalContext.Enter(attemptContext);
+                                        var runId = attemptContext.Id.ToString("D");
+                                        using var sharedCausalScope = CausalScope.Begin(
+                                            attemptContext.CorrelationId ?? runId,
+                                            runId,
+                                            JobTraceParent.GetTraceId(context.TraceParent)
+                                        );
+
+                                        await using (var scope = _serviceProvider.CreateAsyncScope())
                                         {
-                                            handlerToken.ThrowIfCancellationRequested();
-
-                                            using var causalScope = JobCausalContext.Enter(attemptContext);
-                                            var runId = attemptContext.Id.ToString("D");
-                                            using var sharedCausalScope = CausalScope.Begin(
-                                                attemptContext.CorrelationId ?? runId,
-                                                runId,
-                                                JobTraceParent.GetTraceId(context.TraceParent)
-                                            );
-
-                                            await using (var scope = _serviceProvider.CreateAsyncScope())
-                                            {
-                                                await invokeAttemptInScopeAsync(scope, handlerToken)
-                                                    .ConfigureAwait(false);
-                                            }
-
-                                            timeoutState.TryComplete();
+                                            await invokeAttemptInScopeAsync(scope, handlerToken).ConfigureAwait(false);
                                         }
-                                        catch
-                                        {
-                                            timeoutState.TryComplete();
-                                            throw;
-                                        }
-                                    },
-                                    CancellationToken.None
-                                );
+
+                                        timeoutState.TryComplete();
+                                    }
+                                    catch
+                                    {
+                                        timeoutState.TryComplete();
+                                        throw;
+                                    }
+                                }
+
+                                var attemptTask =
+                                    context.CachedPriority == JobPriority.LongRunning
+                                        ? Task
+                                            .Factory.StartNew(
+                                                runAttemptAsync,
+                                                CancellationToken.None,
+                                                TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
+                                                TaskScheduler.Default
+                                            )
+                                            .Unwrap()
+                                        : Task.Run(runAttemptAsync, CancellationToken.None);
 
                                 _ = await Task.WhenAny(attemptTask, timeoutState.WakeSignal.Task).ConfigureAwait(false);
                                 attemptTimer.Dispose();
+
+                                if (timeoutState.Outcome == AttemptTimeoutState.OutcomeRunning)
+                                {
+                                    // A run-level cancel (host shutdown, durable cancel, lease loss, membership loss,
+                                    // or workflow deadline) fired before the timeout instant. Keep the attempt context
+                                    // valid so cleanup (such as saving a final checkpoint with CancellationToken.None)
+                                    // can finish, bounded by _cancelledCleanupGrace so an uncooperative handler cannot
+                                    // hold worker or concurrency slots indefinitely.
+                                    using var graceCts = new CancellationTokenSource();
+                                    _ = await Task.WhenAny(
+                                            attemptTask,
+                                            Task.Delay(_cancelledCleanupGrace, _timeProvider, graceCts.Token)
+                                        )
+                                        .ConfigureAwait(false);
+                                    await graceCts.CancelAsync().ConfigureAwait(false);
+                                    timeoutState.TryAbandonCancelledRun();
+                                }
 
                                 if (timeoutState.Outcome == AttemptTimeoutState.OutcomeCompleted)
                                 {
@@ -3475,18 +3506,22 @@ internal sealed class JobsExecutionTaskHandler
             Interlocked.CompareExchange(ref _outcome, OutcomeCompleted, OutcomeRunning);
         }
 
+        public void TryAbandonCancelledRun()
+        {
+            if (Interlocked.CompareExchange(ref _outcome, OutcomeRunCancelled, OutcomeRunning) == OutcomeRunning)
+            {
+                attemptState.TryInvalidate();
+            }
+        }
+
         public void OnTimerFired()
         {
             // If the run token (HostShutdown, DurableCancellation, LeaseLost, WorkflowDeadline) already fired,
-            // do not report a timeout; wake the waiter so the true run cause settles the attempt.
+            // do not report a timeout and do not invalidate the attempt context yet: wake the executor so it can
+            // grant a bounded cleanup grace before abandoning an uncooperative handler.
             if (runToken.IsCancellationRequested)
             {
-                if (Interlocked.CompareExchange(ref _outcome, OutcomeRunCancelled, OutcomeRunning) == OutcomeRunning)
-                {
-                    attemptState.TryInvalidate();
-                    WakeSignal.TrySetResult();
-                }
-
+                WakeSignal.TrySetResult();
                 return;
             }
 

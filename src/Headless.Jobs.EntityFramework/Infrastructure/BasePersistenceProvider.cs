@@ -413,10 +413,14 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
 
         if (closeAttempt is null)
         {
-            return await _ExecuteAutonomousWithDeadlockRetryAsync(
-                    write,
-                    maxDuration: null,
-                    includeSerializationConflict: false,
+            return await ExecuteTransactionWithDeadlockRetryAsync(
+                    async (attempt, markCommitStarted, ct) =>
+                    {
+                        var result = await write(attempt.DbContext, ct).ConfigureAwait(false);
+                        markCommitStarted();
+                        await attempt.CommitAsync(ct).ConfigureAwait(false);
+                        return result;
+                    },
                     CancellationToken.None
                 )
                 .ConfigureAwait(false);
