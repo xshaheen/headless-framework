@@ -98,6 +98,18 @@ Two built-in grant providers resolve a permission, from lowest to highest priori
 
 The last-registered provider has the highest priority, so User wins over Role. A provider you add with `services.AddPermissionGrantProvider<T>()` goes after both built-ins and outranks them.
 
+### Custom Grant Providers
+
+Implement `IPermissionGrantProvider` to resolve grants from a source of your own. `IPermissionManager` routes every write, unset, and delete for the provider's name through it.
+
+- **Keep records in the grant store** by deriving from `StorePermissionGrantProvider`. You implement `Name` and the batch `CheckAsync`, and inherit every write and delete.
+- **Keep records elsewhere** by implementing `SetAsync`, `UnsetAsync`, both `DeleteAllAsync` overloads, and `DeleteByProviderKeyPrefixAsync` yourself. Return the names you removed, because `PermissionGrantChangedMessage` lists them.
+- **Delete a batch as one operation** in `DeleteAllAsync(providerKeys)` and `DeleteByProviderKeyPrefixAsync`. When the call throws, no `PermissionGrantChangedMessage` is sent, so a key you already deleted stays unannounced.
+- To support `unit.Permissions`, also implement `IEnlistablePermissionGrantProvider`. `StorePermissionGrantProvider` already does. Without it, a write or delete through the unit throws `NotSupportedException` naming the interface.
+- After you stop registering a provider, `DeleteAsync` with its name still removes the records it left in the grant store. `UnsetAsync` throws `ConflictException` for that name.
+
+**Verify:** in a test, write a grant through your provider, call `IPermissionManager.DeleteAsync(providerName, providerKey)`, and assert that your source no longer holds it.
+
 ### Grant States
 
 Each provider returns one state per permission:
@@ -231,7 +243,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **Validation is unchanged.** Definition, provider, and key checks throw `ConflictException` or `ArgumentException` before the unit is touched, as `IPermissionManager.SetAsync` does. Like `IPermissionManager.UnsetAsync`, an unset accepts a permission name that is no longer defined.
 - **Replay.** Inside an owned `RunAsync` block the writes replay with the block. Inside a domain-event handler running in the `HeadlessDbContext` save pipeline, the first write calls `IUnitOfWork.PreventRetry()`, because that replay cannot restore rows written outside the change tracker.
 - **EF with a retrying execution strategy.** A context with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw-ADO unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Custom extensions.** A custom `IPermissionGrantProvider` or `IPermissionGrantRepository` joins a unit only by implementing its `*EnlistedAsync` members. The defaults throw `NotSupportedException`. Replacing `IPermissionManager` does not disable `unit.Permissions`, which is registered separately.
+- **Custom extensions.** An enlisted unset or delete goes through the provider registered under the name, as an enlisted grant does. A custom `IPermissionGrantProvider` joins a unit by also implementing `IEnlistablePermissionGrantProvider`, and a custom `IPermissionGrantRepository` by implementing its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. Replacing `IPermissionManager` does not disable `unit.Permissions`, which is registered separately.
 
 **Verify:** in a test, throw inside the `RunAsync` block after the grant and assert that `IsGrantedAsync` still returns `false`.
 

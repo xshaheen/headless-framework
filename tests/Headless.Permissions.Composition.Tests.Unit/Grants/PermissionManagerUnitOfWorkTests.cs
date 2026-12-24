@@ -26,7 +26,8 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     private readonly IPermissionErrorsDescriptor _errorsDescriptor = Substitute.For<IPermissionErrorsDescriptor>();
     private readonly ICurrentTenant _currentTenant = Substitute.For<ICurrentTenant>();
     private readonly IBus _bus = Substitute.For<IBus>();
-    private readonly IPermissionGrantProvider _provider = Substitute.For<IPermissionGrantProvider>();
+    private readonly IEnlistablePermissionGrantProvider _provider =
+        Substitute.For<IEnlistablePermissionGrantProvider>();
     private readonly IUnitOfWork _unit = Substitute.For<IUnitOfWork>();
     private readonly List<Func<ValueTask>> _afterCommit = [];
     private readonly PermissionManager _sut;
@@ -115,18 +116,16 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     }
 
     [Fact]
-    public async Task should_delete_through_the_store_enlisted_path_and_announce_after_commit()
+    public async Task should_delete_through_the_provider_enlisted_path_and_announce_after_commit()
     {
         // given
-        _grantStore
-            .DeleteEnlistedAsync(_unit, _ProviderName, _ProviderKey, AbortToken)
-            .Returns(["Users.Create", "Users.Delete"]);
+        _provider.DeleteAllEnlistedAsync(_unit, _ProviderKey, AbortToken).Returns(["Users.Create", "Users.Delete"]);
 
         // when
         await _sut.DeleteAsync(_unit, _ProviderName, _ProviderKey, AbortToken);
 
         // then
-        await _grantStore.DidNotReceiveWithAnyArgs().DeleteAsync(default!, default(string)!, AbortToken);
+        _grantStore.ReceivedCalls().Should().BeEmpty();
         await _bus.DidNotReceiveWithAnyArgs().PublishAsync(default(PermissionGrantChangedMessage), null, AbortToken);
         await _CommitAsync();
         await _bus.Received(1)
@@ -137,11 +136,51 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_delete_many_targets_through_the_provider_enlisted_path(bool byPrefix)
+    {
+        // given
+        var removed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["admin"] = ["Users.Create"],
+            ["auditor"] = ["Users.Read"],
+        };
+        string[] keys = ["admin", "auditor"];
+        _provider.DeleteAllEnlistedAsync(_unit, keys, AbortToken).Returns(removed);
+        _provider.DeleteByProviderKeyPrefixEnlistedAsync(_unit, "a", AbortToken).Returns(removed);
+
+        // when
+        await (
+            byPrefix
+                ? _sut.DeleteByProviderKeyPrefixAsync(_unit, _ProviderName, "a", AbortToken)
+                : _sut.DeleteAsync(_unit, _ProviderName, keys, AbortToken)
+        );
+
+        // then each target is announced, and only after the commit
+        _grantStore.ReceivedCalls().Should().BeEmpty();
+        _bus.ReceivedCalls().Should().BeEmpty();
+        await _CommitAsync();
+        await _bus.Received(1)
+            .PublishAsync(
+                Arg.Is<PermissionGrantChangedMessage>(m => m.ProviderKey == "admin"),
+                Arg.Any<PublishOptions>(),
+                CancellationToken.None
+            );
+        await _bus.Received(1)
+            .PublishAsync(
+                Arg.Is<PermissionGrantChangedMessage>(m => m.ProviderKey == "auditor"),
+                Arg.Any<PublishOptions>(),
+                CancellationToken.None
+            );
+    }
+
     [Fact]
     public async Task should_register_no_announcement_when_an_enlisted_delete_removed_nothing()
     {
         // given
-        _grantStore.DeleteEnlistedAsync(_unit, _ProviderName, _ProviderKey, AbortToken).Returns([]);
+        _provider.DeleteAllEnlistedAsync(_unit, _ProviderKey, AbortToken).Returns([]);
 
         // when
         await _sut.DeleteAsync(_unit, _ProviderName, _ProviderKey, AbortToken);
@@ -191,7 +230,26 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         var act = () => _sut.SetAsync(_unit, "Users.Create", "Custom", _ProviderKey, isGranted: true, AbortToken);
 
         // then
-        await act.Should().ThrowAsync<NotSupportedException>().WithMessage("*'Custom'*");
+        await act.Should()
+            .ThrowAsync<NotSupportedException>()
+            .WithMessage("*'Custom'*IEnlistablePermissionGrantProvider*");
+
+        Func<Task>[] removals =
+        [
+            () => _sut.UnsetAsync(_unit, "Users.Create", "Custom", _ProviderKey, AbortToken),
+            () => _sut.DeleteAsync(_unit, "Custom", _ProviderKey, AbortToken),
+            () => _sut.DeleteAsync(_unit, "Custom", [_ProviderKey], AbortToken),
+            () => _sut.DeleteByProviderKeyPrefixAsync(_unit, "Custom", "ad", AbortToken),
+        ];
+
+        foreach (var removal in removals)
+        {
+            await removal
+                .Should()
+                .ThrowAsync<NotSupportedException>()
+                .WithMessage("*'Custom'*IEnlistablePermissionGrantProvider*");
+        }
+
         _afterCommit.Should().BeEmpty();
     }
 
@@ -203,19 +261,17 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         var delete = _CreatePermission("Users.Delete");
         _definitionManager.FindAsync("Users.Create", AbortToken).Returns(create);
         _definitionManager.FindAsync("Users.Delete", AbortToken).Returns(delete);
-        _grantStore
+        _provider
             .UnsetAsync(
                 Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Create"),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             )
             .Returns(["Users.Create"]);
-        _grantStore
+        _provider
             .UnsetEnlistedAsync(
                 _unit,
                 Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Delete"),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             )
@@ -256,19 +312,17 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // given two defined names, of which the store holds a record only for the first
         string[] names = ["Users.Create", "Users.Read"];
         _definitionManager.GetPermissionsAsync(AbortToken).Returns(names.Select(n => _CreatePermission(n)).ToList());
-        _grantStore
+        _provider
             .UnsetAsync(
                 Arg.Is<IReadOnlyCollection<string>>(x => x.Order(StringComparer.Ordinal).SequenceEqual(names)),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             )
             .Returns(["Users.Create"]);
-        _grantStore
+        _provider
             .UnsetEnlistedAsync(
                 _unit,
                 Arg.Is<IReadOnlyCollection<string>>(x => x.Order(StringComparer.Ordinal).SequenceEqual(names)),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             )
@@ -308,19 +362,17 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
     {
         // given a name the application no longer defines, still holding a stored grant
         _definitionManager.FindAsync("Users.Retired", AbortToken).Returns((PermissionDefinition?)null);
-        _grantStore
+        _provider
             .UnsetAsync(
                 Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Retired"),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             )
             .Returns(["Users.Retired"]);
-        _grantStore
+        _provider
             .UnsetEnlistedAsync(
                 _unit,
                 Arg.Is<IReadOnlyCollection<string>>(names => names.Single() == "Users.Retired"),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             )
@@ -331,13 +383,11 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         await _sut.UnsetAsync(_unit, "Users.Retired", _ProviderName, _ProviderKey, AbortToken);
         await _CommitAsync();
 
-        // then both paths reached the store and announced the removal
-        await _grantStore
+        // then both paths reached the provider and announced the removal
+        await _provider.Received(1).UnsetAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderKey, AbortToken);
+        await _provider
             .Received(1)
-            .UnsetAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken);
-        await _grantStore
-            .Received(1)
-            .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken);
+            .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderKey, AbortToken);
         await _bus.Received(2)
             .PublishAsync(
                 Arg.Is<PermissionGrantChangedMessage>(m => m.PermissionNames.Single() == "Users.Retired"),
@@ -352,32 +402,30 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
         // given one defined name and one the application retired
         string[] names = ["Users.Create", "Users.Retired"];
         _definitionManager.GetPermissionsAsync(AbortToken).Returns([_CreatePermission("Users.Create")]);
-        _grantStore
-            .UnsetAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken)
+        _provider
+            .UnsetAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderKey, AbortToken)
             .Returns(["Users.Retired"]);
-        _grantStore
-            .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken)
+        _provider
+            .UnsetEnlistedAsync(_unit, Arg.Any<IReadOnlyCollection<string>>(), _ProviderKey, AbortToken)
             .Returns(["Users.Retired"]);
 
         // when
         await _sut.UnsetAsync(names, _ProviderName, _ProviderKey, AbortToken);
         await _sut.UnsetAsync(_unit, names, _ProviderName, _ProviderKey, AbortToken);
 
-        // then the store was asked to remove both names on each path
-        await _grantStore
+        // then the provider was asked to remove both names on each path
+        await _provider
             .Received(1)
             .UnsetAsync(
                 Arg.Is<IReadOnlyCollection<string>>(x => x.Order(StringComparer.Ordinal).SequenceEqual(names)),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             );
-        await _grantStore
+        await _provider
             .Received(1)
             .UnsetEnlistedAsync(
                 _unit,
                 Arg.Is<IReadOnlyCollection<string>>(x => x.Order(StringComparer.Ordinal).SequenceEqual(names)),
-                _ProviderName,
                 _ProviderKey,
                 AbortToken
             );
@@ -470,5 +518,24 @@ public sealed class PermissionManagerUnitOfWorkTests : TestBase
             bool isGranted,
             CancellationToken cancellationToken = default
         ) => Task.CompletedTask;
+
+        public Task<IReadOnlyList<string>> UnsetAsync(
+            IReadOnlyCollection<string> permissionNames,
+            string providerKey,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<string>> DeleteAllAsync(string providerKey, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteAllAsync(
+            IReadOnlyCollection<string> providerKeys,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<string>>> DeleteByProviderKeyPrefixAsync(
+            string providerKeyPrefix,
+            CancellationToken cancellationToken
+        ) => throw new NotSupportedException();
     }
 }
