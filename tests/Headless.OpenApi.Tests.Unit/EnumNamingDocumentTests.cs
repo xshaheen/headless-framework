@@ -159,6 +159,8 @@ public sealed class EnumNamingDocumentTests : TestBase
     private static string[] _Names(JsonNode document, JsonNode schema)
     {
         var target = schema["items"] ?? schema;
+        // An array of nullable enums describes its element as the enum's schema or null.
+        target = target["oneOf"]?.AsArray().Single(x => x!["$ref"] is not null) ?? target;
         target = (string?)target["$ref"] is { } reference ? document.Schema(reference.Split('/')[^1]) : target;
 
         return [.. (target["enum"]?.AsArray() ?? []).Where(x => x is not null).Select(x => x!.GetValue<string>())];
