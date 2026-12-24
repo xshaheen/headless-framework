@@ -186,7 +186,7 @@ public sealed class CustomerNames(IRequestClient requests)
 
 ### Outcomes that carry different data
 
-A responder has one response type. When each outcome carries its own data, make that type an abstract record with one `[JsonDerivedType]` subtype per outcome, declare it as `TResponse` on both sides, and switch on the subtype the caller receives:
+A responder has one response type. When each outcome carries its own data, make that type a `closed` record with one `[JsonDerivedType]` subtype per outcome, declare it as `TResponse` on both sides, and switch on the subtype the caller receives:
 
 ```csharp
 using System.Text.Json.Serialization;
@@ -195,7 +195,7 @@ public sealed record ReserveStock(string Sku, int Quantity);
 
 [JsonDerivedType(typeof(StockReserved), "reserved")]
 [JsonDerivedType(typeof(StockShort), "short")]
-public abstract record StockReservation;
+public closed record StockReservation;
 
 public sealed record StockReserved(Guid ReservationId) : StockReservation;
 
@@ -238,13 +238,13 @@ public sealed class Checkout(IRequestClient requests)
         {
             StockReserved reserved => reserved.ReservationId,
             StockShort => null,
-            _ => throw new InvalidOperationException($"Unexpected reservation outcome {reservation.GetType().Name}."),
         };
     }
 }
 ```
 
 - **Name the contract on the base.** Register `messaging.Message<StockReservation>("inventory.stock-reservation", MessageLanes.Queue)`, not the subtypes. The reply carries the contract of the responder's declared `TResponse`, and the caller accepts only the contract of its own `TResponse`.
+- **Switch without a discard arm.** `closed` (C# 15) makes the base abstract and keeps its subtypes in one assembly, so the compiler knows every outcome. A `switch` that misses one gets warning CS8509. With a `_` arm or an `abstract` base, a new outcome compiles and fails at run time instead.
 - **List every subtype on the base, in both services.** The serializer writes and reads the `$type` discriminator from the `[JsonDerivedType]` list. A reply whose discriminator the caller's list lacks fails the call with `MessageDeserializationException`, after the responder's work ran. When you add an outcome, deploy the callers that know the new subtype before the responder returns it.
 - **Return only a listed subtype.** A responder that returns a subtype its base does not list cannot serialize the reply. The caller gets a `response_not_sent` fault (`RequestFaultedException`), and the responder logs `ReplyBuildFailed` (EventId 117) as a warning.
 
