@@ -131,7 +131,8 @@ public sealed class JobsCatalogBuilder
         IEnumerable<JobTuning> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
-        FailurePolicyDefinition? defaultFailurePolicy = null
+        FailurePolicyDefinition? defaultFailurePolicy = null,
+        TimeSpan? defaultExecutionTimeout = null
     )
     {
         _ThrowOnConflicts();
@@ -150,7 +151,23 @@ public sealed class JobsCatalogBuilder
         var execute = new List<JobExecuteMiddlewareRegistration>(_execute);
         var tunedPolicies = new Dictionary<string, FailurePolicyDefinition>(StringComparer.Ordinal);
         var policyOverrides = new List<ConfiguredFailurePolicy>();
+        var tunedTimeouts = new Dictionary<string, JobExecutionTimeoutOverride>(StringComparer.Ordinal);
+        var configuredTimeouts = new Dictionary<string, JobExecutionTimeoutOverride>(StringComparer.Ordinal);
         var errors = new List<string>();
+
+        if (
+            defaultExecutionTimeout is { } defaultTimeout
+            && (
+                defaultTimeout <= TimeSpan.Zero
+                || defaultTimeout == Timeout.InfiniteTimeSpan
+                || defaultTimeout > JobContract.MaxExecutionTimeout
+            )
+        )
+        {
+            errors.Add(
+                $"Default execution timeout '{defaultTimeout}' must be greater than zero and at most {JobContract.MaxExecutionTimeout}."
+            );
+        }
 
         foreach (var tuning in tunings)
         {
@@ -178,13 +195,18 @@ public sealed class JobsCatalogBuilder
                 tunedPolicies[tuning.Identity] = tunedPolicy;
             }
 
+            if (tuning.ExecutionTimeout.HasValue)
+            {
+                tunedTimeouts[tuning.Identity] = tuning.ExecutionTimeout;
+            }
+
             _AddMissingMiddleware(schedule, tuning.ScheduleMiddleware);
             _AddMissingMiddleware(execute, tuning.ExecuteMiddleware);
         }
 
         if (configuration is not null)
         {
-            _ApplyConfiguration(configuration, functions, descriptors, policyOverrides, errors);
+            _ApplyConfiguration(configuration, functions, descriptors, policyOverrides, configuredTimeouts, errors);
         }
 
         var hostDefaultFailurePolicy = defaultFailurePolicy ?? FailurePolicyDefinition.None;
@@ -195,12 +217,24 @@ public sealed class JobsCatalogBuilder
             hostDefaultFailurePolicy,
             errors
         );
+        var executionTimeouts = _ResolveExecutionTimeouts(
+            functions,
+            tunedTimeouts,
+            configuredTimeouts,
+            defaultExecutionTimeout,
+            errors
+        );
 
         if (errors.Count != 0)
         {
             throw new InvalidOperationException(
                 $"Jobs tuning is invalid:{Environment.NewLine}{string.Join(Environment.NewLine, errors)}"
             );
+        }
+
+        foreach (var (identity, resolvedTimeout) in executionTimeouts)
+        {
+            functions[identity] = functions[identity] with { ExecutionTimeout = resolvedTimeout };
         }
 
         var frozenFunctions = functions.ToFrozenDictionary(StringComparer.Ordinal);
@@ -222,7 +256,70 @@ public sealed class JobsCatalogBuilder
             OptionsByFunction = options.ToFrozenDictionary(StringComparer.Ordinal),
             FailurePolicies = failurePolicies.ToFrozenDictionary(StringComparer.Ordinal),
             DefaultFailurePolicy = hostDefaultFailurePolicy,
+            ExecutionTimeouts = executionTimeouts.ToFrozenDictionary(StringComparer.Ordinal),
+            DefaultExecutionTimeout = defaultExecutionTimeout,
         };
+    }
+
+    /// <summary>
+    /// Resolves one effective execution timeout per job: configuration, else tuning, else the declared attribute value
+    /// (<see cref="TimeSpan.Zero"/> explicitly turns off the host default), else the host default. Every declared
+    /// timeout is validated even when overridden so a broken declaration fails startup on every host.
+    /// </summary>
+    private Dictionary<string, TimeSpan?> _ResolveExecutionTimeouts(
+        Dictionary<string, JobFunctionRegistration> functions,
+        Dictionary<string, JobExecutionTimeoutOverride> tunedTimeouts,
+        Dictionary<string, JobExecutionTimeoutOverride> configuredTimeouts,
+        TimeSpan? defaultExecutionTimeout,
+        List<string> errors
+    )
+    {
+        var resolved = new Dictionary<string, TimeSpan?>(functions.Count, StringComparer.Ordinal);
+        foreach (var (identity, registration) in functions)
+        {
+            var declared = _ReadDeclaredExecutionTimeout(identity, registration, errors);
+
+            var effective =
+                configuredTimeouts.TryGetValue(identity, out var configured) ? configured.Timeout
+                : tunedTimeouts.TryGetValue(identity, out var tuned) ? tuned.Timeout
+                : declared.HasValue ? declared.Timeout
+                : defaultExecutionTimeout;
+
+            resolved[identity] = effective;
+        }
+
+        return resolved;
+    }
+
+    private JobExecutionTimeoutOverride _ReadDeclaredExecutionTimeout(
+        string identity,
+        JobFunctionRegistration registration,
+        List<string> errors
+    )
+    {
+        if (registration.ExecutionTimeout is not { } declared)
+        {
+            return default;
+        }
+
+        if (declared == TimeSpan.Zero)
+        {
+            return new(HasValue: true, Timeout: null);
+        }
+
+        if (
+            declared < TimeSpan.Zero
+            || declared == Timeout.InfiniteTimeSpan
+            || declared > JobContract.MaxExecutionTimeout
+        )
+        {
+            errors.Add(
+                $"Execution timeout '{declared}' of job '{identity}' in '{_SourceOf(identity)}' must be TimeSpan.Zero (disabled) or greater than zero and at most {JobContract.MaxExecutionTimeout}."
+            );
+            return default;
+        }
+
+        return new(HasValue: true, declared);
     }
 
     /// <summary>
@@ -301,6 +398,7 @@ public sealed class JobsCatalogBuilder
         Dictionary<string, JobFunctionRegistration> functions,
         Dictionary<string, JobFunctionDescriptor> descriptors,
         List<ConfiguredFailurePolicy> policyOverrides,
+        Dictionary<string, JobExecutionTimeoutOverride> configuredTimeouts,
         List<string> errors
     )
     {
@@ -350,16 +448,46 @@ public sealed class JobsCatalogBuilder
                         policyOverrides.Add(new(job.Key, setting.Path, overrides));
                     }
                 }
+                else if (string.Equals(setting.Key, "Timeout", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_ReadTimeout(setting, errors) is { HasValue: true } timeoutOverride)
+                    {
+                        configuredTimeouts[job.Key] = timeoutOverride;
+                    }
+                }
                 else
                 {
                     errors.Add(
-                        $"Configuration '{setting.Path}' is not a job setting. Supported settings are Concurrency, ClusterConcurrency, Priority, and FailurePolicy."
+                        $"Configuration '{setting.Path}' is not a job setting. Supported settings are Concurrency, ClusterConcurrency, Priority, Timeout, and FailurePolicy."
                     );
                 }
             }
 
             _Apply(functions, descriptors, job.Key, maxConcurrency, clusterMaxConcurrency, priority);
         }
+    }
+
+    private static JobExecutionTimeoutOverride _ReadTimeout(IConfigurationSection setting, List<string> errors)
+    {
+        if (string.Equals(setting.Value, "None", StringComparison.OrdinalIgnoreCase))
+        {
+            return new(HasValue: true, Timeout: null);
+        }
+
+        if (
+            TimeSpan.TryParse(setting.Value, CultureInfo.InvariantCulture, out var timeout)
+            && timeout > TimeSpan.Zero
+            && timeout != Timeout.InfiniteTimeSpan
+            && timeout <= JobContract.MaxExecutionTimeout
+        )
+        {
+            return new(HasValue: true, timeout);
+        }
+
+        errors.Add(
+            $"Configuration '{setting.Path}' must be a positive duration such as '00:00:30' (up to {JobContract.MaxExecutionTimeout}), or 'None' to disable the timeout."
+        );
+        return default;
     }
 
     private static int? _ReadConcurrency(IConfigurationSection setting, List<string> errors)

@@ -282,6 +282,36 @@ internal sealed record JobFunctionRegistry(
         }
     } = FailurePolicyDefinition.None;
 
+    /// <summary>
+    /// Resolved per-attempt execution timeout of every registered job: configuration, else tuning, else attribute
+    /// declaration, else <see cref="DefaultExecutionTimeout"/>. <see langword="null"/> means no timeout.
+    /// </summary>
+    public FrozenDictionary<string, TimeSpan?> ExecutionTimeouts { get; init; } =
+        FrozenDictionary<string, TimeSpan?>.Empty;
+
+    /// <summary>The host's default execution timeout; <see langword="null"/> means no timeout by default.</summary>
+    public TimeSpan? DefaultExecutionTimeout { get; init; }
+
+    /// <summary>
+    /// Returns the effective per-attempt execution timeout for <paramref name="functionName"/>, or
+    /// <see langword="null"/> when the job runs without an execution timeout.
+    /// </summary>
+    public TimeSpan? GetExecutionTimeout(string functionName)
+    {
+        if (ExecutionTimeouts.TryGetValue(functionName, out var resolved))
+        {
+            return resolved;
+        }
+
+        // Direct JobFunctionRegistryBuilder.Build callers (unit tests) populate Functions without JobsCatalogBuilder.
+        if (Functions.TryGetValue(functionName, out var registration) && registration.ExecutionTimeout is { } declared)
+        {
+            return declared > TimeSpan.Zero ? declared : null;
+        }
+
+        return DefaultExecutionTimeout;
+    }
+
     private FrozenDictionary<string, (int Retries, int[]? RetryIntervals)> _flattenedFailurePolicies = FrozenDictionary<
         string,
         (int Retries, int[]? RetryIntervals)
