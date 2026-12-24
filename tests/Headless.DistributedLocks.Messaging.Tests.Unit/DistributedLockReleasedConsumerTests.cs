@@ -69,7 +69,7 @@ public sealed class DistributedLockReleasedConsumerTests : TestBase
             CorrelationId = null,
             TenantId = null,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = DateTimeOffset.UnixEpoch,
             MessageName = DistributedLockReleased.MessageName,
         };
     }
