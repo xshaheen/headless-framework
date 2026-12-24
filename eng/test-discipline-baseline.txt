@@ -1,6 +1,5 @@
 # Frozen test-discipline findings per file: <rule> <count> <path>. scripts/test-discipline.py states the rules.
 # A count may only fall. When it does, `make test-discipline-baseline` writes the lower count back.
-wall-clock 1 src/Headless.Dashboard/wwwroot/packages/sdk/test/components/date-range-field.test.tsx
 wall-clock 1 src/Headless.Jobs.Dashboard/wwwroot/test/runs.test.tsx
 wall-clock 1 tests/Headless.Api.Composition.Tests.Unit/Abstractions/HttpRequestContextTests.cs
 wall-clock 1 tests/Headless.Api.Composition.Tests.Unit/Abstractions/ProblemDetailsCreatorTests.cs
