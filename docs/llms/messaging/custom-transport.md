@@ -183,11 +183,19 @@ public sealed class MyBrokerConsumerClient(MessageLane lane, IMyBrokerSession se
                 continue;
             }
 
-            _inFlight.Track(_HandleAsync(delivery));
+            // Registered before the handler starts, so a shutdown that drains at this moment waits for it. Once the drain
+            // began, the delivery stays unsettled and the broker returns it when the session closes.
+            var handled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_inFlight.TryTrack(handled.Task))
+            {
+                return;
+            }
+
+            _ = _HandleAsync(delivery, handled);
         }
     }
 
-    private async Task _HandleAsync(MyBrokerDelivery delivery)
+    private async Task _HandleAsync(MyBrokerDelivery delivery, TaskCompletionSource handled)
     {
         try
         {
@@ -199,6 +207,10 @@ public sealed class MyBrokerConsumerClient(MessageLane lane, IMyBrokerSession se
             // The core settles every handler outcome itself, so a throw means nothing settled this delivery.
             OnLogCallback?.Invoke(new LogMessageEventArgs { LogType = MqLogType.ConsumeError, Reason = e.Message });
             await session.NackAsync(delivery.Tag, CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            handled.TrySetResult();
         }
     }
 
