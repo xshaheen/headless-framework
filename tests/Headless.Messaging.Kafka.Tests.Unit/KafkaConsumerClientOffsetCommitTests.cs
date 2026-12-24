@@ -173,6 +173,7 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
         try
         {
             await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+            await gate.FirstIdlePoll.Bounded();
 
             // when
             var revoke = Task.Run(
@@ -228,6 +229,7 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
         try
         {
             await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
+            await gate.FirstIdlePoll.Bounded();
 
             // when
             var revoke = Task.Run(
