@@ -236,9 +236,7 @@ wall-clock 3 tests/Headless.Payments.Paymob.CashOut.Tests.Unit/PaymobCashOutAuth
 wall-clock 7 tests/Headless.PushNotifications.Apns.Tests.Unit/ApnsCertificateAuthTests.cs
 create-timer 1 tests/Headless.PushNotifications.Firebase.Tests.Unit/Fakes/RecordingTimeProvider.cs
 wall-clock 2 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs
-wall-clock 1 tests/Headless.Settings.Storage.SqlServer.Tests.Integration/SqlServerSettingsStorageTests.cs
 create-timer 1 tests/Headless.Settings.Tests.Unit/Fakes/TimerCountingTimeProvider.cs
-wall-clock 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotChangeConsumerTests.cs
 create-timer 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotHostedServiceTests.cs
 wall-clock 2 tests/Headless.Sql.Sqlite.Tests.Integration/SqliteDialectTests.cs
 wall-clock 2 tests/Headless.Sql.Tests.Harness/SqlDialectConformanceTests.cs
