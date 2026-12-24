@@ -260,6 +260,10 @@ await factory.RunAsync(db, async (unit, ct) =>
 
 **Verify:** in a test, throw after `unit.Features.SetForTenantAsync(...)` inside `RunAsync` and assert `GetForTenantAsync` still returns the old value.
 
+### Definition validation
+
+A zero-I/O startup validator builds the static definitions during host startup and `dotnet app.dll check`, failing fast on a duplicate feature or group name.
+
 ### Definition seeding
 
 `AddHeadlessFeatures` registers a seeder named `FeatureDefinitions`. When `SaveStaticFeaturesToDatabase` is true (the default), it saves the code definitions to the database under a distributed lock.
