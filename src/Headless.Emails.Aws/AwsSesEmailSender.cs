@@ -31,8 +31,11 @@ namespace Headless.Emails.Aws;
 /// deliberately excludes PII (addresses) and the exception message (which can embed a rejected address),
 /// recording only the SES error code, HTTP status, and request id.
 /// </remarks>
-internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger<AwsSesEmailSender> logger)
-    : IEmailSender
+internal sealed class AwsSesEmailSender(
+    IAmazonSimpleEmailServiceV2 ses,
+    ILogger<AwsSesEmailSender> logger,
+    string? configurationSetName = null
+) : IEmailSender
 {
     private const string _Charset = "UTF-8";
 
@@ -110,6 +113,7 @@ internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger
             FromEmailAddress = _FormatAddress(request.From),
             Destination = _MapToDestination(request),
             EmailTags = _MapToEmailTags(request),
+            ConfigurationSetName = configurationSetName,
             Content = new EmailContent { Raw = new RawMessage { Data = memoryStream } },
         };
 
@@ -218,7 +222,7 @@ internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger
         };
     }
 
-    private static SendEmailRequest _MapToSendEmailRequest(SendSingleEmailRequest request)
+    private SendEmailRequest _MapToSendEmailRequest(SendSingleEmailRequest request)
     {
         return new SendEmailRequest
         {
@@ -226,6 +230,7 @@ internal sealed class AwsSesEmailSender(IAmazonSimpleEmailServiceV2 ses, ILogger
             Destination = _MapToDestination(request),
             ReplyToAddresses = request.ReplyTo.Count > 0 ? [.. request.ReplyTo.Select(_FormatAddress)] : null,
             EmailTags = _MapToEmailTags(request),
+            ConfigurationSetName = configurationSetName,
             Content = new EmailContent
             {
                 Simple = new Message

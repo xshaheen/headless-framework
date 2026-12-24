@@ -20,7 +20,12 @@ public sealed record SesDeliveryDelayEvent
 
     /// <summary>The recipients whose delivery was delayed.</summary>
     [JsonPropertyName("delayedRecipients")]
-    public DelayedRecipient[] DelayedRecipients { get; init; } = [];
+    public DelayedRecipient[] DelayedRecipients
+    {
+        get;
+        // Source-generated deserialization assigns null to an init property the JSON omits.
+        init => field = value ?? [];
+    } = [];
 
     /// <summary>The IP address of the Message Transfer Agent (MTA) that reported the delay.</summary>
     [JsonPropertyName("reportingMTA")]
