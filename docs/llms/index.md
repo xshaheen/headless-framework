@@ -10,7 +10,7 @@ Start with the row that matches what the task touches. A task can match more tha
 | --- | --- | --- |
 | A `Headless.*` NuGet package, except `Headless.NET.Sdk*` | The [task router](#task-router) below. The package catalog is in [README.md](../../README.md). | The framework's Git tag |
 | A `Headless.NET.Sdk*` build SDK: project files, analyzer or banned-API errors (RS0030), HSDK warnings, CI-only build failures, test project setup, packing | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) | The SDK's own Git tag |
-| An `@xshaheen/headless-*` npm package: the API client, sessions, generated clients and hooks, forms, front-end tests | `node_modules/@xshaheen/headless-client/docs/llms/index.md`, or the same path in another installed package of the family | The installed package, which carries its own copy |
+| An `@xshaheen/headless-*` npm package: the API client, sessions, generated clients and hooks, forms, front-end tests | `node_modules/@xshaheen/headless-client/docs/llms/index.md`, or the same path in another installed package of the family | The installed package, which carries its own copy from version 0.6.0 |
 | A new application from the `headless-shop` template | [Template README](https://github.com/xshaheen/headless-framework-templates#readme). In a generated application, read its own `AGENTS.md` and `docs/`. | The template package |
 
 The framework, the SDK, and the web packages release separately, each with its own version number. Take each version from the application's own files.
@@ -124,6 +124,12 @@ Package READMEs only route to these guides; they are not API reference.
 | Use hosting helpers, validators, health checks, the on-demand health check monitor and its probe history, the host manifest (`describe` command), the pre-start health check (`check` command), background warm-up behind readiness, source-generated primitives, Redis scripts, geospatial helpers, sitemaps, or slugs | [Utilities](utilities.md) |
 | Write unit/integration tests or use Testcontainers and the messaging harness | [Testing](testing.md) |
 | Create a project, set its MSBuild SDK, or resolve a build, analyzer, or packing error that the SDK reports | [Headless SDK agent guide](https://raw.githubusercontent.com/xshaheen/headless-sdk/main/docs/llms/index.md) |
+
+### Front end
+
+| Task | Read |
+| --- | --- |
+| Call a Headless API from TypeScript: create the client, refresh a session, send ETags or idempotency keys, handle errors, generate a typed client, bind a form, or test without a server | The web guide in `node_modules/@xshaheen/headless-client/docs/llms/index.md` |
 
 ## Choosing a coordination primitive
 
