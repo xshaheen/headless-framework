@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.ComponentModel.DataAnnotations.Schema;
 using Headless.EntityFramework;
 using Headless.Testing.Tests;
 using Microsoft.EntityFrameworkCore;
@@ -70,6 +71,41 @@ public sealed class TenantIndexPolicyTests : TestBase
     }
 
     [Fact]
+    public void should_append_tenant_to_an_index_on_complex_type_members()
+    {
+        using var provider = _CreateProvider<ComplexMemberIndexes>();
+        using var scope = provider.CreateScope();
+        using var db = scope.ServiceProvider.GetRequiredService<IndexContext<ComplexMemberIndexes>>();
+        var entity = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(LocatedRow))!;
+        var table = StoreObjectIdentifier.Create(entity, StoreObjectType.Table)!.Value;
+
+        // The complex path stays in each default name, so the same member of two complex properties does not collide.
+        entity
+            .GetIndexes()
+            .ToDictionary(
+                index => index.GetDatabaseName()!,
+                index => index.Properties.Select(x => ((IReadOnlyProperty)x).GetColumnName(table)).ToArray(),
+                StringComparer.Ordinal
+            )
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["IX_LocatedRow_Location_City"] = ["Location_City", "TenantId"],
+                    ["IX_LocatedRow_Billing_City"] = ["Billing_City", "TenantId"],
+                    ["IX_LocatedRow_Location_Area_Zone"] = ["Location_Area_Zone", "TenantId"],
+                    ["UX_code_zone"] = ["Code", "zone", "TenantId"],
+                },
+                options => options.WithStrictOrdering()
+            );
+        entity
+            .GetIndexes()
+            .Single(x => string.Equals(x.GetDatabaseName(), "UX_code_zone", StringComparison.Ordinal))
+            .IsDescending.Should()
+            .Equal(false, true, false);
+    }
+
+    [Fact]
     public void should_reject_nonunique_selection() => _AssertInvalid<NonuniqueIndex>("*must be unique*");
 
     [Fact]
@@ -86,7 +122,15 @@ public sealed class TenantIndexPolicyTests : TestBase
 
     [Fact]
     public void should_reject_an_index_that_lists_a_complex_property() =>
-        _AssertInvalid<ComplexPropertyIndex>("*must list only scalar properties*");
+        _AssertInvalid<ComplexPropertyIndex>("*'Location'*not a column of the entity's table*");
+
+    [Fact]
+    public void should_reject_an_index_on_a_member_stored_in_json() =>
+        _AssertInvalid<JsonMemberIndex>("*'Zone'*not a column of the entity's table*");
+
+    [Fact]
+    public void should_reject_an_index_on_a_complex_collection_member() =>
+        _AssertInvalid<ComplexCollectionIndex>("*'City'*not a column of the entity's table*");
 
     [Fact]
     public void should_reject_fulltext_expression_indexes() =>
@@ -231,8 +275,53 @@ public sealed class TenantIndexPolicyTests : TestBase
         {
             var located = builder.Entity<LocatedRow>();
             located.IsTenantOwned();
-            located.ComplexProperty(x => x.Location);
             located.HasIndex(x => x.Location).IsUnique().IsTenantScoped();
+        }
+    }
+
+    private sealed class ComplexMemberIndexes : IPolicy
+    {
+        public static void Configure(ModelBuilder builder)
+        {
+            var located = builder.Entity<LocatedRow>();
+            located.IsTenantOwned();
+            located
+                .ComplexProperty(x => x.Billing)
+                .ComplexProperty(x => x.Area)
+                .Property(x => x.Zone)
+                .HasColumnName("zone");
+            located.HasIndex(x => x.Location.City).IsUnique().IsTenantScoped();
+            located.HasIndex(x => x.Billing.City).IsUnique().IsTenantScoped();
+            located.HasIndex(x => x.Location.Area.Zone).IsUnique().IsTenantScoped();
+            located
+                .HasIndex(x => new { x.Code, x.Billing.Area.Zone })
+                .IsUnique()
+                .IsDescending(false, true)
+                .HasDatabaseName("UX_code_zone")
+                .IsTenantScoped();
+        }
+    }
+
+    private sealed class JsonMemberIndex : IPolicy
+    {
+        public static void Configure(ModelBuilder builder)
+        {
+            var located = builder.Entity<LocatedRow>();
+            located.IsTenantOwned();
+            located.ComplexProperty(x => x.Location, location => location.ToJson());
+            // The member sits one level below the property that is mapped to JSON.
+            located.HasIndex(x => x.Location.Area.Zone).IsUnique().IsTenantScoped();
+        }
+    }
+
+    private sealed class ComplexCollectionIndex : IPolicy
+    {
+        public static void Configure(ModelBuilder builder)
+        {
+            var visited = builder.Entity<VisitedRow>();
+            visited.IsTenantOwned();
+            visited.ComplexCollection(x => x.Visits, visits => visits.ToJson());
+            visited.HasIndex(x => x.Visits.Select(visit => visit.City)).IsUnique().IsTenantScoped();
         }
     }
 
@@ -251,12 +340,28 @@ public sealed class TenantIndexPolicyTests : TestBase
     private sealed class LocatedRow
     {
         public int Id { get; set; }
+        public string? Code { get; set; }
         public Location Location { get; set; } = new();
+        public Location Billing { get; set; } = new();
     }
 
+    private sealed class VisitedRow
+    {
+        public int Id { get; set; }
+        public List<Location> Visits { get; set; } = [];
+    }
+
+    [ComplexType]
     private sealed class Location
     {
         public string? City { get; set; }
+        public Area Area { get; set; } = new();
+    }
+
+    [ComplexType]
+    private sealed class Area
+    {
+        public string? Zone { get; set; }
     }
 
     private sealed class Row

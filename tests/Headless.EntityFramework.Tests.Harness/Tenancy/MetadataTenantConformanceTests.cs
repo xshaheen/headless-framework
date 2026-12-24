@@ -166,6 +166,25 @@ public abstract class MetadataTenantConformanceTests<TFixture>(TFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task should_scope_uniqueness_of_a_complex_type_member()
+    {
+        await _SeedAsync("tenant-a", city: "Cairo");
+        await _SeedAsync("tenant-b", city: "Cairo");
+        foreach (var tenant in new[] { "tenant-a", "tenant-b" })
+        {
+            fixture.CurrentTenant.Id = tenant;
+            await using var scope = fixture.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<MetadataTenantContext>();
+            (await db.Set<TenantRow>().SingleAsync(x => x.Address.City == "Cairo", AbortToken))
+                .Owner.Should()
+                .Be(tenant);
+            db.Add(new TenantRow { Address = { City = "Cairo" } });
+            var save = await db.Invoking(x => x.SaveChangesAsync(AbortToken)).Should().ThrowAsync<DbUpdateException>();
+            save.Which.InnerException!.Message.Should().Contain("IX_Rows_Address_City");
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -272,6 +291,11 @@ public abstract class MetadataTenantConformanceTests<TFixture>(TFixture fixture)
             .Single(x => string.Equals(x.Name, "TenantCodeIndex", StringComparison.Ordinal))
             .Columns.Should()
             .Equal("Code", "tenant_key");
+        operations
+            .OfType<CreateIndexOperation>()
+            .Single(x => string.Equals(x.Name, "IX_Rows_Address_City", StringComparison.Ordinal))
+            .Columns.Should()
+            .Equal("Address_City", "tenant_key");
         fixture.MigrationSql.Should().Contain("TenantCodeIndex");
     }
 
@@ -284,12 +308,13 @@ public abstract class MetadataTenantConformanceTests<TFixture>(TFixture fixture)
         return new MetadataTenantContext(options.Options, fixture.Placement);
     }
 
-    private async Task<Guid> _SeedAsync(string tenant, bool hidden = false, string? code = null)
+    private async Task<Guid> _SeedAsync(string tenant, bool hidden = false, string? code = null, string? city = null)
     {
         fixture.CurrentTenant.Id = tenant;
         await using var scope = fixture.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<MetadataTenantContext>();
         var row = new TenantRow { Hidden = hidden, Code = code ?? Guid.NewGuid().ToString() };
+        row.Address.City = city ?? row.Address.City;
         db.Add(row);
         db.Add(new ShadowTenantRow { Id = row.Id });
         await db.SaveChangesAsync(AbortToken);
