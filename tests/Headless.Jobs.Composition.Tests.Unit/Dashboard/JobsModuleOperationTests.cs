@@ -175,6 +175,60 @@ public sealed class JobsModuleOperationTests : TestBase
         node.Published.For(failed.Id).Should().ContainSingle().Which.Projection.Should().BeNull();
     }
 
+    [Fact]
+    public async Task should_fail_only_the_row_whose_write_throws_when_an_operation_chunk_deletes_several_runs()
+    {
+        // given
+        var jobs = Enumerable.Range(0, 3).Select(_ => JobsModuleNode.FailedJob(_time.GetUtcNow())).ToArray();
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.FailDelete(inner, jobs[1].Id, () =>
+                new TimeoutException("Store unreachable")
+            )
+        );
+        await node.Store.AddTimeJobsAsync(jobs, AbortToken);
+        var filter = _Filter(JobsModuleNode.Charge);
+        var scope = await node.Module.PrepareAsync(_Scope("jobs.delete", filter), AbortToken);
+
+        // when
+        var chunk = await node.Module.RunChunkAsync(_Chunk("jobs.delete", filter, scope, cursor: null), AbortToken);
+
+        // then
+        chunk
+            .Rows.Select(row => (row.Id, row.Outcome, row.Reason))
+            .Should()
+            .BeEquivalentTo([
+                (jobs[0].Id.ToString(), DashboardRowOutcome.Done, (string?)null),
+                (jobs[1].Id.ToString(), DashboardRowOutcome.Failed, "Store unreachable"),
+                (jobs[2].Id.ToString(), DashboardRowOutcome.Done, null),
+            ]);
+        chunk.NextCursor.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task should_cancel_the_operation_chunk_when_the_request_is_cancelled()
+    {
+        // given
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        var job = JobsModuleNode.FailedJob(_time.GetUtcNow());
+        await using var node = JobsModuleNode.Create(_time, backend: inner =>
+            InterceptedJobsDashboardBackend.FailDelete(inner, job.Id, () =>
+            {
+                request.Cancel();
+
+                return new OperationCanceledException(request.Token);
+            })
+        );
+        await node.Store.AddTimeJobsAsync([job], AbortToken);
+        var filter = _Filter(JobsModuleNode.Charge);
+        var scope = await node.Module.PrepareAsync(_Scope("jobs.delete", filter), AbortToken);
+
+        // when
+        var act = () => node.Module.RunChunkAsync(_Chunk("jobs.delete", filter, scope, cursor: null), request.Token);
+
+        // then
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static JsonElement _Filter(string function) =>
         JsonSerializer.SerializeToElement(new { functions = new[] { function } });
 

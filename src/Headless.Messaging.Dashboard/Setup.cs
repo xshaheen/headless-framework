@@ -281,6 +281,7 @@ public static class SetupMessagingDashboard
                 options,
                 provider.GetRequiredService<IOptions<HeadlessDashboardOptions>>(),
                 provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<IDashboardEventPublisher>(),
                 provider.GetService<MessagingStandaloneMarker>() is not null
             );
         });

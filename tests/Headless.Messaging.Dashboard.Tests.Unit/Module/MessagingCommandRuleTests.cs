@@ -7,6 +7,7 @@ using Headless.Messaging.Dashboard;
 using Headless.Messaging.Persistence;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -172,8 +173,16 @@ public sealed class MessagingCommandRuleTests : TestBase
         await using var billing = _MainStore(out var backing);
         var row = await MessagingRows.PublishedAsync(backing, "invoice-1", StatusName.Failed, AbortToken);
         var outbox = _Outbox(backing);
-        await using var services = new ServiceCollection().BuildServiceProvider();
-        var module = _Module(_Stores(primary, outbox), services);
+        var stores = _Stores(primary, outbox);
+        var published = new RecordingEventPublisher();
+        await using var services = new ServiceCollection()
+            .AddSingleton(_ => new MessagingChangePublisher(
+                stores,
+                published,
+                NullLogger<MessagingChangePublisher>.Instance
+            ))
+            .BuildServiceProvider();
+        var module = _Module(stores, services);
         var id = $"node-a~billing~{row.StorageId:D}";
 
         // when
@@ -198,6 +207,58 @@ public sealed class MessagingCommandRuleTests : TestBase
         receipt.Actor.Should().Be("ops");
         receipt.Reason.Should().Be("operator check");
         receipt.OutboxName.Should().Be("billing");
+
+        // then: only a delete leaves no row behind, so only it tells the views the row is gone
+        var removed = published.Changes.Where(change => change.Projection is null).Select(change => change.Target.Id);
+        string[] expected = expectedType == MessagingOperationType.Purge ? [id] : [];
+        removed.Should().BeEquivalentTo(expected);
+    }
+
+    [Fact]
+    public async Task should_refuse_and_tell_no_view_the_row_is_gone_when_a_resend_changes_it_before_the_delete_writes()
+    {
+        // given
+        await using var main = _MainStore(out var primary);
+        await using var billing = _MainStore(out var backing);
+        var row = await MessagingRows.PublishedAsync(backing, "invoice-1", StatusName.Failed, AbortToken);
+        var outbox = _Outbox(backing);
+        var operations = backing.GetPublishedOperationsApi();
+        ((IAdditionalOutboxOperations)outbox)
+            .ApplyPublishedWithoutReceiptAsync(
+                MessagingOperationType.Purge,
+                Arg.Any<PublishedOperationRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => resendThenPurgeAsync(call.Arg<PublishedOperationRequest>()));
+        var stores = _Stores(primary, outbox);
+        var published = new RecordingEventPublisher();
+        await using var services = new ServiceCollection()
+            .AddSingleton(_ => new MessagingChangePublisher(
+                stores,
+                published,
+                NullLogger<MessagingChangePublisher>.Instance
+            ))
+            .BuildServiceProvider();
+        var module = _Module(stores, services);
+
+        // when
+        var result = await module.ExecuteAsync(
+            _Request(MessagingCommands.DeleteId, $"node-a~billing~{row.StorageId:D}"),
+            AbortToken
+        );
+
+        // then
+        result.Refusal.Should().NotBeNull();
+        (await backing.GetMonitoringApi().GetPublishedMessageAsync(row.StorageId, AbortToken)).Should().NotBeNull();
+        published.Changes.Should().BeEmpty();
+
+        async ValueTask<PublishedOperationResult> resendThenPurgeAsync(PublishedOperationRequest write)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            await operations.ResendAsync(write with { OperationId = Guid.NewGuid() }, AbortToken);
+
+            return await operations.PurgeAsync(write, AbortToken);
+        }
     }
 
     [Fact]

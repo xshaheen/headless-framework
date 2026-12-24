@@ -182,6 +182,12 @@ internal static class MessagingViews
             AffectsAttention = affectsAttention,
         };
 
+    /// <summary>
+    /// The version a purge or delete publishes its row's removal at: above any marker, so no earlier change of the row
+    /// follows it.
+    /// </summary>
+    public static readonly string RemovedVersion = VersionOf(long.MaxValue);
+
     /// <summary>A change that makes views refetch a row that is gone, so they show it no longer exists.</summary>
     public static DashboardChange Removed(MessageType type, MessagingObjectId id, string version) =>
         new()
