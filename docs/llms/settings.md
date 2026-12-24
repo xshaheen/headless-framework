@@ -485,8 +485,13 @@ setup.ConfigureStorage(o => o.SettingValuesProviderKeyMaxLength = 128);
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
   ALTER TABLE headless.setting_values ALTER COLUMN provider_key TYPE character varying(128);
 
-  -- SQL Server: restate the nullability, or the column takes the session default
-  ALTER TABLE [headless].[SettingValues] ALTER COLUMN [ProviderKey] nvarchar(128) NULL;
+  -- SQL Server: drop the unique indexes that filter on the column, or the ALTER fails. Restate the collation and the
+  -- nullability, or the column takes the database and session defaults.
+  DROP INDEX [IX_SettingValues_Name_ProviderName_ProviderKey] ON [headless].[SettingValues];
+  DROP INDEX [IX_SettingValues_Name_ProviderName_NullProviderKey] ON [headless].[SettingValues];
+  ALTER TABLE [headless].[SettingValues] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NULL;
+  CREATE UNIQUE NONCLUSTERED INDEX [IX_SettingValues_Name_ProviderName_ProviderKey] ON [headless].[SettingValues] ([Name], [ProviderName], [ProviderKey]) WHERE [ProviderKey] IS NOT NULL;
+  CREATE UNIQUE NONCLUSTERED INDEX [IX_SettingValues_Name_ProviderName_NullProviderKey] ON [headless].[SettingValues] ([Name], [ProviderName]) WHERE [ProviderKey] IS NULL;
   ```
 
 Widen the column before, or together with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.

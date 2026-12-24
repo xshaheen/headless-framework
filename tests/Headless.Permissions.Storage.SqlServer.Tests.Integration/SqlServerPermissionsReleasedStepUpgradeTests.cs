@@ -32,7 +32,7 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
     [InlineData("0.80.0")]
     public async Task should_verify_and_provision_a_database_a_released_build_provisioned(string release)
     {
-        // given: a database at the steps the release shipped, containing a legacy definition row
+        // given: a database at the steps the release shipped, containing a legacy definition row and grant
         var schema = $"perm_up_{Guid.NewGuid():N}"[..24];
         await using var provider = _Services(schema);
         var current = provider.GetRequiredService<SchemaContribution>();
@@ -43,6 +43,7 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
         {
             await new SchemaRunner([shipped]).ApplyAsync(AbortToken);
             await _InsertLegacyDefinitionAsync(schema);
+            await _InsertLegacyGrantAsync(schema);
             var runner = new SchemaRunner([current]);
 
             // when
@@ -60,7 +61,7 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
             }
 
             // then: the release's history holds no changed step, provisioning adds only the missing steps,
-            // the provider index leads with the tenant, and the legacy row reads back with default advisory metadata
+            // the provider index leads with the tenant, provider keys compare ordinally, and the legacy rows read back
             before
                 .Should()
                 .AllSatisfy(m => m.Kind.Should().Be(SchemaMismatchKind.Missing))
@@ -88,6 +89,12 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
             stored.Name.Should().Be("Legacy.Read");
             stored.IsSecurityCritical.Should().BeFalse();
             stored.DependsOn.Should().BeNull();
+
+            var grants = provider.GetRequiredService<IPermissionGrantRepository>();
+            var grant = await grants.FindAsync("Legacy.Read", "Role", "admin", AbortToken);
+            grant.Should().NotBeNull();
+            grant!.IsGranted.Should().BeTrue();
+            (await grants.FindAsync("Legacy.Read", "Role", "Admin", AbortToken)).Should().BeNull();
         }
         finally
         {
@@ -169,6 +176,18 @@ public sealed class SqlServerPermissionsReleasedStepUpgradeTests(SqlServerPermis
                 ([Id], [GroupName], [Name], [DisplayName], [IsEnabled], [ParentName], [Providers], [ExtraProperties])
             VALUES
                 ('{{Guid.NewGuid()}}', N'Legacy', N'Legacy.Read', N'Legacy Read', CAST(1 AS bit), NULL, NULL, N'{}');
+            """
+        );
+    }
+
+    private async Task _InsertLegacyGrantAsync(string schema)
+    {
+        await _ExecuteAsync(
+            $$"""
+            INSERT INTO [{{schema}}].[PermissionGrants]
+                ([Id], [Name], [ProviderName], [ProviderKey], [TenantId], [IsGranted], [CreatedAt])
+            VALUES
+                ('{{Guid.NewGuid()}}', N'Legacy.Read', N'Role', N'admin', NULL, CAST(1 AS bit), SYSDATETIMEOFFSET());
             """
         );
     }
