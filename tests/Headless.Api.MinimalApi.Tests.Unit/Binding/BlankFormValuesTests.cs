@@ -376,6 +376,8 @@ public sealed class BlankFormValuesTests : TestBase
     [InlineData("/forms/tagged-note", "Note.Tags[1]", "no note")]
     [InlineData("/forms/scanned-tree", "Note.Title", "no note")]
     [InlineData("/forms/titled-tags", "Note.Tags[0]", null)]
+    [InlineData("/forms/required-note", "Note.Title", null)]
+    [InlineData("/forms/nested-scans", "Note.Title", null)]
     public async Task should_bind_null_to_a_blank_object_unless_it_holds_a_list_of_files_or_a_blank_item(
         string url,
         string blank,
@@ -507,6 +509,8 @@ public sealed class BlankFormValuesTests : TestBase
             form.Note is { } note ? $"{note.Title ?? "none"} with {note.Tags?.Count} tags" : "no note"
         );
         group.MapPost("/titled-tags", ([FromForm] Noted<TitledTags> form) => form.Note?.Title ?? "none");
+        group.MapPost("/required-note", ([FromForm] Noted<RequiredNote> form) => form.Note?.Title ?? "none");
+        group.MapPost("/nested-scans", ([FromForm] Noted<NestedScans> form) => form.Note?.Title ?? "none");
         group.MapPost("/scanned-tree", ([FromForm] Noted<ScannedTree> form) => form.Note?.Title ?? "no note");
         group.MapPost("/titled-scans", ([FromForm] TitledScansForm form) =>
             $"{form.Scans?.Title ?? "none"} with {form.Scans?.Files?.Count} files"
@@ -577,6 +581,22 @@ public sealed class BlankFormValuesTests : TestBase
     }
 
     public sealed record TitledTags(string Title, List<string> Tags);
+
+    /// <summary>Nullable, and still required.</summary>
+    public sealed class RequiredNote
+    {
+        public required string? Title { get; init; }
+
+        public IFormFileCollection? Scans { get; init; }
+    }
+
+    /// <summary>Holds its files in a nested object only.</summary>
+    public sealed class NestedScans
+    {
+        public required string Title { get; init; }
+
+        public TitledScans? Extra { get; init; }
+    }
 
     public sealed class ScannedTree
     {

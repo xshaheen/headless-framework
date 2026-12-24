@@ -225,9 +225,10 @@ public static class RouteBuilderExtensions
     /// </para>
     /// <para>
     /// An object whose fields are all blank usually binds <see langword="null"/>. ASP.NET Core can still create one that
-    /// holds a collection, for example from a blank item (<c>Filter.Tags[0]</c>) or for an
-    /// <see cref="IFormFileCollection"/>, which it binds without any file. Such an object answers 400 when a member it
-    /// requires is blank, so make the other members of an optional object nullable properties when it holds a collection.
+    /// holds a collection, directly or in a nested object, for example from a blank item (<c>Filter.Tags[0]</c>) or for
+    /// an <see cref="IFormFileCollection"/>, which it binds without any file. Such an object answers 400 when a member it
+    /// requires is blank, and a nullable property marked <see langword="required"/> is one. So in an optional object that
+    /// holds a collection, declare every other member as a nullable property and mark none of them as required.
     /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
