@@ -230,6 +230,113 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
     }
 
+    // The shape each provider throws: Npgsql's EF Core provider reports both failures as a lost concurrency check, SQL
+    // Server's wraps them in its save failure and its default strategy wraps that again, and a statement outside
+    // SaveChanges throws the driver's own exception.
+    public static TheoryData<string, string, string, bool> TransactionConflicts
+    {
+        get
+        {
+            (string Shape, string Provider, string Code)[] conflicts =
+            [
+                ("concurrency", "postgresql", "40001"),
+                ("concurrency", "postgresql", "40P01"),
+                ("save", "sqlserver", "1205"),
+                ("save", "sqlserver", "3960"),
+                ("strategy", "sqlserver", "1205"),
+                ("driver", "postgresql", "40001"),
+                ("driver", "postgresql", "40P01"),
+                ("driver", "sqlserver", "1205"),
+                ("driver", "sqlite", "5"),
+            ];
+            var data = new TheoryData<string, string, string, bool>();
+
+            foreach (var (shape, provider, code) in conflicts)
+            {
+                data.Add(shape, provider, code, p4: true);
+                data.Add(shape, provider, code, p4: false);
+            }
+
+            return data;
+        }
+    }
+
+    private static Exception _CreateTransactionConflict(string shape, string provider, string code)
+    {
+        var fault = _CreateProviderException(provider, code);
+
+        return shape switch
+        {
+            "concurrency" => new DbUpdateConcurrencyException("save failed", fault),
+            "save" => new DbUpdateException("save failed", fault),
+            "strategy" => new InvalidOperationException(
+                "likely due to a transient failure",
+                new DbUpdateException("save failed", fault)
+            ),
+            _ => fault,
+        };
+    }
+
+    // The database rolled the write back without judging the If-Match tag, so it is a conflict either way.
+    [Theory]
+    [MemberData(nameof(TransactionConflicts))]
+    public async Task should_answer_409_to_a_deadlock_or_serialization_failure_with_or_without_an_if_match_tag(
+        string shape,
+        string provider,
+        string code,
+        bool sentIfMatch
+    )
+    {
+        // given
+        var harness = _CreateHarness();
+        var httpContext = new DefaultHttpContext();
+        if (sentIfMatch)
+        {
+            httpContext.Features.Set(IfMatchTagAccepted.Instance);
+        }
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            _CreateTransactionConflict(shape, provider, code),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, StatusCodes.Status409Conflict)
+            .Extensions["errors"]
+            .Should()
+            .BeAssignableTo<IEnumerable<ErrorDescriptor>>()
+            .Which.Should()
+            .ContainSingle(error => error.Code == GeneralErrors.Codes.ConcurrencyFailure);
+        harness.Logger.Entries.Should().Contain(e => e.EventId.Id == 5003 && e.Level == LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task should_keep_the_application_mapping_of_an_exception_that_wraps_a_deadlock()
+    {
+        // given
+        var mappings = new HeadlessProblemDetailsOptions().MapException<LedgerException>(
+            StatusCodes.Status402PaymentRequired
+        );
+        var harness = _CreateHarness(mappings: mappings);
+        var httpContext = new DefaultHttpContext();
+
+        // when
+        var result = await harness.Handler.TryHandleAsync(
+            httpContext,
+            new LedgerException(_CreateProviderException("postgresql", "40P01")),
+            AbortToken
+        );
+
+        // then
+        result.Should().BeTrue();
+        _AssertWrittenProblem(harness, httpContext, StatusCodes.Status402PaymentRequired);
+    }
+
+    private sealed class LedgerException(Exception innerException) : Exception("posting failed", innerException);
+
     // A stale versioned write (Settings, Features, Permissions, or consumer stores) answers 412 when RequireIfMatch
     // accepted an If-Match tag, and preserves the module's g:*_version_mismatch descriptor as 409 otherwise.
     [Theory]

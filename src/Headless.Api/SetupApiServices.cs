@@ -93,6 +93,7 @@ public static class SetupApiServices
         /// <item><description><see cref="Headless.MultiTenancy.TenantMismatchException"/> → 403 with <c>g:tenant_mismatch</c></description></item>
         /// <item><description><c>FluentValidation.ValidationException</c> → 422</description></item>
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException</c> (matched by name) → 412 with <c>g:precondition_failed</c> when the endpoint's <c>If-Match</c> check accepted the request's tag (an <see cref="IIfMatchContext"/> set by hand does not count), else 409 with <c>g:concurrency_failure</c></description></item>
+        /// <item><description>A deadlock or serialization failure (<see cref="RelationalFaults.IsConcurrencyConflict"/>, unique violations aside) → 409 with <c>g:concurrency_failure</c>, with or without an <c>If-Match</c> tag</description></item>
         /// <item><description><c>Microsoft.EntityFrameworkCore.DbUpdateException</c> (matched by name) caused by a PostgreSQL, SQL Server, or SQLite unique-constraint violation → 409 with <c>g:unique_violation</c></description></item>
         /// <item><description><see cref="Headless.ServiceUnavailableException"/> and derived types → 503 with <c>Cache-Control: no-store</c> and the exception's descriptor, without <c>Retry-After</c></description></item>
         /// <item><description><see cref="TimeoutException"/> → 503 without <c>Retry-After</c> (a server-side wait ran out, not a slow client)</description></item>

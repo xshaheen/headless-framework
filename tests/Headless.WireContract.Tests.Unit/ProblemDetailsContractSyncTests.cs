@@ -41,6 +41,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         "_IsCancellationException",
         "_IsDbUpdateConcurrencyException",
         "_IsUniqueConstraintViolation",
+        "_IsTransactionConflict",
         "_IsLockAcquisitionTimeout",
         "FormLimitExceeded.Is",
         "MalformedForm.Is",

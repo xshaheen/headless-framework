@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Data;
+using Headless;
 using Headless.Testing.Tests;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Polly.Retry;
 
@@ -91,6 +93,72 @@ public abstract class EntityFrameworkConflictReplayConformanceTests(EntityFramew
         (await fixture.ReadVersionAsync(id, AbortToken))
             .Should()
             .Be(0, "every attempt's rival version bump was rolled back with its transaction");
+    }
+
+    /// <summary>
+    /// The engine picks one of two deadlocked saves as the victim and rolls it back. Each provider wraps that fault its
+    /// own way, and the framework must recognize all of them: the API answers 409 for what
+    /// <see cref="RelationalFaults.IsConcurrencyConflict" /> recognizes.
+    /// </summary>
+    [Fact]
+    public virtual async Task should_recognize_the_save_the_engine_chose_as_a_deadlock_victim()
+    {
+        var first = await fixture.SeedCounterAsync(counter: 0, AbortToken);
+        await using var provider = fixture.BuildProvider();
+        await using var scopeA = provider.CreateAsyncScope();
+        await using var scopeB = provider.CreateAsyncScope();
+        var dbA = scopeA.ServiceProvider.GetRequiredService<ConflictCounterDbContext>();
+        var dbB = scopeB.ServiceProvider.GetRequiredService<ConflictCounterDbContext>();
+        dbA.Counters.Add(new ConflictCounterRow());
+        await dbA.SaveChangesAsync(AbortToken);
+
+        // Both read both rows before either transaction starts, so the deadlock can only form between the saves.
+        var rowsA = await dbA.Counters.OrderBy(x => x.Id).ToListAsync(AbortToken);
+        var rowsB = await dbB.Counters.OrderBy(x => x.Id).ToListAsync(AbortToken);
+        rowsA.Should().HaveCount(2).And.Contain(row => row.Id == first);
+        await using var transactionA = await dbA.Database.BeginTransactionAsync(AbortToken);
+        await using var transactionB = await dbB.Database.BeginTransactionAsync(AbortToken);
+        await _IncrementAsync(dbA, rowsA[0]);
+        await _IncrementAsync(dbB, rowsB[1]);
+
+        // Each now asks for the row the other holds. The victim's rollback releases the lock the survivor waits for.
+        var faults = await Task.WhenAll(
+            _SaveOrFaultAsync(dbA, transactionA, rowsA[1]),
+            _SaveOrFaultAsync(dbB, transactionB, rowsB[0])
+        );
+
+        var victim = faults.Should().ContainSingle(fault => fault != null).Subject!;
+        RelationalFaults.IsConcurrencyConflict(victim).Should().BeTrue(victim.ToString());
+        RelationalFaults.IsUniqueViolation(victim).Should().BeFalse();
+        (victim is DbUpdateConcurrencyException).Should().Be(fixture.ReplaysDeadlock, victim.ToString());
+    }
+
+    private async Task<Exception?> _SaveOrFaultAsync(
+        ConflictCounterDbContext db,
+        IDbContextTransaction transaction,
+        ConflictCounterRow row
+    )
+    {
+        try
+        {
+            await _IncrementAsync(db, row);
+
+            return null;
+        }
+        catch (Exception fault) when (fault is not OperationCanceledException)
+        {
+            return fault;
+        }
+        finally
+        {
+            await transaction.DisposeAsync();
+        }
+    }
+
+    private async Task _IncrementAsync(ConflictCounterDbContext db, ConflictCounterRow row)
+    {
+        row.Counter++;
+        await db.SaveChangesAsync(AbortToken);
     }
 
     /// <summary>
