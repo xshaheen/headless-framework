@@ -385,6 +385,113 @@ public sealed class MessagingCulturePropagationTests : TestBase
         observedUICulture.Should().Be("ar-EG");
     }
 
+    [Fact]
+    public void should_round_trip_regional_icu_cultures_ar_001_and_en_ae()
+    {
+        var factory = _CreateFactory();
+
+        // Ambient ar-001 / en-AE capture and resolve cleanly.
+        Message ambientMessage;
+        using (CultureHelper.Use("ar-001", "en-AE"))
+        {
+            ambientMessage = factory.Create(new SampleEvent("a")).Message;
+        }
+
+        ambientMessage.Headers[Headers.Culture].Should().Be("ar-001");
+        ambientMessage.Headers[Headers.UICulture].Should().Be("en-AE");
+
+        var logger = new RecordingLogger<MessagingCulturePropagationTests>();
+        var resolved = CultureContextScope.Resolve(ambientMessage.Headers, logger);
+        resolved.CultureName.Should().Be("ar-001");
+        resolved.UICultureName.Should().Be("en-AE");
+        logger.Warnings.Should().BeEmpty();
+
+        // Explicit ar-001 / en-AE overrides validate and stamp cleanly.
+        var explicitMessage = factory
+            .Create(new SampleEvent("b"), new PublishOptions { Culture = "ar-001", UICulture = "en-AE" })
+            .Message;
+        explicitMessage.Headers[Headers.Culture].Should().Be("ar-001");
+        explicitMessage.Headers[Headers.UICulture].Should().Be("en-AE");
+    }
+
+    [Fact]
+    public void should_reject_und_on_publish_and_ignore_inbound_und_headers_without_breaking_consume_or_batches()
+    {
+        var factory = _CreateFactory();
+
+        // Explicit "und" fails strict publish validation in both slots.
+        var actCulture = () => factory.Create(new SampleEvent("a"), new PublishOptions { Culture = "und" });
+        var actUi = () =>
+            factory.Create(new SampleEvent("a"), new PublishOptions { Culture = "en-US", UICulture = "und" });
+        actCulture.Should().Throw<ArgumentException>();
+        actUi.Should().Throw<ArgumentException>();
+
+        // Inbound "und" headers warn and produce null context culture rather than throwing during binding/batch creation.
+        var logger = new RecordingLogger<MessagingCulturePropagationTests>();
+        var binding = ConsumeMessageBinding<SampleEvent>.Instance;
+
+        var malformedHeaders = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = Guid.NewGuid().ToString("D"),
+            [Headers.MessageName] = "sample.event",
+            [Headers.Culture] = "und",
+            [Headers.UICulture] = "und",
+        };
+        var malformedMedium = new MediumMessage
+        {
+            StorageId = Guid.NewGuid(),
+            Lane = MessageLane.Bus,
+            Origin = new Message(malformedHeaders, new SampleEvent("bad")),
+            Content = "{}",
+            Added = new DateTimeOffset(2026, 7, 26, 13, 0, 0, TimeSpan.Zero),
+        };
+        var malformedResolved = CultureContextScope.Resolve(malformedHeaders, logger);
+        malformedResolved.CultureName.Should().BeNull();
+        malformedResolved.UICultureName.Should().BeNull();
+        logger.Warnings.Should().HaveCount(2);
+
+        var validHeaders = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            [Headers.MessageId] = Guid.NewGuid().ToString("D"),
+            [Headers.MessageName] = "sample.event",
+            [Headers.Culture] = "en-AE",
+            [Headers.UICulture] = "ar-001",
+        };
+        var validMedium = new MediumMessage
+        {
+            StorageId = Guid.NewGuid(),
+            Lane = MessageLane.Bus,
+            Origin = new Message(validHeaders, new SampleEvent("ok")),
+            Content = "{}",
+            Added = new DateTimeOffset(2026, 7, 26, 13, 0, 0, TimeSpan.Zero),
+        };
+        var validResolved = CultureContextScope.Resolve(validHeaders, logger);
+
+        var ctx1 = binding.CreateContext(
+            new SampleEvent("bad"),
+            malformedMedium,
+            new MessageHeader(malformedHeaders),
+            tenantId: null,
+            MessageLane.Bus,
+            malformedResolved
+        );
+        var ctx2 = binding.CreateContext(
+            new SampleEvent("ok"),
+            validMedium,
+            new MessageHeader(validHeaders),
+            tenantId: null,
+            MessageLane.Bus,
+            validResolved
+        );
+        var batch = (ConsumeBatchContext<SampleEvent>)binding.CreateBatchContext([ctx1, ctx2], tenantId: null);
+
+        ctx1.Culture.Should().BeNull();
+        ctx1.UICulture.Should().BeNull();
+        ctx2.Culture.Should().Be("en-AE");
+        ctx2.UICulture.Should().Be("ar-001");
+        batch.Messages.Should().HaveCount(2);
+    }
+
     private static MessagePublishRequestFactory _CreateFactory(MessagingOptions? options = null)
     {
         var registry = Substitute.For<IConsumerRegistry>();

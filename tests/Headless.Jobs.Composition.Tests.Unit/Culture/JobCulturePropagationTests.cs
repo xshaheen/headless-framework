@@ -625,6 +625,31 @@ public sealed class JobCulturePropagationTests : TestBase
         occurrenceAfter.Status.Should().Be(JobStatus.Idle);
     }
 
+    [Theory]
+    [InlineData("zh-CN", "zh-CN")]
+    [InlineData("ar-SA-u-ca-gregory", null)]
+    public async Task scheduling_never_fails_because_of_the_ambient_culture(string ambient, string? expected)
+    {
+        var now = new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
+        services.AddHeadlessJobs(options => options.AddModule<WiredCultureJobsModule>());
+        await using var sp = services.BuildServiceProvider();
+        var scheduler = sp.GetRequiredService<IJobScheduler>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        Guid jobId;
+        using (CultureHelper.Use(ambient))
+        {
+            jobId = await scheduler.ScheduleAsync<WiredCultureJob>(now.AddHours(1), AbortToken);
+        }
+
+        var persisted = (await store.GetTimeJobByIdAsync(jobId, AbortToken))!;
+        persisted.Culture.Should().Be(expected);
+        persisted.UICulture.Should().Be(expected);
+    }
+
     [Fact]
     public async Task add_headless_jobs_wires_schedule_and_execute_culture_middlewares_and_in_memory_round_trip()
     {
@@ -716,6 +741,185 @@ public sealed class JobCulturePropagationTests : TestBase
         var storedCron = (await store.GetCronJobByIdAsync(cronId, AbortToken))!;
         storedCron.Culture.Should().Be("de-DE");
         storedCron.UICulture.Should().Be("ar-EG");
+    }
+
+    [Fact]
+    public async Task in_memory_provider_isolates_stored_culture_from_caller_entity_mutations_and_updates()
+    {
+        var fakeTime = new FakeTimeProvider(new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(fakeTime);
+        services.AddHeadlessJobs(options =>
+        {
+            options.AddModule<WiredCultureJobsModule>();
+        });
+        services.AddSingleton<Action<JobContext>>(_ => { });
+
+        await using var sp = services.BuildServiceProvider();
+        var manager = sp.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var store = sp.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();
+
+        var entity = new TimeJobEntity
+        {
+            Function = "culture.wired",
+            ExecutionTime = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
+            Culture = "fr-FR",
+            UICulture = "ar-EG",
+        };
+        var added = await manager.AddAsync(entity, AbortToken);
+        added.Id.Should().NotBeEmpty();
+
+        // Mutating the caller's original entity must not change stored culture either immediately or on UpdateAsync.
+        entity.Culture = "de-DE";
+        entity.UICulture = "ja-JP";
+
+        var beforeUpdate = (await store.GetTimeJobByIdAsync(entity.Id, AbortToken))!;
+        beforeUpdate.Culture.Should().Be("fr-FR");
+        beforeUpdate.UICulture.Should().Be("ar-EG");
+
+        var updateResult = await manager.UpdateAsync(entity, AbortToken);
+        updateResult.IsSucceeded.Should().BeTrue();
+
+        var afterUpdate = (await store.GetTimeJobByIdAsync(entity.Id, AbortToken))!;
+        afterUpdate.Culture.Should().Be("fr-FR");
+        afterUpdate.UICulture.Should().Be("ar-EG");
+
+        fakeTime.Advance(TimeSpan.FromHours(1));
+        var claimed = (await store.AcquireImmediateTimeJobsAsync([entity.Id], AbortToken))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        claimed.Culture.Should().Be("fr-FR");
+        claimed.UICulture.Should().Be("ar-EG");
+    }
+
+    [Fact]
+    public async Task post_pipeline_validation_rejects_invalid_culture_set_by_application_schedule_middleware()
+    {
+        var fakeTime = new FakeTimeProvider(new DateTimeOffset(2026, 7, 26, 12, 0, 0, TimeSpan.Zero));
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<TimeProvider>(fakeTime);
+        services.AddSingleton<CorruptingCultureScheduleMiddleware>();
+        services.AddHeadlessJobs(options =>
+        {
+            options.AddModule<WiredCultureWithCorruptingMiddlewareModule>();
+        });
+        services.AddSingleton<Action<JobContext>>(_ => { });
+
+        await using var sp = services.BuildServiceProvider();
+        var manager = sp.GetRequiredService<ITimeJobManager<TimeJobEntity>>();
+        var cronManager = sp.GetRequiredService<ICronJobManager<CronJobEntity>>();
+
+        var addTime = () =>
+            manager.AddAsync(
+                new TimeJobEntity
+                {
+                    Function = "culture.wired",
+                    ExecutionTime = fakeTime.GetUtcNow().AddMinutes(10).UtcDateTime,
+                },
+                AbortToken
+            );
+        await addTime.Should().ThrowAsync<JobValidatorException>();
+
+        var addCron = () =>
+            cronManager.AddAsync(
+                new CronJobEntity { Function = "culture.wired", Expression = "0 */5 * * * *" },
+                AbortToken
+            );
+        await addCron.Should().ThrowAsync<JobValidatorException>();
+    }
+
+    [Fact]
+    public async Task system_chain_descendant_with_explicit_ui_culture_does_not_inherit_root_formatting_culture()
+    {
+        var (manager, persistence) = _CreateManager();
+        TimeJobEntity? persisted = null;
+        persistence
+            .AddTimeJobsAsync(Arg.Any<TimeJobEntity[]>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                persisted = call.Arg<TimeJobEntity[]>()[0];
+                return Task.FromResult(1);
+            });
+
+        var child = _Job(culture: null, uiCulture: "ar-EG");
+        child.IsSystemJob = true;
+        var root = _Job(culture: "fr-FR", uiCulture: "fr-FR", children: [child]);
+
+        var added = await manager.AddAsync(root, AbortToken);
+
+        added.Should().NotBeNull();
+        persisted.Should().NotBeNull();
+        var storedChild = persisted!.Children.Should().ContainSingle().Subject;
+        storedChild.Culture.Should().BeNull();
+        storedChild.UICulture.Should().Be("ar-EG");
+    }
+
+    [Fact]
+    public async Task regional_icu_cultures_ar_001_and_en_ae_round_trip_and_und_is_rejected()
+    {
+        var job = _Job();
+        using (CultureHelper.Use("ar-001", "en-AE"))
+        {
+            await _InvokeScheduleAsync(job, propagate: true);
+        }
+
+        job.Culture.Should().Be("ar-001");
+        job.UICulture.Should().Be("en-AE");
+
+        var executeMiddleware = new CultureRestoreExecuteMiddleware();
+        string? observedCulture = null;
+        string? observedUICulture = null;
+        using (CultureHelper.Use("en-US", "en-US"))
+        {
+            await executeMiddleware.InvokeAsync(
+                _ExecuteContext(job.Culture, job.UICulture),
+                _ =>
+                {
+                    observedCulture = CultureInfo.CurrentCulture.Name;
+                    observedUICulture = CultureInfo.CurrentUICulture.Name;
+                    return Task.CompletedTask;
+                },
+                AbortToken
+            );
+        }
+
+        observedCulture.Should().Be("ar-001");
+        observedUICulture.Should().Be("en-AE");
+
+        var invalidUnd = _Job(culture: "und");
+        var act = () => _InvokeScheduleAsync(invalidUnd, propagate: true);
+        await act.Should().ThrowAsync<JobValidatorException>();
+    }
+
+    private sealed class CorruptingCultureScheduleMiddleware : IJobScheduleMiddleware
+    {
+        public Task InvokeAsync(
+            JobScheduleContext context,
+            JobScheduleNext next,
+            CancellationToken cancellationToken = default
+        )
+        {
+            context.Job.Culture = "invalid!";
+            return next(cancellationToken);
+        }
+    }
+
+    private sealed class WiredCultureWithCorruptingMiddlewareModule : IJobsModule
+    {
+        public static void Register(JobsCatalogBuilder catalog)
+        {
+            WiredCultureJobsModule.Register(catalog);
+            catalog.AddScheduleMiddleware(
+                "test:CorruptingCultureScheduleMiddleware",
+                function: null,
+                JobMiddlewarePriority.Default,
+                static (ctx, next, ct) =>
+                    ctx.Services.GetRequiredService<CorruptingCultureScheduleMiddleware>().InvokeAsync(ctx, next, ct)
+            );
+        }
     }
 
     private sealed class WiredCultureJob(Action<JobContext> onExecute) : IJob

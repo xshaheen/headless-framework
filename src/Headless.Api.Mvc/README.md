@@ -15,4 +15,4 @@ dotnet add package Headless.Api.Mvc
 ## Documentation
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
-- [API & Web guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api.md#headlessapimvc)
+- [API & Web guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api/mvc.md#headlessapimvc)

@@ -422,6 +422,70 @@ public sealed class NatsConsumerClientTests : TestBase
         await connectionDisposed.Task.Bounded();
     }
 
+    [Fact]
+    public async Task should_return_within_the_timeout_and_close_in_the_background_when_the_connection_close_hangs()
+    {
+        var time = new TimerSignalingFakeTimeProvider();
+        var closeStarted = _Tcs();
+        var serverAnswered = _Tcs();
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient(
+            timeProvider: time,
+            connect: _ => Task.CompletedTask,
+            disposeConnection: _ =>
+            {
+                closeStarted.SetResult();
+                return new ValueTask(serverAnswered.Task);
+            },
+            onLog: logs.Enqueue
+        );
+        await client.ConnectAsync(AbortToken);
+        var timeout = TimeSpan.FromSeconds(5);
+        var budgetArmed = time.WatchForTimer(timeout);
+
+        var shutdown = client.ShutdownAsync(timeout, AbortToken).AsTask();
+        await closeStarted.Task.Bounded();
+
+        try
+        {
+            await budgetArmed.Bounded();
+            time.Advance(timeout);
+            await shutdown.Bounded();
+            logs.Should().ContainSingle(x => x.Reason!.Contains("did not close", StringComparison.Ordinal));
+        }
+        finally
+        {
+            serverAnswered.SetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_report_a_close_that_fails_after_the_shutdown_stopped_waiting()
+    {
+        // given
+        var brokerAnswered = _Tcs();
+        var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(
+            connect: _ => Task.CompletedTask,
+            disposeConnection: _ => new ValueTask(brokerAnswered.Task),
+            onLog: log =>
+            {
+                if (log.Reason!.Contains("after shutdown stopped waiting", StringComparison.Ordinal))
+                {
+                    reported.TrySetResult(log.Reason);
+                }
+            }
+        );
+        await client.ConnectAsync(AbortToken);
+
+        // when: no time is left for the close, which then fails in the background
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+        brokerAnswered.SetException(new InvalidOperationException("the broker's own failure"));
+
+        // then
+        (await reported.Task.Bounded()).Should().Contain("the broker's own failure");
+    }
+
     // Pause/Resume tests
 
     [Theory]

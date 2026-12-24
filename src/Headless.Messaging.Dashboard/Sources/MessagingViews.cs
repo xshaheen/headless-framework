@@ -493,16 +493,17 @@ internal sealed record MessagingMessageDetail(
     public string? CorrelationId { get; init; } = Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId);
 
     /// <summary>
-    /// The formatting culture from the stored headers. It is served apart from them, because a user who may not read
-    /// the headers may still inspect the message's culture.
+    /// The validated, normalized formatting culture from the stored headers. It is served apart from them, because a
+    /// user who may not read the headers may still inspect a recognized culture tag without exposing raw header text.
     /// </summary>
-    public string? Culture { get; init; } = _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.Culture));
+    public string? Culture { get; init; } = _ValidatedCulture(Headers?.GetValueOrDefault(Messaging.Headers.Culture));
 
     /// <summary>
-    /// The UI culture from the stored headers. It is served apart from them, because a user who may not read the
-    /// headers may still inspect the message's UI culture.
+    /// The validated, normalized UI culture from the stored headers. It is served apart from them, because a user who
+    /// may not read the headers may still inspect a recognized UI culture tag without exposing raw header text.
     /// </summary>
-    public string? UICulture { get; init; } = _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.UICulture));
+    public string? UICulture { get; init; } =
+        _ValidatedCulture(Headers?.GetValueOrDefault(Messaging.Headers.UICulture));
 
     /// <summary>
     /// The claim-check reference of a message whose body is held in the claim check, or <see langword="null"/> for a
@@ -516,7 +517,7 @@ internal sealed record MessagingMessageDetail(
 
     /// <summary>
     /// Returns this detail with its headers and content withheld, keeping the row, the failure, the correlation id,
-    /// and the culture.
+    /// and any validated culture tags.
     /// </summary>
     public MessagingMessageDetail Withheld() =>
         this with
@@ -524,16 +525,23 @@ internal sealed record MessagingMessageDetail(
             Headers = new Dictionary<string, string?>(StringComparer.Ordinal),
             Content = string.Empty,
             // Read back from a peer's JSON, an absent correlation id or culture arrives as null rather than the
-            // headers' value, and a peer on an older build sends it only inside the headers.
+            // headers' value, and a peer on an older build sends it only inside the headers. Re-validate both sources
+            // so arbitrary untrusted header text is never exposed when payloads are withheld.
             CorrelationId = CorrelationId ?? Headers?.GetValueOrDefault(Messaging.Headers.CorrelationId),
-            Culture = _NonEmpty(Culture) ?? _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.Culture)),
-            UICulture = _NonEmpty(UICulture) ?? _NonEmpty(Headers?.GetValueOrDefault(Messaging.Headers.UICulture)),
+            Culture = _ValidatedCulture(Culture)
+                ?? _ValidatedCulture(Headers?.GetValueOrDefault(Messaging.Headers.Culture)),
+            UICulture = _ValidatedCulture(UICulture)
+                ?? _ValidatedCulture(Headers?.GetValueOrDefault(Messaging.Headers.UICulture)),
             // A peer on an older build sends the reference only inside the headers.
             ClaimCheck = ClaimCheck ?? MessagingClaimCheckView.From(Headers),
             PayloadWithheld = true,
         };
 
-    private static string? _NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+    private static string? _ValidatedCulture(string? value) =>
+        value is { Length: > 0 and <= MessageOptions.CultureMaxLength }
+        && CultureHelper.TryGetCultureInfo(value, out var culture)
+            ? culture.Name
+            : null;
 }
 
 /// <summary>Where a claimed message's body is held and how many bytes it is, read from its header with no I/O.</summary>

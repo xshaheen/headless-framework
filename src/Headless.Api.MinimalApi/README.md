@@ -15,4 +15,4 @@ dotnet add package Headless.Api.MinimalApi
 ## Documentation
 
 - [Headless Framework](https://github.com/xshaheen/headless-framework#readme)
-- [API & Web guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api.md#headlessapiminimalapi)
+- [API & Web guide](https://github.com/xshaheen/headless-framework/blob/main/docs/llms/api/minimal-api.md#headlessapiminimalapi)

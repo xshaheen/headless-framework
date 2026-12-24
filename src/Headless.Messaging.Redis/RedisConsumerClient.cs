@@ -64,10 +64,12 @@ internal sealed class RedisConsumerClient(
 
     // A client built outside the factory competes with nothing in the process, so it reads under the first slot
     // without a lease.
+#pragma warning disable CA2213 // False positive: ShutdownAsync disposes it through the shutdown budget.
     private readonly RedisConsumerNameLease _consumerName = consumerName
         ?? RedisConsumerNameLease.Unleased(
             $"{RedisPhysicalAddress.ConsumerGroup(lane, subscriptionName)}:{Environment.MachineName}:0"
         );
+#pragma warning restore CA2213
 
     private int _disposed;
     private string[] _messageNames = null!;
@@ -281,6 +283,7 @@ internal sealed class RedisConsumerClient(
             return;
         }
 
+        var budget = new TransportShutdownBudget(timeout, _timeProvider);
         _pauseGate.Release();
         _ready.TrySetCanceled(CancellationToken.None);
         await _stopReading.CancelAsync().ConfigureAwait(false);
@@ -302,8 +305,25 @@ internal sealed class RedisConsumerClient(
         _semaphore.Dispose();
         _stopReading.Dispose();
 
+        if (!_consumerName.IsLeased)
+        {
+            await _consumerName.DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+
         // Released last, so a client created while this one drains cannot read under the same name.
-        await _consumerName.DisposeAsync().ConfigureAwait(false);
+        // An unreachable server answers the release only after its command timeout, and the lease expires on its own.
+        var closed = await budget
+            .TryCloseAsync(
+                () => _consumerName.DisposeAsync().AsTask(),
+                ex => logger.RedisShutdownCloseFailed(ex, _groupName)
+            )
+            .ConfigureAwait(false);
+
+        if (!closed)
+        {
+            logger.RedisShutdownCloseIncomplete(_groupName);
+        }
     }
 
     private void _ReleaseSemaphore()
@@ -850,6 +870,22 @@ internal static partial class RedisConsumerClientLog
         Message = "Redis consumer of group {GroupId} shut down before its in-flight handlers finished; their unsettled entries stay pending for another consumer to claim"
     )]
     internal static partial void RedisShutdownDrainIncomplete(this ILogger logger, Exception exception, string groupId);
+
+    [LoggerMessage(
+        EventId = 3025,
+        EventName = "RedisShutdownCloseIncomplete",
+        Level = LogLevel.Warning,
+        Message = "Redis did not release the consumer name of group {GroupId} within the shutdown timeout; the release continues in the background, and otherwise the name expires on its own"
+    )]
+    internal static partial void RedisShutdownCloseIncomplete(this ILogger logger, string groupId);
+
+    [LoggerMessage(
+        EventId = 3026,
+        EventName = "RedisShutdownCloseFailed",
+        Level = LogLevel.Warning,
+        Message = "Redis consumer of group {GroupId} failed to close after shutdown stopped waiting for it"
+    )]
+    internal static partial void RedisShutdownCloseFailed(this ILogger logger, Exception exception, string groupId);
 
     [LoggerMessage(
         EventId = 3009,

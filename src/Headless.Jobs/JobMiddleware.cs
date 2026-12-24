@@ -5,14 +5,17 @@ namespace Headless.Jobs;
 /// <summary>Ordering constants for Jobs middleware. Lower values run first.</summary>
 public static class JobMiddlewarePriority
 {
-    /// <summary>Runs before the default middleware position.</summary>
+    /// <summary>
+    /// Runs before the default middleware position. The framework culture propagation and restoration middlewares
+    /// register here.
+    /// </summary>
     public const int Early = -1000;
 
     /// <summary>
-    /// Position of the framework tenancy middleware. Ties with <see cref="Early"/>: no framework middleware registers
-    /// at <see cref="Early"/> today, so a tie is possible only with consumer-declared middleware and resolves
-    /// deterministically by ordinal middleware identity (<c>{assembly}:{fully-qualified-type}</c>). Relative order
-    /// against consumer <see cref="Early"/> middleware is not contractual.
+    /// Position of the framework tenancy middleware. Ties with <see cref="Early"/> (where the framework culture
+    /// middleware registers), and any tie resolves deterministically by ordinal middleware identity
+    /// (<c>{assembly}:{fully-qualified-type}</c>). Relative order against consumer <see cref="Early"/> middleware is
+    /// not contractual.
     /// </summary>
     public const int Tenancy = -1000;
 

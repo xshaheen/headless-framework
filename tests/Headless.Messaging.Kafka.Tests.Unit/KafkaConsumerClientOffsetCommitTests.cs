@@ -577,8 +577,12 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
         await cts.CancelAsync();
         await listening.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
-        // when
+        var consumerDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.When(c => c.Dispose()).Do(_ => consumerDisposed.TrySetResult());
+
+        // when: the drain spends the whole budget, so the close finishes in the background
         await client.ShutdownAsync(TimeSpan.FromMilliseconds(50), AbortToken);
+        await consumerDisposed.Task.Bounded();
         releaseHandler.TrySetResult();
         await handlerCommitted.Task.WaitAsync(TimeSpan.FromSeconds(2), AbortToken);
 
@@ -586,6 +590,88 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
         consumer.Received(1).Close();
         consumer.DidNotReceive().StoreOffset(Arg.Any<TopicPartitionOffset>());
         logs.Should().Contain(x => x.Reason!.Contains("draining in-flight Kafka handlers", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task should_return_within_the_timeout_and_close_in_the_background_when_leaving_the_group_blocks()
+    {
+        // given: a Close that waits for a rebalance, as librdkafka's does with cooperative-sticky assignment
+        using var rebalanceSettled = new ManualResetEventSlim();
+        var consumerDisposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        consumer.When(c => c.Close()).Do(_ => rebalanceSettled.Wait(AbortToken));
+        consumer.When(c => c.Dispose()).Do(_ => consumerDisposed.TrySetResult());
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient(consumer, concurrency: 1);
+        client.AttachCallbacks((_, _) => Task.CompletedTask, logs.Enqueue);
+        client.Connect();
+
+        // when: shut down off the test's thread, because an unbounded Close blocks its caller
+        var shutdown = Task.Run(
+            () => client.ShutdownAsync(TimeSpan.FromMilliseconds(50), AbortToken).AsTask(),
+            AbortToken
+        );
+
+        // then
+        try
+        {
+            await shutdown.Bounded();
+            logs.Should().ContainSingle(x => x.Reason!.Contains("did not leave its group", StringComparison.Ordinal));
+            consumer.DidNotReceive().Dispose();
+        }
+        finally
+        {
+            rebalanceSettled.Set();
+        }
+
+        await consumerDisposed.Task.Bounded();
+    }
+
+    [Fact]
+    public async Task should_report_a_close_that_fails_after_the_shutdown_stopped_waiting()
+    {
+        // given
+        using var brokerAnswered = new ManualResetEventSlim();
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        consumer
+            .When(c => c.Dispose())
+            .Do(_ =>
+            {
+                brokerAnswered.Wait(AbortToken);
+                throw new InvalidOperationException("the broker's own failure");
+            });
+        var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(consumer, concurrency: 1);
+        client.AttachCallbacks(
+            (_, _) => Task.CompletedTask,
+            log =>
+            {
+                if (log.Reason!.Contains("after shutdown stopped waiting", StringComparison.Ordinal))
+                {
+                    reported.TrySetResult(log.Reason);
+                }
+            }
+        );
+        client.Connect();
+
+        // when: no time is left for the close, which then fails in the background
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+        brokerAnswered.Set();
+
+        // then
+        (await reported.Task.Bounded()).Should().Contain("the broker's own failure");
+    }
+
+    [Fact]
+    public async Task should_not_report_an_incomplete_close_when_the_client_never_connected()
+    {
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient(Substitute.For<IConsumer<string, byte[]>>(), concurrency: 1);
+        client.AttachCallbacks((_, _) => Task.CompletedTask, logs.Enqueue);
+
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+
+        logs.Should().BeEmpty();
     }
 
     [Fact]

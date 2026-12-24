@@ -923,6 +923,10 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 $"Job scheduling middleware did not invoke the terminal delegate for {entity.Function}"
             );
         }
+
+        // Re-validate final root tags after the pipeline completes so application schedule middleware running after
+        // Early cannot persist invalid or oversized culture values.
+        JobCultureValidation.ValidateFinalTags(entity);
     }
 
     private sealed class EmptyServiceProvider : IServiceProvider
@@ -1723,7 +1727,7 @@ internal partial class JobsManager<TTimeJob, TCronJob>(
                 node.UICulture,
                 captureAmbient: false
             );
-            node.Culture = culture ?? rootCulture;
+            node.Culture = culture ?? (node.IsSystemJob ? null : rootCulture);
             node.UICulture = uiCulture;
             return;
         }
