@@ -38,7 +38,6 @@ internal static class TimeJobEditGuard
         nameof(TimeJobEntity.AttemptStartedAt),
         nameof(TimeJobEntity.SelectedDecisionPath),
         nameof(TimeJobEntity.WaitArmedAt),
-        nameof(TimeJobEntity.AuthoredExecutionTime),
     ];
 
     /// <summary>
@@ -136,7 +135,7 @@ internal static class TimeJobEditGuard
 
     internal static InvalidOperationException WorkflowMetadataCallerSuppliedRefused() =>
         new(
-            "Callers cannot supply StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
+            "Callers cannot supply AuthoredExecutionTime, StepName, ResultName, ResultVersion, DecisionPath, DeclaredDecisionPaths, SelectedDecisionPath, SignalName, SignalVersion, SignalOccurrence, WaitTimeoutTicks, WaitArmedAt, or RunCondition.OnDecision on ordinary job writes; enqueue a JobWorkflow through IJobScheduler."
         );
 
     internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
