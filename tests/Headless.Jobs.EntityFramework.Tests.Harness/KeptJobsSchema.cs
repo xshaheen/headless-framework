@@ -72,7 +72,8 @@ public sealed class KeptJobsSchema
         }
 
         await _reset.ResetAsync(connection, cancellationToken);
-        // Emptying tables that reference each other switches their constraints off and on again, which is a change too.
+        // The reset is a change too: PostgreSQL gives a truncated table new files, and SQL Server switches the constraints
+        // of tables that reference each other off and on again.
         _catalogVersion = await _ReadCatalogVersionAsync(connection, _reset.Engine, cancellationToken);
 
         return true;
@@ -83,7 +84,13 @@ public sealed class KeptJobsSchema
     {
         await using var connection = fixture.CreateConnection();
         await connection.OpenAsync(cancellationToken);
-        _reset = await DatabaseReset.CreateAsync(connection, cancellationToken: cancellationToken);
+        // Deleted rows leave their pages in a PostgreSQL table until a vacuum. The planner counts those pages, so a test
+        // that checks an index choice would depend on the tests before it. A truncated table is as small as a new one.
+        _reset = await DatabaseReset.CreateAsync(
+            connection,
+            new DatabaseResetOptions { PostgreSqlStrategy = PostgreSqlResetStrategy.DirtyTruncate },
+            cancellationToken
+        );
         _catalogVersion = await _ReadCatalogVersionAsync(connection, _reset.Engine, cancellationToken);
     }
 

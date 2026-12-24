@@ -17,6 +17,14 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
 {
     private static readonly XNamespace _ShowPlanNs = "http://schemas.microsoft.com/sqlserver/2004/07/showplan";
 
+    // The fixture keeps its tables between tests and deletes their rows, which leaves emptied pages behind for a while.
+    // The optimizer counts pages, so each plan here is checked on rebuilt tables.
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        await Fixture.ResetDatabaseAsync(AbortToken);
+    }
+
     [Fact]
     public async Task direct_and_fallback_claims_seek_without_scanning_time_jobs()
     {
