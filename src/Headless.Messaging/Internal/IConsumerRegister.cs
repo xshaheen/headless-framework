@@ -55,8 +55,9 @@ internal sealed partial class ConsumerRegister(
 
     private readonly TimeProvider _timeProvider = serviceProvider.GetRequiredService<TimeProvider>();
 
-    // Admission retries wait for a store to come back in real time, which an app clock that a test host fakes and never
-    // advances would never allow, so they run on the back-off clock rather than the registered TimeProvider.
+    // Admission retries wait for a store to come back in real time, and shutdown budgets bound real I/O. An app clock
+    // that a test host fakes and never advances would never end either, so both run on the back-off clock rather than
+    // the registered TimeProvider.
     private readonly TimeProvider _backoffClock = BackoffClock.Resolve(serviceProvider);
 
     private readonly MessagingTelemetry _telemetry = serviceProvider.GetService<MessagingTelemetry>()
@@ -666,7 +667,7 @@ internal sealed partial class ConsumerRegister(
 
     private async Task _DisposeCoreAsync(TimeSpan timeout)
     {
-        var shutdownStarted = _timeProvider.GetTimestamp();
+        var shutdownStarted = _backoffClock.GetTimestamp();
 
         if (
             !await _restartGate
@@ -775,7 +776,7 @@ internal sealed partial class ConsumerRegister(
     public async Task<bool> PulseAsync(bool removeCircuitState = true, TimeSpan? waitTimeout = null)
     {
         var shutdownTimeout = waitTimeout ?? _RestartShutdownTimeout;
-        var shutdownStarted = _timeProvider.GetTimestamp();
+        var shutdownStarted = _backoffClock.GetTimestamp();
         var handles = _subscriptionHandles.Values.ToArray();
 
         if (!await _RetireHandlesAsync(handles, shutdownTimeout, shutdownStarted).ConfigureAwait(false))
@@ -811,7 +812,7 @@ internal sealed partial class ConsumerRegister(
             return true;
         }
 
-        var shutdownStarted = started ?? _timeProvider.GetTimestamp();
+        var shutdownStarted = started ?? _backoffClock.GetTimestamp();
 
         // Signal every subscription concurrently so one slow cancellation callback cannot delay the others.
         var cancellationTask = Task.WhenAll(handles.Select(handle => handle.CancelAsync().AsTask()));
@@ -878,7 +879,7 @@ internal sealed partial class ConsumerRegister(
 
     private TimeSpan _GetRemainingTimeout(long started, TimeSpan timeout)
     {
-        var remaining = timeout - _timeProvider.GetElapsedTime(started);
+        var remaining = timeout - _backoffClock.GetElapsedTime(started);
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
@@ -899,7 +900,7 @@ internal sealed partial class ConsumerRegister(
 
         try
         {
-            await task.WaitAsync(remaining, _timeProvider, CancellationToken.None).ConfigureAwait(false);
+            await task.WaitAsync(remaining, _backoffClock, CancellationToken.None).ConfigureAwait(false);
             return true;
         }
         catch (TimeoutException)

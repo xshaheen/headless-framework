@@ -22,7 +22,11 @@ public sealed class TestThreadSafeMessageSender : IMessageSender
         return Task.FromResult(OperateResult.Success);
     }
 
-    public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices)
+    public Task<OperateResult> SendAsync(
+        MediumMessage message,
+        IServiceProvider dispatchServices,
+        CancellationToken stoppingToken
+    )
     {
         return SendAsync(message);
     }
@@ -30,7 +34,8 @@ public sealed class TestThreadSafeMessageSender : IMessageSender
     Task<OperateResult> IMessageSender.SendRetryAsync(
         MediumMessage message,
         IServiceProvider dispatchServices,
-        RetryExecutionState executionState
+        RetryExecutionState executionState,
+        CancellationToken stoppingToken
     )
     {
         return SendAsync(message);

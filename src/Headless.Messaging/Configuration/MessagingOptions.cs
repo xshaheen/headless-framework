@@ -31,8 +31,8 @@ public sealed class MessagingOptions
     /// <summary>
     /// The DI key of the <see cref="TimeProvider"/> that messaging's failure waits run on: the in-process retries of a
     /// failed inbox admission, the in-memory transport's redelivery delay, the timeout around each lease renewal, the
-    /// wait of a committed publish for room in a full publish channel, and the transport publish timeout
-    /// (<see cref="TransportPublishTimeout"/>).
+    /// wait of a committed publish for room in a full publish channel, the transport publish timeout
+    /// (<see cref="TransportPublishTimeout"/>), and every wait <see cref="ShutdownTimeout"/> bounds.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -266,6 +266,8 @@ public sealed class MessagingOptions
     /// in-flight handlers to observe cancellation. Default is 30 seconds.
     /// </summary>
     /// <remarks>
+    /// The deadline runs on the clock registered under <see cref="BackoffClockServiceKey"/>, so it passes in real time
+    /// even when the host's app <see cref="TimeProvider"/> is a fake that never advances.
     /// One monotonic deadline first closes broker and retry pickup, then drains locally accepted work,
     /// concurrent consumer-client disposal, provider-specific in-flight handlers, and dispatcher loops.
     /// When the deadline expires, remaining cleanup continues fault-observed in the background so host

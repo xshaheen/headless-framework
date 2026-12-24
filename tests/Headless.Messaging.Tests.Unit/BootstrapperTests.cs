@@ -212,7 +212,8 @@ public sealed class BootstrapperTests : TestBase
         await using var provider = _CreateProvider(
             beforeMessaging: processor,
             configureOptions: options => options.ShutdownTimeout = TimeSpan.FromSeconds(2),
-            extraSetup: services => services.AddSingleton<TimeProvider>(timeProvider)
+            extraSetup: services =>
+                services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, timeProvider)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
 
@@ -247,7 +248,8 @@ public sealed class BootstrapperTests : TestBase
             beforeMessaging: later,
             afterMessaging: first,
             configureOptions: options => options.ShutdownTimeout = TimeSpan.FromSeconds(2),
-            extraSetup: services => services.AddSingleton<TimeProvider>(timeProvider)
+            extraSetup: services =>
+                services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, timeProvider)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
         await bootstrapper.BootstrapAsync(AbortToken);
@@ -284,7 +286,8 @@ public sealed class BootstrapperTests : TestBase
             beforeMessaging: builtIn,
             afterMessaging: thirdParty,
             configureOptions: options => options.ShutdownTimeout = TimeSpan.FromSeconds(2),
-            extraSetup: services => services.AddSingleton<TimeProvider>(timeProvider)
+            extraSetup: services =>
+                services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, timeProvider)
         );
         var bootstrapper = provider.GetRequiredService<IBootstrapper>();
         await bootstrapper.BootstrapAsync(AbortToken);

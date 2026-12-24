@@ -28,6 +28,9 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
     private readonly byte _groupConcurrent;
     private readonly IConnectionChannelPool _connectionChannelPool;
     private readonly IServiceProvider _serviceProvider;
+
+    // The shutdown drain waits out handlers that stopped answering, so it runs on the messaging back-off clock: real
+    // time unless a test host registers a clock it steps.
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly string _exchangeName;
@@ -89,7 +92,12 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         _groupConcurrent = groupConcurrent;
         _connectionChannelPool = connectionChannelPool;
         _serviceProvider = serviceProvider;
-        _timeProvider = serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+        _timeProvider =
+            serviceProvider is IKeyedServiceProvider keyed
+            && keyed.GetKeyedService(typeof(TimeProvider), MessagingOptions.BackoffClockServiceKey)
+                is TimeProvider clock
+                ? clock
+                : TimeProvider.System;
         _logger = serviceProvider.GetService<ILogger<RabbitMqConsumerClient>>()
             ?? NullLogger<RabbitMqConsumerClient>.Instance;
         _envelopeGate = serviceProvider.GetService<TransportEnvelopeGate>() ?? TransportEnvelopeGate.Strict;

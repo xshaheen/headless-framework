@@ -400,9 +400,9 @@ internal sealed class ConsumerBatcher
             _Start(starts);
         }
 
-        // The deadline's timer is armed here and disposed when the stop ends, so a stopped host leaves no wait on its
-        // clock. It cancels the batches' token off the timer's thread, so no executor continuation runs on it.
-        using var deadlineTimer = timeout > TimeSpan.Zero ? new CancellationTokenSource(timeout, _clock) : null;
+        // The deadline's timer is armed here and disposed when the stop ends, so a stopped host leaves no wait on the
+        // back-off clock. It cancels the batches' token off the timer's thread, so no executor continuation runs on it.
+        using var deadlineTimer = timeout > TimeSpan.Zero ? new CancellationTokenSource(timeout, _backoffClock) : null;
         if (deadlineTimer is null)
         {
             await _abort.CancelAsync().ConfigureAwait(false);

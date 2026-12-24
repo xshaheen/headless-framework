@@ -107,7 +107,7 @@ public sealed class DispatcherTests : TestBase
 
         if (isPublished)
         {
-            await sender.ReceivedWithAnyArgs(1).SendRetryAsync(default!, default!, default!);
+            await sender.ReceivedWithAnyArgs(1).SendRetryAsync(default!, default!, default!, AbortToken);
             await releaser.DidNotReceiveWithAnyArgs().ReleasePublishedLeaseAsync(default, AbortToken);
         }
         else
@@ -202,6 +202,7 @@ public sealed class DispatcherTests : TestBase
     public async Task shutdown_releases_queued_retry_but_not_running_retry()
     {
         var timeProvider = new FakeTimeProvider();
+        await using var clocks = _BackoffClockServices(timeProvider);
         var runningEntered = _Tcs();
         var releaseRunning = _Tcs();
         var leaseReleased = _Tcs<MessageLeaseIdentity>();
@@ -230,7 +231,8 @@ public sealed class DispatcherTests : TestBase
                 o.EnablePublishParallelSend = true;
                 o.PublishBatchSize = 1;
                 o.ShutdownTimeout = TimeSpan.FromSeconds(2);
-            }
+            },
+            serviceProvider: clocks
         );
         var running = _CreateRetryMessage();
         var queued = _CreateRetryMessage();
@@ -275,6 +277,7 @@ public sealed class DispatcherTests : TestBase
     public async Task shutdown_deadline_includes_abandoned_retry_release()
     {
         var timeProvider = new FakeTimeProvider();
+        await using var clocks = _BackoffClockServices(timeProvider);
         var releaseStarted = _Tcs();
         var releaseBlocked = _Tcs();
         var runningEntered = _Tcs();
@@ -305,7 +308,8 @@ public sealed class DispatcherTests : TestBase
                 o.EnablePublishParallelSend = true;
                 o.PublishBatchSize = 1;
                 o.ShutdownTimeout = TimeSpan.FromSeconds(2);
-            }
+            },
+            serviceProvider: clocks
         );
         var retryDispatcher = (IRetryDispatcher)dispatcher;
 
@@ -419,7 +423,7 @@ public sealed class DispatcherTests : TestBase
         var fastDone = _Tcs();
         var sender = Substitute.For<IMessageSender>();
         sender
-            .SendAsync(default!, default!)
+            .SendAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
                 if (call.Arg<MediumMessage>().StorageId == slowId)
@@ -458,7 +462,7 @@ public sealed class DispatcherTests : TestBase
         var release = _Tcs<OperateResult>();
         var sender = Substitute.For<IMessageSender>();
         sender
-            .SendAsync(default!, default!)
+            .SendAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(_ =>
             {
                 entered.TrySetResult();
@@ -1258,6 +1262,7 @@ public sealed class DispatcherTests : TestBase
         var flushStarted = _Tcs();
         var releaseFlush = _Tcs();
         var timeProvider = new FakeTimeProvider();
+        await using var clocks = _BackoffClockServices(timeProvider);
         _storage
             .ChangePublishStateToDelayedAsync(default!, AbortToken)
             .ReturnsForAnyArgs(_ =>
@@ -1265,7 +1270,10 @@ public sealed class DispatcherTests : TestBase
                 flushStarted.TrySetResult();
                 return new ValueTask(releaseFlush.Task);
             });
-        await using var dispatcher = await _CreateStartedDispatcherAsync(timeProvider: timeProvider);
+        await using var dispatcher = await _CreateStartedDispatcherAsync(
+            timeProvider: timeProvider,
+            serviceProvider: clocks
+        );
         await dispatcher.EnqueueToScheduler(
             _CreateTestMessage(_StorageGuid(1)),
             timeProvider.GetUtcNow().AddSeconds(50),
@@ -1301,7 +1309,8 @@ public sealed class DispatcherTests : TestBase
     {
         _logger.IsEnabled(LogLevel.Error).Returns(true);
         var timeProvider = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
-        var (dispatcher, release) = await _StartBlockedExecutionAsync(timeProvider: timeProvider);
+        await using var clocks = _BackoffClockServices(timeProvider);
+        var (dispatcher, release) = await _StartBlockedExecutionAsync(serviceProvider: clocks);
         await using (dispatcher)
         {
             var firstDispose = dispatcher.DisposeAsync(TimeSpan.FromSeconds(2), AbortToken).AsTask();
@@ -1483,7 +1492,7 @@ public sealed class DispatcherTests : TestBase
     }
 
     private async Task<(Dispatcher Dispatcher, TaskCompletionSource Release)> _StartBlockedExecutionAsync(
-        TimeProvider? timeProvider = null,
+        IServiceProvider? serviceProvider = null,
         CancellationToken? stoppingToken = null
     )
     {
@@ -1498,7 +1507,7 @@ public sealed class DispatcherTests : TestBase
                 return OperateResult.Success;
             });
         var dispatcher = await _CreateStartedDispatcherAsync(
-                timeProvider: timeProvider,
+                serviceProvider: serviceProvider,
                 configure: o =>
                 {
                     o.EnableSubscriberParallelExecute = true;
@@ -1527,7 +1536,7 @@ public sealed class DispatcherTests : TestBase
     private static void _StubRetrySend(IMessageSender sender, Action<RetryExecutionState> onRetry)
     {
         sender
-            .SendRetryAsync(default!, default!, default!)
+            .SendRetryAsync(default!, default!, default!, AbortToken)
             .ReturnsForAnyArgs(call =>
             {
                 onRetry(call.Arg<RetryExecutionState>());
@@ -1538,7 +1547,7 @@ public sealed class DispatcherTests : TestBase
     private static void _StubRetrySend(IMessageSender sender, Func<RetryExecutionState, Task<OperateResult>> handler)
     {
         sender
-            .SendRetryAsync(default!, default!, default!)
+            .SendRetryAsync(default!, default!, default!, AbortToken)
             .ReturnsForAnyArgs(call => handler(call.Arg<RetryExecutionState>()));
     }
 
@@ -2178,7 +2187,7 @@ public sealed class DispatcherTests : TestBase
 
         var sender = Substitute.For<IMessageSender>();
         sender
-            .SendAsync(default!, default!)
+            .SendAsync(default!, default!, AbortToken)
             .ReturnsForAnyArgs(async call =>
             {
                 var id = call.Arg<MediumMessage>().StorageId;
@@ -2255,13 +2264,17 @@ public sealed class DispatcherTests : TestBase
             return await Sent.SendAsync(message).ConfigureAwait(false);
         }
 
-        public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices) =>
-            SendAsync(message);
+        public Task<OperateResult> SendAsync(
+            MediumMessage message,
+            IServiceProvider dispatchServices,
+            CancellationToken stoppingToken
+        ) => SendAsync(message);
 
         public Task<OperateResult> SendRetryAsync(
             MediumMessage message,
             IServiceProvider dispatchServices,
-            RetryExecutionState executionState
+            RetryExecutionState executionState,
+            CancellationToken stoppingToken
         ) => SendAsync(message);
 
         internal void Release() => _gate.TrySetResult();
@@ -2280,13 +2293,17 @@ public sealed class DispatcherTests : TestBase
             return Task.FromResult(OperateResult.Success);
         }
 
-        public Task<OperateResult> SendAsync(MediumMessage message, IServiceProvider dispatchServices) =>
-            SendAsync(message);
+        public Task<OperateResult> SendAsync(
+            MediumMessage message,
+            IServiceProvider dispatchServices,
+            CancellationToken stoppingToken
+        ) => SendAsync(message);
 
         public Task<OperateResult> SendRetryAsync(
             MediumMessage message,
             IServiceProvider dispatchServices,
-            RetryExecutionState executionState
+            RetryExecutionState executionState,
+            CancellationToken stoppingToken
         ) => SendAsync(message);
 
         internal void Release() => _release.Set();

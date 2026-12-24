@@ -210,7 +210,9 @@ consumed.Should().NotBeNull();
 
 ### Step through failure waits
 
-Messaging runs the waits that ride out an unresponsive store or broker on a back-off clock, registered apart from the app clock under `MessagingOptions.BackoffClockServiceKey`. `AddHeadlessMessaging` registers `TimeProvider.System` there, so these waits keep real time when the app registers a `FakeTimeProvider`. They are the in-process inbox admission retries, the in-memory transport's redelivery delay and shutdown drain, the timeout around each lease renewal, the 100 ms wait of a committed publish for room in a full publish channel, `TransportPublishTimeout` (on durable, Direct, and reply sends), `RetryPolicy.OnTerminalTimeout`, and `SubscriptionEstablishedTimeout`.
+Messaging runs the waits that ride out an unresponsive store or broker on a back-off clock, registered apart from the app clock under `MessagingOptions.BackoffClockServiceKey`. `AddHeadlessMessaging` registers `TimeProvider.System` there, so these waits keep real time when the app registers a `FakeTimeProvider`. They are the in-process inbox admission retries, the in-memory transport's redelivery delay and shutdown drain, the timeout around each lease renewal, the 100 ms wait of a committed publish for room in a full publish channel, `TransportPublishTimeout` (on durable, Direct, and reply sends), `RetryPolicy.OnTerminalTimeout`, `SubscriptionEstablishedTimeout`, and every wait `ShutdownTimeout` bounds, including the RabbitMQ handler drain.
+
+A host whose app clock is a fake that nobody advances therefore still stops and disposes within `ShutdownTimeout`. The waits between in-process publish retries do run on the app clock, and stopping or disposing the host ends them.
 
 To step through them without sleeping, register your own clock under that key, before or after `AddHeadlessMessaging`, and advance it:
 

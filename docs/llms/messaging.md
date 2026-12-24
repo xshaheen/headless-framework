@@ -377,13 +377,13 @@ Set these on `setup.Options` inside `AddHeadlessMessaging`. Topic files own the 
 | `ConsumerPollTimeout` | 1 s | Listening timeout of every consumer client (at most 30 s). A wait bound on Kafka and in-memory, the idle sleep on Redis and SQS, ignored on RabbitMQ and Azure Service Bus. |
 | `TransportPublishTimeout` | 10 s | A send the transport does not confirm in this time fails its attempt with `TimeoutException`. It also bounds a send's confirm wait during shutdown, which does not cancel a send already handed to the transport. |
 | `CommandTimeout` | 30 s | Timeout of each storage command. |
-| `ShutdownTimeout` | 30 s | One end-to-end shutdown bound (at most 5 minutes). Give the host or orchestrator a longer termination grace. |
+| `ShutdownTimeout` | 30 s | One end-to-end shutdown bound (at most 5 minutes), measured in real time on the back-off clock. Give the host or orchestrator a longer termination grace. |
 | `SubscriptionEstablishedTimeout` | 30 s | Bound on each `IOnSubscriptionEstablished` call (at most 5 minutes). |
 | `UseStorageLock` | `false` | Serializes retry pickup across replicas through the messaging lock. `UseDistributedLock(...)` sets it. See [Distributed Lock Integration](messaging/retries.md#distributed-lock-integration). |
 | `DeadNodeReconcileInterval` | `null` (half the coordination `DeadRetentionWindow`) | Cadence of dead-owner recovery. See [Dead-owner recovery](messaging/retries.md#dead-owner-recovery). |
 | `MaxPoisonEnvelopeBytes` | 1 MiB | Cap on a stored poison envelope. |
 | `JsonSerializerOptions` | storage JSON options | Serializer settings of the default `IMessageSerializer`. See [How a raw delivery is completed](messaging/foreign-producers.md#how-a-raw-delivery-is-completed). |
-| `BackoffClockServiceKey` (constant) | `TimeProvider.System` registered under it | Clock of the failure waits. Production hosts leave it alone; see [Test harness](messaging/test-harness.md#headlessmessagingtesting). |
+| `BackoffClockServiceKey` (constant) | `TimeProvider.System` registered under it | Clock of the failure waits and the shutdown bound. Production hosts leave it alone; see [Test harness](messaging/test-harness.md#headlessmessagingtesting). |
 
 **Set a distinct `Version` per service that shares a lock store.** The retry-pickup locks are named from `Version`, so two services that point at one lock store (one Redis, for example) with the same `Version` contend for the same lock resources and starve each other's retry pickup. The default `v1` is safe only for one service per lock store. See [Lock names and isolation](messaging/retries.md#lock-names-and-isolation).
 

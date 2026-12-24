@@ -125,6 +125,23 @@ internal sealed class Dispatcher
     private CancellationTokenSource TasksCts =>
         _tasksCts ?? throw new InvalidOperationException("Dispatcher is not started.");
 
+    // Ends a publish waiting for its next in-process retry when the dispatcher stops. A send started from a caller's own
+    // thread can read it before the dispatcher starts or after its shutdown disposed the source.
+    private CancellationToken RunToken
+    {
+        get
+        {
+            try
+            {
+                return _tasksCts?.Token ?? CancellationToken.None;
+            }
+            catch (ObjectDisposedException)
+            {
+                return _DispatcherStoppedToken;
+            }
+        }
+    }
+
     private Channel<PublishedDispatchWork> PublishedChannel
     {
         get => field ?? throw new InvalidOperationException("Published channel is not initialized.");
@@ -160,8 +177,8 @@ internal sealed class Dispatcher
         _scopeFactory = scopeFactory;
         _hostApplicationLifetime = hostApplicationLifetime;
         _methodMatcherCache = methodMatcherCache;
-        // The bound on a lease call waits out a store that stopped answering, and the committed capacity wait a sender
-        // that fell behind, so both run apart from the app clock.
+        // The bound on a lease call waits out a store that stopped answering, the committed capacity wait a sender that
+        // fell behind, and the shutdown budget work that does not finish, so all of them run apart from the app clock.
         _backoffClock = serviceProvider is null ? TimeProvider.System : BackoffClock.Resolve(serviceProvider);
         _circuitBreaker = serviceProvider?.GetService<ICircuitBreakerStateManager>();
         _batchExecutor = serviceProvider?.GetService<IConsumeBatchExecutor>();
@@ -750,7 +767,7 @@ internal sealed class Dispatcher
 
         try
         {
-            await shutdownTask.WaitAsync(timeout, _timeProvider, CancellationToken.None).ConfigureAwait(false);
+            await shutdownTask.WaitAsync(timeout, _backoffClock, CancellationToken.None).ConfigureAwait(false);
         }
         catch (TimeoutException ex)
         {
@@ -1174,7 +1191,9 @@ internal sealed class Dispatcher
         try
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
-            var result = await _sender.SendAsync(message, dispatchScope.ServiceProvider).ConfigureAwait(false);
+            var result = await _sender
+                .SendAsync(message, dispatchScope.ServiceProvider, RunToken)
+                .ConfigureAwait(false);
             if (!result.Succeeded && !_IsDeliverByDrop(result))
             {
                 _logger.DelayedMessageSendFailed(message.StorageId);
@@ -1287,9 +1306,9 @@ internal sealed class Dispatcher
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = executionState is null
-                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider).ConfigureAwait(false)
+                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, RunToken).ConfigureAwait(false)
                 : await _sender
-                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState)
+                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, RunToken)
                     .ConfigureAwait(false);
             if (!result.Succeeded && !_IsDeliverByDrop(result))
             {
@@ -1315,9 +1334,9 @@ internal sealed class Dispatcher
         {
             await using var dispatchScope = _scopeFactory.CreateAsyncScope();
             var result = executionState is null
-                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider).ConfigureAwait(false)
+                ? await _sender.SendAsync(message, dispatchScope.ServiceProvider, RunToken).ConfigureAwait(false)
                 : await _sender
-                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState)
+                    .SendRetryAsync(message, dispatchScope.ServiceProvider, executionState, RunToken)
                     .ConfigureAwait(false);
             if (!result.Succeeded && !_IsDeliverByDrop(result))
             {
@@ -1852,7 +1871,7 @@ internal sealed class Dispatcher
     {
         using var drainCts =
             timeout > TimeSpan.Zero
-                ? new CancellationTokenSource(timeout, _timeProvider)
+                ? new CancellationTokenSource(timeout, _backoffClock)
                 : new CancellationTokenSource();
         if (timeout <= TimeSpan.Zero)
         {

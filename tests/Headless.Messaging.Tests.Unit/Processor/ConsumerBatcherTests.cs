@@ -796,7 +796,7 @@ public sealed class ConsumerBatcherTests : TestBase
             _ReleaseAsync,
             _Policy,
             _clock,
-            TimeProvider.System,
+            _clock,
             _circuitBreaker,
             NullLogger.Instance
         );

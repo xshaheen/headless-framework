@@ -530,7 +530,7 @@ public sealed class ConsumerRegisterTests : TestBase
     {
         var fakeTime = new TimerSignalingFakeTimeProvider(DateTimeOffset.UnixEpoch);
         await using var provider = _CreateProvider(configureServices: services =>
-            services.AddSingleton<TimeProvider>(fakeTime)
+            services.AddKeyedSingleton<TimeProvider>(MessagingOptions.BackoffClockServiceKey, fakeTime)
         );
         var register = (ConsumerRegister)provider.GetRequiredService<IConsumerRegister>();
 
