@@ -50,8 +50,14 @@ internal static class JobsSubtreeLeaseWalk
         var table = JobsLeaseRows.TimeJobs<TTimeJob>(context);
         var columns = JobsLeaseGrant.Columns<TTimeJob>(context);
         var indexes = JobsRowSet.For<TTimeJob>(context);
-        var jobsByParent = _Seeking<TTimeJob>(context, columns.Table, indexes.Index(nameof(TimeJobEntity.ParentId)));
-        var jobsById = _Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
+        // Discovery runs after the roots' leases are granted, so a read that waits for rows of another tree spends those
+        // leases while it waits.
+        var jobsByParent = JobsSqlDialects.Seeking<TTimeJob>(
+            context,
+            columns.Table,
+            indexes.Index(nameof(TimeJobEntity.ParentId))
+        );
+        var jobsById = JobsSqlDialects.Seeking<TTimeJob>(context, columns.Table, indexes.KeyIndex);
         var claimedByRoot = new Dictionary<Guid, Dictionary<Guid, long>>(roots.Count);
         var rootGenerations = new Dictionary<Guid, long>(roots.Count);
 
@@ -187,25 +193,6 @@ internal static class JobsSubtreeLeaseWalk
         }
 
         return claimedByRoot;
-    }
-
-    /// <summary>
-    /// The jobs table, pinned on SQL Server to a seek on <paramref name="index"/>. Discovery runs after the roots' leases
-    /// are granted, so a read that waits for rows of another tree spends those leases while it waits.
-    /// </summary>
-    private static IQueryable<TTimeJob> _Seeking<TTimeJob>(DbContext context, string table, string? index)
-        where TTimeJob : TimeJobEntity<TTimeJob>, new()
-    {
-        var jobs = context.Set<TTimeJob>();
-
-        if (index is null || JobsSqlDialects.UsesReturning(context))
-        {
-            return jobs.AsNoTracking();
-        }
-
-        var sql = $"SELECT * FROM {table} {JobsSqlDialects.SqlServerSeekHint(index)}";
-
-        return jobs.FromSqlRaw(sql).AsNoTracking();
     }
 
     /// <summary>

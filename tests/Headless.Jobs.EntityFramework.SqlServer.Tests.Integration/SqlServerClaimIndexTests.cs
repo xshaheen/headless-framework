@@ -427,6 +427,55 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
         var peek = await host.Persistence.GetNextWorkflowDeadlineAsync(ct);
         peek.NextWakeUtc.Should().Be(deadline.UtcDateTime);
 
+        var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
+            "%SELECT TOP (1) @readyDue = %@backedOffDue%",
+            ct
+        );
+
+        // The due and the backed-off statement each look a workflow up.
+        await _AssertPlanForcesWorkflowSeeksAsync(host, plan, expectedCount: 2, "deadline read", ct);
+    }
+
+    /// <summary>
+    /// Reading a workflow counts its steps by status, and the optimizer likes to answer that from the index on the status.
+    /// A status write locks the job row and then that index's entry, so a count that reads them the other way round
+    /// deadlocks with it. The check is that both counts leave the optimizer no choice, not which plan it chose.
+    /// </summary>
+    [Fact]
+    public async Task workflow_status_counts_are_pinned_to_the_workflow_index()
+    {
+        var ct = AbortToken;
+        await using var host = await Fixture.StartHostAsync(
+            "claim-index-counts",
+            configureJobs: static jobs => jobs.AddModule<CompensationTestModule>(),
+            runBackgroundServices: false,
+            cancellationToken: ct
+        );
+        var workflow = JobWorkflow
+            .Named("counts-plan")
+            .Start(new CompStepArgs(Guid.NewGuid().ToString("N"), "s1", "ok"), new JobOptions { Retries = 0 });
+        var workflowId = await host.Services.GetRequiredService<IJobScheduler>().EnqueueAsync(workflow.Build(), ct);
+
+        var run = await host.Persistence.GetWorkflowAsync(workflowId, ct);
+        run.Should().NotBeNull();
+
+        // Each "_" stands for a delimiter.
+        const string counts = "%_Status_, COUNT(*) AS _Count_%_CompensationForStepId_ ";
+        var stepsPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(counts + "IS NULL%", ct);
+        var undoPlan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(counts + "IS NOT NULL%", ct);
+
+        await _AssertPlanForcesWorkflowSeeksAsync(host, stepsPlan, expectedCount: 1, "step count", ct);
+        await _AssertPlanForcesWorkflowSeeksAsync(host, undoPlan, expectedCount: 1, "undo step count", ct);
+    }
+
+    private static async Task _AssertPlanForcesWorkflowSeeksAsync(
+        StartedJobsHost host,
+        string? plan,
+        int expectedCount,
+        string label,
+        CancellationToken ct
+    )
+    {
         await using var db = await host
             .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
             .CreateDbContextAsync(ct);
@@ -439,11 +488,7 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
             )
             .GetDatabaseName()!;
 
-        var plan = await _ReadLatestCachedPlanForCurrentDatabaseAsync(
-            "%SELECT TOP (1) @readyDue = %@backedOffDue%",
-            ct
-        );
-        plan.Should().NotBeNullOrWhiteSpace("the deadline read must produce a cached SQL Server plan");
+        plan.Should().NotBeNullOrWhiteSpace("the {0} must produce a cached SQL Server plan", label);
         var reads = XDocument
             .Parse(plan!)
             .Descendants(_ShowPlanNs + "IndexScan")
@@ -455,13 +500,24 @@ public sealed class SqlServerClaimIndexTests(SqlServerJobsCoordinationFixture fi
                 )
             )
             .ToArray();
-        reads.Should().HaveCount(2, "the due and the backed-off statement each look a workflow up; plan:\n{0}", plan);
+        reads.Should().HaveCount(expectedCount, "the {0} must look workflows up by index; plan:\n{1}", label, plan);
         reads
             .Should()
             .OnlyContain(
                 x => (bool?)x.Attribute("ForcedIndex") == true && (bool?)x.Attribute("ForceSeek") == true,
-                "both statements must force a seek on {0}; plan:\n{1}",
+                "the {0} must force a seek on {1}; plan:\n{2}",
+                label,
                 workflowIndexName,
+                plan
+            );
+        // A seek on "is not null" is reported as a seek but reads the jobs of every workflow.
+        reads
+            .Descendants(_ShowPlanNs + "SeekKeys")
+            .Should()
+            .OnlyContain(
+                x => x.Elements(_ShowPlanNs + "Prefix").Any(p => (string?)p.Attribute("ScanType") == "EQ"),
+                "the {0} must seek one workflow at a time; plan:\n{1}",
+                label,
                 plan
             );
     }

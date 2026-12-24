@@ -325,6 +325,12 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     return null;
                 }
 
+                // A status write rewrites the (Status, ExecutionTime) index entry after it locks the job row. A count that
+                // reads that index takes the two locks in the opposite order and deadlocks with the write, so the counts
+                // find the members through the WorkflowId index, which no status write touches.
+                var mapping = TimeJobRelationalMapping.Create<TDbContext, TTimeJob>(dbContext);
+                var members = JobsSqlDialects.Seeking<TTimeJob>(dbContext, mapping.Table, mapping.WorkflowIdIndex);
+
                 // Re-verify the workflow revision after the multi-query projection so a concurrent repair or state
                 // transition never yields a mixed-revision summary (e.g., old CompensationFailed with zero failed undos).
                 const int maxSnapshotAttempts = 5;
@@ -343,9 +349,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return null;
                     }
 
-                    var forwardCounts = await dbContext
-                        .Set<TTimeJob>()
-                        .AsNoTracking()
+                    var forwardCounts = await members
                         .Where(x =>
                             x.WorkflowId != null
                             && x.WorkflowId == workflowId
@@ -363,9 +367,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         stepCounts[entry.Status] = entry.Count;
                     }
 
-                    var undoCounts = await dbContext
-                        .Set<TTimeJob>()
-                        .AsNoTracking()
+                    var undoCounts = await members
                         .Where(x =>
                             x.WorkflowId != null && x.WorkflowId == workflowId && x.CompensationForStepId != null
                         )
