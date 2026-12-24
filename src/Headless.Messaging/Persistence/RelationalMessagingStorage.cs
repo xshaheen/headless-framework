@@ -24,4 +24,66 @@ internal sealed class RelationalMessagingStorage(
     public Func<DbConnection> CreateConnection { get; } = Argument.IsNotNull(createConnection);
 
     public int LeaseHolderMaxLength { get; } = Argument.IsPositive(leaseHolderMaxLength);
+
+    /// <summary>
+    /// Runs one read-only statement on its own connection, and runs it again when a transient fault ends it: SQL Server
+    /// without read committed snapshot can choose any read that takes row locks as a deadlock victim.
+    /// </summary>
+    public Task<T> ReadAsync<T>(
+        string operation,
+        string sql,
+        int timeoutSeconds,
+        Action<DbCommand>? bind,
+        Func<DbDataReader, CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
+    {
+        return _ReadAsync(
+            operation,
+            (connection, ct) =>
+                RelationalCommand.ExecuteReaderAsync(
+                    connection,
+                    transaction: null,
+                    sql,
+                    timeoutSeconds,
+                    bind,
+                    read,
+                    ct
+                ),
+            cancellationToken
+        );
+    }
+
+    /// <summary>Runs one <c>COUNT</c> statement the way <see cref="ReadAsync{T}" /> runs a read.</summary>
+    public async Task<long> CountAsync(
+        string operation,
+        string sql,
+        int timeoutSeconds,
+        Action<DbCommand>? bind,
+        CancellationToken cancellationToken
+    )
+    {
+        var count = await _ReadAsync(
+                operation,
+                (connection, ct) =>
+                    RelationalCommand.ExecuteScalarAsync(connection, transaction: null, sql, timeoutSeconds, bind, ct),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+
+        return Convert.ToInt64(count, CultureInfo.InvariantCulture);
+    }
+
+    private Task<T> _ReadAsync<T>(
+        string operation,
+        Func<DbConnection, CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken
+    )
+    {
+        // The wait between attempts is back-off against a live server, so it runs on the system clock: a paused app clock
+        // would never end it.
+        return SqlAutonomousRead
+            .RunAsync(operation, CreateConnection, read, TimeProvider.System, cancellationToken)
+            .AsTask();
+    }
 }
