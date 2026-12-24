@@ -4,6 +4,7 @@ using BenchmarkDotNet.Attributes;
 
 namespace Headless.Caching.Benchmarks.Scenarios;
 
+#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 /// <summary>
 /// Measures the Headless in-memory set paging path directly. The benchmark isolates the page read from provider
 /// comparison overhead so allocation changes in <see cref="InMemoryCache.GetSetAsync{T}"/> are easy to inspect.

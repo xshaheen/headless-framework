@@ -6,6 +6,7 @@ using Headless.Jobs.JobsThreadPool;
 
 namespace Headless.Jobs.Benchmarks;
 
+#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 [MemoryDiagnoser]
 public class JobsTaskSchedulerBenchmarks
 {

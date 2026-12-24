@@ -41,6 +41,7 @@ if (args.Contains("--context-probe", StringComparer.Ordinal))
     return;
 }
 
-BenchmarkSwitcher
+await BenchmarkSwitcher
     .FromTypes([typeof(SavePipelineBenchmarks), typeof(AuditedInsertBenchmarks)])
-    .Run(args, BenchmarkRunConfig.Create());
+    .RunAsync(args, BenchmarkRunConfig.Create())
+    .ConfigureAwait(false);

@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.EntityFramework.Benchmarks;
 
-#pragma warning disable CA1001 // BenchmarkDotNet releases the host in [GlobalCleanup], not through IDisposable.
+#pragma warning disable BDN1605, CA1001 // BDN1605: A cancellable token would take another path than the one measured here. CA1001: BenchmarkDotNet releases the host in [GlobalCleanup], not through IDisposable.
 
 /// <summary>
 /// One audited save over a context that tracks many unchanged entities and changes one, which is where every extra

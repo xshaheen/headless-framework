@@ -7,6 +7,7 @@ using Microsoft.Extensions.Options;
 
 namespace Headless.Messaging.Benchmarks;
 
+#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 /// <summary>
 /// Allocation and CPU proxy for the delayed scheduler's bounded claim path. Provider integration
 /// benchmarks remain responsible for database statement count, transaction duration, and lock waits.

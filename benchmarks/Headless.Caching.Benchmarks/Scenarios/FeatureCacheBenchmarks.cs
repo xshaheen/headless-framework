@@ -4,6 +4,7 @@ using BenchmarkDotNet.Attributes;
 
 namespace Headless.Caching.Benchmarks.Scenarios;
 
+#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 [MemoryDiagnoser]
 public class FeatureCacheBenchmarks
 {

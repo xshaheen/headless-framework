@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace Headless.Idempotency.ResponseReplay.Benchmarks;
 
+#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 /// <summary>
 /// Measures the memory-versus-temporary-file trade-off for request buffering at the candidate
 /// thresholds from the performance plan. Compare baseline and candidate commits in separate
