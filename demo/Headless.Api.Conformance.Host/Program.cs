@@ -1,6 +1,5 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using Asp.Versioning;
 using ConformanceHost;
 using Headless.Api;
 using Headless.Api.ServiceDefaults;
@@ -31,13 +30,6 @@ builder.Services.AddHeadlessCors(options =>
     options.AllowedOrigins = [settings.AllowedOrigin];
     options.AllowCredentials = true;
     options.ExposedHeaders = [HttpHeaderNames.WwwAuthenticate];
-});
-
-// The client sends the version in a header, so the document declares Api-Version once as a header the client manages.
-builder.Services.AddApiVersioning(options =>
-{
-    options.ApiVersionReader = new HeaderApiVersionReader(HttpHeaderNames.ApiVersion);
-    options.AssumeDefaultVersionWhenUnspecified = true;
 });
 
 builder.Services.AddSingleton(settings);

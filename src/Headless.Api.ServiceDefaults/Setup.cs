@@ -205,7 +205,6 @@ public static class SetupApi
 
             builder.Services.TryAddScoped<IRequestContext, HttpRequestContext>();
             builder.Services.TryAddScoped<IAbsoluteUrlFactory, HttpAbsoluteUrlFactory>();
-            builder.Services.TryAddScoped<IRequestedApiVersion, HttpContextRequestedApiVersion>();
 
             // Aspire-style service defaults (OpenTelemetry, OpenAPI, service discovery, HttpClient resilience)
             builder._ConfigureOpenTelemetry(options);

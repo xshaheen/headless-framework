@@ -2,7 +2,6 @@
 
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json.Serialization;
-using Asp.Versioning;
 using FluentValidation;
 using Headless.Api;
 using Headless.Idempotency;
@@ -110,13 +109,6 @@ internal static class SampleApi
         // The authorization middleware also enforces a policy attached as bare metadata, with no IAuthorizeData beside it.
         app.MapGet("/policies/metadata-only", () => TypedResults.Ok("metadata-only"))
             .WithMetadata(new AuthorizationPolicyBuilder().RequireClaim("scope", "orders.audit").Build());
-
-        var v1 = new ApiVersion(1, 0);
-        var v2 = new ApiVersion(2, 0);
-        app.MapGet("/versioned/old", () => TypedResults.Ok("old"))
-            .WithMetadata(new ApiVersionMetadata(ApiVersionModel.Empty, new ApiVersionModel([v2], [v1])));
-        app.MapGet("/versioned/current", () => TypedResults.Ok("current"))
-            .WithMetadata(new ApiVersionMetadata(ApiVersionModel.Empty, new ApiVersionModel([v2], [])));
 
         app.MapGet("/limited", () => TypedResults.Ok("limited")).RequireRateLimiting("fixed").AllowAnonymous();
         app.MapGet("/limited/disabled", () => TypedResults.Ok("disabled"))

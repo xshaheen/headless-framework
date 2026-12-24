@@ -242,7 +242,6 @@ Interfaces and contracts for request context, client information, problem detail
 - `IRequestContext`: the request's user, tenant, locale, time zone, correlation ID, and start time.
 - `IWebClientInfoProvider`: the client's IP address, user agent, and `DeviceInfo`. `AddHeadless()` also registers an `IAuditClientInfoProvider` over it, so audit entries record the request's IP address and user agent when the writer leaves them unset.
 - `IUserAgentParser`: parses a raw `User-Agent` header. `Headless.Api.UserAgent` implements it. Without that package, `AddHeadless()` registers a parser that identifies nothing. See [Headless.Api.UserAgent](#headlessapiuseragent).
-- `IRequestedApiVersion`: the requested API version.
 - `ITimezoneProvider` and `TimezoneOption`: time-zone enumeration and conversion.
 - `IEnumLocaleAccessor`: localized enum display names.
 - `IErrorDescriptionLocalizer`: `string? Localize(ErrorDescriptor error)`, the hook that localizes your own error codes. See [What clients branch on, and what is localized](#what-clients-branch-on-and-what-is-localized).
@@ -759,7 +758,7 @@ The one-line bootstrap for Headless APIs. It composes the `Headless.Api` primiti
 - `UseHeadless()`: applies the edge middleware in a fixed order. See [Standard middleware order](#standard-middleware-order).
 - `MapHeadlessEndpoints()`: maps `/health`, `/alive`, the OpenAPI JSON documents, and static assets.
 - `MapHeadlessHostManifest(pattern, authorizationPolicy)`: opt-in host manifest endpoint, behind authorization by default.
-- The Headless logging profile (`AddHeadlessLogging`, see [logging.md](logging.md#headlesslogging)), and request fields on every entry written during a request: `UserId`, `AccountId`, `CorrelationId`, and `ClientIp` from `IRequestContext`, read on each entry so the user set by authentication and the client address set by forwarded headers appear on later entries; and `UserAgent`, `XClientVersion`, and `ApiVersion`, read once per request. `CorrelationId` and the header values pass through `LogSanitizer` (see [extensions.md](extensions.md#design-and-runtime-behavior)), which strips control characters (line breaks, tab, and the ESC of an ANSI sequence), U+2028 and U+2029, bidi overrides, and surrogate code units, and are then cut to `options.Logging.MaxHeaderLength` characters (default 512) with no suffix. A field with no value is left out.
+- The Headless logging profile (`AddHeadlessLogging`, see [logging.md](logging.md#headlesslogging)), and request fields on every entry written during a request: `UserId`, `AccountId`, `CorrelationId`, and `ClientIp` from `IRequestContext`, read on each entry so the user set by authentication and the client address set by forwarded headers appear on later entries; and `UserAgent` and `XClientVersion`, read once per request. `CorrelationId` and the header values pass through `LogSanitizer` (see [extensions.md](extensions.md#design-and-runtime-behavior)), which strips control characters (line breaks, tab, and the ESC of an ANSI sequence), U+2028 and U+2029, bidi overrides, and surrogate code units, and are then cut to `options.Logging.MaxHeaderLength` characters (default 512) with no suffix. A field with no value is left out.
 - OpenTelemetry logging, metrics, and tracing. Traces and meters subscribe to `Headless.*`, the application name (`IHostEnvironment.ApplicationName`), and every source and meter under it (`{ApplicationName}.*`). Name your `ActivitySource` and `Meter` like `MyApp.Api.Orders` and you need no `AddSource` call.
 - OpenAPI document registration and mapping, service discovery, HttpClient resilience, MVC and Minimal API JSON defaults, and ASP.NET Core source-generated input validation.
 
@@ -1347,7 +1346,6 @@ ASP.NET Core MVC integration: controllers, filters, JSON configuration, and URL 
   - An action that declares one of these as its return type (`Task<ApiActionResult<Order>>`) publishes 200 with `T`, or a bodyless 204, to OpenAPI with no `[ProducesResponseType]` attributes. `Headless.OpenApi` documents the error responses.
   - MVC converts the result to the controller helper's result (`OkObjectResult`, `NotFoundObjectResult`) before result filters run. `Result` exposes it to tests.
   - `ApiResultError.ToActionResult(...)` returns a plain `ActionResult` and publishes nothing.
-- API versioning integration with API Explorer.
 - Opt-in strong `ETag` responses and `If-Match` validation.
 - `[VaryByAcceptLanguage]`: adds `Accept-Language` to the `Vary` header of the action's or controller's responses. See [Vary on the request language](#vary-on-the-request-language).
 

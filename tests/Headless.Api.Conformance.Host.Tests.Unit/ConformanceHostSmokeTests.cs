@@ -244,14 +244,6 @@ public sealed class ConformanceHostSmokeTests : TestBase
         var document = (await response.Content.ReadFromJsonAsync<JsonObject>(AbortToken))!;
         var paths = document["paths"]!;
 
-        JsonNode
-            .DeepEquals(
-                document["x-headless-managed-headers"],
-                JsonNode.Parse("""[{ "name": "Api-Version", "purpose": "api-version" }]""")
-            )
-            .Should()
-            .BeTrue();
-
         var read = paths["/notes/{id}"]!["get"]!;
         var update = paths["/notes/{id}"]!["put"]!;
         ((string?)update["x-headless-entity-tag-source"]).Should().Be((string?)read["operationId"]);
@@ -279,9 +271,9 @@ public sealed class ConformanceHostSmokeTests : TestBase
             .AsArray()
             .Select(header => (string?)header!["name"])
             .Should()
-            .Contain(["Api-Version", "Idempotency-Key", "If-Match"]);
+            .Contain(["Idempotency-Key", "If-Match"]);
 
-        // Every header parameter is text, and Api-Version is declared once instead of on each operation.
+        // Every header parameter is text.
         var headers = paths
             .AsObject()
             .SelectMany(path => path.Value!.AsObject().Select(operation => operation.Value!))
@@ -294,24 +286,6 @@ public sealed class ConformanceHostSmokeTests : TestBase
             .OnlyContain(parameter =>
                 string.Equals((string?)parameter!["schema"]!["type"], "string", StringComparison.Ordinal)
             );
-        headers
-            .Should()
-            .NotContain(parameter =>
-                string.Equals((string?)parameter!["name"], "Api-Version", StringComparison.Ordinal)
-            );
-    }
-
-    [Fact]
-    public async Task should_accept_a_request_that_sends_the_managed_version_header()
-    {
-        await using var host = _StartHost();
-        using var client = host.CreateClient();
-        client.DefaultRequestHeaders.Add("Api-Version", "1.0");
-
-        using var conflict = await client.PostAsync("/problems/conflict", content: null, AbortToken);
-
-        conflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await _ErrorCodeAsync(conflict)).Should().Be("g:concurrency_failure");
     }
 
     private static string[] _Codes(JsonNode operation) =>

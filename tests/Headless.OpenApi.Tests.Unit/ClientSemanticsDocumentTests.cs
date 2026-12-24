@@ -4,7 +4,6 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Loader;
 using System.Text.Json.Nodes;
-using Asp.Versioning;
 using Headless;
 using Headless.Api;
 using Headless.Api.Resources;
@@ -21,8 +20,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>
-/// Pins the <c>x-headless-*</c> extensions a client generator reads: the idempotency key, the problem codes, the read
-/// that returns an <c>If-Match</c> tag, and the managed headers, plus header parameters typed as strings.
+/// Pins the <c>x-headless-*</c> extensions a client generator reads: the idempotency key, the problem codes, and the read
+/// that returns an <c>If-Match</c> tag, plus header parameters typed as strings.
 /// </summary>
 public sealed class ClientSemanticsDocumentTests : TestBase
 {
@@ -31,9 +30,6 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     {
         // The shapes are the contract client generators read; a change here is a breaking change for them.
         var document = await _GetDocumentAsync();
-
-        document["x-headless-managed-headers"]
-            .ShouldBeJson("""[{ "name": "Api-Version", "purpose": "api-version" }]""");
 
         var update = document.Operation("/notes/{id}", "put");
         update["x-headless-entity-tag-source"].ShouldBeJson("\"getNote\"");
@@ -183,57 +179,6 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_declare_the_version_header_once_and_drop_it_from_operations()
-    {
-        var document = await _GetDocumentAsync();
-
-        document.Operation("/notes/count", "get")["parameters"]!
-            .AsArray()
-            .Select(parameter => (string?)parameter!["name"])
-            .Should()
-            .NotContain("Api-Version");
-    }
-
-    [Fact]
-    public async Task should_declare_every_header_the_version_reader_reads()
-    {
-        var document = await OpenApiTestHost.GetDocumentAsync(
-            builder =>
-            {
-                builder.Services.Configure<ApiVersioningOptions>(options =>
-                    options.ApiVersionReader = ApiVersionReader.Combine(
-                        new QueryStringApiVersionReader(),
-                        new HeaderApiVersionReader("Api-Version", "X-Api-Version")
-                    )
-                );
-                builder.Services.AddHeadlessOpenApi();
-            },
-            app =>
-                app.MapGet(
-                        "/ping",
-                        (
-                            [FromHeader(Name = "Api-Version")] string? version,
-                            [FromHeader(Name = "X-Api-Version")] string? legacyVersion
-                        ) => TypedResults.Ok(version ?? legacyVersion)
-                    )
-                    .AllowAnonymous(),
-            "v1",
-            AbortToken
-        );
-
-        document["x-headless-managed-headers"]
-            .ShouldBeJson(
-                """
-                [
-                  { "name": "Api-Version", "purpose": "api-version" },
-                  { "name": "X-Api-Version", "purpose": "api-version" }
-                ]
-                """
-            );
-        (document.Operation("/ping", "get")["parameters"]?.AsArray() ?? []).Should().BeEmpty();
-    }
-
-    [Fact]
     public async Task should_mark_the_idempotency_key_of_an_mvc_action()
     {
         var document = await OpenApiTestHost.GetDocumentAsync(
@@ -269,7 +214,7 @@ public sealed class ClientSemanticsDocumentTests : TestBase
             .ShouldBeJson(
                 """
                 {
-                  "(document)": ["x-headless-error-codes", "x-headless-headers", "x-headless-managed-headers"],
+                  "(document)": ["x-headless-error-codes", "x-headless-headers"],
                   "PUT /mvc/notes/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
                   "PUT /notes/{id}": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
                   "PATCH /notes/{id}/title": ["x-headless-entity-tag-source", "x-headless-problem-codes"],
@@ -414,28 +359,6 @@ public sealed class ClientSemanticsDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_declare_no_managed_header_when_the_version_is_not_read_from_a_header()
-    {
-        var document = await OpenApiTestHost.GetDocumentAsync(
-            builder =>
-            {
-                builder.Services.Configure<ApiVersioningOptions>(options =>
-                    options.ApiVersionReader = new QueryStringApiVersionReader()
-                );
-                builder.Services.AddHeadlessOpenApi();
-            },
-            app =>
-                app.MapGet("/ping", ([FromHeader(Name = "Api-Version")] string? version) => TypedResults.Ok(version))
-                    .AllowAnonymous(),
-            "v1",
-            AbortToken
-        );
-
-        document["x-headless-managed-headers"].Should().BeNull();
-        document.Operation("/ping", "get").Parameter("Api-Version");
-    }
-
-    [Fact]
     public async Task should_expose_the_declared_codes_as_endpoint_metadata_without_a_document()
     {
         // A coverage test reads each endpoint's declared set from the routing data, with no document generated.
@@ -465,9 +388,6 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                     .ConfigureApplicationPartManager(manager =>
                         manager.FeatureProviders.Add(new SingleControllerFeatureProvider(typeof(MvcNotesController)))
                     );
-                builder.Services.Configure<ApiVersioningOptions>(options =>
-                    options.ApiVersionReader = new HeaderApiVersionReader("Api-Version")
-                );
                 builder.Services.Configure<HttpIdempotencyOptions>(options =>
                     options.MismatchStatusCode = StatusCodes.Status422UnprocessableEntity
                 );
@@ -509,7 +429,6 @@ public sealed class ClientSemanticsDocumentTests : TestBase
                         [FromHeader(Name = "X-Page-Size")] int pageSize,
                         [FromHeader(Name = "X-Region")] NoteRegion region,
                         [FromHeader(Name = "X-Trace")] Guid trace,
-                        [FromHeader(Name = "Api-Version")] string? version,
                         int? limit
                     ) => TypedResults.Ok(pageSize)
                 );

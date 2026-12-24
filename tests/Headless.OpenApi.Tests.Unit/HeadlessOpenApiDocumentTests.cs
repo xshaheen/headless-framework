@@ -536,13 +536,11 @@ public sealed class HeadlessOpenApiDocumentTests : TestBase
     }
 
     [Fact]
-    public async Task should_mark_obsolete_endpoints_and_deprecated_api_versions_deprecated()
+    public async Task should_mark_only_obsolete_endpoints_deprecated()
     {
         var document = await _GetDocumentAsync();
 
         ((bool?)document.Operation("/legacy", "get")["deprecated"]).Should().BeTrue();
-        ((bool?)document.Operation("/versioned/old", "get")["deprecated"]).Should().BeTrue();
-        document.Operation("/versioned/current", "get")["deprecated"].Should().BeNull();
         document.Operation("/orders", "get")["deprecated"].Should().BeNull();
     }
 
