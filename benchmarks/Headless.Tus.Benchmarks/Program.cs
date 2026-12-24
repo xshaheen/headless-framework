@@ -10,4 +10,4 @@ if (args is ["requests"])
     return;
 }
 
-BenchmarkSwitcher.FromTypes([typeof(TusS3UploadBenchmarks)]).Run(args, BenchmarkRunConfig.Create(args));
+await BenchmarkSwitcher.FromTypes([typeof(TusS3UploadBenchmarks)]).RunAsync(args, BenchmarkRunConfig.Create(args));

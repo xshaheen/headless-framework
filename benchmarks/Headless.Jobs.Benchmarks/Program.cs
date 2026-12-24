@@ -15,7 +15,7 @@ if (args.Contains("--worker-pool-probe", StringComparer.Ordinal))
     return;
 }
 
-BenchmarkSwitcher
+await BenchmarkSwitcher
     .FromTypes([
         typeof(JobsRequestSerializationBenchmarks),
         typeof(JobsExecutionFanoutBenchmarks),
@@ -23,4 +23,5 @@ BenchmarkSwitcher
         typeof(CronNextOccurrenceBenchmarks),
         typeof(CronEvaluationFingerprintBenchmarks),
     ])
-    .Run(args, BenchmarkRunConfig.Create(args));
+    .RunAsync(args, BenchmarkRunConfig.Create(args))
+    .ConfigureAwait(false);

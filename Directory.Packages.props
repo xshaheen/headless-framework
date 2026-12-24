@@ -183,7 +183,8 @@
   <ItemGroup Label="Non-shipping package versions" Condition="'$(IsPackable)' == 'false'">
     <PackageVersion Include="AwesomeAssertions.Analyzers" Version="9.0.8" />
     <PackageVersion Include="AwesomeAssertions.Json" Version="9.0.0" />
-    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+    <!-- A preview, because 0.15.8 does not recognize .NET 11 and stops every benchmark. Take 0.16.0 when it ships. -->
+    <PackageVersion Include="BenchmarkDotNet" Version="0.16.0-preview.2" />
     <PackageVersion Include="Dapper" Version="2.1.100" />
     <PackageVersion Include="Foundatio" Version="13.0.5" />
     <PackageVersion Include="Foundatio.Redis" Version="13.0.5" />
