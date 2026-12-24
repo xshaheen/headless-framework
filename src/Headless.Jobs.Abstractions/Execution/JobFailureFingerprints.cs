@@ -107,4 +107,10 @@ public static class JobFailureFingerprints
     /// Pending armed compensation descriptors existed, but reverse-graph traversal could not schedule any next round.
     /// </summary>
     public const string CompensationInvariantViolation = VersionPrefix + "compensation-invariant-violation";
+
+    /// <summary>
+    /// A job attempt exceeded its configured per-job execution timeout and was terminated with
+    /// <see cref="JobTimeoutException"/>.
+    /// </summary>
+    public const string ExecutionTimedOut = VersionPrefix + "execution-timed-out";
 }

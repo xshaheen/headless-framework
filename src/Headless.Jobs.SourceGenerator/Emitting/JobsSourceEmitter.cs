@@ -166,6 +166,15 @@ internal static class JobsSourceEmitter
 
         registration.Append(_RecoveryKnobs(job));
 
+        if (job.TimeoutSeconds is { } timeoutSeconds)
+        {
+            registration.Append(
+                timeoutSeconds == 0
+                    ? ", ExecutionTimeout = TimeSpan.Zero"
+                    : $", ExecutionTimeout = TimeSpan.FromSeconds({timeoutSeconds.ToString(CultureInfo.InvariantCulture)})"
+            );
+        }
+
         // A factory, not the Type, so the runtime never constructs the policy through reflection.
         if (job.FailurePolicyTypeName is { } policyTypeName)
         {

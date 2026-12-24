@@ -112,4 +112,12 @@ public readonly record struct JobFunctionRegistration
     /// Optional by the additive-only policy above.
     /// </summary>
     public string? UICulture { get; init; }
+
+    /// <summary>
+    /// Per-attempt execution timeout declared on <c>[Job(TimeoutSeconds = ...)]</c> (or resolved on the host's frozen
+    /// registry): <see langword="null"/> when unset (inherits the host default on declaration; no timeout once
+    /// resolved), <see cref="TimeSpan.Zero"/> on a raw declaration to explicitly turn off any host default, or a
+    /// positive duration. Optional by the additive-only policy above.
+    /// </summary>
+    public TimeSpan? ExecutionTimeout { get; init; }
 }
