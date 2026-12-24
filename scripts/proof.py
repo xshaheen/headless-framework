@@ -46,6 +46,8 @@ DIAGNOSTIC = re.compile(
 MAX_LISTED = 50
 # The summary names the slowest modules from here up, so a suite worth splitting or speeding up is visible in every proof.
 SLOW_MODULE_SECONDS = 10
+# The folder, under a bundle's analyzers/, of the findings read from the compiler logs of the build.
+BUILD_LOG_REPORT = "build"
 
 
 @dataclass
@@ -147,10 +149,21 @@ def compiler_diagnostics(directory: Path) -> list[dict[str, str]]:
     return diagnostics
 
 
+def is_shared_file(file: str) -> bool:
+    """Whether the repository file sits beside the project folders, so only the projects that link it compile it."""
+    path = Path(file)
+    if not file or path.is_absolute():
+        return False
+    return not any(next((REPO_ROOT / parent).glob("*.csproj"), None) for parent in path.parents)
+
+
 def analyzer_findings(directory: Path, project_dirs: list[str]) -> list[dict[str, str]]:
-    """Findings in the analyzed projects only: `dotnet format` also reports on referenced projects."""
-    findings: list[dict[str, str]] = []
+    """Visible findings of the analyzed projects, each once however many projects compile its file."""
+    findings: dict[tuple[str, str, str, str], dict[str, str]] = {}
     for report in sorted(directory.rglob("format-report.json")):
+        # A compiler log covers its own project's compile and nothing else, so all of it counts, a file linked from
+        # outside the project's folder included. `dotnet format` also reports on the projects a project references.
+        own_compile = report.parent.name == BUILD_LOG_REPORT
         for document in json.loads(report.read_text(encoding="utf-8")):
             for change in document.get("FileChanges", []):
                 description: str = change.get("FormatDescription", "")
@@ -158,18 +171,17 @@ def analyzer_findings(directory: Path, project_dirs: list[str]) -> list[dict[str
                 if severity == "hidden":
                     continue
                 file = relative(document.get("FilePath", ""))
-                if project_dirs and not file.startswith(tuple(project_dirs)):
+                if not own_compile and project_dirs and not file.startswith(tuple(project_dirs)) and not is_shared_file(file):
                     continue
-                findings.append(
-                    {
-                        "severity": severity,
-                        "id": change.get("DiagnosticId", ""),
-                        "file": file,
-                        "line": str(change.get("LineNumber", "")),
-                        "message": message.split(": ", 1)[-1],
-                    }
-                )
-    return findings
+                finding = {
+                    "severity": severity,
+                    "id": change.get("DiagnosticId", ""),
+                    "file": file,
+                    "line": str(change.get("LineNumber", "")),
+                    "message": message.split(": ", 1)[-1],
+                }
+                findings.setdefault((file, finding["line"], str(change.get("CharNumber", "")), finding["id"]), finding)
+    return list(findings.values())
 
 
 def trx_seconds(root: ET.Element) -> float:
@@ -1220,7 +1232,7 @@ def analyze_changed(run: Path, configuration: str, severity: str, diagnostics: l
             stale.append(project)
         else:
             findings.extend(error_log_findings(logs, severity, wanted))
-    report_dir = run / "analyzers" / "build"
+    report_dir = run / "analyzers" / BUILD_LOG_REPORT
     report_dir.mkdir(parents=True, exist_ok=True)
     (report_dir / "format-report.json").write_text(json.dumps(findings, indent=1), encoding="utf-8")
     print(f"[analyzers] {len(projects) - len(stale)} project(s) read from the build's compiler logs", file=sys.stderr)

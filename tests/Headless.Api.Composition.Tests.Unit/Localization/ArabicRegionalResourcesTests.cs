@@ -49,8 +49,8 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_ship_a_regional_variant_with_matching_keys_and_placeholders(string arabicFile, string culture)
     {
         // given
-        var arabicPath = Path.Combine(_RepositoryRoot(), arabicFile);
-        var regionalPath = arabicPath[..^".ar.res.json".Length] + $".{culture}.res.json";
+        var arabicPath = RepositoryFiles.FullPath(arabicFile);
+        var regionalPath = RepositoryFiles.FullPath(arabicFile[..^".ar.res.json".Length] + $".{culture}.res.json");
 
         // when
         File.Exists(regionalPath).Should().BeTrue($"{arabicFile} needs an {culture} sibling");
@@ -75,8 +75,8 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
     public void should_use_the_framework_terms_in_every_arabic_register(string arabicFile, string culture)
     {
         // given
-        var arabicPath = Path.Combine(_RepositoryRoot(), arabicFile);
-        var regionalPath = arabicPath[..^".ar.res.json".Length] + $".{culture}.res.json";
+        var arabicPath = RepositoryFiles.FullPath(arabicFile);
+        var regionalPath = RepositoryFiles.FullPath(arabicFile[..^".ar.res.json".Length] + $".{culture}.res.json");
 
         // when
         var values = _ReadValues(arabicPath).Concat(_ReadValues(regionalPath));
@@ -164,11 +164,9 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
 
     private static IEnumerable<string> _ArabicResourceFiles()
     {
-        return Directory
-            .EnumerateFiles(Path.Combine(_RepositoryRoot(), "src"), "*.ar.res.json", SearchOption.AllDirectories)
-            .Where(path => !_IsBuildOutput(path))
-            .Select(path => Path.GetRelativePath(_RepositoryRoot(), path).Replace('\\', '/'))
-            .Order(StringComparer.Ordinal);
+        return RepositoryFiles
+            .Scan("src/**/*.ar*.res.json")
+            .Where(file => file.EndsWith(".ar.res.json", StringComparison.Ordinal));
     }
 
     private static Dictionary<string, string> _ReadValues(string path)
@@ -218,26 +216,6 @@ public sealed partial class ArabicRegionalResourcesTests : TestBase
         {
             CultureInfo.CurrentUICulture = previous;
         }
-    }
-
-    private static bool _IsBuildOutput(string path)
-    {
-        var separator = Path.DirectorySeparatorChar;
-
-        return path.Contains($"{separator}bin{separator}", StringComparison.Ordinal)
-            || path.Contains($"{separator}obj{separator}", StringComparison.Ordinal);
-    }
-
-    private static string _RepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("Repository root not found.");
     }
 
     [GeneratedRegex(@"\{[^{}]+\}", RegexOptions.None, 200)]

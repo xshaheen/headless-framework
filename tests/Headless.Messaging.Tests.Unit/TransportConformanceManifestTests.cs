@@ -437,9 +437,7 @@ public sealed class TransportConformanceManifestTests : TestBase
     [Fact]
     public void should_keep_readme_matrix_aligned_with_manifest_roster()
     {
-        var readme = File.ReadAllText(
-            Path.Combine(_FindRepositoryRoot(), "tests", "Headless.Messaging.Tests.Harness", "README.md")
-        );
+        var readme = File.ReadAllText(RepositoryFiles.FullPath("tests/Headless.Messaging.Tests.Harness/README.md"));
 
         var providerHeader =
             $"| Manifest scenario | {string.Join(" | ", TransportConformanceManifest.Providers.Keys)} |";
@@ -479,19 +477,6 @@ public sealed class TransportConformanceManifestTests : TestBase
                     )
                 ),
         ];
-
-    private static string _FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "headless-framework.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName
-            ?? throw new InvalidOperationException("Could not locate repository root from test output directory.");
-    }
 
     private sealed class EvidenceTarget
     {

@@ -88,10 +88,10 @@ public sealed partial class HeadlessWireContractTests : TestBase
             .ToHashSet(StringComparer.Ordinal);
 
         var declared = RepositoryFiles
-            .SourceFiles()
+            .Scan("src/**/*.cs")
             .SelectMany(file =>
             {
-                var text = File.ReadAllText(file);
+                var text = File.ReadAllText(RepositoryFiles.FullPath(file));
                 var ns = _Namespace.Match(text);
 
                 return _PublicErrorCodesClass

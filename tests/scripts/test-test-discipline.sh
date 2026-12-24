@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises `scripts/test-discipline.py` in a scratch repository: a frozen file passes, a new real wait, wall-clock
-# read, per-test retry, unreasoned skip, or local clock that overrides CreateTimer fails naming the file and the fix,
+# read, per-test retry, unreasoned skip, local clock that overrides CreateTimer, or search for the repository root
+# fails naming the file and the fix,
 # a reason comment opts a line out except in the messaging fast tier, a fall fails until the baseline is rewritten,
 # the rewrite never raises a line, a renamed file fails until the rewrite moves its line, a line raised by hand
 # fails, and a rule the merge base's script lacks is seeded by the rewrite instead.
@@ -189,6 +190,17 @@ grep -qF 'TimerSignalingFakeTimeProvider from Headless.Testing' "$scratch/out" |
 ! grep -qF 'src/Headless.Testing' "$scratch/out" || fail "the shared clock's own file was scanned"
 rm -r "$repo/src" "$repo/tests/Foo.Tests.Unit/ClockTests.cs"
 
+new Foo.Tests.Unit/RootTests.cs <<'CS'
+public sealed class RootTests
+{
+    // Walks up to headless-framework.slnx.
+    public bool finds() => File.Exists(Path.Combine(AppContext.BaseDirectory, "headless-framework.slnx"));
+}
+CS
+expect "a test that looks for the repository root fails" 3 "RootTests.cs: 1 repository-root (lines 4)"
+grep -qF 'link tests/RepositoryFiles.cs' "$scratch/out" || fail "the repository-root failure does not name the shared helper"
+rm "$repo/tests/Foo.Tests.Unit/RootTests.cs"
+
 # A removed wait fails until the baseline is rewritten, and the rewrite keeps the clock read it did not remove.
 rm "$repo/tests/Foo.Tests.Unit/NewTests.cs" "$repo/tests/Foo.Tests.Unit/IgnoredTests.cs"
 printf 'public sealed class OldTests { public void now() { var now = DateTime.UtcNow; } }\n' >"$repo/tests/Foo.Tests.Unit/OldTests.cs"
@@ -238,8 +250,8 @@ expect "a hand-raised line fails the full check" 3 "the baseline only falls"
 # The change that adds a rule freezes its findings: when the merge base's script lacks the rule, the rewrite records
 # the current count and the check does not read the new line as raised. Once merged, the rule ratchets as the others.
 git -C "$repo" checkout -q -- tests eng
-sed 's/, "create-timer")$/)/' "$repo_root/scripts/test-discipline.py" >"$repo/scripts/test-discipline.py"
-grep -qxF 'RULES = ("real-wait", "wall-clock", "test-timeout", "skip")' "$repo/scripts/test-discipline.py" || fail "could not drop the rule from the base script"
+sed 's/, "create-timer", "repository-root")$/)/' "$repo_root/scripts/test-discipline.py" >"$repo/scripts/test-discipline.py"
+grep -qxF 'RULES = ("real-wait", "wall-clock", "test-timeout", "skip")' "$repo/scripts/test-discipline.py" || fail "could not drop the rules from the base script"
 git -C "$repo" add -A
 git -C "$repo" -c core.hooksPath=/dev/null commit -q -m "older rules"
 git -C "$repo" update-ref refs/remotes/origin/main HEAD

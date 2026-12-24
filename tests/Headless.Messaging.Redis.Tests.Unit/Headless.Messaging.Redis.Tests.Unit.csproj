@@ -16,4 +16,12 @@
   <ItemGroup>
     <None Include="..\..\src\Headless.Messaging.Redis\ConfigurationSchema.json" Link="ConfigurationSchema.json" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
+  <ItemGroup Label="Guides whose option names the tests check">
+    <None Include="..\..\docs\llms\index.md" Link="Docs\index.md" />
+    <None Include="..\..\docs\llms\messaging.md" Link="Docs\messaging.md" />
+    <None Include="..\..\docs\llms\messaging\redis.md" Link="Docs\redis.md" />
+  </ItemGroup>
 </Project>
