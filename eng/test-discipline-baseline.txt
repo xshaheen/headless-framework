@@ -65,7 +65,6 @@ wall-clock 4 tests/Headless.Idempotency.ResponseReplay.Tests.Unit/IdempotencyMid
 wall-clock 6 tests/Headless.Idempotency.ResponseReplay.Tests.Unit/IdempotencyMiddlewareTests.cs
 wall-clock 1 tests/Headless.Idempotency.Tests.Harness/IdempotencyConformanceTests.cs
 wall-clock 1 tests/Headless.Identity.Storage.EntityFramework.Tests.Harness/Tenancy/IdentityTenantConformanceTests.cs
-wall-clock 1 tests/Headless.Imaging.NetVips.Tests.Unit/NetVipsImageResizerContributorTests.cs
 wall-clock 2 tests/Headless.Jobs.Composition.Tests.Unit/ChainDrainReleaseTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/Coordination/JobsCoordinationStopOrderTests.cs
 wall-clock 1 tests/Headless.Jobs.Composition.Tests.Unit/CrashRecoveryExhaustionTests.cs
