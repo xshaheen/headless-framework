@@ -224,11 +224,10 @@ public static class RouteBuilderExtensions
     /// <c>record Profile(string Name) { public string? Nickname { get; init; } }</c>.
     /// </para>
     /// <para>
-    /// An object whose fields are all blank binds <see langword="null"/>, with two exceptions. A blank field under a
-    /// numeric index or key, such as <c>Filter.Tags[0]</c>, stays as it was sent, so ASP.NET Core creates the object when
-    /// it reads that item, and it reads a list from index 0. ASP.NET Core also creates an object that holds an
-    /// <see cref="IFormFileCollection"/> or an <c>IReadOnlyList&lt;IFormFile&gt;</c> for every form, unless its type also
-    /// holds itself. An object created either way answers 400 when a member it requires is blank.
+    /// An object whose fields are all blank usually binds <see langword="null"/>. ASP.NET Core can still create one that
+    /// holds a collection, for example from a blank item (<c>Filter.Tags[0]</c>) or for an
+    /// <see cref="IFormFileCollection"/>, which it binds without any file. Such an object answers 400 when a member it
+    /// requires is blank, so make the other members of an optional object nullable properties when it holds a collection.
     /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
