@@ -36,6 +36,17 @@ public sealed class SqliteMembershipFixture
         setup.UseSqlite(options => options.ConnectionString = ConnectionString);
     }
 
+    public async Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await _OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT strftime('%Y-%m-%d %H:%M:%f', 'now') || '+00:00'";
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
+
+        return await reader.GetFieldValueAsync<DateTimeOffset>(0, cancellationToken);
+    }
+
     public async Task ShiftAsync(string clusterName, string nodeId, TimeSpan delta, CancellationToken cancellationToken)
     {
         static string table(string name) => _Dialect.Qualify(HeadlessStorageDefaults.Schema, name);

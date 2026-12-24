@@ -30,7 +30,6 @@ create-timer 1 tests/Headless.Caching.Tests.Harness/TimerSignalingTimeProvider.c
 wall-clock 1 tests/Headless.Caching.Tests.Unit/FactoryCacheCoordinatorTests.cs
 wall-clock 1 tests/Headless.Checks.Tests.Unit/ComparableTypesTests.cs
 wall-clock 1 tests/Headless.Checks.Tests.Unit/IsNotNullOrDefaultTests.cs
-wall-clock 2 tests/Headless.Coordination.Tests.Harness/MembershipConformanceTests.cs
 wall-clock 1 tests/Headless.Coordination.Tests.Harness/MembershipOracleTests.cs
 create-timer 2 tests/Headless.Coordination.Tests.Unit/MembershipHeartbeatBackgroundServiceTests.cs
 create-timer 1 tests/Headless.Coordination.Tests.Unit/MembershipServiceTests.cs

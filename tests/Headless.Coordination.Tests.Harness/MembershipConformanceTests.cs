@@ -86,18 +86,16 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
     [Fact]
     public virtual async Task should_report_the_last_heartbeat_in_the_snapshot()
     {
-        // The beat is stamped by the store's clock, not the test's, so it is bracketed by host reads taken around the
-        // call and widened by a tolerance for the skew between the host and a containerized store.
-        var skewTolerance = TimeSpan.FromSeconds(2);
+        // The beat is stamped by the store's clock, not the test's, so it is bracketed by two reads of that same clock.
         var cluster = _Cluster();
         await using var node = await fixture.CreateNodeAsync(cluster, "node-a", AbortToken);
         var identity = await node.Membership.RegisterAsync(AbortToken);
 
         // real-wait: the store stamps each beat with its own clock (Redis TIME, PostgreSQL clock_timestamp, SQL Server SYSUTCDATETIME, SQLite now); a second beat must land later on it
         await TimeProvider.System.Delay(CoordinationFixtureExtensions.HeartbeatInterval, AbortToken);
-        var before = TimeProvider.System.GetUtcNow();
+        var before = await fixture.ReadStoreClockAsync(AbortToken);
         var firstAccepted = await node.Membership.HeartbeatAsync(AbortToken);
-        var after = TimeProvider.System.GetUtcNow();
+        var after = await fixture.ReadStoreClockAsync(AbortToken);
         var first = await node.Membership.GetLivenessSnapshotAsync(AbortToken);
 
         // Stay below the suspicion threshold so the second beat is accepted.
@@ -109,7 +107,7 @@ public abstract class MembershipConformanceTests<TFixture>(TFixture fixture) : T
         firstAccepted.Should().BeTrue();
         secondAccepted.Should().BeTrue();
         var firstBeat = first.Should().ContainSingle(x => x.Identity == identity).Which.LastHeartbeatAt;
-        firstBeat.Should().BeOnOrAfter(before - skewTolerance).And.BeOnOrBefore(after + skewTolerance);
+        firstBeat.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
         second.Should().ContainSingle(x => x.Identity == identity).Which.LastHeartbeatAt.Should().BeAfter(firstBeat);
     }
 
