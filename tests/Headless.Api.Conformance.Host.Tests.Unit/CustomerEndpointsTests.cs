@@ -202,7 +202,7 @@ public sealed class CustomerEndpointsTests : TestBase
     private static ConformanceHostFactory _StartHost()
     {
         var host = new ConformanceHostFactory(accessTokenLifetime: "00:10:00");
-        host.UseKestrel(0);
+        host.UseKestrel();
         host.StartServer();
 
         return host;

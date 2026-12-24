@@ -298,7 +298,7 @@ public sealed class ConformanceHostSmokeTests : TestBase
     private static ConformanceHostFactory _StartHost(string? accessTokenLifetime = null)
     {
         var host = new ConformanceHostFactory(accessTokenLifetime);
-        host.UseKestrel(0);
+        host.UseKestrel();
         host.StartServer();
 
         return host;
