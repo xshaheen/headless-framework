@@ -170,11 +170,10 @@ public sealed class PeerChangeReaderTests : TestBase
         _publisher.Events.Should().NotContain(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
         var reset = _publisher.NextAsync(e => string.Equals(e.Kind, "reset", StringComparison.Ordinal));
         var restarted = _network.NextCallAsync(call => _IsStart(call, "node-b"));
-        var rediscovered = _discoveryA.NextReadAsync();
 
         // when: node B comes back, and its feed starts again at its latest change
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
-        await _AdvanceUntilDiscoveryReadAsync(rediscovered);
+        await _AdvanceUntilDiscoveryReadAsync(_discoveryA.NextReadAsync());
         await Task.WhenAll(reset, restarted).WaitAsync(_WaitTimeout, AbortToken);
 
         // then: node B's views refetch, because changes made while it was gone are not in the new feed
@@ -322,7 +321,7 @@ public sealed class PeerChangeReaderTests : TestBase
 
         // when: node B joins discovery, and time passes with no other call reading discovery
         _discoveryA.Set(ForwardingHost.Entry("node-b", "https://node-b"));
-        _time.Advance(PeerDirectory.DiscoveryLifetime);
+        await _AdvanceUntilDiscoveryReadAsync(_discoveryA.NextReadAsync());
         await started.WaitAsync(_WaitTimeout, AbortToken);
 
         // then
@@ -405,7 +404,9 @@ public sealed class PeerChangeReaderTests : TestBase
     }
 
     // Steps the clock across back-off ticks until discovery is read again, stopping before any forwarded call is signed
-    // so simulated time never outruns ForwardingAuthenticationHandler's clock-skew window.
+    // so simulated time never outruns ForwardingAuthenticationHandler's clock-skew window. One advance is not enough: a
+    // read already in flight can cache the old entries at the advanced time, and nothing would move the clock past that
+    // entry's lifetime. Take the signal after changing the entries, or that same read completes it with the old ones.
     private async Task _AdvanceUntilDiscoveryReadAsync(Task discoveryRead)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
