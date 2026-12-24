@@ -330,17 +330,6 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         JobExecutionState[] timeFunctions = [];
         JobExecutionState[] deadlineFunctions = [];
 
-        // A group that is not due, or has no items (this node lost every advance race), still carries the wake instant,
-        // but there is nothing to claim, so skip the provider round trip.
-        if (cronItemsDue)
-        {
-            cronFunctions = await _QueueNextCronJobsAsync(
-                    (minCronGroup!.Value.Key, minCronGroup.Value.Items),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-
         // Time jobs are claimed when the scheduler wakes for them, not when it first sees them: a claim made earlier
         // would hold a lease and a cluster-concurrency slot for work that is not running. Gating on the earliest row of
         // the peeked second is enough, because the claim's own slack covers the rest of that second, so the store is
@@ -348,14 +337,38 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         // is nothing to measure due-ness against, so the provider's own due filter decides.
         var timeJobsDue = storeUtcNow is not { } anchor || timeJobTime <= anchor;
 
-        if (includeTimeJobs && minTimeJobs.Jobs.Length > 0 && timeJobsDue)
+        try
         {
-            timeFunctions = await _QueueNextTimeJobsAsync(minTimeJobs.Jobs, cancellationToken).ConfigureAwait(false);
-        }
+            // A group that is not due, or has no items (this node lost every advance race), still carries the wake instant,
+            // but there is nothing to claim, so skip the provider round trip.
+            if (cronItemsDue)
+            {
+                cronFunctions = await _QueueNextCronJobsAsync(
+                        (minCronGroup!.Value.Key, minCronGroup.Value.Items),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
 
-        if (deadlinesDue)
+            if (includeTimeJobs && minTimeJobs.Jobs.Length > 0 && timeJobsDue)
+            {
+                timeFunctions = await _QueueNextTimeJobsAsync(minTimeJobs.Jobs, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (deadlinesDue)
+            {
+                deadlineFunctions = await _ClaimExpiredWorkflowCompletionsAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception)
         {
-            deadlineFunctions = await _ClaimExpiredWorkflowCompletionsAsync(cancellationToken).ConfigureAwait(false);
+            // The failing step released its own rows; the steps before it already finished and leased theirs. The caller
+            // gets no functions from a poll that throws, so without this nobody runs those rows until the lease lapses.
+            // A scheduler restart that cancels the poll between two steps takes this path in normal operation.
+            await _ReleaseAbandonedClaimsAsync([.. cronFunctions, .. timeFunctions]).ConfigureAwait(false);
+            throw;
         }
 
         if (cronFunctions.Length == 0 && timeFunctions.Length == 0 && deadlineFunctions.Length == 0)
