@@ -319,14 +319,12 @@ public sealed class SettingValueStore(
             .FindAllAsync(name, providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (settings.Count == 0)
+        // No row still runs the cache update below: an earlier delete may have committed without reaching the cache, and
+        // the update throws unless it reaches the shared tier, where a read would report a fault as a miss.
+        if (settings.Count > 0)
         {
-            await _RepairDeletedAsync([name], providerName, providerKey, cancellationToken).ConfigureAwait(false);
-
-            return;
+            await _repository.DeleteAsync(settings, cancellationToken).ConfigureAwait(false);
         }
-
-        await _repository.DeleteAsync(settings, cancellationToken).ConfigureAwait(false);
 
         // A delete using a null provider key can remove rows from multiple cache scopes.
         var requestedScope = (ProviderName: providerName, ProviderKey: providerKey);
@@ -384,30 +382,114 @@ public sealed class SettingValueStore(
             .GetListAsync(providerName, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
-        if (records.Count == 0)
+        var changedNames = records.ConvertAll(x => x.Name);
+
+        if (records.Count > 0)
         {
-            var definitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
+            await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
 
-            return await _RepairDeletedAsync(
-                    [.. definitions.Select(definition => definition.Name)],
-                    providerName,
-                    providerKey,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            // The delete is durable, so a caller that stops waiting must not leave its values cached.
+            cancellationToken = CancellationToken.None;
         }
-
-        await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
-
-        var removedNames = records.ConvertAll(x => x.Name);
 
         try
         {
+            if (records.Count > 0)
+            {
+                await SettingValueCacheInvalidation
+                    .SyncOrRemoveThenThrowAsync(
+                        cache,
+                        _repository,
+                        changedNames,
+                        providerName,
+                        providerKey,
+                        _cacheExpiration,
+                        logger
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            await _ClearEntriesWithoutRowAsync(changedNames, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            CommittedSettingDeletes.Report(changedNames);
+
+            throw;
+        }
+
+        return changedNames;
+    }
+
+    /// <summary>
+    /// Finishes an earlier scope delete that committed but could not reach the cache: empties the entry of every defined
+    /// name outside <paramref name="changedNames"/> that still holds a value, and adds the name to that list. Without
+    /// this, a retry would succeed and leave the deleted value cached until it expires.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A hybrid cache reports an unreachable shared tier as misses, so a missing entry proves nothing. Writing an empty
+    /// entry where none exists does: it throws on a fault, or falls short of the count when the tier refused it or holds
+    /// an entry the read missed. For a scope that holds nothing, that is one bulk read and at most one bulk write,
+    /// however many names are defined.
+    /// </para>
+    /// <para>
+    /// An entry the local tier holds as empty is trusted. A failed write drops the local entries it covers, so the
+    /// instance that failed never trusts one. Proving every empty entry against the shared tier would cost one
+    /// compare-and-swap and one peer invalidation per defined name on each delete.
+    /// </para>
+    /// </remarks>
+    private async Task _ClearEntriesWithoutRowAsync(
+        List<string> changedNames,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        var definitions = await definitionManager.GetAllAsync(cancellationToken).ConfigureAwait(false);
+        var keys = definitions
+            .Select(definition => definition.Name)
+            .Except(changedNames, StringComparer.Ordinal)
+            .ToDictionary(
+                name => SettingValueCacheItem.CalculateCacheKey(name, providerName, providerKey),
+                StringComparer.Ordinal
+            );
+
+        if (keys.Count == 0)
+        {
+            return;
+        }
+
+        var entries = await cache.GetAllAsync(keys.Keys, cancellationToken).ConfigureAwait(false);
+        var staleNames = new List<string>();
+        var missingNames = new List<string>();
+        var emptyItems = new Dictionary<string, SettingValueCacheItem>(StringComparer.Ordinal);
+
+        foreach (var (key, name) in keys)
+        {
+            if (!entries.TryGetValue(key, out var entry) || !entry.HasValue)
+            {
+                missingNames.Add(name);
+                emptyItems[key] = new SettingValueCacheItem(value: null);
+            }
+            else if (entry.Value?.Value is not null)
+            {
+                staleNames.Add(name);
+            }
+        }
+
+        if (staleNames.Count > 0)
+        {
+            // Before the update, which removes the entries when it fails: a later retry could no longer tell that they
+            // held a value.
+            changedNames.AddRange(staleNames);
+
             await SettingValueCacheInvalidation
                 .SyncOrRemoveThenThrowAsync(
                     cache,
                     _repository,
-                    removedNames,
+                    staleNames,
                     providerName,
                     providerKey,
                     _cacheExpiration,
@@ -415,61 +497,29 @@ public sealed class SettingValueStore(
                 )
                 .ConfigureAwait(false);
         }
-        catch
-        {
-            CommittedSettingDeletes.Report(removedNames);
 
-            throw;
-        }
-
-        return removedNames;
-    }
-
-    /// <summary>
-    /// Finishes an earlier delete that committed but could neither update nor remove its cache entries: updates each
-    /// entry of <paramref name="names"/> that still holds a value although the store holds none, and returns its name.
-    /// Without this, a retry would find no row, succeed, and leave the deleted value cached until it expires.
-    /// </summary>
-    private async Task<IReadOnlyList<string>> _RepairDeletedAsync(
-        IReadOnlyList<string> names,
-        string providerName,
-        string? providerKey,
-        CancellationToken cancellationToken
-    )
-    {
-        if (names.Count == 0)
-        {
-            return [];
-        }
-
-        var keys = names.ToDictionary(
-            name => SettingValueCacheItem.CalculateCacheKey(name, providerName, providerKey),
-            StringComparer.Ordinal
-        );
-        var entries = await cache.GetAllAsync(keys.Keys, cancellationToken).ConfigureAwait(false);
-        var staleNames = entries
-            .Where(entry => entry.Value is { HasValue: true, Value.Value: not null })
-            .Select(entry => keys[entry.Key])
-            .ToList();
-
-        if (staleNames.Count == 0)
-        {
-            return [];
-        }
-
-        await SettingValueCacheInvalidation
-            .SyncOrRemoveThenThrowAsync(
-                cache,
-                _repository,
-                staleNames,
-                providerName,
-                providerKey,
-                _cacheExpiration,
-                logger
-            )
+        var filled = await SettingValueCacheInvalidation
+            .FillAbsentAsync(cache, emptyItems, _cacheExpiration, cancellationToken)
             .ConfigureAwait(false);
 
-        return staleNames;
+        if (filled < missingNames.Count)
+        {
+            // The shared tier holds an entry the read missed, or refused the write. The update empties what is there,
+            // and throws when it cannot reach the tier.
+            await SettingValueCacheInvalidation
+                .SyncOrRemoveThenThrowAsync(
+                    cache,
+                    _repository,
+                    missingNames,
+                    providerName,
+                    providerKey,
+                    _cacheExpiration,
+                    logger
+                )
+                .ConfigureAwait(false);
+
+            changedNames.AddRange(missingNames);
+        }
     }
 
     /// <inheritdoc/>
@@ -1065,7 +1115,10 @@ public interface ISettingValueStore
     /// <param name="providerName">The provider name.</param>
     /// <param name="providerKey">The provider-scoped key, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">The abort token.</param>
-    /// <returns>The names whose values were deleted; empty when the scope stored none.</returns>
+    /// <returns>
+    /// The names whose values were deleted, and the names whose cached value an earlier failed delete left behind and
+    /// this call cleared; empty when there were none.
+    /// </returns>
     Task<IReadOnlyList<string>> DeleteAsync(
         string providerName,
         string? providerKey,

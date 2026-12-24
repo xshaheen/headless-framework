@@ -812,7 +812,7 @@ public sealed class FeatureValueStoreTests : TestBase
     }
 
     [Fact]
-    public async Task should_not_delete_or_invalidate_when_no_records_found()
+    public async Task should_cache_the_absence_without_deleting_when_no_records_found()
     {
         // given
         const string name = "TestFeature";
@@ -828,7 +828,14 @@ public sealed class FeatureValueStoreTests : TestBase
         await _repository
             .DidNotReceive()
             .DeleteAsync(Arg.Any<IReadOnlyCollection<FeatureValueRecord>>(), Arg.Any<CancellationToken>());
-        _InsertedValues().Should().BeEmpty();
+        _InsertedValues()
+            .Should()
+            .Equal(
+                new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    [FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey)] = null,
+                }
+            );
         await _cache.DidNotReceiveWithAnyArgs().RemoveAllAsync(default!, AbortToken);
     }
 
