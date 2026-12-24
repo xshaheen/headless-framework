@@ -27,6 +27,7 @@ public sealed class PostgreSqlJobsModelNamingTests : TestBase
 
         entity.GetTableName().Should().Be("time_jobs");
         entity.ColumnName(nameof(TimeJobEntity.ExecutionTime)).Should().Be("execution_time");
+        entity.ColumnName(nameof(TimeJobEntity.AuthoredExecutionTime)).Should().Be("authored_execution_time");
         entity.LeaseColumnName(nameof(RowLeaseSnapshot.ExpiresAt)).Should().Be("lease_expires_at");
         entity.ColumnName(nameof(TimeJobEntity.IsCurrentGeneration)).Should().Be("is_current_generation");
         entity.FindPrimaryKey()!.GetName().Should().Be("pk_time_jobs");
