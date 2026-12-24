@@ -1,0 +1,193 @@
+---
+domain: API & Web
+packages: Api.MinimalApi
+---
+
+# Minimal API
+
+> Part of [API & Web](../api.md). Mediator dispatch, `ApiResult` results, group validation, and API surfaces for Minimal API endpoints, and what changes when you move an MVC action to one.
+
+## Headless.Api.MinimalApi
+
+ASP.NET Core Minimal API integration: JSON configuration, mediator dispatch, `ApiResult` responses with complete OpenAPI metadata, FluentValidation filters, and entity-tag concurrency.
+
+### API and behavior
+
+- `ConfigureHeadlessMinimalApi()`: applies the Headless JSON conventions to Minimal API `JsonOptions`, indented in Development and Test. It registers nothing else. Exception handling comes from `AddHeadlessProblemDetails()`, and validation is per endpoint or per group.
+- `ApiResult<T>.ToHttpResult()`, `ApiResult.ToHttpResult()`, and `ApiResult<T>.ToCreatedHttpResult(value => location)`: on success, 200 with the value, 204, or 201 with a `Location` field. On failure, the error's problem-details response. They return `ApiResultHttpResult<T>`, `ApiResultHttpResult`, and `ApiResultCreatedHttpResult<T>`, which publish only the success type to OpenAPI. `Headless.OpenApi` documents the error responses on every operation. See [openapi.md](../openapi.md#headlessopenapi).
+  - The problem body is built when the result executes, from the request's `IProblemDetailsCreator`, so the endpoint never injects the creator.
+  - `ApiResultError.ToHttpResult(httpContext)` returns a plain `ProblemHttpResult` for your own `Results<...>` union.
+  - A custom error's `Metadata` reaches the body as its descriptor's `params` (`errors[].params` for the default 409, `error.params` for a mapped status), never as top-level extensions.
+  - Before it executes, a result reports `IStatusCodeHttpResult.StatusCode` for the framework's errors only. An application error reports `null`, because only the request's mappings know its status.
+- `ApiResult<T>.ToAcceptedHttpResult()`, `ToAcceptedHttpResult(value => location)`, `ApiResult.ToAcceptedHttpResult()`, and `ToAcceptedHttpResult(location)`: 202 Accepted for work that continues after the response, such as an enqueued job. The valued form writes the value, and the unit form writes no body. The `location` overloads add a `Location` field. They return `ApiResultAcceptedHttpResult<T>` and `ApiResultAcceptedHttpResult`, which publish only the 202 response to OpenAPI. On failure they answer the error's problem with no `Location`, and the location callback never runs.
+- `ISender.DispatchAsync(message, ct)`, `ISender.DispatchCreatedAsync(message, value => location, ct)`, and `ISender.DispatchAcceptedAsync(message, ct)` or `DispatchAcceptedAsync(message, location, ct)`: send a `Mediator` `IRequest`, `ICommand`, or `IQuery` (`DispatchAsync` only for queries) whose handler returns `ApiResult` or `ApiResult<T>`, and return the matching result type. A `null` message answers 400 without reaching the mediator.
+- `MapGetRequest`, `MapDeleteRequest`, `MapPostRequest`, `MapPutRequest`, and `MapPatchRequest` (for `IRequest`), `MapGetQuery` and `MapPostQuery` (for `IQuery`), and `MapDeleteCommand`, `MapPostCommand`, `MapPutCommand`, and `MapPatchCommand` (for `ICommand`): map a route whose whole handler is bind, dispatch, respond. `<TMessage, TResponse>` returns 200 with the value. `<TMessage>` returns 204. The `MapPost*<TMessage, TResponse>(pattern, value => location)` overloads return 201. The message's handler may return `ApiResult<TResponse>` or `ApiResult`, or the plain `TResponse` or Mediator `Unit`: the same call maps either, because the compiler picks the overload whose constraint the message's response type meets. A plain handler reports a failure by throwing, and the Headless exception handler writes the problem response.
+- `MapGetLocaleValues<TEnum>(pattern)`: maps a GET route that reads `IEnumLocaleAccessor`, returns 200 OK with `CollectionEnvelope<EnumLocale<TEnum>>` (`{ "items": [...] }`), and applies `VaryByAcceptLanguage()` so shared caches vary by `Accept-Language`.
+- `.ValidateArguments()` on a route group or endpoint: validates each handler argument that has a registered `IValidator<T>`. `.Validate<T>()` on one endpoint: validates one argument type with `MinimalApiValidatorFilter<T>`. Both answer 422. `.Validate<T>()` also answers 400 when the argument is missing. `Headless.OpenApi` documents the 400 on every operation that binds a value and the 422 on every operation.
+- `.RejectEnumNumbers()` on a route group or endpoint: answers 400 `g:invalid_parameter_value` naming the value when an enum arrives as a number in a route, query, header, or form value. `MapApiSurface(...)` applies it to every surface endpoint.
+- `.WithoutStandardProblemResponses()` and `.WithStandardProblemResponses()` on a route group, endpoint, or `MapApiSurface(...)`: leave the 404, 409, and 422 problem responses out of the OpenAPI document, or put them back. The innermost setting wins.
+- `app.MapApiSurface(name)`: maps a surface's route group with its prefix, authorization, tenancy, and OpenAPI tag defaults.
+- `.WithEntityTag()` and `.RequireIfMatch()`: entity-tag concurrency filters. An endpoint that carries `RequireIfMatchAttribute` as metadata instead, through `.WithMetadata(new RequireIfMatchAttribute())`, its route group, or the attribute on the handler method, gets the same `If-Match` check once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered. Combining both on one endpoint checks the request once.
+- The extensions and result types are in the `Headless.Api` namespace. Import `Headless.Api` and `Headless.Primitives` (for `ApiResult`). Do not write a local bridge.
+
+### Design constraints
+
+- **The `ISender.Dispatch*Async` helpers require `ApiResult` or `ApiResult<T>`.** In your own handler, send a `Mediator` message that returns a plain value with `sender.Send(...)` and return `TypedResults.Ok(value)`, or map the route with a `Map*` helper.
+- **The `Map*` helpers answer what the plain handler returned.** A `null` value answers 200 with no body. They never turn a value into an error, so a missing entity throws `EntityNotFoundException` rather than returning `null`. The location callback of a 201 route receives the value as the handler returned it. Naming `ApiResult<T>` or `ApiResult` as the `TResponse` of a plain call throws `InvalidOperationException` when the route is mapped: name `T` instead.
+- **No envelope-specific dispatch.** A handler that returns `ApiResult<DataEnvelope<T>>`, `ApiResult<CollectionEnvelope<T>>`, or `ApiResult<MessageEnvelope>` gets that envelope as the 200 body and the OpenAPI schema.
+- **The `Map*Request`, `Map*Query`, and `Map*Command` helpers bind the whole message from one source.** GET and DELETE use `[AsParameters]` (route values and the query string). POST, PUT, and PATCH use the JSON body. A message whose body also needs a route value, such as `PUT /orders/{id}`, needs its own handler that binds both and calls `DispatchAsync`.
+- **A failed result's `Value` is `null`.** The problem body exists only once the result executes against a request. To assert a failure's body in a test, execute the result or call `ApiResultError.ToHttpResult(httpContext)`.
+- **`ValidateArguments()` decides once per endpoint, when endpoints are built.** It keeps the handler parameters whose type has an `IValidator<T>` registration. An endpoint with none gets no filter. A validator registered after the endpoints are built is not seen. Do not also apply `.Validate<T>()` for the same argument, or its validators run twice.
+- **`RejectEnumNumbers()` refuses only enum numbers.** Outside the body, ASP.NET Core binds an enum member name exactly as declared, answers its own generic 400 for anything else (other casing, an unknown name, a `[JsonStringEnumMemberName]` alias), and also binds a number. The convention refuses a value whose text, or any comma-separated part of a `[Flags]` value, starts with a digit or a sign. It checks route, query, and header values, a simple `[FromForm]` enum, the direct enum members of a `[FromForm]` type, and the members of an `[AsParameters]` type. An enum nested deeper in a form type is left to ASP.NET Core, which binds a number there. An endpoint with no enum parameter runs unchanged, and applying it twice has no further effect. Other bad simple values (`?page=abc`) and empty values get ASP.NET Core's generic bad-request. The Headless web preset writes enums by member name, so a value a client copies from a response or the OpenAPI document binds as it is. Do not alias an enum you bind from a route, query, header, or form value. Rename the member instead, because an alias binds only from the body.
+- **Validate a mediator request in one place.** With `AddMediatorValidationRequestBehavior()` registered (see [mediator.md](../mediator.md)), the validators of a request that a `Map*Request` route or `DispatchAsync` sends run twice: once in the `ValidateArguments()` filter, which answers 422, and again in the mediator, which throws `ValidationException`. An MVC action under `AddHeadlessMvcArgumentValidation()` does the same. An async validator that queries a database doubles its I/O. Pick one. Validate in the mediator when requests also come from message consumers or jobs, and leave HTTP validation off. Otherwise leave the mediator behavior unregistered and validate at the endpoint. Both answer the same 422. The framework does not detect the overlap.
+
+### Install
+
+```bash
+dotnet add package Headless.Api.MinimalApi
+```
+
+### Setup and use
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+
+builder.AddHeadless().ConfigureHeadlessMinimalApi();
+builder.Services.AddHeadlessMinimalApiEntityTagConcurrency();
+
+var app = builder.Build();
+
+app.UseHeadless();
+app.MapHeadlessEndpoints();
+
+// This app validates at the endpoint and does not register AddMediatorValidationRequestBehavior(); an app that
+// does should drop ValidateArguments() here, or each request's validators run twice.
+var orders = app.MapGroup("/orders").WithTags("Orders").ValidateArguments();
+
+// Bind, dispatch, respond: GetOrder binds {id} with [AsParameters]; CreateOrder binds from the body.
+orders.MapGetRequest<GetOrder, OrderView>("/{id:guid}").WithEntityTag();
+orders.MapPostRequest<CreateOrder, OrderView>("/", order => $"/orders/{order.Id}");
+orders.MapDeleteRequest<DeleteOrder>("/{id:guid}");
+
+// A handler that returns the value itself maps the same way, and throws to report a failure.
+orders.MapGetQuery<GetOrderLines, IReadOnlyList<OrderLineView>>("/{id:guid}/lines");
+
+// A handler that binds from two sources dispatches itself.
+orders.MapPut(
+    "/{id:guid}",
+    (Guid id, RenameOrderBody body, ISender sender, CancellationToken ct) =>
+        sender.DispatchAsync(new RenameOrder(id, body.Name), ct)
+);
+
+// Without the mediator, return the ApiResult directly.
+orders.MapGet(
+    "/{id:guid}/summary",
+    async (Guid id, IOrderService service, CancellationToken ct) => (await service.GetSummaryAsync(id, ct)).ToHttpResult()
+);
+
+app.MapPut(
+    "/orders/{id:guid}/lines",
+    async (Guid id, UpdateOrder request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
+        await service.UpdateAsync(id, request, ifMatch.GetRequiredEntityTag(), ct)
+).RequireIfMatch();
+
+// Create the notes only when none exist (If-None-Match: *), or replace them at the version the client read.
+// CreateNotesAsync inserts, never upserts, and throws PreconditionFailedException (412) when the notes already exist.
+app.MapPut(
+    "/orders/{id:guid}/notes",
+    async (Guid id, UpdateOrder request, IIfMatchContext ifMatch, IOrderService service, CancellationToken ct) =>
+        ifMatch.IsCreateOnly
+            ? await service.CreateNotesAsync(id, request, ct)
+            : await service.UpdateNotesAsync(id, request, ifMatch.GetRequiredEntityTag(), ct)
+).RequireIfMatch(allowCreateOnly: true);
+
+app.Run();
+
+public sealed record GetOrder(Guid Id) : IRequest<ApiResult<OrderView>>;
+
+public sealed record CreateOrder(string Name) : IRequest<ApiResult<OrderView>>;
+
+public sealed record DeleteOrder(Guid Id) : IRequest<ApiResult>;
+
+public sealed record GetOrderLines(Guid Id) : IQuery<IReadOnlyList<OrderLineView>>;
+
+public sealed record RenameOrderBody(string Name);
+
+public sealed record RenameOrder(Guid Id, string Name) : IRequest<ApiResult>;
+```
+
+**Verify:** `POST /orders` with an invalid body answers 422 with `errors`, `GET /orders/{id}` answers with an `ETag` header, and `PUT /orders/{id}/lines` without `If-Match` answers 428 with `g:if_match_required`.
+
+### Configuration
+
+#### API surfaces
+
+After `AddHeadlessApiSurface(...)`, `app.MapApiSurface("portal")` returns a `RouteGroupBuilder` with the surface's prefix and named authorization policy. The optional callback and the returned builder take ordinary endpoint conventions, including `ValidateArguments()` and `WithoutStandardProblemResponses()` for the whole surface. The example assumes the app does not register `AddMediatorValidationRequestBehavior()`.
+
+```csharp
+var portal = app.MapApiSurface("portal").ValidateArguments();
+portal.MapGet("profile", () => "profile");
+portal.MapGet("bootstrap", () => "bootstrap").AllowMissingTenant();
+portal.MapGet("status", () => "ready").AllowAnonymous();
+portal.MapGroup("orders").WithTags("Orders").MapGetRequest<ListOrders, CollectionEnvelope<OrderView>>("/");
+```
+
+**Verify:** `GET /api/portal/status` answers 200 anonymously when the surface's `RoutePrefix` is `api/portal`. An unknown surface name throws at `MapApiSurface`.
+
+- Endpoint tenancy choices override surface defaults. Authorization policies add up, and `AllowAnonymous` bypasses them. `RequireTenant` metadata needs the policy and services described under [API surfaces](../api.md#api-surfaces-1) in `Headless.Api`.
+- An endpoint with no OpenAPI tag of its own, from the endpoint or a nested group, is tagged with the surface's `OpenApi.Title` (default `"{SurfaceName} API"`).
+- Nested groups with conflicting surfaces throw when endpoints are built. API Explorer version groups stay independent.
+
+Representation validation is optional. The default accepts any strong entity tag. To require a specific representation format for every conditional write, configure the validator that MVC and Minimal API share:
+
+```csharp
+builder.Services.AddHeadlessMinimalApiEntityTagConcurrency(options =>
+    options.IfMatchValidator = static tag => tag.TryGetUInt32(out _)
+);
+```
+
+### Runtime behavior
+
+- `MapApiSurface` adds the surface's route, authorization, tenancy, and default-tag conventions, and applies `RejectEnumNumbers()` to every surface endpoint.
+- `ConfigureHeadlessMinimalApi` configures `JsonOptions` and nothing else.
+- An `ApiResult` result type publishes its success response to OpenAPI with no `.Produces(...)` call. The error responses come from `Headless.OpenApi`, so no endpoint needs `.ProducesProblem(...)` for 404, 409, or 422.
+- Single-error results (`UnauthorizedError`, `ForbiddenError`, `PreconditionFailedError`, `TooManyRequestsError`, `ServiceUnavailableError`, and custom mapped errors) write their descriptor's localized description (after `IErrorDescriptionLocalizer`) as the problem `detail`. Returning `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `PreconditionFailedError`, `ValidationError`, `TooManyRequestsError`, or `ServiceUnavailableError` produces the same status, body, and response headers (`Retry-After`, `Cache-Control: no-store`) as throwing `EntityNotFoundException`, `UnauthorizedException`, `ForbiddenException`, `ConflictException`, `PreconditionFailedException`, FluentValidation `ValidationException`, `TooManyRequestsException`, or `ServiceUnavailableException`. MVC `ToActionResult` shares the mapping.
+- An empty body on a `Map{Post,Put,Patch}Request` route, or a JSON `null`, answers a 400 problem before the mediator runs. A body that is not valid JSON gets ASP.NET Core's bare 400, which `UseStatusCodesRewriter()` turns into a problem.
+- `ValidateArguments()` runs every validator of every validated argument in turn, each with its own validation context, and returns all failures as one 422. An optional argument the request omitted is skipped.
+- The entity-tag filters write an `ETag` for a successful `IHasEntityTag` result, or for a `DataEnvelope<T>`, `ValueEnvelope<T>`, or `OperationsDataEnvelope<T>` whose value implements `IHasEntityTag`. They reject a missing or invalid `If-Match` before the handler runs, with the responses listed under [ETag concurrency](mvc.md#etag-concurrency).
+- On an endpoint that carries `RequireIfMatchAttribute` only as metadata, the `If-Match` check runs after the authorization middleware and before the handler's arguments bind, so a request that also has a malformed body answers 428 rather than 400. `.RequireIfMatch()` checks after binding, as endpoint filters do.
+
+## Moving from MVC to Minimal API
+
+A controller action moved to a Minimal API endpoint keeps its route but not all of its behavior. Clients see the difference as renamed generated-client methods, new 400 answers, or a failing form endpoint. For each action you move, check every row and apply the fix in the last column.
+
+| Area | MVC | Minimal API | Fix |
+| --- | --- | --- | --- |
+| Operation id | `{Controller}_{Action}`, or the `[HttpGet(Name = ...)]` route name | Method plus path (`GetOrdersById`), so every generated client method is renamed | `.WithOperationId("Orders_Get")` with the old id. Never `WithName`: see below |
+| Missing query value | `[FromQuery]` binds the default, a property initializer included | `[AsParameters]` answers 400 when a non-nullable member is missing, even one a property initializer sets | Make the member nullable (`int? Size`), or give a positional record's constructor parameter a default (`int Take = 20`) |
+| Query collections | `List<T>` and `IReadOnlyCollection<T>` bind repeated values | `List<T>`, `IReadOnlyList<T>`, and `IReadOnlyCollection<T>` fail with `InvalidOperationException` when the app builds its endpoints, so the endpoint never serves. `IEnumerable<T>` starts but binds an empty sequence whatever the query holds | Declare an array (`string[] Tags`). A missing array binds empty, not 400 |
+| Missing form value | `[FromForm]` binds the default | Answers 400 when a non-nullable member is missing | Make optional members nullable. Nested types, `required` members, lists of records, and `IFormFile` members all bind, so keep the form type's shape |
+| Form limits | `[RequestFormLimits(...)]` on the action | Per-endpoint limits come from endpoint metadata. A form over them answers the same 413 `payload-too-large` problem on both stacks, as [Map your own exceptions and errors](errors-and-localization.md#map-your-own-exceptions-and-errors) describes | `.WithFormOptions(...)` on the endpoint with the same limits |
+| Antiforgery | An `[ApiController]` form action runs without a token | An endpoint that binds `[FromForm]` or `IFormFile` validates antiforgery. Without `app.UseAntiforgery()`, every request to it fails with `InvalidOperationException`. With it, a request without a token answers 400 | Bearer-token APIs chain `.DisableAntiforgery()` on the endpoint or its group, because `UseHeadless()` never adds the middleware. A cookie-authenticated app keeps the check and sends the token |
+| Enum values outside the body | Bind by name in any casing | Bind only the name exactly as declared, and answer a generic 400 otherwise | Send names as declared. See the `RejectEnumNumbers()` constraint under [Headless.Api.MinimalApi](#headlessapiminimalapi) |
+| Argument validation | `AddHeadlessMvcArgumentValidation()` | No validation until the endpoint or group opts in | `.ValidateArguments()` on the route group |
+| MVC filters and filter attributes | Run around the action | Never run: endpoints take endpoint filters and conventions. `RequireIfMatchAttribute` is the exception: as endpoint metadata it is enforced once `AddHeadlessMinimalApiEntityTagConcurrency()` is registered | Use the Minimal API convention, such as `.RequireIfMatch()` and `.WithEntityTag()` for [ETag concurrency](mvc.md#etag-concurrency) |
+| API surfaces | `[ApiSurface("portal")]` with `AddHeadlessMvcApiSurfaces()` | Endpoints join no surface on their own | `app.MapApiSurface("portal")` |
+| `ApiResult` | `ToActionResult(this, problems)` | Not an action result | `ToHttpResult()`, `sender.DispatchAsync(...)`, or a `Map*Request` helper |
+
+- **Keep operation ids with `WithOperationId`, never `WithName`.** `WithName` registers an endpoint name for link generation, and ASP.NET Core requires endpoint names to be unique across the app: a repeated name fails every request with `InvalidOperationException` (`Duplicate endpoint name`). The same id therefore cannot appear in two surface documents through `WithName`. `WithOperationId(...)` registers nothing, wins over an endpoint name, and may repeat across documents, but not inside one: a repeat in one document fails that document. See [openapi.md § Operation ids](../openapi.md#operation-ids).
+- **Output caching ignores `Vary` on both stacks.** `.CacheOutput()` and `[OutputCache]` key only on what the policy names. A response's `Vary: Accept-Language` header does not split the cache, so the first culture's response is served for every `Accept-Language`. Name the header in the policy: `.CacheOutput(policy => policy.SetVaryByHeader("Accept-Language"))`, or `[OutputCache(VaryByHeaderNames = ["Accept-Language"])]`.
+
+```csharp
+public sealed record ListOrders(int? Size, string[] Statuses, int Page = 1);
+
+var orders = app.MapGroup("/orders").ValidateArguments();
+
+orders.MapGet("/", ([AsParameters] ListOrders query) => TypedResults.Ok(query)).WithOperationId("Orders_List");
+orders.MapPost("/{id:guid}/attachments", (Guid id, IFormFile file) => TypedResults.NoContent())
+    .WithFormOptions(multipartBodyLengthLimit: 10 * 1024 * 1024)
+    .DisableAntiforgery()
+    .WithOperationId("Orders_Attach");
+```
+
+**Verify:** diff the OpenAPI document from before the move against the one after it: every `operationId` and every parameter's `required` flag matches. Then call each moved endpoint without its optional query values, and expect the status the action answered.

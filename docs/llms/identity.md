@@ -15,7 +15,7 @@ Register it with `services.AddHeadlessDbContext<TDbContext, TUser, TRole, TKey, 
 
 Use this package only when the application uses the Headless save pipeline. An Identity-only project uses `Microsoft.AspNetCore.Identity.EntityFrameworkCore` directly.
 
-For Basic and API-key authentication, see the [Headless.Api.Identity setup](api.md#headlessapiidentity). For sign-in challenges, encrypted TOTP & recovery codes, credential verifiers, rotating sessions, JWT/JWKS issuance, refresh-token cookies, same-origin CSRF, impersonation, and step-up gates, see [Authentication](authentication.md#where-headless-fits-with-aspnet-core-identity). Use ASP.NET Core Identity strictly as the user directory (users, password hashes, lockout, external logins, passkeys) and let `Headless.Authentication.*` own sign-in flows, challenges, TOTP, and sessions.
+For Basic and API-key authentication, see the [Headless.Api.Identity setup](api/identity.md#headlessapiidentity). For sign-in challenges, encrypted TOTP & recovery codes, credential verifiers, rotating sessions, JWT/JWKS issuance, refresh-token cookies, same-origin CSRF, impersonation, and step-up gates, see [Authentication](authentication.md#where-headless-fits-with-aspnet-core-identity). Use ASP.NET Core Identity strictly as the user directory (users, password hashes, lockout, external logins, passkeys) and let `Headless.Authentication.*` own sign-in flows, challenges, TOTP, and sessions.
 
 ## Invalidate cached credentials
 
