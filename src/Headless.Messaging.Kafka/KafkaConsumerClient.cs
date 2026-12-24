@@ -555,7 +555,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
         {
             // Handler faults are already surfaced by _ObserveBackgroundHandler; on a drain timeout or fault,
             // log and proceed, because disposal must never block or throw.
-            OnLogCallback?.Invoke(
+            _Log(
                 new LogMessageEventArgs
                 {
                     LogType = MqLogType.ExceptionReceived,

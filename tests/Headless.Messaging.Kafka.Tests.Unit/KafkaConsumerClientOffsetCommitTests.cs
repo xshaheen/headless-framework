@@ -628,6 +628,41 @@ public sealed class KafkaConsumerClientOffsetCommitTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_close_that_fails_after_the_shutdown_stopped_waiting()
+    {
+        // given
+        using var brokerAnswered = new ManualResetEventSlim();
+        var consumer = Substitute.For<IConsumer<string, byte[]>>();
+        consumer
+            .When(c => c.Dispose())
+            .Do(_ =>
+            {
+                brokerAnswered.Wait(AbortToken);
+                throw new InvalidOperationException("the broker's own failure");
+            });
+        var reported = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(consumer, concurrency: 1);
+        client.AttachCallbacks(
+            (_, _) => Task.CompletedTask,
+            log =>
+            {
+                if (log.Reason!.Contains("after shutdown stopped waiting", StringComparison.Ordinal))
+                {
+                    reported.TrySetResult(log.Reason);
+                }
+            }
+        );
+        client.Connect();
+
+        // when: no time is left for the close, which then fails in the background
+        await client.ShutdownAsync(TimeSpan.Zero, AbortToken);
+        brokerAnswered.Set();
+
+        // then
+        (await reported.Task.Bounded()).Should().Contain("the broker's own failure");
+    }
+
+    [Fact]
     public async Task should_not_report_an_incomplete_close_when_the_client_never_connected()
     {
         var logs = new ConcurrentQueue<LogMessageEventArgs>();

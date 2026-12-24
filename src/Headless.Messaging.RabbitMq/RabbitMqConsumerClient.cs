@@ -408,7 +408,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             {
                 // Handler faults are already surfaced by the consumer; on a drain timeout, log and proceed — shutdown
                 // must never block or throw.
-                OnLogCallback?.Invoke(
+                _Log(
                     new LogMessageEventArgs
                     {
                         LogType = MqLogType.ExceptionReceived,
@@ -825,7 +825,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         catch (Exception ex)
         {
             // The connection is already gone, and the broker dropped the exclusive queue with it.
-            OnLogCallback?.Invoke(
+            _Log(
                 new LogMessageEventArgs
                 {
                     LogType = MqLogType.ExceptionReceived,
