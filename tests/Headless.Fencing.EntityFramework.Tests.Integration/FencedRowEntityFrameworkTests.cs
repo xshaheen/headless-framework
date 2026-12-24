@@ -120,8 +120,8 @@ public abstract class FencedRowEntityFrameworkTests(IWorkDatabase database) : Te
         await _GrantAsync(table, connection, active);
         await _GrantAsync(table, connection, expired);
 
-        // An hour on the app clock keeps the row expired by the database clock whatever the skew between the two.
-        var past = DateTimeOffset.UtcNow.AddHours(-1);
+        // The database clock judges the row, so an instant this far back is expired whatever that clock reads.
+        var past = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await context
             .WorkItems.Where(w => w.Id == expired)
             .ExecuteUpdateAsync(s => s.SetProperty(w => w.Lease.ExpiresAt, past), AbortToken);
