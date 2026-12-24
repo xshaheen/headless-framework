@@ -532,7 +532,8 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         await persistence.AddTimeJobsAsync(timeJobs, ct);
 
         var acquiredTimeJobs = await persistence.AcquireImmediateTimeJobsAsync([.. timeJobs.Select(x => x.Id)], ct);
-        acquiredTimeJobs.Select(x => x.Id).Should().BeEquivalentTo(timeJobs.Select(x => x.Id));
+        // Sorted, because BeEquivalentTo compares every pair of a list this long.
+        acquiredTimeJobs.Select(x => x.Id).Order().Should().Equal(timeJobs.Select(x => x.Id).Order());
         acquiredTimeJobs.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
 
         var cronId = Guid.NewGuid();
@@ -540,7 +541,7 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
         var occurrenceIds = await _SeedIdleCronOccurrencesAsync(cronId, batchSize, FixedInstants.LongPastUtc, ct);
 
         var acquiredOccurrences = await persistence.AcquireImmediateCronOccurrencesAsync(occurrenceIds, ct);
-        acquiredOccurrences.Select(x => x.Id).Should().BeEquivalentTo(occurrenceIds);
+        acquiredOccurrences.Select(x => x.Id).Order().Should().Equal(occurrenceIds.Order());
         acquiredOccurrences.Should().OnlyContain(x => x.Lease.State == RowLeaseState.Active);
     }
 
@@ -1762,7 +1763,8 @@ public abstract class JobsClaimConformanceTests<TFixture>(TFixture fixture) : Te
             claimedIds.AddRange(claimed.Select(x => x.Id));
         }
 
-        claimedIds.Should().OnlyHaveUniqueItems().And.BeEquivalentTo(ids);
+        // Sorted, because BeEquivalentTo compares every pair of a list this long.
+        claimedIds.Order().Should().Equal(ids.Order());
         var stored = await persistence.GetTimeJobsAsync(x => ids.Contains(x.Id), ct);
         stored.Should().OnlyContain(x => x.Status == JobStatus.Queued && x.Lease.State == RowLeaseState.Active);
     }

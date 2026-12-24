@@ -404,29 +404,41 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
 
         await using var db = await _CreateDbContextAsync(host, ct);
 
+        List<Guid> firstRuns = [];
         foreach (var cronJobId in cronJobs)
         {
-            for (var i = 0; i <= _OccurrencesPerCronJob; i++)
+            foreach (var finished in new[] { true, false })
             {
-                var finished = i < _OccurrencesPerCronJob;
-                db.Set<CronJobOccurrenceEntity<CronJobEntity>>()
-                    .Add(
-                        new CronJobOccurrenceEntity<CronJobEntity>
-                        {
-                            Id = Guid.NewGuid(),
-                            CronJobId = cronJobId,
-                            Function = "last-run-index",
-                            Status = finished ? JobStatus.Succeeded : JobStatus.Idle,
-                            ExecutionTime = past.AddMinutes(i),
-                            ExecutedAt = finished ? new DateTimeOffset(past.AddMinutes(i)) : null,
-                            CreatedAt = new DateTimeOffset(past),
-                            UpdatedAt = new DateTimeOffset(past),
-                        }
-                    );
+                var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+                {
+                    Id = Guid.NewGuid(),
+                    CronJobId = cronJobId,
+                    Function = "last-run-index",
+                    Status = finished ? JobStatus.Succeeded : JobStatus.Idle,
+                    ExecutionTime = finished ? past : past.AddMinutes(_OccurrencesPerCronJob),
+                    ExecutedAt = finished ? new DateTimeOffset(past) : null,
+                    CreatedAt = new DateTimeOffset(past),
+                    UpdatedAt = new DateTimeOffset(past),
+                };
+                db.Set<CronJobOccurrenceEntity<CronJobEntity>>().Add(occurrence);
+                if (finished)
+                {
+                    firstRuns.Add(occurrence.Id);
+                }
             }
         }
 
         await db.SaveChangesAsync(ct);
+        foreach (var firstRun in firstRuns)
+        {
+            await fixture.CopyRowAsync<CronJobOccurrenceEntity<CronJobEntity>>(
+                host,
+                firstRun,
+                Enumerable.Range(1, _OccurrencesPerCronJob - 1).Select(i => past.AddMinutes(i)),
+                ct
+            );
+        }
+
         await _AnalyzeTableAsync(fixture.QualifiedCronJobOccurrencesTable, ct);
 
         return db
@@ -463,24 +475,17 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
             now.Second,
             DateTimeKind.Utc
         ).AddHours(1);
-        for (var i = 0; i < _FinishedRows + _DueRows; i++)
-        {
-            db.Set<TimeJobEntity>()
-                .Add(
-                    new TimeJobEntity
-                    {
-                        Id = Guid.NewGuid(),
-                        Function = "claim-index",
-                        Status = i < _FinishedRows ? JobStatus.Succeeded : JobStatus.Idle,
-                        ExecutionTime =
-                            i < _FinishedRows ? past.AddMilliseconds(i) : dueSecond.AddMilliseconds(i - _FinishedRows),
-                        CreatedAt = new DateTimeOffset(past),
-                        UpdatedAt = new DateTimeOffset(past),
-                    }
-                );
-        }
-
+        var finished = job(JobStatus.Succeeded, past);
+        db.Set<TimeJobEntity>().Add(finished);
+        db.Set<TimeJobEntity>()
+            .AddRange(Enumerable.Range(0, _DueRows).Select(i => job(JobStatus.Idle, dueSecond.AddMilliseconds(i))));
         await db.SaveChangesAsync(ct);
+        await fixture.CopyRowAsync<TimeJobEntity>(
+            host,
+            finished.Id,
+            Enumerable.Range(1, _FinishedRows - 1).Select(i => past.AddMilliseconds(i)),
+            ct
+        );
         await _AnalyzeTableAsync(fixture.QualifiedTimeJobsTable, ct);
 
         return db
@@ -491,6 +496,17 @@ public abstract class JobsClaimIndexConformanceTests<TFixture>(TFixture fixture)
                 && index.Properties.Select(p => p.Name).SequenceEqual([nameof(TimeJobEntity.ExecutionTime), "Id"])
             )
             .GetDatabaseName()!;
+
+        TimeJobEntity job(JobStatus status, DateTime executionTime) =>
+            new()
+            {
+                Id = Guid.NewGuid(),
+                Function = "claim-index",
+                Status = status,
+                ExecutionTime = executionTime,
+                CreatedAt = new DateTimeOffset(past),
+                UpdatedAt = new DateTimeOffset(past),
+            };
     }
 
     /// <summary>Records each reader command EF runs with its parameters, so a test can replay it under EXPLAIN.</summary>

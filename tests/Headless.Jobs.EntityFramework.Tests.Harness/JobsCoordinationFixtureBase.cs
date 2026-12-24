@@ -1263,6 +1263,65 @@ public static partial class JobsCoordinationFixtureExtensions
         await transaction.CommitAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Stores one copy of the row <paramref name="sourceId" /> for each of <paramref name="executionTimes" />, under a new
+    /// id and with every other column as stored. For a test that needs thousands of rows only as volume, where the store
+    /// copies a row far cheaper than the change tracker sends every column of every row.
+    /// </summary>
+    public static async Task CopyRowAsync<TEntity>(
+        this IJobsCoordinationFixture fixture,
+        StartedJobsHost host,
+        Guid sourceId,
+        IEnumerable<DateTime> executionTimes,
+        CancellationToken cancellationToken
+    )
+        where TEntity : class
+    {
+        // Two parameters per copy: 1000 copies stay under SQL Server's 2100 parameters per statement.
+        const int copiesPerStatement = 1000;
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(cancellationToken);
+        var names = db.GetService<ISqlGenerationHelper>();
+        var table = db.Model.FindEntityType(typeof(TEntity))!.GetTableMappings().Single().Table;
+        var target = names.DelimitIdentifier(table.Name, table.Schema);
+        var id = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "Id"));
+        var executionTime = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "ExecutionTime"));
+        var copied = table
+            .Columns.Select(column => names.DelimitIdentifier(column.Name))
+            .Where(column =>
+                !string.Equals(column, id, StringComparison.Ordinal)
+                && !string.Equals(column, executionTime, StringComparison.Ordinal)
+            )
+            .ToArray();
+        copied.Should().HaveCount(table.Columns.Count() - 2, "the copy replaces the id and the execution time");
+
+        foreach (var batch in executionTimes.Chunk(copiesPerStatement))
+        {
+            var stored = await fixture.ExecuteSqlAsync(
+                $"INSERT INTO {target} ({id}, {executionTime}, {string.Join(", ", copied)}) "
+                    + $"SELECT seed.new_id, seed.due, {string.Join(", ", copied.Select(column => "origin." + column))} "
+                    + $"FROM {target} AS origin CROSS JOIN (VALUES "
+                    + string.Join(", ", batch.Select((_, index) => $"(@id{index}, @due{index})"))
+                    + $") AS seed (new_id, due) WHERE origin.{id} = @sourceId;",
+                cancellationToken,
+                [
+                    ("@sourceId", sourceId),
+                    .. batch.SelectMany(
+                        (due, index) =>
+                            new (string Name, object? Value)[]
+                            {
+                                ($"@id{index}", Guid.NewGuid()),
+                                ($"@due{index}", due),
+                            }
+                    ),
+                ]
+            );
+            stored.Should().Be(batch.Length);
+        }
+    }
+
     private static DbCommand _CreateCronOccurrenceInsert(
         IJobsCoordinationFixture fixture,
         DbConnection connection,
