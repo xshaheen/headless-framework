@@ -14,14 +14,17 @@ namespace Headless.Features;
 /// <remarks>
 /// The claim describes the caller's own tenant. It is not used for a tenant the feature manager switched to on the
 /// caller's behalf (for example <c>SetForTenantAsync</c> or <c>GetForTenantAsync</c> from a host administrator), and
-/// a job or message consumer that restores only the tenant has no principal at all. Both resolve through
+/// a job or message consumer that restores only the tenant, or a host that registers no
+/// <see cref="ICurrentPrincipalAccessor"/>, has no principal at all. All of them resolve through
 /// <see cref="ITenantEditionResolver"/>; without one registered, they see no edition value.
 /// </remarks>
 [PublicAPI]
 public sealed class EditionFeatureValueProvider(
     IFeatureValueStore store,
-    ICurrentPrincipalAccessor principalAccessor,
     ICurrentTenant currentTenant,
+    // Optional: only Headless.Api.ServiceDefaults registers an accessor. A host without one, such as a worker, has no
+    // ambient principal to read an edition claim from, so the edition comes from the resolver alone.
+    ICurrentPrincipalAccessor? principalAccessor = null,
     ITenantEditionResolver? editionResolver = null
 ) : StoreFeatureValueProvider(store)
 {
@@ -110,7 +113,7 @@ public sealed class EditionFeatureValueProvider(
 
     private bool _TryResolveCurrentEdition(string? tenantId, out EditionResolution resolution)
     {
-        var principal = principalAccessor.Principal;
+        var principal = principalAccessor?.Principal;
         var principalDescribesTenant =
             principal?.Identity is not null
             && (tenantId is null || !string.Equals(FeatureTenantSwitch.SwitchedTo, tenantId, StringComparison.Ordinal))

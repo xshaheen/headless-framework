@@ -685,7 +685,75 @@ public sealed class SettingValueStoreTests : TestBase
         await _repository
             .DidNotReceive()
             .DeleteAsync(Arg.Any<IReadOnlyCollection<SettingValueRecord>>(), Arg.Any<CancellationToken>());
-        _cache.ReceivedCalls().Should().BeEmpty();
+        _InsertedValues().Should().BeEmpty();
+        await _cache.DidNotReceiveWithAnyArgs().RemoveAllAsync(default!, AbortToken);
+    }
+
+    [Theory]
+    [InlineData("name")]
+    [InlineData("scope")]
+    public async Task should_clear_what_a_failed_delete_left_cached_when_the_retry_finds_no_row(string call)
+    {
+        // given an earlier delete that removed the row but could neither update nor remove its cache entry
+        var staleKey = SettingValueCacheItem.CalculateCacheKey("Theme", "Tenant", "t1");
+        var emptyKey = SettingValueCacheItem.CalculateCacheKey("Layout", "Tenant", "t1");
+        var stale = new SettingValueCacheItem("Dark");
+        _definitionManager
+            .GetAllAsync(AbortToken)
+            .Returns([new SettingDefinition("Theme"), new SettingDefinition("Layout")]);
+        _repository.FindAllAsync("Theme", "Tenant", "t1", AbortToken).Returns([]);
+        _repository.GetListAsync("Tenant", "t1", AbortToken).Returns([]);
+        _cache
+            .GetAllAsync(Arg.Any<IEnumerable<string>>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new Dictionary<string, CacheValue<SettingValueCacheItem>>(StringComparer.Ordinal)
+                {
+                    [staleKey] = new(stale, hasValue: true),
+                    [emptyKey] = new(new SettingValueCacheItem(null), hasValue: true),
+                }
+            );
+        _cache
+            .TryReplaceIfEqualAsync(
+                Arg.Any<string>(),
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+
+        // when
+        IReadOnlyList<string> removed = ["Theme"];
+
+        if (string.Equals(call, "name", StringComparison.Ordinal))
+        {
+            await _sut.DeleteAsync("Theme", "Tenant", "t1", AbortToken);
+        }
+        else
+        {
+            removed = await _sut.DeleteAsync("Tenant", "t1", AbortToken);
+        }
+
+        // then only the entry that still held a value is emptied, and its name is returned to be announced
+        removed.Should().Equal("Theme");
+        await _cache
+            .Received(1)
+            .TryReplaceIfEqualAsync(
+                staleKey,
+                stale,
+                Arg.Is<SettingValueCacheItem?>(static item => item!.Value == null),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
+        await _cache
+            .DidNotReceive()
+            .TryReplaceIfEqualAsync(
+                emptyKey,
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<SettingValueCacheItem?>(),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]

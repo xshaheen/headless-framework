@@ -238,9 +238,22 @@ public interface IFeatureManager
     );
 
     /// <summary>Deletes all feature values for the given provider and key.</summary>
-    /// <remarks>A provider name that is not registered, or whose provider is read-only, deletes nothing.</remarks>
+    /// <remarks>
+    /// Every writable provider registered under <paramref name="providerName"/> deletes its own values. A read-only
+    /// provider deletes nothing. For a name no provider is registered under, the values left in the feature store are
+    /// deleted, so an application can clean up after a provider it retired.
+    /// </remarks>
     /// <param name="providerName">The provider whose values should be deleted.</param>
-    /// <param name="providerKey">The provider-specific key identifying the scope to clear (e.g., a tenant ID).</param>
+    /// <param name="providerKey">
+    /// The provider-specific key identifying the scope to clear (e.g., a tenant ID). It never defaults to the ambient
+    /// tenant or edition.
+    /// </param>
     /// <param name="cancellationToken">The abort token.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="providerName"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="providerKey"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="providerName"/> or <paramref name="providerKey"/> starts or ends with white space, or contains a
+    /// NUL character or an unpaired UTF-16 surrogate.
+    /// </exception>
     Task DeleteAsync(string providerName, string providerKey, CancellationToken cancellationToken = default);
 }

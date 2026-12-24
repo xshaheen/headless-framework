@@ -18,7 +18,7 @@ public sealed class ClientVisibleFeaturesReaderTests : TestBase
 
     public ClientVisibleFeaturesReaderTests()
     {
-        _sut = new ClientVisibleFeaturesReader(_definitionManager, _featureManager, _principalAccessor, _currentTenant);
+        _sut = new ClientVisibleFeaturesReader(_definitionManager, _featureManager, _currentTenant, _principalAccessor);
     }
 
     [Fact]

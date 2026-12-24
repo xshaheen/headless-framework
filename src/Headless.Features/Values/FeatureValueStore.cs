@@ -298,6 +298,8 @@ public sealed class FeatureValueStore(
 
         if (features.Count == 0)
         {
+            await _RepairDeletedAsync([name], providerName, providerKey, cancellationToken).ConfigureAwait(false);
+
             return;
         }
 
@@ -352,18 +354,76 @@ public sealed class FeatureValueStore(
 
         if (records.Count == 0)
         {
-            return [];
+            var definitions = await featureDefinitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);
+
+            return await _RepairDeletedAsync(
+                    [.. definitions.Select(definition => definition.Name)],
+                    providerName,
+                    providerKey,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
         }
 
         await _repository.DeleteAsync(records, cancellationToken).ConfigureAwait(false);
 
         var removedNames = records.ConvertAll(x => x.Name);
 
-        await FeatureValueCacheInvalidation
-            .SyncOrRemoveThenThrowAsync(cache, _repository, removedNames, providerName, providerKey, logger)
-            .ConfigureAwait(false);
+        try
+        {
+            await FeatureValueCacheInvalidation
+                .SyncOrRemoveThenThrowAsync(cache, _repository, removedNames, providerName, providerKey, logger)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            CommittedFeatureDeletes.Report(removedNames);
+
+            throw;
+        }
 
         return removedNames;
+    }
+
+    /// <summary>
+    /// Finishes an earlier delete that committed but could neither update nor remove its cache entries: updates each
+    /// entry of <paramref name="names"/> that still holds a value although the store holds none, and returns its name.
+    /// Without this, a retry would find no row, succeed, and leave the deleted value cached until it expires.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> _RepairDeletedAsync(
+        IReadOnlyList<string> names,
+        string providerName,
+        string? providerKey,
+        CancellationToken cancellationToken
+    )
+    {
+        if (names.Count == 0)
+        {
+            return [];
+        }
+
+        var keys = names.ToDictionary(
+            name => FeatureValueCacheItem.CalculateCacheKey(name, providerName, providerKey),
+            StringComparer.Ordinal
+        );
+        var entries = await cache
+            .GetAllAsync<FeatureValueCacheItem>(keys.Keys, cancellationToken)
+            .ConfigureAwait(false);
+        var staleNames = entries
+            .Where(entry => entry.Value is { HasValue: true, Value.Value: not null })
+            .Select(entry => keys[entry.Key])
+            .ToList();
+
+        if (staleNames.Count == 0)
+        {
+            return [];
+        }
+
+        await FeatureValueCacheInvalidation
+            .SyncOrRemoveThenThrowAsync(cache, _repository, staleNames, providerName, providerKey, logger)
+            .ConfigureAwait(false);
+
+        return staleNames;
     }
 
     /// <inheritdoc/>

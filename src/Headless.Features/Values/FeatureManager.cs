@@ -20,6 +20,7 @@ namespace Headless.Features;
 /// </summary>
 public sealed class FeatureManager(
     IFeatureDefinitionManager definitionManager,
+    IFeatureValueStore valueStore,
     IFeatureValueProviderManager valueProviderManager,
     IFeatureErrorsDescriptor errorsDescriptor,
     IHostIdentityAccessor hostIdentity,
@@ -794,28 +795,40 @@ public sealed class FeatureManager(
         CancellationToken cancellationToken = default
     )
     {
-        var writableProviders = valueProviderManager
-            .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .TakeWhile(p => string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .OfType<IFeatureValueProvider>()
-            .ToList();
+        // The Tenant and Edition providers read a null key as the ambient tenant or edition, which the caller never named.
+        Argument.IsNotNull(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
+        Argument.IsPortableKey(providerKey);
 
-        if (writableProviders.Count == 0)
-        {
-            return;
-        }
-
+        var providers = _ProvidersNamed(providerName);
         var removedNames = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var provider in writableProviders)
+        try
         {
-            var names = await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false);
+            using var committedDeletes = CommittedFeatureDeletes.CollectInto(removedNames);
 
-            removedNames.UnionWith(names);
+            if (providers.Count == 0)
+            {
+                // No provider owns the name any more. The store still holds what a retired provider wrote, and this is
+                // the only call that can remove it.
+                removedNames.UnionWith(
+                    await valueStore.DeleteAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
+                );
+            }
+
+            foreach (var provider in providers.OfType<IFeatureValueProvider>())
+            {
+                removedNames.UnionWith(
+                    await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false)
+                );
+            }
         }
-
-        if (removedNames.Count != 0)
+        finally
         {
+            // Also when a delete threw: the rows removed before the fault are gone, and a peer still holds their
+            // values. Every removed name rather than a wildcard: a receiver should be able to match on the names it
+            // holds without knowing what else this provider scope contained.
             await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
         }
     }
@@ -830,24 +843,42 @@ public sealed class FeatureManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var writableProviders = valueProviderManager
-            .ValueProviders.SkipWhile(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .TakeWhile(p => string.Equals(p.Name, providerName, StringComparison.Ordinal))
-            .OfType<IFeatureValueProvider>()
-            .ToList();
+        // The Tenant and Edition providers read a null key as the ambient tenant or edition, which the caller never named.
+        Argument.IsNotNull(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
+        Argument.IsPortableKey(providerKey);
 
+        var providers = _ProvidersNamed(providerName);
         var removedNames = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var provider in writableProviders)
+        if (providers.Count == 0)
         {
-            var names = await provider
-                .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
-                .ConfigureAwait(false);
+            removedNames.UnionWith(
+                await valueStore
+                    .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
+                    .ConfigureAwait(false)
+            );
+        }
 
-            removedNames.UnionWith(names);
+        foreach (var provider in providers.OfType<IFeatureValueProvider>())
+        {
+            removedNames.UnionWith(
+                await provider.DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken).ConfigureAwait(false)
+            );
         }
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    private List<IFeatureValueReadProvider> _ProvidersNamed(string providerName)
+    {
+        return
+        [
+            .. valueProviderManager.ValueProviders.Where(p =>
+                string.Equals(p.Name, providerName, StringComparison.Ordinal)
+            ),
+        ];
     }
 
     /// <summary>
