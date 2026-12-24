@@ -23,7 +23,7 @@ internal sealed class InMemoryNotificationLedgerStore(TimeProvider timeProvider)
     private readonly Lock _gate = new();
     private readonly Dictionary<Guid, Entry> _byId = [];
     private readonly Dictionary<NotificationLedgerKey, Guid> _byNaturalKey = [];
-    private readonly Dictionary<string, Guid> _byCallbackToken = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Guid> _byCallbackToken = [with(StringComparer.Ordinal)];
     private readonly Dictionary<
         (string TenantId, string Channel, string ProviderMessageId),
         Guid

@@ -610,6 +610,16 @@ public sealed class SettingManager(
         return writeProviders;
     }
 
+    /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
+    private static IEnlistableSettingValueProvider _Enlistable(ISettingValueProvider provider)
+    {
+        return provider as IEnlistableSettingValueProvider
+            ?? throw new NotSupportedException(
+                $"The setting value provider '{provider.Name}' cannot write inside a unit of work. Write through the "
+                    + $"injected ISettingManager, or implement {nameof(IEnlistableSettingValueProvider)}."
+            );
+    }
+
     /// <summary>The one provider a versioned group belongs to: a version covers one store, never several.</summary>
     private static ISettingValueProvider _VersionedProvider(
         string providerName,
@@ -701,6 +711,12 @@ public sealed class SettingManager(
             }
         }
 
+        if (unitOfWork is not null)
+        {
+            // Refused before anything is written, so a provider that cannot enlist leaves none ahead of it written.
+            writeProviders.ForEach(static provider => _Enlistable(provider));
+        }
+
         var writes = new List<KeyValuePair<SettingDefinition, string?>>(requested.Count);
         Dictionary<string, string?>? fallbackValues = null;
         var nextProvider = providers.Find(p => !string.Equals(p.Name, providerName, StringComparison.Ordinal));
@@ -786,7 +802,7 @@ public sealed class SettingManager(
             }
             else
             {
-                await provider
+                await _Enlistable(provider)
                     .SetAllEnlistedAsync(unitOfWork, writes, providerKey, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -927,9 +943,34 @@ public sealed class SettingManager(
         CancellationToken cancellationToken = default
     )
     {
-        var removedNames = await valueStore
-            .DeleteAsync(providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
+        // The Tenant and User providers read a null key as the ambient tenant or user, which the caller never named.
+        Argument.IsNotNull(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
+        Argument.IsPortableKey(providerKey);
+
+        var providers = _ProvidersNamed(providerName);
+        IReadOnlyCollection<string> removedNames;
+
+        if (providers.Count == 0)
+        {
+            // No provider owns the name any more. The store still holds what a retired provider wrote, and this is the
+            // only call that can remove it.
+            removedNames = await valueStore
+                .DeleteAsync(providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+
+            foreach (var provider in providers.OfType<ISettingValueProvider>())
+            {
+                names.UnionWith(await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false));
+            }
+
+            removedNames = names;
+        }
 
         if (removedNames.Count != 0)
         {
@@ -949,11 +990,48 @@ public sealed class SettingManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        var removedNames = await valueStore
-            .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
+        // The Tenant and User providers read a null key as the ambient tenant or user, which the caller never named.
+        Argument.IsNotNull(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
+        Argument.IsPortableKey(providerKey);
+
+        var providers = _ProvidersNamed(providerName);
+        IReadOnlyCollection<string> removedNames;
+
+        if (providers.Count == 0)
+        {
+            removedNames = await valueStore
+                .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            // Resolved before the first delete, so a provider that cannot enlist leaves none ahead of it deleted.
+            var enlistable = providers.OfType<ISettingValueProvider>().Select(_Enlistable).ToList();
+
+            foreach (var provider in enlistable)
+            {
+                names.UnionWith(
+                    await provider
+                        .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
+                        .ConfigureAwait(false)
+                );
+            }
+
+            removedNames = names;
+        }
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
+    }
+
+    private List<ISettingValueReadProvider> _ProvidersNamed(string providerName)
+    {
+        return
+        [
+            .. valueProviderManager.Providers.Where(p => string.Equals(p.Name, providerName, StringComparison.Ordinal)),
+        ];
     }
 
     /// <summary>

@@ -46,7 +46,7 @@ internal sealed class ConfigureHeadlessJwtBearerOptions
         _aspNetCoreOptionsMonitor = Argument.IsNotNull(aspNetCoreOptionsMonitor);
         _timeProvider = Argument.IsNotNull(timeProvider);
 
-        _registrations = new Dictionary<string, HeadlessJwtBearerSchemeRegistration>(StringComparer.Ordinal);
+        _registrations = [with(StringComparer.Ordinal)];
 
         foreach (var reg in Argument.IsNotNull(registrations))
         {

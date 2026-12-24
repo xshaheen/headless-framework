@@ -11,10 +11,10 @@ namespace Headless.Authentication;
 public sealed class SignInFlowPolicyOptions
 {
     /// <summary>Role names whose bearers must achieve at least <see cref="RoleMfaAssuranceLevel"/>.</summary>
-    public HashSet<string> RolesRequiringMfa { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> RolesRequiringMfa { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>Account types whose bearers must achieve at least <see cref="RoleMfaAssuranceLevel"/>.</summary>
-    public HashSet<string> AccountTypesRequiringMfa { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> AccountTypesRequiringMfa { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>Assurance level demanded for roles or account types requiring MFA. Defaults to <see cref="AssuranceLevel.Aal2"/>.</summary>
     public AssuranceLevel RoleMfaAssuranceLevel { get; set; } = AssuranceLevel.Aal2;

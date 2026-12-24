@@ -392,6 +392,8 @@ public static class SetupJobs
         // Only register background services if enabled (default is true)
         if (optionInstance.RegisterBackgroundServices)
         {
+            // Registered under the exact key so an app clock registered for any key cannot take the stop budget over.
+            services.TryAddKeyedSingleton(JobsKeys.StopClock, TimeProvider.System);
             services.AddSingleton<JobsSchedulerBackgroundService>();
             services.AddSingleton<IJobsHostScheduler>(provider =>
                 provider.GetRequiredService<JobsSchedulerBackgroundService>()

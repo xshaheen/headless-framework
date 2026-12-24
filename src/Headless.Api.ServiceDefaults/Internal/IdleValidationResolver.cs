@@ -43,14 +43,14 @@ internal sealed class IdleValidationResolver(IValidatableInfoResolver inner, Val
         }
     }
 
-    public bool TryGetValidatableTypeInfo(Type type, [NotNullWhen(true)] out IValidatableInfo? validatableInfo)
+    public bool TryGetValidatableTypeInfo(Type type, [NotNullWhen(true)] out IValidatableTypeInfo? validatableInfo)
     {
         return inner.TryGetValidatableTypeInfo(type, out validatableInfo);
     }
 
     public bool TryGetValidatableParameterInfo(
         ParameterInfo parameterInfo,
-        [NotNullWhen(true)] out IValidatableInfo? validatableInfo
+        [NotNullWhen(true)] out IValidatableParameterInfo? validatableInfo
     )
     {
         if (_CanCheckMembers() || parameterInfo.IsDefined(typeof(ValidationAttribute), inherit: true))

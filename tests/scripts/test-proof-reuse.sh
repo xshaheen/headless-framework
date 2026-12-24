@@ -155,7 +155,7 @@ lock() { # project directory, then the package ids its lock file resolves
   local dir=$1; shift
   python3 - "$dir/packages.lock.json" "$@" <<'PY'
 import json, sys
-json.dump({"version": 1, "dependencies": {"net10.0": {name: {"type": "Direct"} for name in sys.argv[2:]}}}, open(sys.argv[1], "w"))
+json.dump({"version": 1, "dependencies": {"net11.0": {name: {"type": "Direct"} for name in sys.argv[2:]}}}, open(sys.argv[1], "w"))
 PY
 }
 setup_shared() {
@@ -247,5 +247,22 @@ on_main 'main touches the feature' sh -c 'echo "// main" > src/Headless.Feature/
 key > /dev/null
 [ "$(module_key "$base_tests")" = "$base_module" ] || fail "a change outside a unit module's closure changed its key"
 [ "$(module_key "$feature_tests")" != "$feature_module" ] || fail "a change inside a unit module's closure kept its key"
+
+# A module that scans the repository reads files outside its closure, so its key covers what it declares it scans:
+# without that, a pass from before a catalog changed would stand in for a run that fails.
+add_scan() {
+  add_unit_tests
+  sed 's|</Project>|<PropertyGroup><RepositoryScans>src/**/*.ar.res.json</RepositoryScans></PropertyGroup></Project>|' "$base_tests" > "$base_tests.new"
+  mv "$base_tests.new" "$base_tests"
+  sed -n 1p "$base_tests" | grep -q 'ar.res.json' || fail "the scan was not written"
+}
+on_main 'scan the catalogs' add_scan
+key > /dev/null
+scan_module=$(module_key "$base_tests")
+other_module=$(module_key "$feature_tests")
+on_main 'add a catalog elsewhere' sh -c 'echo "{}" > src/Headless.Other/Other.ar.res.json'
+key > /dev/null
+[ "$(module_key "$base_tests")" != "$scan_module" ] || fail "a file a module scans kept its key"
+[ "$(module_key "$feature_tests")" = "$other_module" ] || fail "a file another module scans changed this module's key"
 
 echo "test-proof-reuse: all cases passed"

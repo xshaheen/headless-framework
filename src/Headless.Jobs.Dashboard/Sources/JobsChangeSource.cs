@@ -95,7 +95,7 @@ internal sealed class JobsChangeSource(
         Dictionary<Guid, JobWorkflowRun>? workflows = null;
         if (workflowIds.Count > 0)
         {
-            workflows = new Dictionary<Guid, JobWorkflowRun>(workflowIds.Count);
+            workflows = [with(workflowIds.Count)];
             foreach (var workflowId in workflowIds.Distinct())
             {
                 if (await _reader.GetWorkflowAsync(workflowId, cancellationToken).ConfigureAwait(false) is { } wf)

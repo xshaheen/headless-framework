@@ -7,9 +7,6 @@
     <Using Remove="Xunit" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\..\src\Headless.HtmlRendering.Abstractions\Headless.HtmlRendering.Abstractions.csproj" />
     <ProjectReference Include="..\..\src\Headless.HtmlRendering\Headless.HtmlRendering.csproj" />
   </ItemGroup>

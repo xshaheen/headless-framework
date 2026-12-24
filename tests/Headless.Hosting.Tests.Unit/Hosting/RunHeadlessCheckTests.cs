@@ -155,6 +155,28 @@ public sealed class RunHeadlessCheckTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_the_check_failure_when_the_run_is_cancelled_meanwhile()
+    {
+        // given: a run cancelled while the validator that fails it is still running
+        using var cancellation = new CancellationTokenSource();
+
+        // when
+        var run = await HostConsoleRun.RunAsync(
+            builder =>
+                builder.Services.AddStartupValidator(_ => new CancellingValidator(
+                    cancellation,
+                    "The cache provider is missing."
+                )),
+            ["check"],
+            cancellation.Token
+        );
+
+        // then
+        run.ExitCode.Should().Be(1);
+        run.StandardError.Should().Contain("check failed:").And.Contain("The cache provider is missing.");
+    }
+
+    [Fact]
     public async Task should_never_start_a_hosted_service_while_checking()
     {
         // given
@@ -202,6 +224,16 @@ public sealed class RunHeadlessCheckTests : TestBase
         // then
         run.ExitCode.Should().Be(1);
         run.StandardOutputLines().Should().ContainSingle().Which.Should().EndWith("first line second line");
+    }
+
+    private sealed class CancellingValidator(CancellationTokenSource run, string message) : IHeadlessStartupValidator
+    {
+        public async Task ValidateAsync(CancellationToken cancellationToken)
+        {
+            await run.CancelAsync();
+
+            throw new InvalidOperationException(message);
+        }
     }
 
     private sealed class FailingValidator(string message) : IHeadlessStartupValidator

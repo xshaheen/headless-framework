@@ -113,7 +113,7 @@ public readonly record struct TabularCellValue
     {
         Argument.IsNotNullOrWhiteSpace(expression);
         var normalized = expression.Trim();
-        if (normalized.StartsWith('='))
+        if (normalized.StartsWith('=', StringComparison.Ordinal))
         {
             normalized = normalized[1..].TrimStart();
         }

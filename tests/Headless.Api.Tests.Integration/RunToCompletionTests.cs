@@ -141,7 +141,7 @@ public sealed class RunToCompletionTests : TestBase
         client.Close();
     }
 
-    private sealed record OrderBody(string Name);
+    internal sealed record OrderBody(string Name);
 }
 
 public sealed record OrderWork(Func<HttpContext, CancellationToken, Task> SaveAsync);

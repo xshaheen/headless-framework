@@ -50,6 +50,7 @@ public sealed class TimeJobEditRuntimePropertiesTests : TestBase
         nameof(TimeJobEntity.WorkflowId),
         nameof(TimeJobEntity.JoinId),
         nameof(TimeJobEntity.JoinPolicy),
+        nameof(TimeJobEntity.AuthoredExecutionTime),
         nameof(TimeJobEntity.StepName),
         nameof(TimeJobEntity.ResultName),
         nameof(TimeJobEntity.ResultVersion),

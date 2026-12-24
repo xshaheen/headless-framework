@@ -137,7 +137,7 @@ public sealed class RequireEnvironmentAttributeTests : TestBase
 
     private static ProblemDetailsCreator _CreateProblemDetailsCreator()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
         var timeProvider = new FakeTimeProvider(now);
 
         var buildInformationAccessor = Substitute.For<IBuildInformationAccessor>();

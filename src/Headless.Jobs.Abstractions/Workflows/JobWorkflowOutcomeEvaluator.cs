@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Runtime.InteropServices;
 using Headless.Checks;
 
 namespace Headless.Jobs;
@@ -56,52 +57,276 @@ public static class JobWorkflowOutcomeEvaluator
             return JobWorkflowStatus.Succeeded;
         }
 
-        var byId = new Dictionary<Guid, WorkflowMemberProjection>(members.Count);
-        Dictionary<Guid, WorkflowMemberProjection>? catchByParent = null;
-
+        var nodes = new OutcomeNode[members.Count];
         for (var i = 0; i < members.Count; i++)
         {
-            var member = members[i];
-            byId[member.Id] = member;
-
-            if (member.ParentId is { } parentId && member.RunCondition == RunCondition.OnFailure)
-            {
-                catchByParent ??= [];
-                catchByParent[parentId] = member;
-            }
+            var m = members[i];
+            nodes[i] = new OutcomeNode(m.Id, m.ParentId, m.RunCondition, m.JoinId, m.Status);
         }
 
-        var hasUnhandledCancellation = false;
-
-        for (var i = 0; i < members.Count; i++)
+        var (unhandledFailedIds, hasUnhandledCancellation) = _CollectUnhandledOutcomes(nodes);
+        if (unhandledFailedIds.Count > 0)
         {
-            var member = members[i];
-
-            if (member.Status is not (JobStatus.Failed or JobStatus.Cancelled))
-            {
-                continue;
-            }
-
-            if (_IsBranchCoveredByJoin(member, byId))
-            {
-                continue;
-            }
-
-            if (member.Status == JobStatus.Failed)
-            {
-                if (!_IsFailureHandled(member.Id, catchByParent))
-                {
-                    return JobWorkflowStatus.Failed;
-                }
-            }
-            else
-            {
-                hasUnhandledCancellation = true;
-            }
+            return JobWorkflowStatus.Failed;
         }
 
         return hasUnhandledCancellation ? JobWorkflowStatus.Cancelled : JobWorkflowStatus.Succeeded;
     }
+
+    /// <summary>
+    /// Computes the forward workflow retry selection and refusal verdict using the exact unhandled-failure rules of
+    /// <see cref="Evaluate(JobWorkflowEndReason?, IReadOnlyList{WorkflowMemberProjection})"/>.
+    /// </summary>
+    /// <param name="members">All non-completion forward members of the workflow.</param>
+    /// <param name="signalKeyStatesByWaitId">
+    /// Optional map from wait job identifier to its current <see cref="JobSignalKeyState"/>, required whenever any
+    /// wait member is present in <paramref name="members"/>.
+    /// </param>
+    /// <returns>
+    /// A <see cref="WorkflowRetryPlan"/> naming the causal frontier roots and full reset closure when eligible, or
+    /// the refusal reason when ineligible.
+    /// </returns>
+    public static WorkflowRetryPlan PlanRetry(
+        IReadOnlyList<WorkflowRetryMember> members,
+        IReadOnlyDictionary<Guid, JobSignalKeyState>? signalKeyStatesByWaitId = null
+    )
+    {
+        Argument.IsNotNull(members);
+
+        if (members.Count == 0)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        var nodes = new OutcomeNode[members.Count];
+        var byId = new Dictionary<Guid, WorkflowRetryMember>(members.Count);
+        var outgoing = new Dictionary<Guid, List<Guid>>(members.Count);
+        Dictionary<Guid, List<WorkflowRetryMember>>? branchesByJoin = null;
+
+        for (var i = 0; i < members.Count; i++)
+        {
+            var member = members[i];
+            nodes[i] = new OutcomeNode(member.Id, member.ParentId, member.RunCondition, member.JoinId, member.Status);
+            byId[member.Id] = member;
+
+            if (member.ParentId is { } parentId)
+            {
+                _AddEdge(outgoing, parentId, member.Id);
+            }
+
+            if (member.JoinId is { } joinId)
+            {
+                _AddEdge(outgoing, member.Id, joinId);
+                branchesByJoin ??= [];
+                if (!branchesByJoin.TryGetValue(joinId, out var branchList))
+                {
+                    branchList = [];
+                    branchesByJoin[joinId] = branchList;
+                }
+
+                branchList.Add(member);
+            }
+        }
+
+        var (unhandledFailedIds, _) = _CollectUnhandledOutcomes(nodes);
+        if (unhandledFailedIds.Count == 0)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        var candidateRoots = new HashSet<Guid>(unhandledFailedIds.Count);
+        for (var i = 0; i < unhandledFailedIds.Count; i++)
+        {
+            var failedId = unhandledFailedIds[i];
+            var failedMember = byId[failedId];
+
+            if (
+                failedMember.JoinPolicy is not null
+                && string.Equals(
+                    failedMember.FailureFingerprint,
+                    JobFailureFingerprints.JoinBranchesNotSucceeded,
+                    StringComparison.Ordinal
+                )
+            )
+            {
+                if (branchesByJoin is null || !branchesByJoin.TryGetValue(failedId, out var branches))
+                {
+                    return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+                }
+
+                var expandedAny = false;
+                for (var b = 0; b < branches.Count; b++)
+                {
+                    var branch = branches[b];
+                    if (!JobRequeueRules.IsSuccess(branch.Status))
+                    {
+                        candidateRoots.Add(branch.Id);
+                        expandedAny = true;
+                    }
+                }
+
+                if (!expandedAny)
+                {
+                    return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+                }
+            }
+            else
+            {
+                candidateRoots.Add(failedId);
+            }
+        }
+
+        if (candidateRoots.Count == 0)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        // Compute every strict descendant reachable from candidateRoots through both edge kinds (parent-to-child and
+        // branch-to-join). In a DAG, a candidate root is dominated iff it appears in strictDescendants.
+        var strictDescendants = new HashSet<Guid>();
+        var queue = new Queue<Guid>();
+
+        foreach (var rootId in candidateRoots)
+        {
+            if (outgoing.TryGetValue(rootId, out var neighbors))
+            {
+                for (var i = 0; i < neighbors.Count; i++)
+                {
+                    var nextId = neighbors[i];
+                    if (byId.ContainsKey(nextId) && strictDescendants.Add(nextId))
+                    {
+                        queue.Enqueue(nextId);
+                    }
+                }
+            }
+        }
+
+        while (queue.Count > 0)
+        {
+            var currentId = queue.Dequeue();
+            if (!outgoing.TryGetValue(currentId, out var neighbors))
+            {
+                continue;
+            }
+
+            for (var i = 0; i < neighbors.Count; i++)
+            {
+                var nextId = neighbors[i];
+                if (byId.ContainsKey(nextId) && strictDescendants.Add(nextId))
+                {
+                    queue.Enqueue(nextId);
+                }
+            }
+        }
+
+        var frontierRootSet = new HashSet<Guid>(candidateRoots.Count);
+        foreach (var rootId in candidateRoots)
+        {
+            if (!strictDescendants.Contains(rootId))
+            {
+                frontierRootSet.Add(rootId);
+            }
+        }
+
+        if (frontierRootSet.Count == 0)
+        {
+            return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.EmptySelection);
+        }
+
+        var selectedSet = new HashSet<Guid>(frontierRootSet.Count + strictDescendants.Count);
+        foreach (var id in frontierRootSet)
+        {
+            selectedSet.Add(id);
+        }
+
+        foreach (var id in strictDescendants)
+        {
+            selectedSet.Add(id);
+        }
+
+        var frontierRootIds = new List<Guid>(frontierRootSet);
+        frontierRootIds.Sort();
+
+        var selectedIds = new List<Guid>(selectedSet);
+        selectedIds.Sort();
+
+        for (var i = 0; i < selectedIds.Count; i++)
+        {
+            var id = selectedIds[i];
+            var member = byId[id];
+
+            if (!Internal.ChainRunConditionRules.IsTerminal(member.Status))
+            {
+                return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.NonTerminalMember);
+            }
+
+            if (JobRequeueRules.IsSuccess(member.Status))
+            {
+                return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.IncludesSuccess);
+            }
+
+            if (member.Status == JobStatus.Cancelled)
+            {
+                return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.IncludesCancellation);
+            }
+
+            if (member.Status == JobStatus.Skipped)
+            {
+                if (frontierRootSet.Contains(id) || !IsRunConditionSkipReason(member.SkippedReason))
+                {
+                    return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.IncludesNonRunConditionSkip);
+                }
+            }
+
+            if (JobContract.IsWorkflowWaitFunction(member.Function))
+            {
+                if (
+                    member.WaitArmedAt is not null
+                    || signalKeyStatesByWaitId is null
+                    || !signalKeyStatesByWaitId.TryGetValue(id, out var keyState)
+                    || keyState != JobSignalKeyState.Reserved
+                )
+                {
+                    return WorkflowRetryPlan.Refused(WorkflowRetryRefusalReason.IncludesTouchedWait);
+                }
+            }
+        }
+
+        return new WorkflowRetryPlan
+        {
+            RefusalReason = WorkflowRetryRefusalReason.None,
+            FrontierRootIds = frontierRootIds,
+            SelectedIds = selectedIds,
+        };
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="skippedReason"/> identifies a skip caused by a workflow
+    /// run-condition or decision-path mismatch under an ancestor (including crash-interrupted skip cascade recovery),
+    /// as opposed to a manual/node-death skip, cancellation skip, or untaken wait branch skip.
+    /// </summary>
+    internal static bool IsRunConditionSkipReason(string? skippedReason) =>
+        string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.RunConditionMismatchReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(skippedReason, Internal.ChainRunConditionRules.AncestorSkippedReason, StringComparison.Ordinal)
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.DecisionPathNotSelectedReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.DecisionDescendantSkippedReason,
+            StringComparison.Ordinal
+        )
+        || string.Equals(
+            skippedReason,
+            Internal.ChainRunConditionRules.InterruptedCascadeSkippedReason,
+            StringComparison.Ordinal
+        );
 
     /// <summary>
     /// Resolves both the forward outcome and its authoritative <see cref="JobWorkflowEndReason"/> once all forward
@@ -328,10 +553,71 @@ public static class JobWorkflowOutcomeEvaluator
         return result;
     }
 
-    private static bool _IsBranchCoveredByJoin(
-        WorkflowMemberProjection member,
-        Dictionary<Guid, WorkflowMemberProjection> byId
+    private static (List<Guid> UnhandledFailedIds, bool HasUnhandledCancellation) _CollectUnhandledOutcomes(
+        OutcomeNode[] nodes
     )
+    {
+        var byId = new Dictionary<Guid, OutcomeNode>(nodes.Length);
+        Dictionary<Guid, OutcomeNode>? catchByParent = null;
+
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var node = nodes[i];
+            byId[node.Id] = node;
+
+            if (node.ParentId is { } parentId && node.RunCondition == RunCondition.OnFailure)
+            {
+                catchByParent ??= [];
+                catchByParent[parentId] = node;
+            }
+        }
+
+        List<Guid>? unhandledFailedIds = null;
+        var hasUnhandledCancellation = false;
+
+        for (var i = 0; i < nodes.Length; i++)
+        {
+            var node = nodes[i];
+
+            if (node.Status is not (JobStatus.Failed or JobStatus.Cancelled))
+            {
+                continue;
+            }
+
+            if (_IsBranchCoveredByJoin(node, byId))
+            {
+                continue;
+            }
+
+            if (node.Status == JobStatus.Failed)
+            {
+                if (!_IsFailureHandled(node.Id, catchByParent))
+                {
+                    unhandledFailedIds ??= [];
+                    unhandledFailedIds.Add(node.Id);
+                }
+            }
+            else
+            {
+                hasUnhandledCancellation = true;
+            }
+        }
+
+        return (unhandledFailedIds ?? [], hasUnhandledCancellation);
+    }
+
+    private static void _AddEdge(Dictionary<Guid, List<Guid>> outgoing, Guid fromId, Guid toId)
+    {
+        if (!outgoing.TryGetValue(fromId, out var list))
+        {
+            list = [];
+            outgoing[fromId] = list;
+        }
+
+        list.Add(toId);
+    }
+
+    private static bool _IsBranchCoveredByJoin(OutcomeNode member, Dictionary<Guid, OutcomeNode> byId)
     {
         if (member.JoinId is not { } joinId)
         {
@@ -341,7 +627,7 @@ public static class JobWorkflowOutcomeEvaluator
         return byId.TryGetValue(joinId, out var join) && join.Status != JobStatus.Skipped;
     }
 
-    private static bool _IsFailureHandled(Guid memberId, Dictionary<Guid, WorkflowMemberProjection>? catchByParent)
+    private static bool _IsFailureHandled(Guid memberId, Dictionary<Guid, OutcomeNode>? catchByParent)
     {
         if (catchByParent is null)
         {
@@ -374,4 +660,13 @@ public static class JobWorkflowOutcomeEvaluator
 
         return false;
     }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct OutcomeNode(
+        Guid Id,
+        Guid? ParentId,
+        RunCondition? RunCondition,
+        Guid? JoinId,
+        JobStatus Status
+    );
 }

@@ -80,14 +80,14 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await holder.TransactionLocks.AcquireAsync(resource, cancellationToken: AbortToken);
         await using var contender = await factory.BeginAsync(contenderConnection, AbortToken);
 
-        // when
-        var stopwatch = Stopwatch.StartNew();
+        // when — the guard fails a wait that ignores the 300 ms bound, whatever longer limit ends it
         var act = async () =>
-            await contender.TransactionLocks.AcquireAsync(resource, TimeSpan.FromMilliseconds(300), AbortToken);
+            await contender
+                .TransactionLocks.AcquireAsync(resource, TimeSpan.FromMilliseconds(300), AbortToken)
+                .Bounded(TimeSpan.FromSeconds(10));
 
         // then
         await act.Should().ThrowAsync<LockAcquisitionTimeoutException>();
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
         (await contender.TransactionLocks.TryAcquireAsync(_CreateResourceName(), cancellationToken: AbortToken))
             .Should()
             .NotBeNull();
@@ -264,16 +264,16 @@ public sealed class SqlServerUnitOfWorkTransactionLockTests(SqlServerDistributed
         await holder.TransactionLocks.AcquireAllAsync([first, second], cancellationToken: AbortToken);
         await using var contender = await factory.BeginAsync(contenderConnection, AbortToken);
 
-        // when
-        var stopwatch = Stopwatch.StartNew();
+        // when — the guard fails a wait that ignores the 1 s budget, whatever longer limit ends it
         var act = async () =>
-            await contender.TransactionLocks.AcquireAllAsync([second, first], TimeSpan.FromSeconds(1), AbortToken);
+            await contender
+                .TransactionLocks.AcquireAllAsync([second, first], TimeSpan.FromSeconds(1), AbortToken)
+                .Bounded(TimeSpan.FromSeconds(10));
 
         // then
         (await act.Should().ThrowAsync<LockAcquisitionTimeoutException>())
             .Which.Resource.Should()
             .Be(first + "+" + second);
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
     }
 
     [Fact]

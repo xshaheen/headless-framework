@@ -615,20 +615,46 @@ public sealed class JobsTaskSchedulerTests : TestBase
     public async Task infrastructure_fault_restart_is_logged_and_rate_limited()
     {
         var timeProvider = new ToggleThrowingTimeProvider { ThrowOnGetUtcNow = true };
-        var logger = new FaultTimestampLogger();
-        await using var scheduler = _Create(timeProvider: timeProvider, logger: logger);
+        var backoffClock = new TimerSignalingFakeTimeProvider();
+        var logger = new FaultCountingLogger();
+        await using var scheduler = _Create(
+            timeProvider: timeProvider,
+            logger: logger,
+            faultBackoffClock: backoffClock
+        );
 
         var completed = await _QueueSignalAsync(scheduler);
 
-        await logger.SecondFault.Bounded();
-        var timestamps = logger.Timestamps;
-        Stopwatch
-            .GetElapsedTime(timestamps[0], timestamps[1])
-            .Should()
-            .BeGreaterThanOrEqualTo(TimeSpan.FromMilliseconds(80));
+        // The slot is held until its back-off ends, so it cannot fault again before the clock gets there.
+        (await backoffClock.WaitForTimerAsync(AbortToken)).Should().Be(TimeSpan.FromMilliseconds(100));
+        backoffClock.Advance(TimeSpan.FromMilliseconds(99));
+        logger.Faults.Should().Be(1);
+        scheduler.ActiveWorkers.Should().Be(1);
+        backoffClock.Advance(TimeSpan.FromMilliseconds(1));
 
+        // The second consecutive fault waits twice as long.
+        (await backoffClock.WaitForTimerAsync(AbortToken)).Should().Be(TimeSpan.FromMilliseconds(200));
+        logger.Faults.Should().Be(2);
         timeProvider.ThrowOnGetUtcNow = false;
+        backoffClock.Advance(TimeSpan.FromMilliseconds(199));
+        completed.Task.IsCompleted.Should().BeFalse();
+        backoffClock.Advance(TimeSpan.FromMilliseconds(1));
+
         await _AwaitAsync(completed);
+        logger.Faults.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task infrastructure_fault_restart_backs_off_on_the_real_clock_by_default()
+    {
+        // The registered clock never advances: a back-off that waited on it would never restart the slot.
+        var timeProvider = new ThrowOnceFakeTimeProvider();
+        var logger = new FaultCountingLogger();
+        await using var scheduler = _Create(timeProvider: timeProvider, logger: logger);
+
+        await _AwaitAsync(await _QueueSignalAsync(scheduler));
+
+        logger.Faults.Should().Be(1);
     }
 
     private static JobsTaskScheduler _Create(
@@ -637,7 +663,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
         int? maxLongRunningConcurrency = null,
         TimeSpan? idleWorkerTimeout = null,
         ILogger<JobsTaskScheduler>? logger = null,
-        Func<int, CancellationToken, Task>? workerStartGate = null
+        Func<int, CancellationToken, Task>? workerStartGate = null,
+        TimeProvider? faultBackoffClock = null
     ) =>
         new(
             maxConcurrency: maxConcurrency,
@@ -645,7 +672,8 @@ public sealed class JobsTaskSchedulerTests : TestBase
             maxLongRunningConcurrency: maxLongRunningConcurrency,
             idleWorkerTimeout: idleWorkerTimeout,
             logger: logger,
-            workerStartGate: workerStartGate
+            workerStartGate: workerStartGate,
+            faultBackoffClock: faultBackoffClock
         );
 
     private static TaskCompletionSource _Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -767,14 +795,11 @@ public sealed class JobsTaskSchedulerTests : TestBase
         await _DrainAsync(scheduler);
     }
 
-    private sealed class FaultTimestampLogger : ILogger<JobsTaskScheduler>
+    private sealed class FaultCountingLogger : ILogger<JobsTaskScheduler>
     {
-        private readonly ConcurrentQueue<long> _timestamps = new();
-        private readonly TaskCompletionSource _secondFault = _Signal();
+        private int _faults;
 
-        public Task SecondFault => _secondFault.Task;
-
-        public long[] Timestamps => [.. _timestamps];
+        public int Faults => Volatile.Read(ref _faults);
 
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
@@ -791,13 +816,19 @@ public sealed class JobsTaskSchedulerTests : TestBase
         {
             if (eventId.Id == 3300)
             {
-                _timestamps.Enqueue(Stopwatch.GetTimestamp());
-                if (_timestamps.Count >= 2)
-                {
-                    _secondFault.TrySetResult();
-                }
+                Interlocked.Increment(ref _faults);
             }
         }
+    }
+
+    private sealed class ThrowOnceFakeTimeProvider : FakeTimeProvider
+    {
+        private int _thrown;
+
+        public override DateTimeOffset GetUtcNow() =>
+            Interlocked.Exchange(ref _thrown, 1) == 0
+                ? throw new InvalidOperationException("Expected test clock failure.")
+                : base.GetUtcNow();
     }
 
     private sealed class ToggleThrowingTimeProvider : TimeProvider

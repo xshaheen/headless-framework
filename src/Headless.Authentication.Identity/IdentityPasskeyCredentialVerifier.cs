@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Identity;
 namespace Headless.Authentication.Identity;
 
 /// <summary>
-/// Verifies a .NET 10 WebAuthn / FIDO2 passkey assertion through <see cref="IPasskeyHandler{TUser}"/> or
+/// Verifies a WebAuthn / FIDO2 passkey assertion through <see cref="IPasskeyHandler{TUser}"/> or
 /// <see cref="SignInManager{TUser}"/>, persists updated signature counters, and emits assurance proofs. Issues no
 /// sessions or tokens.
 /// </summary>

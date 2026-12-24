@@ -81,7 +81,7 @@ internal static class NotificationCallbackHttpExecutor
 
         if (httpContext.Request.Query.Count > 0)
         {
-            queryParameters = new Dictionary<string, string>(StringComparer.Ordinal);
+            queryParameters = [with(StringComparer.Ordinal)];
 
             foreach (var pair in httpContext.Request.Query)
             {
@@ -99,7 +99,7 @@ internal static class NotificationCallbackHttpExecutor
         {
             var formText = Encoding.UTF8.GetString(rawBody);
             var parsed = QueryHelpers.ParseQuery(formText);
-            formParameters = new Dictionary<string, string>(StringComparer.Ordinal);
+            formParameters = [with(StringComparer.Ordinal)];
 
             foreach (var pair in parsed)
             {
@@ -126,7 +126,7 @@ internal static class NotificationCallbackHttpExecutor
             if (form.Count > 0)
             {
                 long estimatedBytes = 0;
-                formParameters = new Dictionary<string, string>(StringComparer.Ordinal);
+                formParameters = [with(StringComparer.Ordinal)];
 
                 foreach (var pair in form)
                 {
@@ -249,7 +249,7 @@ internal static class NotificationCallbackHttpExecutor
                 detectEncodingFromByteOrderMarks: true
             );
             var value = await valueReader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-            fields ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            fields ??= [with(StringComparer.Ordinal)];
             fields[name] = value;
         }
 

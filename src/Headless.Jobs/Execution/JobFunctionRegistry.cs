@@ -214,7 +214,7 @@ internal static class JobFunctionRegistryBuilder
 
     private static bool _IsConfigurationToken(string cronExpression)
     {
-        return cronExpression.StartsWith('%');
+        return cronExpression.StartsWith('%', StringComparison.Ordinal);
     }
 
     /// <summary>How a registration conflict names a type.</summary>
@@ -248,8 +248,7 @@ internal sealed record JobFunctionRegistry(
     public JobsClusterConcurrency ClusterConcurrency { get; init; } = JobsClusterConcurrency.None;
 
     /// <summary>Node-death overrides tuned per job identity.</summary>
-    public FrozenDictionary<string, JobOptions> OptionsByFunction { get; init; } =
-        FrozenDictionary<string, JobOptions>.Empty;
+    public FrozenDictionary<string, JobOptions> OptionsByFunction { get; init; } = [];
 
     /// <summary>
     /// The resolved failure policy of every registered job: the tuned policy, else the declared one, else
@@ -269,7 +268,7 @@ internal sealed record JobFunctionRegistry(
                 value.Comparer
             );
         }
-    } = FrozenDictionary<string, FailurePolicyDefinition>.Empty;
+    } = [];
 
     /// <summary>The host's default failure policy; without one a failed run does not retry.</summary>
     public FailurePolicyDefinition DefaultFailurePolicy
@@ -286,8 +285,7 @@ internal sealed record JobFunctionRegistry(
     /// Resolved per-attempt execution timeout of every registered job: configuration, else tuning, else attribute
     /// declaration, else <see cref="DefaultExecutionTimeout"/>. <see langword="null"/> means no timeout.
     /// </summary>
-    public FrozenDictionary<string, TimeSpan?> ExecutionTimeouts { get; init; } =
-        FrozenDictionary<string, TimeSpan?>.Empty;
+    public FrozenDictionary<string, TimeSpan?> ExecutionTimeouts { get; init; } = [];
 
     /// <summary>The host's default execution timeout; <see langword="null"/> means no timeout by default.</summary>
     public TimeSpan? DefaultExecutionTimeout { get; init; }
@@ -312,10 +310,7 @@ internal sealed record JobFunctionRegistry(
         return DefaultExecutionTimeout;
     }
 
-    private FrozenDictionary<string, (int Retries, int[]? RetryIntervals)> _flattenedFailurePolicies = FrozenDictionary<
-        string,
-        (int Retries, int[]? RetryIntervals)
-    >.Empty;
+    private FrozenDictionary<string, (int Retries, int[]? RetryIntervals)> _flattenedFailurePolicies = [];
 
     private (int Retries, int[]? RetryIntervals) _flattenedDefaultFailurePolicy = JobSchedulingPolicies.Flatten(
         FailurePolicyDefinition.None

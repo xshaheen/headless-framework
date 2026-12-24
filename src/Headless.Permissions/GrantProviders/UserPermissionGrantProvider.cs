@@ -27,7 +27,7 @@ public sealed class UserPermissionGrantProvider(IPermissionGrantStore grantStore
         CancellationToken cancellationToken = default
     )
     {
-        var permissionNames = permissions.Select(x => x.Name).ToList();
+        var permissionNames = permissions.Select(static x => x.Name).Distinct(StringComparer.Ordinal).ToList();
         var userId = currentUser.UserId?.ToString();
 
         if (userId is null)
@@ -43,11 +43,11 @@ public sealed class UserPermissionGrantProvider(IPermissionGrantStore grantStore
         // Identical for every iteration; hoisted so one array serves all results.
         string[] providerKeys = [userId];
 
-        foreach (var permission in permissions)
+        foreach (var permissionName in permissionNames)
         {
-            if (!statusMap.TryGetValue(permission.Name, out var status))
+            if (!statusMap.TryGetValue(permissionName, out var status))
             {
-                result.Add(permission.Name, PermissionGrantResult.Undefined(providerKeys));
+                result.Add(permissionName, PermissionGrantResult.Undefined(providerKeys));
 
                 continue;
             }
@@ -59,7 +59,7 @@ public sealed class UserPermissionGrantProvider(IPermissionGrantStore grantStore
                 _ => PermissionGrantResult.Undefined(providerKeys),
             };
 
-            result.Add(permission.Name, permissionGrantResult);
+            result.Add(permissionName, permissionGrantResult);
         }
 
         return result;

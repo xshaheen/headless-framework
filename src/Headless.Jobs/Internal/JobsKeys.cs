@@ -31,6 +31,14 @@ internal static class JobsKeys
     public const string LockProvider = "headless.jobs";
 
     /// <summary>
+    /// Keyed-DI service key for the clock the scheduler's stop budget is measured on. Setup registers
+    /// <see cref="TimeProvider.System"/>, so the budget lines up with the host's own shutdown deadline; it is keyed
+    /// because the container would otherwise supply the app's registered clock, which may never advance. Only a test
+    /// registers another one.
+    /// </summary>
+    public const string StopClock = "headless.jobs.stop-clock";
+
+    /// <summary>
     /// Coarse lock guarding the startup cron-seed migration (<c>MigrateDefinedCronJobs</c>). When held by one node,
     /// other booting nodes skip the redundant scan/upsert. Optimization only — the upsert/constraints remain the
     /// correctness boundary, so a skipped seed is re-run by whichever node owns the lock.

@@ -1836,9 +1836,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                         if (AttemptsMapped<TimeJobAttemptEntity>())
                         {
-                            attemptsByFunction ??= new Dictionary<string, List<(Guid, string?)>>(
-                                StringComparer.Ordinal
-                            );
+                            attemptsByFunction ??= [with(StringComparer.Ordinal)];
                             if (!attemptsByFunction.TryGetValue(row.Function, out var list))
                             {
                                 list = [];

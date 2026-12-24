@@ -9,29 +9,31 @@ namespace Headless.Generator.Resources.Parsing;
 
 internal static class CatalogModelBuilder
 {
-    private static readonly HashSet<string> _ValidPluralCategories = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _ValidPluralCategories =
+    [
+        with(StringComparer.Ordinal),
         "zero",
         "one",
         "two",
         "few",
         "many",
         "other",
-    };
+    ];
 
     private static readonly string[] _PluralCategoryOrder = ["zero", "one", "two", "few", "many", "other"];
 
-    private static readonly HashSet<string> _MetadataKeys = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _MetadataKeys =
+    [
+        with(StringComparer.Ordinal),
         "$schema",
         "name",
         "prefix",
         "namespace",
         "visibility",
         "separator",
-    };
+    ];
 
-    private static readonly HashSet<string> _SectionKeys = new(StringComparer.Ordinal) { "errors", "messages", "text" };
+    private static readonly HashSet<string> _SectionKeys = [with(StringComparer.Ordinal), "errors", "messages", "text"];
 
     public static CatalogBuildResult Build(
         EquatableArray<CatalogFileInput> files,

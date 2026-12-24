@@ -258,6 +258,28 @@ public sealed class SqlAutonomousTransactionTests : TestBase
     }
 
     [Fact]
+    public async Task should_pass_a_driver_cancellation_through_without_wrapping_it_again()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var canceled = new OperationCanceledException("driver cancel");
+
+        var act = async () =>
+            await SqlAutonomousTransaction.RetryAsync<int>(
+                "test.call",
+                async (_, _) =>
+                {
+                    await cancellation.CancelAsync();
+
+                    throw canceled;
+                },
+                TimeProvider.System,
+                cancellationToken: cancellation.Token
+            );
+
+        (await act.Should().ThrowAsync<OperationCanceledException>()).Which.Should().BeSameAs(canceled);
+    }
+
+    [Fact]
     public async Task should_give_up_after_the_last_attempt_and_surface_the_fault()
     {
         var connections = new List<FakeConnection>();

@@ -46,7 +46,7 @@ Define settings in an `ISettingDefinitionProvider`. Read with `ISettingManager.G
 - An `ISettingManager` write commits on its own connection and does not join a unit of work the caller has open. To write inside the unit, call `unit.Settings.SetAsync(...)`. See [Writing settings inside a unit of work](#writing-settings-inside-a-unit-of-work).
 - For a secret, set `IsEncrypted = true` on the definition and register `AddHeadlessEncryption(...)`. Reading or writing an encrypted setting without it throws `InvalidOperationException`. See [Encrypted settings](#encrypted-settings).
 - Do not call `IDynamicSettingDefinitionStore.SaveAsync` to persist definitions. The `SettingDefinitions` seeder does that when the deployment runs `seed`. See [Definition Seeding](#definition-seeding).
-- To remove every value of a deleted tenant or user, call `DeleteAsync(providerName, providerKey)`.
+- To remove every value of a deleted tenant or user, call `DeleteAsync(providerName, providerKey)`. Every writable provider registered under that name deletes its own values. The Global provider keeps one scope, so it deletes every global value whatever key you pass. For a name no provider is registered under, the values left in the setting store are deleted, so you can clean up after a provider you removed.
 - To read or write a named user's settings from host scope (an admin endpoint or a system job), register an `IUserTenantResolver`. Without one, `GetForUserAsync(userId, …)` falls back through the host's chain and returns a value the user never sees. See [Resolution order](#resolution-order).
 - Write through `ISettingManager`, `unit.Settings`, or the EF `ISettingValueRecordRepository` only. A raw SQL write, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the cache stale until `ValueCacheExpiration` (5 hours by default).
 - Normalize setting names, provider names, and provider keys at your own boundary. Every read and write throws `ArgumentException` for a key with leading or trailing white space, a NUL character, or an unpaired UTF-16 surrogate.
@@ -74,7 +74,7 @@ The built-in providers, from lowest to highest priority:
 | `Tenant` | the stored value for the current tenant, or the tenant id you pass | yes |
 | `User` | the stored value for the current user, or the user id you pass | yes |
 
-`GetAsync` walks the chain from the highest priority down and returns the first non-null value. A read that names a provider starts at that provider and falls back to every provider below it.
+`GetAsync` walks the chain from the highest priority down and returns the first non-null value. A read that names a provider starts at that provider and falls back to every provider below it. An empty string is a value, not a gap: a configuration source added later that sets `Settings:<name>` to `""` overrides an earlier source, also through `AddConfiguration` (chained configuration), and `GetAsync` returns `""` instead of the definition's `DefaultValue`. To fall back, remove the key instead of setting it to `""`.
 
 Place a custom provider with one of two calls. Both work whether they run before or after `AddHeadlessSettings`:
 
@@ -104,7 +104,7 @@ Without a resolver, a host-scope read for a named user falls back through the ho
 - A value written through `SetGlobalAsync<T>` or `SetAsync<T>` is JSON. To put a typed value in a batch, serialize it with `JsonSerializer.Serialize(value, StorageJson.For(settingManager))`, which follows the host's [enum naming](serialization.md#enum-naming).
 - Clearing a value removes only the row stored under the exact key the provider resolves, not the setting under every key of that provider.
 - When the value written equals what the next provider below supplies, the manager stores nothing, so the setting keeps inheriting. A write for a named user from host scope compares against the user's tenant chain when an `IUserTenantResolver` is registered. Without one, it skips the comparison and stores the value. To clear such a value without a resolver, write inside the user's tenant.
-- When a concurrent writer inserts or deletes one of the batch's rows during the write, the store reads again and retries, up to three attempts. The last writer wins.
+- When a concurrent writer inserts or deletes one of the batch's rows during the write, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins.
 
 Scoped helpers on `ISettingManager`:
 
@@ -206,7 +206,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **Validation and encryption.** Definition and provider checks throw `ConflictException` before the unit is touched. An encrypted setting is encrypted as `ISettingManager.SetAsync` encrypts it.
 - **Replay.** Inside an owned `RunAsync` block, the writes replay with the block. Inside an observed unit (a domain-event handler in the `HeadlessDbContext` save pipeline), the first write calls `IUnitOfWork.PreventRetry()`, because the pipeline's replay cannot restore rows written outside its change tracker.
 - **EF with a retrying execution strategy.** A context configured with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw ADO.NET unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Custom providers.** A custom `ISettingValueProvider` joins a unit by overriding `SetAllEnlistedAsync`, and a custom `ISettingValueRecordRepository` by overriding its `*EnlistedAsync` members. The defaults throw `NotSupportedException`. A custom read provider that reads the unit's database overrides `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`), because `SettingManager` resolves enlisted fallback comparisons in one batch through `GetAllEnlistedAsync`. A host that replaces `ISettingManager` keeps the framework's enlisted path.
+- **Custom providers.** A custom `ISettingValueProvider` joins a unit by also implementing `IEnlistableSettingValueProvider`, and a custom `ISettingValueRecordRepository` by overriding its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. A custom read provider that reads the unit's database overrides `GetAllEnlistedAsync` (and `GetOrDefaultEnlistedAsync`), because `SettingManager` resolves enlisted fallback comparisons in one batch through `GetAllEnlistedAsync`. A host that replaces `ISettingManager` keeps the framework's enlisted path.
 
 ### Editing a group with optimistic concurrency
 
@@ -323,7 +323,7 @@ A host that never seeds still serves its static definitions from memory. But def
 
 ### Custom value providers
 
-Implement `ISettingValueReadProvider` (read-only) or `ISettingValueProvider` (read-write), and register it with `services.AddSettingValueProvider<T>()` (highest priority) or `services.AddSettingValueProviderBelow<T, THigher>()` (directly below `THigher`), as [Resolution order](#resolution-order) describes. `AddSettingValueProvider<T>()` is idempotent by type, and among several such calls the last one has the highest priority. `ISettingManager` writes through `ISettingValueProvider.SetAllAsync`. Its default calls `SetAsync` or `ClearAsync` once per entry, so override it when your source can apply a batch atomically.
+Implement `ISettingValueReadProvider` (read-only) or `ISettingValueProvider` (read-write), and register it with `services.AddSettingValueProvider<T>()` (highest priority) or `services.AddSettingValueProviderBelow<T, THigher>()` (directly below `THigher`), as [Resolution order](#resolution-order) describes. `AddSettingValueProvider<T>()` is idempotent by type, and among several such calls the last one has the highest priority. `ISettingManager` writes through `ISettingValueProvider.SetAllAsync`. Its default calls `SetAsync` or `ClearAsync` once per entry, so override it when your source can apply a batch atomically. `ISettingManager.DeleteAsync` deletes through `ISettingValueProvider.DeleteAllAsync`, which you must implement: delete every value stored under the provider key and return the deleted names, because the change message lists them.
 
 ## Choosing a Provider
 
@@ -485,8 +485,13 @@ setup.ConfigureStorage(o => o.SettingValuesProviderKeyMaxLength = 128);
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
   ALTER TABLE headless.setting_values ALTER COLUMN provider_key TYPE character varying(128);
 
-  -- SQL Server: restate the nullability, or the column takes the session default
-  ALTER TABLE [headless].[SettingValues] ALTER COLUMN [ProviderKey] nvarchar(128) NULL;
+  -- SQL Server: drop the unique indexes that filter on the column, or the ALTER fails. Restate the collation and the
+  -- nullability, or the column takes the database and session defaults.
+  DROP INDEX [IX_SettingValues_Name_ProviderName_ProviderKey] ON [headless].[SettingValues];
+  DROP INDEX [IX_SettingValues_Name_ProviderName_NullProviderKey] ON [headless].[SettingValues];
+  ALTER TABLE [headless].[SettingValues] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NULL;
+  CREATE UNIQUE NONCLUSTERED INDEX [IX_SettingValues_Name_ProviderName_ProviderKey] ON [headless].[SettingValues] ([Name], [ProviderName], [ProviderKey]) WHERE [ProviderKey] IS NOT NULL;
+  CREATE UNIQUE NONCLUSTERED INDEX [IX_SettingValues_Name_ProviderName_NullProviderKey] ON [headless].[SettingValues] ([Name], [ProviderName]) WHERE [ProviderKey] IS NULL;
   ```
 
 Widen the column before, or together with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.

@@ -37,6 +37,9 @@ public sealed class ConcurrentWriteFencingTests : TestBase
     private const string _ContainerName = "tusfencing";
     private const string _Endpoint = "/files";
 
+    private static readonly DateTimeOffset _FarPast = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly BlobWriteGate _stageGate = new(RequestMethod.Put, "block");
     private readonly BlobWriteGate _metadataGate = new(RequestMethod.Put, "metadata");
     private readonly BlobWriteGate _deleteGate = new(RequestMethod.Delete, comp: null);
@@ -90,13 +93,13 @@ public sealed class ConcurrentWriteFencingTests : TestBase
     {
         // given - an incomplete upload whose expiration has passed
         var fileId = await _store.CreateFileAsync(1_000, metadata: null, AbortToken);
-        await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-10), AbortToken);
+        await _store.SetExpirationAsync(fileId, _FarPast, AbortToken);
         _deleteGate.Arm(fileId);
 
         // when - the reaper finds it expired, but a resume refreshes the expiration before the delete
         var removal = _store.RemoveExpiredFilesAsync(AbortToken);
         await _deleteGate.WaitForArrivalAsync(AbortToken);
-        await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+        await _store.SetExpirationAsync(fileId, _FarFuture, AbortToken);
         _deleteGate.ReleaseOne();
         var removed = await removal;
         _deleteGate.Disarm();
@@ -191,13 +194,13 @@ public sealed class ConcurrentWriteFencingTests : TestBase
 
         // when
         await _AppendWithChecksumAsync(fileId, chunk1);
-        await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+        await _store.SetExpirationAsync(fileId, _FarFuture, AbortToken);
         var firstVerified = await _store.VerifyChecksumAsync(fileId, "sha256", SHA256.HashData(chunk1), AbortToken);
 
         // and a trailer-style PATCH (commit during the append) whose digest is wrong, so verification
         // rolls the chunk back with one more commit
         await _AppendAsync(fileId, chunk2);
-        await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+        await _store.SetExpirationAsync(fileId, _FarFuture, AbortToken);
         var secondVerified = await _store.VerifyChecksumAsync(
             fileId,
             "sha256",
@@ -222,7 +225,7 @@ public sealed class ConcurrentWriteFencingTests : TestBase
         var first = Faker.Random.Bytes(300);
         var second = Faker.Random.Bytes(500);
         var location = await _CreateUploadAsync(client, first.Length + second.Length);
-        var fileId = location[(location.LastIndexOf('/') + 1)..];
+        var fileId = location[(location.LastIndexOf('/', StringComparison.Ordinal) + 1)..];
         _stageGate.Arm(fileId);
 
 #pragma warning disable CA2025 // False positive: both tasks are awaited below, before client goes out of scope.

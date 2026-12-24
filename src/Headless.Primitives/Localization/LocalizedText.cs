@@ -740,7 +740,7 @@ public sealed class LocalizedText : IReadOnlyDictionary<string, string>, IEquata
                 target.Add(current);
             }
 
-            var lastDash = current.LastIndexOf('-');
+            var lastDash = current.LastIndexOf('-', StringComparison.Ordinal);
 
             if (lastDash <= 0)
             {

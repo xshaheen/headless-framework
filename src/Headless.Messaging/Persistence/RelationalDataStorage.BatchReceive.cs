@@ -1119,55 +1119,47 @@ internal sealed partial class RelationalDataStorage
         var before = new (long Generation, RowLeaseState State)?[rows.Length];
         var outcomes = new FencedBatchOutcome<TResult>[rows.Length];
 
-        try
-        {
-            await RelationalCommand
-                .ExecuteBatchReaderAsync(
-                    connection,
-                    transaction,
-                    CommandTimeoutSeconds,
-                    statements,
-                    _MaxCommandParameters,
-                    groupSize: 2,
-                    async (reader, statementIndex, ct) =>
+        await RelationalCommand
+            .ExecuteBatchReaderAsync(
+                connection,
+                transaction,
+                CommandTimeoutSeconds,
+                statements,
+                _MaxCommandParameters,
+                groupSize: 2,
+                async (reader, statementIndex, ct) =>
+                {
+                    var rowIndex = statementIndex / 2;
+                    if ((statementIndex & 1) == 0)
                     {
-                        var rowIndex = statementIndex / 2;
-                        if ((statementIndex & 1) == 0)
+                        if (await reader.ReadAsync(ct).ConfigureAwait(false))
                         {
-                            if (await reader.ReadAsync(ct).ConfigureAwait(false))
-                            {
-                                before[rowIndex] = (reader.GetInt64(0), (RowLeaseState)reader.GetInt16(1));
-                            }
-
-                            return;
+                            before[rowIndex] = (reader.GetInt64(0), (RowLeaseState)reader.GetInt16(1));
                         }
 
-                        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
-                        {
-                            throw new InvalidOperationException(
-                                "A fenced statement returned no decision row; the dialect rendered it wrong."
-                            );
-                        }
+                        return;
+                    }
 
-                        var prior = before[rowIndex];
-                        var applied = reader.GetBoolean(0);
-                        var accepted = applied ? await readAccepted(reader, ct).ConfigureAwait(false) : default!;
-                        outcomes[rowIndex] = new FencedBatchOutcome<TResult>(
-                            applied,
-                            prior?.Generation,
-                            prior?.State,
-                            accepted
+                    if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+                    {
+                        throw new InvalidOperationException(
+                            "A fenced statement returned no decision row; the dialect rendered it wrong."
                         );
-                    },
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
-        {
-            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
-        }
+                    }
+
+                    var prior = before[rowIndex];
+                    var applied = reader.GetBoolean(0);
+                    var accepted = applied ? await readAccepted(reader, ct).ConfigureAwait(false) : default!;
+                    outcomes[rowIndex] = new FencedBatchOutcome<TResult>(
+                        applied,
+                        prior?.Generation,
+                        prior?.State,
+                        accepted
+                    );
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
 
         return outcomes;
     }

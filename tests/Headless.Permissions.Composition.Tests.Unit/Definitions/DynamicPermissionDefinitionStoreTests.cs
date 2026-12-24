@@ -316,6 +316,79 @@ public sealed class DynamicPermissionDefinitionStoreTests : TestBase
             );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_announce_the_saved_permissions_on_the_retry_when_the_first_announcement_fails(
+        bool anotherInstanceStoredTheHash
+    )
+    {
+        // given — the rows commit, then the broker refuses the announcement
+        const string permissionName = "Dynamic.Added";
+        var group = _CreateGroupRecord("TestGroup");
+        var permission = _CreatePermissionRecord(permissionName, "TestGroup");
+        string? storedHash = null;
+        var lease = Substitute.For<IDistributedLease>();
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns(lease);
+        _cache
+            .GetAsync<string>(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new CacheValue<string>(storedHash, storedHash is not null));
+        _cache
+            .UpsertAsync(
+                "permissions:TestApp_hash",
+                Arg.Do<string?>(hash => storedHash = hash),
+                Arg.Any<TimeSpan?>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+        _staticStore.GetGroupsAsync(Arg.Any<CancellationToken>()).Returns([]);
+        _serializer
+            .Serialize(Arg.Any<IReadOnlyCollection<PermissionGroupDefinition>>())
+            .Returns(([group], (IReadOnlyCollection<PermissionDefinitionRecord>)[permission]));
+        _repository.GetGroupsListAsync(Arg.Any<CancellationToken>()).Returns([], [group]);
+        _repository.GetPermissionsListAsync(Arg.Any<CancellationToken>()).Returns([], [permission]);
+        var announcements = new List<string[]>();
+        _bus.PublishAsync(
+                Arg.Any<DynamicPermissionDefinitionsChanged>(),
+                Arg.Any<PublishOptions>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+            {
+                announcements.Add([.. call.Arg<DynamicPermissionDefinitionsChanged>().Permissions]);
+
+                return announcements.Count == 1
+                    ? throw new IOException("broker unavailable")
+                    : Task.FromResult(default(PublishReceipt));
+            });
+        var firstAttempt = () => _sut.SaveAsync(AbortToken);
+        await firstAttempt.Should().ThrowAsync<IOException>();
+
+        if (anotherInstanceStoredTheHash)
+        {
+            // It finds the rows this instance committed, so it has nothing to announce.
+            await _sutWithoutBus.SaveAsync(AbortToken);
+            storedHash.Should().NotBeNull();
+        }
+
+        // and another instance holds the lock on the next retry, which must not pass for a finished save
+        _distributedLockProvider
+            .TryAcquireAsync(Arg.Any<string>(), Arg.Any<DistributedLockAcquireOptions?>(), Arg.Any<CancellationToken>())
+            .Returns((IDistributedLease?)null, lease);
+        var lockedOut = () => _sut.SaveAsync(AbortToken);
+        await lockedOut.Should().ThrowAsync<InvalidOperationException>();
+
+        // when — the retry, and a later save with nothing new
+        await _sut.SaveAsync(AbortToken);
+        await _sut.SaveAsync(AbortToken);
+
+        // then
+        announcements.Should().HaveCount(2);
+        announcements[1].Should().Equal(permissionName);
+    }
+
     [Fact]
     public async Task should_save_definitions_without_publishing_when_the_host_has_no_bus()
     {

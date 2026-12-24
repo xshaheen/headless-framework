@@ -69,7 +69,7 @@ The default path:
 | Pause a workflow for an external reply with a timeout | `JobSignalKey<T>`, `WaitFor`, `IJobScheduler.SignalAsync` (or `unit.Jobs.SignalAsync`), `context.GetSignalAsync` | Polling loops or ad-hoc correlation tables |
 | Undo prior workflow steps on unhandled failure, cancellation, or deadline | `CompensateWith`, `context.RegisterCompensationAsync`, `JobCompensationOptions` | Ad-hoc cleanup inside `Catch` or swallowing failures |
 | Bound how long a whole workflow may run | `JobWorkflow.Named(...).Deadline(TimeSpan)` or `.Deadline(DateTimeOffset)` | Checking wall-clock time inside handlers or cancelling from a cron job |
-| Repair a halted rollback (`CompensationFailed`) or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing undo jobs |
+| Repair a halted rollback (`CompensationFailed`), retry a failed workflow, or audit transitions | `ResumeCompensationAsync`, `SkipCompensationAsync`, `ResolveWorkflowAsync`, `RetryWorkflowAsync`, `GetWorkflowEventsAsync` | Manually editing database rows or requeuing workflow steps or undo jobs |
 | Resume a long job across retries or crashes | `JobCheckpointKey<T>`, `SaveCheckpointAsync`, `GetCheckpointAsync` | Storing progress in static or in-memory state |
 | Bring back a failed run | `RequeueAsync` or `RequeueOccurrenceAsync` | Re-enqueueing a copy |
 | Fail a run permanently without retrying | `context.Fail("reason")` | Swallowing the exception or letting retries burn |

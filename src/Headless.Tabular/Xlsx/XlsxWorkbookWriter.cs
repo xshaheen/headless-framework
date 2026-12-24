@@ -1416,7 +1416,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
     private static string _StripLeadingEquals(string formula)
     {
         var trimmed = formula.Trim();
-        return trimmed.StartsWith('=') ? trimmed[1..].TrimStart() : trimmed;
+        return trimmed.StartsWith('=', StringComparison.Ordinal) ? trimmed[1..].TrimStart() : trimmed;
     }
 
     private static string? _NormalizeArgb(string? hex)
@@ -1427,7 +1427,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
         }
 
         var trimmed = hex.Trim();
-        if (trimmed.StartsWith('#'))
+        if (trimmed.StartsWith('#', StringComparison.Ordinal))
         {
             trimmed = trimmed[1..];
         }
@@ -1474,7 +1474,7 @@ internal sealed class XlsxWorkbookWriter : IXlsxWorkbookWriter
 
     private sealed class StyleRegistry
     {
-        private readonly Dictionary<string, int> _numFmtLookup = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> _numFmtLookup = [with(StringComparer.Ordinal)];
         private readonly Dictionary<FontKey, int> _fontLookup = [];
         private readonly Dictionary<FillKey, int> _fillLookup = [];
         private readonly Dictionary<BorderKey, int> _borderLookup = [];

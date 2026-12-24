@@ -22,16 +22,16 @@ internal sealed class FakeServiceBusNamespace
 
     public IAzureServiceBusClientPool Pool { get; } = Substitute.For<IAzureServiceBusClientPool>();
 
-    public HashSet<string> Topics { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Topics { get; } = [with(StringComparer.OrdinalIgnoreCase)];
 
-    public HashSet<string> Queues { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> Queues { get; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>Each subscription's rules, by rule name, keyed by <c>topic/subscription</c>.</summary>
     public Dictionary<string, Dictionary<string, RuleFilter>> Subscriptions { get; } =
-        new(StringComparer.OrdinalIgnoreCase);
+    [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>The messages waiting in each entity path, dead-letter subqueues under their own path.</summary>
-    public Dictionary<string, int> Messages { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> Messages { get; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>Every administration call that creates, changes, or deletes an entity or a rule, in order.</summary>
     public List<string> Writes { get; } = [];
@@ -215,7 +215,7 @@ internal sealed class FakeServiceBusNamespace
             throw _NotFound(options.TopicName);
         }
 
-        Subscriptions[key] = new Dictionary<string, RuleFilter>(StringComparer.Ordinal);
+        Subscriptions[key] = [with(StringComparer.Ordinal)];
     }
 
     private void _StubRules()

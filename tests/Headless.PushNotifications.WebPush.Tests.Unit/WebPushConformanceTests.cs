@@ -10,7 +10,7 @@ public sealed class WebPushConformanceTests : PushNotificationServiceConformance
 {
     private readonly List<ServiceProvider> _providers = [];
     private readonly List<WebPushTestRig.TestSubscription> _subscriptions = [];
-    private readonly Dictionary<string, string> _identifiers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _identifiers = [with(StringComparer.Ordinal)];
 
     protected override async ValueTask DisposeAsyncCore()
     {
@@ -52,10 +52,7 @@ public sealed class WebPushConformanceTests : PushNotificationServiceConformance
     protected override IPushNotificationService CreateServiceReportingUnregistered(string unregisteredClientIdentifier)
     {
         var unregisteredUri = new Uri(
-            System
-                .Text.Json.JsonDocument.Parse(unregisteredClientIdentifier)
-                .RootElement.GetProperty("endpoint")
-                .GetString()!
+            System.Text.Json.JsonElement.Parse(unregisteredClientIdentifier).GetProperty("endpoint").GetString()!
         );
 
         var handler = new FakeWebPushHttpHandler(req =>

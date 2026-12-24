@@ -167,6 +167,12 @@ internal sealed class JobsManagerFacade<TTimeJob, TCronJob>(
         CancellationToken cancellationToken
     ) => _core.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
 
+    Task<bool> IWorkflowTimeJobManager<TTimeJob>.RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    ) => _core.RetryWorkflowAsync(workflowId, repair, cancellationToken);
+
     Task<JobSignalOutcome> IWorkflowTimeJobManager<TTimeJob>.SendWorkflowSignalAsync(
         string signalName,
         string version,

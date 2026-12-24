@@ -42,6 +42,36 @@ public sealed class ToObjectExtensionsTests
         input.To<double>().Should().Be(expected);
     }
 
+    public static TheoryData<object, decimal> FloatingPointNumbers =>
+        new()
+        {
+            { 0.1d, 0.1m },
+            { 0.1f, 0.1m },
+            { -2.675d, -2.675m },
+            { 1e20d, 100000000000000000000m },
+            { 1e-7d, 0.0000001m },
+        };
+
+    [Theory]
+    [MemberData(nameof(FloatingPointNumbers))]
+    public void to_decimal_from_a_floating_point_number_returns_what_its_text_spells(object input, decimal expected)
+    {
+        input.To<decimal>().Should().Be(expected);
+        input.To<decimal?>().Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.MaxValue)]
+    [InlineData(float.NaN)]
+    [InlineData(float.NegativeInfinity)]
+    public void to_decimal_from_a_number_no_decimal_can_hold_throws_overflow_exception(object input)
+    {
+        var action = () => input.To<decimal>();
+        action.Should().ThrowExactly<OverflowException>();
+    }
+
     [Theory]
     [InlineData("false", false)]
     [InlineData("True", true)]

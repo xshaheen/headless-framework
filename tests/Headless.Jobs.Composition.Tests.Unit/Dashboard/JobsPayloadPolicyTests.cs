@@ -474,7 +474,7 @@ public sealed class JobsPayloadPolicyTests : TestBase
             Ids = [workflowId.ToString("D")],
             Arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
             {
-                [JobsCommands.ExpectedRevisionArgument] = JsonDocument.Parse("3").RootElement.Clone(),
+                [JobsCommands.ExpectedRevisionArgument] = JsonElement.Parse("3"),
             },
             Reason = "accepted risk",
             Channel = DashboardChannels.Ui,
@@ -559,6 +559,150 @@ public sealed class JobsPayloadPolicyTests : TestBase
         disabled.StatusCode.Should().Be(HttpStatusCode.NotFound);
         _log.Entries.Should().BeEmpty();
         (await store.GetWorkflowStatusAsync(workflowId, AbortToken)).Should().Be(JobWorkflowStatus.CompensationFailed);
+    }
+
+    [Fact]
+    public async Task should_retry_eligible_failed_workflow_via_shell_command_and_enforce_permissions_and_revision()
+    {
+        await using var app = await _StartAsync(payloadPolicy: null);
+        var store = _Store(app);
+        var now = _time.GetUtcNow();
+        var workflowId = Guid.NewGuid();
+        var completionId = Guid.NewGuid();
+
+        await store.AddWorkflowAsync(
+            new JobWorkflowInstanceEntity
+            {
+                Id = workflowId,
+                Name = "dashboard-retry-wf",
+                RootFunction = "orders.reserve",
+                Status = JobWorkflowStatus.Failed,
+                EndReason = JobWorkflowEndReason.Failure,
+                Revision = 2,
+                CreatedAt = now,
+                CompletedAt = now,
+                PurgeAfter = now.AddDays(7),
+                ChangedAt = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = workflowId,
+                WorkflowId = workflowId,
+                Function = "orders.reserve",
+                Status = JobStatus.Failed,
+                Request = _Request(),
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = now.UtcDateTime,
+                AuthoredExecutionTime = now.UtcDateTime,
+            },
+            new TimeJobEntity
+            {
+                Id = completionId,
+                WorkflowId = workflowId,
+                Function = JobContract.WorkflowCompletionFunction,
+                Status = JobStatus.Succeeded,
+                CreatedAt = now,
+                UpdatedAt = now,
+                ExecutionTime = now.UtcDateTime,
+            },
+            [],
+            deadlineDuration: null,
+            seeder: null,
+            AbortToken
+        );
+
+        var seededRevision = (await store.GetWorkflowAsync(workflowId, AbortToken))!.Revision;
+
+        using var client = JobsDashboardHttpHost.Client(app);
+        var viewer = await JobsDashboardHttpHost.SignInAsync(client, "viewer", AbortToken);
+        var ops = await JobsDashboardHttpHost.SignInAsync(client, "ops", AbortToken);
+
+        // Detail endpoint advertises "retry" in availableActions and hides payloads.
+        using var detailResp = await JobsDashboardHttpHost.GetAsync(
+            client,
+            $"{JobsDashboardHttpHost.Api}/workflows/{workflowId:D}",
+            ops,
+            AbortToken
+        );
+        var detailBody = await _OkBodyAsync(detailResp, "workflow detail");
+        detailBody.Should().Contain("\"retry\"");
+        detailBody.Should().NotContain(_Secret);
+
+        // Viewer is refused with 403 and writes no operator log entry.
+        using var viewerRetry = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.retry-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = seededRevision },
+                reason = "viewer attempt",
+                confirmed = true,
+            },
+            viewer,
+            AbortToken
+        );
+        viewerRetry.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _log.Entries.Should().BeEmpty();
+
+        // Stale revision returns 409 Conflict and writes no operator log entry.
+        using var staleRetry = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.retry-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = seededRevision + 99 },
+                reason = "stale revision",
+                confirmed = true,
+            },
+            ops,
+            AbortToken
+        );
+        staleRetry.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        _log.Entries.Should().BeEmpty();
+
+        // Valid revision executes retry, records operator log entry, emits WorkflowRetried event, returns Running.
+        using var okRetry = await JobsDashboardHttpHost.PostAsync(
+            client,
+            $"{JobsDashboardHttpHost.Commands}/jobs.retry-workflow",
+            new
+            {
+                ids = new[] { workflowId.ToString("D") },
+                arguments = new { expectedRevision = seededRevision },
+                reason = "gateway restored",
+                confirmed = true,
+            },
+            ops,
+            AbortToken
+        );
+        var okBody = await _OkBodyAsync(okRetry, "retry");
+        okBody.Should().Contain("\"done\"");
+        okBody.Should().NotContain(_Secret);
+
+        var logEntry = _log.Entries.Should().ContainSingle().Subject;
+        logEntry.Actor.Should().Be("ops");
+        logEntry.CommandId.Should().Be("jobs.retry-workflow");
+        logEntry.Done.Should().Be(1);
+        logEntry.Reason.Should().Be("gateway restored");
+
+        var after = await store.GetWorkflowAsync(workflowId, AbortToken);
+        after!.Status.Should().Be(JobWorkflowStatus.Running);
+        after.Revision.Should().Be(seededRevision + 1);
+        after.EndReason.Should().BeNull();
+        after.PurgeAfter.Should().BeNull();
+        after.AvailableActions.HasFlag(JobWorkflowActions.Retry).Should().BeFalse();
+
+        var events = await store.GetWorkflowEventsAsync(workflowId, null, 20, null, false, AbortToken);
+        events.Should().NotBeNull();
+        events!
+            .Should()
+            .Contain(e =>
+                e.Kind == JobWorkflowEventKind.WorkflowRetried
+                && string.Equals(e.Actor, "ops", StringComparison.Ordinal)
+                && string.Equals(e.Reason, "gateway restored", StringComparison.Ordinal)
+            );
     }
 
     [Theory]

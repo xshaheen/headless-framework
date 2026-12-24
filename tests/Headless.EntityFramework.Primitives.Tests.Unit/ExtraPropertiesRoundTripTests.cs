@@ -133,6 +133,17 @@ public sealed class ExtraPropertiesRoundTripTests : TestBase
         new Entity().SetProperty("at", value).GetProperty<DateTimeOffset>("at").Should().Be(new DateTimeOffset(value));
     }
 
+    // The bag answers the same before it is stored, when it holds the double, as after, when it holds the JSON number.
+    [Fact]
+    public void should_read_a_floating_point_number_as_the_decimal_its_text_spells()
+    {
+        var entity = new Entity().SetProperty("double", 0.1d).SetProperty("float", 0.1f);
+
+        entity.GetProperty<decimal>("double").Should().Be(0.1m);
+        entity.GetProperty<decimal?>("float").Should().Be(0.1m);
+        _RoundTrip(entity).GetProperty<decimal>("double").Should().Be(0.1m);
+    }
+
     [Fact]
     public void should_throw_when_reading_a_non_primitive_type()
     {

@@ -44,12 +44,12 @@ public sealed class WireContractAssemblyDiscoveryTests : TestBase
                       "Headless.Primitives": "0.58.0"
                     },
                     "runtime": {
-                      "lib/net10.0/Headless.Api.dll": {}
+                      "lib/net11.0/Headless.Api.dll": {}
                     }
                   },
                   "Headless.Primitives/0.58.0": {
                     "runtime": {
-                      "lib/net10.0/Headless.Primitives.dll": {}
+                      "lib/net11.0/Headless.Primitives.dll": {}
                     }
                   },
                   "Acme.Shared.Errors/1.2.0": {
@@ -57,12 +57,12 @@ public sealed class WireContractAssemblyDiscoveryTests : TestBase
                       "Headless.Primitives": "0.58.0"
                     },
                     "runtime": {
-                      "lib/net10.0/Acme.Shared.Errors.dll": {}
+                      "lib/net11.0/Acme.Shared.Errors.dll": {}
                     }
                   },
                   "Npgsql/10.0.4": {
                     "runtime": {
-                      "lib/net10.0/Npgsql.dll": {}
+                      "lib/net11.0/Npgsql.dll": {}
                     }
                   },
                   "SomeAnalyzer/1.0.0": {
@@ -113,11 +113,11 @@ public sealed class WireContractAssemblyDiscoveryTests : TestBase
                 ".NETCoreApp,Version=v10.0": {
                   "CycleA/1.0.0": {
                     "dependencies": { "CycleB": "1.0.0" },
-                    "runtime": { "lib/net10.0/CycleA.dll": {} }
+                    "runtime": { "lib/net11.0/CycleA.dll": {} }
                   },
                   "CycleB/1.0.0": {
                     "dependencies": { "CycleA": "1.0.0" },
-                    "runtime": { "lib/net10.0/CycleB.dll": {} }
+                    "runtime": { "lib/net11.0/CycleB.dll": {} }
                   }
                 }
               },

@@ -35,16 +35,18 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     /// Guarded <c>case ... when ...</c> expressions in <c>HeadlessApiExceptionHandler</c>, each audited with why it is
     /// either framework-guarded or intentionally conditional.
     /// </summary>
-    private static readonly HashSet<string> _AuditedWhenGuards = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _AuditedWhenGuards =
+    [
+        with(StringComparer.Ordinal),
         "_IsCancellationException",
         "_IsDbUpdateConcurrencyException",
         "_IsUniqueConstraintViolation",
+        "_IsTransactionConflict",
         "_IsLockAcquisitionTimeout",
         "FormLimitExceeded.Is",
         "MalformedForm.Is",
         "problemMappings.Value.TryGetMapping",
-    };
+    ];
 
     [Fact]
     public void should_reject_mapping_every_builtin_api_result_error_subtype()
@@ -76,7 +78,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         }
 
         // Verify ApiResultErrorProblemDetails handles every built-in error type in both Create and GetStatusCode.
-        var mapperPath = Path.Combine(RepositoryFiles.Root, "src", "Headless.Api", "ApiResultErrorProblemDetails.cs");
+        var mapperPath = RepositoryFiles.FullPath("src/Headless.Api/ApiResultErrorProblemDetails.cs");
         var mapperSource = File.ReadAllText(mapperPath);
         var getStatusCodeIndex = mapperSource.IndexOf("public static int? GetStatusCode(", StringComparison.Ordinal);
         getStatusCodeIndex.Should().BePositive();
@@ -103,13 +105,7 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
     [Fact]
     public void should_reject_mapping_every_exception_handled_by_framework_exception_handler()
     {
-        var handlerPath = Path.Combine(
-            RepositoryFiles.Root,
-            "src",
-            "Headless.Api",
-            "Middlewares",
-            "HeadlessApiExceptionHandler.cs"
-        );
+        var handlerPath = RepositoryFiles.FullPath("src/Headless.Api/Middlewares/HeadlessApiExceptionHandler.cs");
         var handlerSource = File.ReadAllText(handlerPath);
 
         var switchMatch = _ExceptionSwitch.Match(handlerSource);

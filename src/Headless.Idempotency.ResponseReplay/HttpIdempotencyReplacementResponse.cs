@@ -62,7 +62,7 @@ public sealed class HttpIdempotencyReplacementResponse
         }
 
         var options = serializerOptions ?? _DefaultProblemDetailsJsonOptions;
-        var body = JsonSerializer.SerializeToUtf8Bytes(problemDetails, options.GetTypeInfo(typeof(ProblemDetails)));
+        var body = JsonSerializer.SerializeToUtf8Bytes(problemDetails, options.GetTypeInfo<ProblemDetails>());
 
         return new HttpIdempotencyReplacementResponse
         {

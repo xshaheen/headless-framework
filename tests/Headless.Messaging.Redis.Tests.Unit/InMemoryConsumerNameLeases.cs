@@ -11,7 +11,7 @@ namespace Tests;
 internal sealed class InMemoryConsumerNameLeases
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, string> _held = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _held = [with(StringComparer.Ordinal)];
 
     public int Renewals { get; private set; }
 

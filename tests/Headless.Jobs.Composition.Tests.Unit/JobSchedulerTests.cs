@@ -424,7 +424,7 @@ public sealed class JobSchedulerTests : TestBase
             .Where(static method => !Attribute.IsDefined(method, typeof(ObsoleteAttribute)))
             .ToArray();
 
-        methods.Should().HaveCount(39);
+        methods.Should().HaveCount(40);
         methods
             .Select(static method => method.Name)
             .Should()
@@ -433,6 +433,7 @@ public sealed class JobSchedulerTests : TestBase
                 nameof(IJobScheduler.ResumeCompensationAsync),
                 nameof(IJobScheduler.SkipCompensationAsync),
                 nameof(IJobScheduler.ResolveWorkflowAsync),
+                nameof(IJobScheduler.RetryWorkflowAsync),
             ]);
         methods.Count(static method => method.ReturnType == typeof(Task<JobScheduleResult>)).Should().Be(9);
         methods

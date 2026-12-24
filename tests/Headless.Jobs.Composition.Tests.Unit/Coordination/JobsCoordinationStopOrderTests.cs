@@ -17,7 +17,8 @@ namespace Tests.Coordination;
 /// </summary>
 public sealed class JobsCoordinationStopOrderTests : TestBase
 {
-    private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromSeconds(30);
+    // Far past the bound on the stop below, so a stop that sits this out fails there.
+    private static readonly TimeSpan _ShutdownTimeout = TimeSpan.FromMinutes(10);
 
     [Theory]
     [InlineData(true, false)]
@@ -63,14 +64,18 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
 
         using var host = builder.Build();
         await host.StartAsync(AbortToken);
-        await store.Registered.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        var started = TimeProvider.System.GetTimestamp();
+        // The store records the row before the node is a member, and a stop in between withdraws the row undrained.
+        await host
+            .Services.GetRequiredService<INodeMembership>()
+            .WaitForRegistrationAsync(AbortToken)
+            .AsTask()
+            .Bounded();
 
         // when
-        await host.StopAsync(AbortToken);
+        await host.StopAsync(AbortToken).Bounded();
 
-        // then: drained first, then left once, well inside the stop budget
-        TimeProvider.System.GetElapsedTime(started).Should().BeLessThan(TimeSpan.FromSeconds(10));
+        // then: drained first, then left once, and the drain ended the wait rather than the stop budget
+        draining.DrainWaitCancelled.Should().BeFalse();
         events.Should().Equal("drained", "left");
     }
 
@@ -78,6 +83,7 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
     private sealed class DrainingService(ConcurrentQueue<string> events) : IHostedService, INodeDrainParticipant
     {
         private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _drainWaitCancelled;
 
         public Task StartAsync(CancellationToken cancellationToken)
         {
@@ -92,18 +98,26 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
             return Task.CompletedTask;
         }
 
-        public Task WaitUntilDrainedAsync(CancellationToken cancellationToken)
+        /// <summary>Whether the heartbeat gave up on the drain, which it does when its stop budget runs out.</summary>
+        public bool DrainWaitCancelled => Volatile.Read(ref _drainWaitCancelled);
+
+        public async Task WaitUntilDrainedAsync(CancellationToken cancellationToken)
         {
-            return _drained.Task.WaitAsync(cancellationToken);
+            try
+            {
+                await _drained.Task.WaitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                Volatile.Write(ref _drainWaitCancelled, true);
+                throw;
+            }
         }
     }
 
     private sealed class RecordingMembershipStore(ConcurrentQueue<string> events) : IMembershipStore
     {
-        private readonly TaskCompletionSource _registered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private long _generation;
-
-        public Task Registered => _registered.Task;
 
         public ValueTask<NodeIncarnation> AllocateIncarnationAsync(
             NodeId nodeId,
@@ -118,8 +132,6 @@ public sealed class JobsCoordinationStopOrderTests : TestBase
             CancellationToken cancellationToken = default
         )
         {
-            _registered.TrySetResult();
-
             return ValueTask.FromResult(true);
         }
 

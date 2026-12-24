@@ -43,7 +43,7 @@ internal sealed class CollectorProcessor : IProcessor
     // One duty per store the collector cleans, keyed by duty name: every host sharing a store asks the same duty, and
     // each store is elected on its own so their cleanup spreads across hosts.
     private readonly Lock _dutyGate = new();
-    private readonly Dictionary<string, IClusterDuty> _duties = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IClusterDuty> _duties = [with(StringComparer.Ordinal)];
 
     public CollectorProcessor(
         ILogger<CollectorProcessor> logger,

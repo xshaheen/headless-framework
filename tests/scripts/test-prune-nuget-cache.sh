@@ -20,7 +20,7 @@ cat > "$fake_repo/src/A/packages.lock.json" <<'JSON'
 {
   "version": 1,
   "dependencies": {
-    "net10.0": {
+    "net11.0": {
       "Foo.Bar": { "type": "Direct", "resolved": "1.0.0" }
     }
   }

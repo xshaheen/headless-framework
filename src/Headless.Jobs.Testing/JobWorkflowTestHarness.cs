@@ -671,6 +671,17 @@ public sealed class JobWorkflowTestHarness : IAsyncDisposable
         return Scheduler.ResolveWorkflowAsync(workflowId, repair, cancellationToken);
     }
 
+    /// <summary>Reopens an eligible <see cref="JobWorkflowStatus.Failed"/> workflow for forward retry.</summary>
+    public Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken = default
+    )
+    {
+        Ensure.NotDisposed(_disposed, this);
+        return Scheduler.RetryWorkflowAsync(workflowId, repair, cancellationToken);
+    }
+
     /// <summary>Reads append-only workflow lifecycle events in ascending revision order.</summary>
     public Task<IReadOnlyList<JobWorkflowEvent>?> GetWorkflowEventsAsync(
         Guid workflowId,

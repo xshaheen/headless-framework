@@ -320,7 +320,7 @@ internal sealed class CloudflareProxyMiddleware
             return (null, null);
         }
 
-        var dash = ray.LastIndexOf('-');
+        var dash = ray.LastIndexOf('-', StringComparison.Ordinal);
 
         return dash <= 0 || dash == ray.Length - 1 ? (ray, null) : (ray[..dash], ray[(dash + 1)..]);
     }

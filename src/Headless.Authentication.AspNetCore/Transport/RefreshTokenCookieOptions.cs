@@ -53,7 +53,7 @@ internal sealed class RefreshTokenCookieOptionsValidator : AbstractValidator<Ref
             );
 
         RuleFor(x => x.Path)
-            .Must(static path => path?.StartsWith('/') == true)
+            .Must(static path => path?.StartsWith('/', StringComparison.Ordinal) == true)
             .WithMessage("The refresh-token cookie Path must start with '/'.");
 
         RuleFor(x => x.Domain).NotEmpty().When(static x => x.Domain is not null);

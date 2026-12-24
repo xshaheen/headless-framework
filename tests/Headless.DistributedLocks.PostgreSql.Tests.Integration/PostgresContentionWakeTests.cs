@@ -1,8 +1,8 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
-using System.Diagnostics;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.PostgreSql;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -17,8 +17,11 @@ public sealed class PostgresContentionWakeTests(PostgreSqlDistributedLockFixture
     [InlineData(false)]
     public async Task should_wake_waiting_acquirer_when_holder_releases(bool enablePushWakeup)
     {
+        // Nothing advances this clock, so neither the waiter's polling fallback nor its acquire timeout can end its wait:
+        // only a release signal can.
+        var clock = new TimerSignalingFakeTimeProvider();
         var keyPrefix = $"contention:{Faker.Random.AlphaNumeric(6)}:";
-        await using var provider = _CreateProvider(enablePushWakeup, keyPrefix);
+        await using var provider = _CreateProvider(enablePushWakeup, keyPrefix, clock);
         var locks = provider.GetRequiredService<IDistributedLock>();
         var resource = Faker.Random.AlphaNumeric(12);
 
@@ -45,21 +48,20 @@ public sealed class PostgresContentionWakeTests(PostgreSqlDistributedLockFixture
         // granted advisory lock for this resource — that lock is exactly what forces every contender
         // pg_try_advisory_lock to fail — and the contender cannot have acquired.
         await _AssertLockHeldAsync(keyPrefix + resource);
+
+        // The contender registers for the release signal just before it arms the polling fallback (100 ms, jittered), so
+        // that timer proves a release from here on cannot be missed. The holder's connection arms its 30 s keepalive on
+        // its own schedule, so the timers are told apart by due time, never counted.
+        await clock.WaitForTimerAsync(dueTime => dueTime < TimeSpan.FromSeconds(1), AbortToken);
         contender.IsCompleted.Should().BeFalse();
 
-        var stopwatch = Stopwatch.StartNew();
         await first.ReleaseAsync();
 
-        var second = await contender.WaitAsync(TimeSpan.FromSeconds(10), AbortToken);
-        stopwatch.Stop();
+        var second = await contender.Bounded();
 
         await using var _ = second;
         second.Should().NotBeNull();
         second.Resource.Should().Be(resource);
-
-        // The wake-up (push NOTIFY or polling fallback) should free the waiter well within the
-        // acquire budget. Polling fallback defaults to 100ms, so a couple of seconds is generous.
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
     }
 
     private async Task _AssertLockHeldAsync(string keyMaterial)
@@ -91,11 +93,13 @@ public sealed class PostgresContentionWakeTests(PostgreSqlDistributedLockFixture
         held.Should().BePositive("the holder's advisory lock should be granted");
     }
 
-    private ServiceProvider _CreateProvider(bool enablePushWakeup, string keyPrefix)
+    private ServiceProvider _CreateProvider(bool enablePushWakeup, string keyPrefix, TimeProvider clock)
     {
         var services = new ServiceCollection();
 
         services.AddLogging();
+        // Registered first so the provider's TryAdd of the system clock leaves it in place.
+        services.AddSingleton(clock);
         services.AddHeadlessDistributedLocks(setup =>
             setup.UsePostgreSql(options =>
             {

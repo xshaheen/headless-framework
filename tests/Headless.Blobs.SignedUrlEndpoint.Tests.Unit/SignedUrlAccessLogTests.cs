@@ -128,7 +128,7 @@ public sealed class SignedUrlAccessLogTests : TestBase
         const string marker = "token ";
         var start = entry.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
 
-        return entry[start..entry.IndexOf(',', start)];
+        return entry[start..entry.IndexOf(',', start, StringComparison.Ordinal)];
     }
 
     // Only the endpoint's own entries: the hosting request lines name the path too.

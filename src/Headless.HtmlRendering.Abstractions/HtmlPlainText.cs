@@ -426,7 +426,7 @@ public static class HtmlPlainText
         if (element.TagName is "a" && options.PreserveLinks)
         {
             var rawHref = element.GetAttribute("href")?.Trim() ?? string.Empty;
-            if (rawHref.Length > 0 && !rawHref.StartsWith('#'))
+            if (rawHref.Length > 0 && !rawHref.StartsWith('#', StringComparison.Ordinal))
             {
                 var displayHref = _NormalizeDisplayHref(rawHref);
                 var top = blocks[^1];
@@ -501,7 +501,11 @@ public static class HtmlPlainText
         {
             block.Segments.Add(new string('\n', block.Stash));
         }
-        else if (block.PendingSpace && block.Segments.Count > 0 && !block.Segments[^1].EndsWith('\n'))
+        else if (
+            block.PendingSpace
+            && block.Segments.Count > 0
+            && !block.Segments[^1].EndsWith('\n', StringComparison.Ordinal)
+        )
         {
             block.Segments.Add(" ");
         }

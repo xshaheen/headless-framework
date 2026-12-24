@@ -2281,13 +2281,13 @@ public sealed class JobExecutionTimeoutTests : TestBase
                 {
                     [DefaultFunction] = failurePolicy,
                 }.ToFrozenDictionary(StringComparer.Ordinal)
-                : FrozenDictionary<string, FailurePolicyDefinition>.Empty;
+                : [];
             var timeouts = timeout is { } t
                 ? new Dictionary<string, TimeSpan?>(StringComparer.Ordinal)
                 {
                     [DefaultFunction] = t,
                 }.ToFrozenDictionary(StringComparer.Ordinal)
-                : FrozenDictionary<string, TimeSpan?>.Empty;
+                : [];
 
             var registry = JobFunctionRegistryBuilder.Build(
                 [

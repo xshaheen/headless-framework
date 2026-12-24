@@ -4,6 +4,7 @@ using System.Diagnostics.Metrics;
 using Headless;
 using Headless.DistributedLocks;
 using Headless.DistributedLocks.InMemory;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
@@ -305,9 +306,11 @@ public sealed class DistributedSemaphoreProviderTests : TestBase
     [Fact]
     public async Task should_wake_waiting_acquirer_on_push_lock_released_signal()
     {
-        // given — fill the semaphore (capacity 1), then start a waiter with a longer timeout
+        // given — fill the semaphore (capacity 1) on a clock nothing advances, so neither the waiter's backoff nor its
+        // acquire timeout can end its wait
+        var clock = new TimerSignalingFakeTimeProvider();
         var resource = Faker.Random.AlphaNumeric(10);
-        var provider = _CreateProvider();
+        var provider = _CreateProvider(timeProvider: clock);
         var semaphore = provider.CreateSemaphore(resource, maxCount: 1);
 
         await using var holder = await semaphore.TryAcquireAsync(
@@ -316,24 +319,22 @@ public sealed class DistributedSemaphoreProviderTests : TestBase
         );
         holder.Should().NotBeNull();
 
-        // start a waiter that will block until a slot frees up
-        using var waiterCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        // the waiter arms its acquire timeout, fails its first attempt, registers for the wake-up, then arms its backoff
+        var waiterParked = clock.WhenTimersCreated(clock.TimersCreated + 2);
         var waiterTask = semaphore.TryAcquireAsync(
             new DistributedLockAcquireOptions { AcquireTimeout = TimeSpan.FromSeconds(4) },
-            waiterCts.Token
+            AbortToken
         );
+        await waiterParked.Bounded();
 
         // when — release the slot and immediately send the push wake-up signal
         await holder.ReleaseAsync();
         ((IDistributedLockReleaseListener)provider).OnReleased(resource, holder.LeaseId);
 
-        // then — waiter is unblocked faster than the polling budget
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        // then — only the signal can have woken the waiter
         await using var second = await waiterTask.Bounded();
-        stopwatch.Stop();
 
         second.Should().NotBeNull();
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(3));
     }
 
     [Fact]

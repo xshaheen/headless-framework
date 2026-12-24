@@ -69,8 +69,9 @@ public static class SetupPermissions
 
         /// <summary>
         /// Registers <typeparamref name="T"/> as an additional grant provider. The provider participates in
-        /// AWS IAM-style resolution: an explicit <c>Prohibited</c> from any provider overrides all grants;
-        /// registration order determines priority (last-registered = highest priority).
+        /// AWS IAM-style resolution: every provider is asked, an explicit <c>Prohibited</c> from any of them denies,
+        /// and otherwise a <c>Granted</c> from any of them grants. Registration order never decides the outcome; it only
+        /// orders <see cref="GrantedPermissionResult.Providers"/>.
         /// </summary>
         public IServiceCollection AddPermissionGrantProvider<T>()
             where T : class, IPermissionGrantProvider
@@ -92,13 +93,14 @@ public static class SetupPermissions
         {
             services.Configure<PermissionManagementProvidersOptions>(options =>
             {
-                // Last-added provider has the highest priority
-                options.GrantProviders.Add<RolePermissionGrantProvider>();
-                options.GrantProviders.Add<UserPermissionGrantProvider>();
+                // The app may have added a built-in itself before AddHeadlessPermissions; a second entry would ask it
+                // twice on every check.
+                options.GrantProviders.TryAdd<RolePermissionGrantProvider>();
+                options.GrantProviders.TryAdd<UserPermissionGrantProvider>();
             });
 
-            services.AddSingleton<RolePermissionGrantProvider>();
-            services.AddSingleton<UserPermissionGrantProvider>();
+            services.TryAddSingleton<RolePermissionGrantProvider>();
+            services.TryAddSingleton<UserPermissionGrantProvider>();
         }
     }
 

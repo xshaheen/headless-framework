@@ -160,7 +160,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         {
             if (
                 FailWorkflowId is { } target
-                && command.CommandText.StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)
+                && SqlStatementKind.Is(command.CommandText, "DELETE")
                 && (
                     command.CommandText.Contains("workflow_instances", StringComparison.OrdinalIgnoreCase)
                     || command.CommandText.Contains("WorkflowInstances", StringComparison.OrdinalIgnoreCase)
@@ -295,7 +295,7 @@ public abstract class JobsRetentionConformanceTests<TFixture>(TFixture fixture) 
         {
             if (
                 Action is { } action
-                && command.CommandText.StartsWith("DELETE", StringComparison.Ordinal)
+                && SqlStatementKind.Is(command.CommandText, "DELETE")
                 && command.CommandText.Contains("occurrences", StringComparison.OrdinalIgnoreCase)
             )
             {

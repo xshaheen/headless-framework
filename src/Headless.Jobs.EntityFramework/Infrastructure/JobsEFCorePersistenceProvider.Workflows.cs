@@ -383,6 +383,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     Guid[] failedCompensationJobIds = [];
                     var totalFailedCompensations = 0;
                     JobWorkflowWaivedCompensation[] waivedCompensations = [];
+                    var hasArmedOrNonPendingDescriptor = false;
 
                     if (_IsCompensationDescriptorsMapped(dbContext))
                     {
@@ -395,6 +396,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                                 d.StepId,
                                 d.Ordinal,
                                 d.Function,
+                                d.IsArmed,
                                 d.State,
                                 d.UndoJobId,
                                 d.WaivedBy,
@@ -403,6 +405,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             })
                             .ToArrayAsync(ct)
                             .ConfigureAwait(false);
+
+                        hasArmedOrNonPendingDescriptor = Array.Exists(descriptors, static d =>
+                            d.IsArmed || d.State != JobCompensationDescriptorState.Pending
+                        );
 
                         var scheduledUndoIds = descriptors
                             .Where(static d =>
@@ -486,21 +492,41 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                             + stepCounts.GetValueOrDefault(JobStatus.InProgress)
                         > 0;
 
-                    var nowForActions =
-                        instance.Status == JobWorkflowStatus.Running && instance.DeadlineAt is not null
-                            ? await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false)
-                            : (DateTimeOffset?)null;
+                    var needsDeadlineNow =
+                        instance.DeadlineAt is not null
+                        && (
+                            instance.Status == JobWorkflowStatus.Running
+                            || (
+                                instance.Status == JobWorkflowStatus.Failed
+                                && instance.EndReason == JobWorkflowEndReason.Failure
+                                && compensationStepCounts.Count == 0
+                                && !hasArmedOrNonPendingDescriptor
+                            )
+                        );
+                    var nowForActions = needsDeadlineNow
+                        ? await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false)
+                        : (DateTimeOffset?)null;
                     var pastDeadline =
                         instance.DeadlineAt is { } instanceDeadline
                         && nowForActions is { } actionNow
                         && actionNow >= instanceDeadline;
+
+                    var canRetry =
+                        instance.Status == JobWorkflowStatus.Failed
+                        && instance.EndReason == JobWorkflowEndReason.Failure
+                        && !pastDeadline
+                        && !hasUnfinishedForwardMember
+                        && compensationStepCounts.Count == 0
+                        && !hasArmedOrNonPendingDescriptor
+                        && await _CanOfferWorkflowRetryReadOnlyAsync(dbContext, workflowId, ct).ConfigureAwait(false);
 
                     var availableActions = _ComputeAvailableActions(
                         instance.Status,
                         instance.EndReason,
                         pastDeadline,
                         hasUnfinishedForwardMember,
-                        totalFailedCompensations
+                        totalFailedCompensations,
+                        canRetry
                     );
 
                     lastRun = new JobWorkflowRun
@@ -556,7 +582,8 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         JobWorkflowEndReason? endReason,
         bool pastDeadline,
         bool hasUnfinishedForwardMember,
-        int totalFailedCompensations
+        int totalFailedCompensations,
+        bool canRetry
     ) =>
         status switch
         {
@@ -567,6 +594,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     | JobWorkflowActions.SkipCompensation
                     | JobWorkflowActions.Resolve
                 : JobWorkflowActions.Resolve,
+            JobWorkflowStatus.Failed when canRetry => JobWorkflowActions.Retry,
             _ => JobWorkflowActions.None,
         };
 
@@ -1846,7 +1874,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         int currentRound,
         long nextRevision,
         bool finalize,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool clearFinalStamps = false,
+        long? expectedRevision = null
     )
     {
         var provider = dbContext.Database.ProviderName;
@@ -1854,17 +1884,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         var connection = JobsLeaseRows.Connection(dbContext);
         var transaction = JobsLeaseRows.Transaction(dbContext);
         var endReasonText = endReason?.ToString();
+        var revisionFilter = expectedRevision.HasValue ? $" AND {mapping.Revision} = @expectedRevision" : string.Empty;
 
         if (string.Equals(provider, JobsSqlDialects.PostgreSql, StringComparison.Ordinal))
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            var completedClause = finalize
-                ? $"""
-                        {mapping.CompletedAt} = clock.now,
-                        {mapping.PurgeAfter} = CASE WHEN {mapping.RetentionSeconds} IS NULL THEN NULL
-                                                    ELSE clock.now + ({mapping.RetentionSeconds} * INTERVAL '1 second') END,
-                    """
+            var completedClause =
+                finalize
+                    ? $"""
+                            {mapping.CompletedAt} = clock.now,
+                            {mapping.PurgeAfter} = CASE WHEN {mapping.RetentionSeconds} IS NULL THEN NULL
+                                                        ELSE clock.now + ({mapping.RetentionSeconds} * INTERVAL '1 second') END,
+                        """
+                : clearFinalStamps
+                    ? $"""
+                            {mapping.CompletedAt} = NULL,
+                            {mapping.PurgeAfter} = NULL,
+                        """
                 : string.Empty;
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             command.CommandText = $"""
@@ -1877,7 +1914,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {completedClause}
                     {mapping.ChangedAt} = GREATEST(clock.now, {mapping.ChangedAt} + INTERVAL '1 microsecond')
                 FROM clock
-                WHERE {mapping.Id} = @id AND {mapping.Status} = @expectedStatus
+                WHERE {mapping.Id} = @id AND {mapping.Status} = @expectedStatus{revisionFilter}
                 """;
 #pragma warning restore CA2100
             _AddParameter(command, "id", workflowId, DbType.Guid);
@@ -1886,6 +1923,10 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             _AddParameter(command, "round", currentRound, DbType.Int32);
             _AddParameter(command, "revision", nextRevision, DbType.Int64);
             _AddParameter(command, "expectedStatus", expectedStatus.ToString(), DbType.String);
+            if (expectedRevision.HasValue)
+            {
+                _AddParameter(command, "expectedRevision", expectedRevision.Value, DbType.Int64);
+            }
 
             return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
         }
@@ -1894,12 +1935,18 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         {
             await using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            var completedClause = finalize
-                ? $"""
-                        {mapping.CompletedAt} = @now,
-                        {mapping.PurgeAfter} = CASE WHEN {mapping.RetentionSeconds} IS NULL THEN NULL
-                                                    ELSE DATEADD(second, {mapping.RetentionSeconds}, @now) END,
-                    """
+            var completedClause =
+                finalize
+                    ? $"""
+                            {mapping.CompletedAt} = @now,
+                            {mapping.PurgeAfter} = CASE WHEN {mapping.RetentionSeconds} IS NULL THEN NULL
+                                                        ELSE DATEADD(second, {mapping.RetentionSeconds}, @now) END,
+                        """
+                : clearFinalStamps
+                    ? $"""
+                            {mapping.CompletedAt} = NULL,
+                            {mapping.PurgeAfter} = NULL,
+                        """
                 : string.Empty;
 #pragma warning disable CA2100 // SQL identifiers are provider-delimited EF metadata; runtime values are parameters.
             command.CommandText = $"""
@@ -1913,7 +1960,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {completedClause}
                     {mapping.ChangedAt} = CASE WHEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) > @nowUtc
                                                THEN DATEADD(nanosecond, 100, {mapping.ChangedAt}) ELSE @nowUtc END
-                WHERE {mapping.Id} = @id AND {mapping.Status} = @expectedStatus;
+                WHERE {mapping.Id} = @id AND {mapping.Status} = @expectedStatus{revisionFilter};
                 """;
 #pragma warning restore CA2100
             _AddParameter(command, "id", workflowId, DbType.Guid);
@@ -1922,12 +1969,24 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
             _AddParameter(command, "round", currentRound, DbType.Int32);
             _AddParameter(command, "revision", nextRevision, DbType.Int64);
             _AddParameter(command, "expectedStatus", expectedStatus.ToString(), DbType.String);
+            if (expectedRevision.HasValue)
+            {
+                _AddParameter(command, "expectedRevision", expectedRevision.Value, DbType.Int64);
+            }
 
             return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
         }
 
         // Portable fallback (e.g., SQLite): compute on TimeProvider's UTC clock.
         var completedAt = TimeProvider.GetUtcNow();
+        var portableTarget = dbContext
+            .Set<JobWorkflowInstanceEntity>()
+            .Where(x => x.Id == workflowId && x.Status == expectedStatus);
+        if (expectedRevision is { } expectedRev)
+        {
+            portableTarget = portableTarget.Where(x => x.Revision == expectedRev);
+        }
+
         int affected;
         if (finalize)
         {
@@ -1940,9 +1999,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                 .ConfigureAwait(false);
             DateTimeOffset? purgeAfter = retentionSeconds is { } seconds ? completedAt.AddSeconds(seconds) : null;
 
-            affected = await dbContext
-                .Set<JobWorkflowInstanceEntity>()
-                .Where(x => x.Id == workflowId && x.Status == expectedStatus)
+            affected = await portableTarget
                 .ExecuteUpdateAsync(
                     setters =>
                         setters
@@ -1959,20 +2016,33 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
         }
         else
         {
-            affected = await dbContext
-                .Set<JobWorkflowInstanceEntity>()
-                .Where(x => x.Id == workflowId && x.Status == expectedStatus)
-                .ExecuteUpdateAsync(
-                    setters =>
-                        setters
-                            .SetChangedAt()
-                            .SetProperty(x => x.Status, newStatus)
-                            .SetProperty(x => x.EndReason, endReason)
-                            .SetProperty(x => x.CurrentCompensationRound, currentRound)
-                            .SetProperty(x => x.Revision, nextRevision),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+            affected = clearFinalStamps
+                ? await portableTarget
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, newStatus)
+                                .SetProperty(x => x.EndReason, endReason)
+                                .SetProperty(x => x.CurrentCompensationRound, currentRound)
+                                .SetProperty(x => x.Revision, nextRevision)
+                                .SetProperty(x => x.CompletedAt, (DateTimeOffset?)null)
+                                .SetProperty(x => x.PurgeAfter, (DateTimeOffset?)null),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false)
+                : await portableTarget
+                    .ExecuteUpdateAsync(
+                        setters =>
+                            setters
+                                .SetChangedAt()
+                                .SetProperty(x => x.Status, newStatus)
+                                .SetProperty(x => x.EndReason, endReason)
+                                .SetProperty(x => x.CurrentCompensationRound, currentRound)
+                                .SetProperty(x => x.Revision, nextRevision),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
         }
 
         return affected == 1;

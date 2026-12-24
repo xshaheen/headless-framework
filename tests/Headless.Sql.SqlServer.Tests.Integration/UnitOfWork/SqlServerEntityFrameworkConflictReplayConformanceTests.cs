@@ -10,6 +10,7 @@ public sealed class SqlServerEntityFrameworkConflictReplayConformanceTests(SqlSe
     : EntityFrameworkConflictReplayConformanceTests(
         new EntityFrameworkConflictReplayFixture(
             options => options.UseSqlServer(fixture.ConnectionString),
-            "IF OBJECT_ID('dbo.conflict_counters', 'U') IS NULL CREATE TABLE dbo.conflict_counters (id int IDENTITY PRIMARY KEY, counter int NOT NULL, version int NOT NULL); DELETE FROM dbo.conflict_counters;"
+            "IF OBJECT_ID('dbo.conflict_counters', 'U') IS NULL CREATE TABLE dbo.conflict_counters (id int IDENTITY PRIMARY KEY, counter int NOT NULL, version int NOT NULL); DELETE FROM dbo.conflict_counters;",
+            replaysDeadlock: false
         )
     );

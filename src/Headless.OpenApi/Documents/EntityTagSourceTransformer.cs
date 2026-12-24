@@ -289,7 +289,7 @@ internal sealed class EntityTagSourceTransformer : IOpenApiOperationTransformer,
     private static bool _ReturnsEntityTag(OpenApiOperation operation)
     {
         return operation.Responses?.Any(response =>
-            response.Key.StartsWith('2')
+            response.Key.StartsWith('2', StringComparison.Ordinal)
             && response.Value.Headers?.Keys.Any(name =>
                 string.Equals(name, HttpHeaderNames.ETag, StringComparison.OrdinalIgnoreCase)
             )

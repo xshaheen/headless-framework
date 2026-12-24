@@ -423,7 +423,7 @@ public abstract class TabularImportConformanceTests<TFixture>(TFixture fixture) 
 
     protected sealed class TestProductHandlerState
     {
-        public Dictionary<string, decimal> Existing { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, decimal> Existing { get; } = [with(StringComparer.Ordinal)];
         public ConcurrentQueue<string> CommittedSkus { get; } = new();
         public int? FailOnChunkNumber { get; set; }
         public int? RollbackAfterEnlistedCheckpointOnChunk { get; set; }

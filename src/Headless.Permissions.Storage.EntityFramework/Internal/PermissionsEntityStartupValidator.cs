@@ -34,6 +34,12 @@ internal sealed class PermissionsEntityStartupValidator<TContext>(IServiceProvid
             nameof(PermissionGrantRecord.TenantId),
             nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
         );
+        SqlServerScopeCollation.EnsureConfigured(
+            context,
+            typeof(PermissionGrantRecord),
+            nameof(PermissionGrantRecord.ProviderKey),
+            nameof(HeadlessPermissionsModelBuilderExtensions.ConfigureHeadlessPermissions)
+        );
     }
 
     private static void _EnsureEntity(DbContext context, Type entityType, string entityName)

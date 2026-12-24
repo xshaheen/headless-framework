@@ -73,7 +73,8 @@ public sealed class PermissionManager(
         var existPermissions = new List<PermissionDefinition>();
         var undefinedPermissions = new List<string>();
 
-        foreach (var permissionName in permissionNames)
+        // One result per name: a grant provider keys its statuses by name and refuses a repeated one.
+        foreach (var permissionName in permissionNames.Distinct(StringComparer.Ordinal))
         {
             var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false);
 
@@ -206,10 +207,11 @@ public sealed class PermissionManager(
         CancellationToken cancellationToken = default
     )
     {
-        await _EnsureUnsettableAsync([permissionName], providerName, cancellationToken).ConfigureAwait(false);
+        var provider = await _EnsureUnsettableAsync([permissionName], providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
-        var removedNames = await grantStore
-            .UnsetAsync([permissionName], providerName, providerKey, cancellationToken)
+        var removedNames = await provider
+            .UnsetAsync([permissionName], providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
@@ -224,10 +226,11 @@ public sealed class PermissionManager(
     {
         Argument.IsNotNull(permissionNames);
 
-        await _EnsureUnsettableAsync(permissionNames, providerName, cancellationToken).ConfigureAwait(false);
+        var provider = await _EnsureUnsettableAsync(permissionNames, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
-        var removedNames = await grantStore
-            .UnsetAsync(permissionNames, providerName, providerKey, cancellationToken)
+        var removedNames = await provider
+            .UnsetAsync(permissionNames, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         await _PublishChangedAsync([.. removedNames], providerName, providerKey).ConfigureAwait(false);
@@ -239,12 +242,16 @@ public sealed class PermissionManager(
         CancellationToken cancellationToken = default
     )
     {
+        Argument.IsNotNull(providerName);
         Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
         Argument.IsPortableKey(providerKey);
 
-        var removedNames = await grantStore
-            .DeleteAsync(providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
+        var provider = _FindProviderOrDefault(providerName);
+
+        var removedNames = provider is null
+            ? await grantStore.DeleteAsync(providerName, providerKey, cancellationToken).ConfigureAwait(false)
+            : await provider.DeleteAllAsync(providerKey, cancellationToken).ConfigureAwait(false);
 
         // Every removed name rather than a wildcard: a receiver should be able to match on the names it holds without
         // knowing what else this provider scope contained.
@@ -267,9 +274,16 @@ public sealed class PermissionManager(
             Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
         }
 
-        var removedByKey = await grantStore
-            .DeleteAsync(providerName, providerKeys, cancellationToken)
-            .ConfigureAwait(false);
+        if (providerKeys.Count == 0)
+        {
+            return;
+        }
+
+        var provider = _FindProviderOrDefault(providerName);
+
+        var removedByKey = provider is null
+            ? await grantStore.DeleteAsync(providerName, providerKeys, cancellationToken).ConfigureAwait(false)
+            : await provider.DeleteAllAsync(providerKeys, cancellationToken).ConfigureAwait(false);
 
         await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
     }
@@ -285,9 +299,13 @@ public sealed class PermissionManager(
         Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
         Argument.IsPortableKey(providerKeyPrefix);
 
-        var removedByKey = await grantStore
-            .DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
-            .ConfigureAwait(false);
+        var provider = _FindProviderOrDefault(providerName);
+
+        var removedByKey = provider is null
+            ? await grantStore
+                .DeleteByProviderKeyPrefixAsync(providerName, providerKeyPrefix, cancellationToken)
+                .ConfigureAwait(false)
+            : await provider.DeleteByProviderKeyPrefixAsync(providerKeyPrefix, cancellationToken).ConfigureAwait(false);
 
         await _PublishChangedBatchAsync(removedByKey, providerName).ConfigureAwait(false);
     }
@@ -307,7 +325,7 @@ public sealed class PermissionManager(
         var (provider, permission) = await _ResolveAsync(permissionName, providerName, cancellationToken)
             .ConfigureAwait(false);
 
-        await provider
+        await _Enlistable(provider)
             .SetEnlistedAsync(unitOfWork, [permission], providerKey, isGranted, cancellationToken)
             .ConfigureAwait(false);
 
@@ -329,7 +347,7 @@ public sealed class PermissionManager(
         var (provider, definedPermissions) = await _ResolveAsync(permissionNames, providerName, cancellationToken)
             .ConfigureAwait(false);
 
-        await provider
+        await _Enlistable(provider)
             .SetEnlistedAsync(unitOfWork, definedPermissions, providerKey, isGranted, cancellationToken)
             .ConfigureAwait(false);
 
@@ -347,10 +365,11 @@ public sealed class PermissionManager(
     {
         Argument.IsNotNull(unitOfWork);
 
-        await _EnsureUnsettableAsync([permissionName], providerName, cancellationToken).ConfigureAwait(false);
+        var provider = await _EnsureUnsettableAsync([permissionName], providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
-        var removedNames = await grantStore
-            .UnsetEnlistedAsync(unitOfWork, [permissionName], providerName, providerKey, cancellationToken)
+        var removedNames = await _Enlistable(provider)
+            .UnsetEnlistedAsync(unitOfWork, [permissionName], providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
@@ -369,10 +388,11 @@ public sealed class PermissionManager(
 
         Argument.IsNotNull(permissionNames);
 
-        await _EnsureUnsettableAsync(permissionNames, providerName, cancellationToken).ConfigureAwait(false);
+        var provider = await _EnsureUnsettableAsync(permissionNames, providerName, providerKey, cancellationToken)
+            .ConfigureAwait(false);
 
-        var removedNames = await grantStore
-            .UnsetEnlistedAsync(unitOfWork, permissionNames, providerName, providerKey, cancellationToken)
+        var removedNames = await _Enlistable(provider)
+            .UnsetEnlistedAsync(unitOfWork, permissionNames, providerKey, cancellationToken)
             .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
@@ -387,12 +407,20 @@ public sealed class PermissionManager(
     )
     {
         Argument.IsNotNull(unitOfWork);
+        Argument.IsNotNull(providerName);
         Argument.IsPortableKey(providerName);
+        Argument.IsNotNull(providerKey);
         Argument.IsPortableKey(providerKey);
 
-        var removedNames = await grantStore
-            .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
-            .ConfigureAwait(false);
+        var provider = _FindProviderOrDefault(providerName);
+
+        var removedNames = provider is null
+            ? await grantStore
+                .DeleteEnlistedAsync(unitOfWork, providerName, providerKey, cancellationToken)
+                .ConfigureAwait(false)
+            : await _Enlistable(provider)
+                .DeleteAllEnlistedAsync(unitOfWork, providerKey, cancellationToken)
+                .ConfigureAwait(false);
 
         _PublishChangedAfterCommit(unitOfWork, [.. removedNames], providerName, providerKey);
     }
@@ -416,9 +444,15 @@ public sealed class PermissionManager(
             Argument.IsPortableKey(providerKey, paramName: nameof(providerKeys));
         }
 
-        var removedByKey = await grantStore
-            .DeleteEnlistedAsync(unitOfWork, providerName, providerKeys, cancellationToken)
-            .ConfigureAwait(false);
+        var provider = _FindProviderOrDefault(providerName);
+
+        var removedByKey = provider is null
+            ? await grantStore
+                .DeleteEnlistedAsync(unitOfWork, providerName, providerKeys, cancellationToken)
+                .ConfigureAwait(false)
+            : await _Enlistable(provider)
+                .DeleteAllEnlistedAsync(unitOfWork, providerKeys, cancellationToken)
+                .ConfigureAwait(false);
 
         _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
     }
@@ -437,9 +471,15 @@ public sealed class PermissionManager(
         Argument.IsNotNullOrWhiteSpace(providerKeyPrefix);
         Argument.IsPortableKey(providerKeyPrefix);
 
-        var removedByKey = await grantStore
-            .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerName, providerKeyPrefix, cancellationToken)
-            .ConfigureAwait(false);
+        var provider = _FindProviderOrDefault(providerName);
+
+        var removedByKey = provider is null
+            ? await grantStore
+                .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerName, providerKeyPrefix, cancellationToken)
+                .ConfigureAwait(false)
+            : await _Enlistable(provider)
+                .DeleteByProviderKeyPrefixEnlistedAsync(unitOfWork, providerKeyPrefix, cancellationToken)
+                .ConfigureAwait(false);
 
         _PublishChangedBatchAfterCommit(unitOfWork, removedByKey, providerName);
     }
@@ -489,12 +529,26 @@ public sealed class PermissionManager(
     /// Checks an unset: a name no longer defined passes, so an application can remove the grant of a permission it
     /// retired, while a defined one keeps the checks a write has. The provider must still be registered.
     /// </summary>
-    private async Task _EnsureUnsettableAsync(
+    private async Task<IPermissionGrantProvider> _EnsureUnsettableAsync(
         IReadOnlyCollection<string> permissionNames,
         string providerName,
+        string providerKey,
         CancellationToken cancellationToken
     )
     {
+        // Checked here because the provider that receives them may be the application's own.
+        Argument.IsNotNullOrEmpty(permissionNames);
+        Argument.IsNotNullOrEmpty(providerName);
+        Argument.IsPortableKey(providerName);
+        Argument.IsNotNullOrEmpty(providerKey);
+        Argument.IsPortableKey(providerKey);
+
+        foreach (var permissionName in permissionNames)
+        {
+            Argument.IsNotNullOrEmpty(permissionName, paramName: nameof(permissionNames));
+            Argument.IsPortableKey(permissionName, paramName: nameof(permissionNames));
+        }
+
         if (permissionNames.Count == 1)
         {
             var permission = await definitionManager
@@ -517,7 +571,7 @@ public sealed class PermissionManager(
             _EnsureWritable(definedPermissions, providerName);
         }
 
-        _FindProvider(providerName);
+        return _FindProvider(providerName);
     }
 
     private void _EnsureWritable(PermissionDefinition permission, string providerName)
@@ -557,9 +611,29 @@ public sealed class PermissionManager(
 
     private IPermissionGrantProvider _FindProvider(string providerName)
     {
+        return _FindProviderOrDefault(providerName)
+            ?? throw new ConflictException(errorsDescriptor.PermissionsProviderNotFound(providerName));
+    }
+
+    /// <summary>Returns <paramref name="provider"/> when its writes can join a unit of work, and refuses it otherwise.</summary>
+    private static IEnlistablePermissionGrantProvider _Enlistable(IPermissionGrantProvider provider)
+    {
+        return provider as IEnlistablePermissionGrantProvider
+            ?? throw new NotSupportedException(
+                $"The permission grant provider '{provider.Name}' cannot write inside a unit of work. Write through the "
+                    + $"injected IPermissionManager, or implement {nameof(IEnlistablePermissionGrantProvider)}."
+            );
+    }
+
+    /// <summary>
+    /// The provider a delete goes through, or <see langword="null"/> when none owns the name any more. The caller then
+    /// deletes from the grant store, which is the only way to remove what a retired provider left there.
+    /// </summary>
+    private IPermissionGrantProvider? _FindProviderOrDefault(string providerName)
+    {
         return grantProviderManager.ValueProviders.FirstOrDefault(m =>
             string.Equals(m.Name, providerName, StringComparison.Ordinal)
-        ) ?? throw new ConflictException(errorsDescriptor.PermissionsProviderNotFound(providerName));
+        );
     }
 
     /// <summary>

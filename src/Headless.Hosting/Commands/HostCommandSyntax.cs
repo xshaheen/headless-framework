@@ -40,7 +40,7 @@ public sealed class HostCommandSyntax
         Argument.IsNotNullOrWhiteSpace(verb);
         Argument.IsNotNullOrWhiteSpace(usage);
 
-        if (verb.Any(char.IsWhiteSpace) || verb.StartsWith('-'))
+        if (verb.Any(char.IsWhiteSpace) || verb.StartsWith('-', StringComparison.Ordinal))
         {
             throw new ArgumentException(
                 $"The host verb '{verb}' must be one argument that does not start with '-'.",
@@ -91,7 +91,7 @@ public sealed class HostCommandSyntax
         var values = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         var index = 0;
 
-        if (args.Count > 0 && !args[0].StartsWith('-'))
+        if (args.Count > 0 && !args[0].StartsWith('-', StringComparison.Ordinal))
         {
             if (!Subcommands.Contains(args[0], StringComparer.Ordinal))
             {
@@ -150,7 +150,7 @@ public sealed class HostCommandSyntax
             }
 
             // A value that looks like a flag is a missing value, not a scope named '--host'.
-            if (index + 1 >= args.Count || args[index + 1].StartsWith('-'))
+            if (index + 1 >= args.Count || args[index + 1].StartsWith('-', StringComparison.Ordinal))
             {
                 error = $"The {Verb} option '{flag}' needs a value.";
 
@@ -202,7 +202,11 @@ public sealed class HostCommandOption
 
         foreach (var flag in flags)
         {
-            if (string.IsNullOrWhiteSpace(flag) || !flag.StartsWith('-') || flag is "-h" or "--help")
+            if (
+                string.IsNullOrWhiteSpace(flag)
+                || !flag.StartsWith('-', StringComparison.Ordinal)
+                || flag is "-h" or "--help"
+            )
             {
                 throw new ArgumentException(
                     $"The flag '{flag}' must start with '-' and must not be -h or --help.",

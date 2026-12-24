@@ -681,7 +681,11 @@ public sealed class JobDecisionTests : TestBase
             AttemptStartedAt: "\"attempt_started_at\"",
             CompensationForStepId: "\"compensation_for_step_id\"",
             CompensationAttemptTimeoutTicks: "\"compensation_attempt_timeout_ticks\"",
-            RetryCount: "\"retry_count\""
+            RetryCount: "\"retry_count\"",
+            AuthoredExecutionTime: "\"authored_execution_time\"",
+            SkippedReason: "\"skipped_reason\"",
+            FailureFingerprint: "\"failure_fingerprint\"",
+            WaitArmedAt: "\"wait_armed_at\""
         );
 
         var sql = Headless.Jobs.Infrastructure.TimedChildGateSql.Build(mapping, "");

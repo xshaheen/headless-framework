@@ -124,24 +124,12 @@ internal sealed class RelationalSequenceStore(
         // settings stay as the caller set them.
         var (connection, transaction) = _RequireLive(unitOfWork);
 
-        try
-        {
-            return await _ExecuteAsync(
-                    connection,
-                    transaction,
-                    _incrementSql,
-                    key,
-                    insertValue,
-                    delta,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-        }
-        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
-        {
-            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
-        }
+        return await SqlCancellation
+            .ObserveAsync(
+                _ExecuteAsync(connection, transaction, _incrementSql, key, insertValue, delta, cancellationToken),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     public async ValueTask<long> AdvanceEnlistedAsync(
@@ -154,16 +142,12 @@ internal sealed class RelationalSequenceStore(
     {
         var (connection, transaction) = _RequireLive(unitOfWork);
 
-        try
-        {
-            return await _AdvanceAsync(connection, transaction, key, value, baseline, cancellationToken)
-                .ConfigureAwait(false);
-        }
-        // SqlClient reports a command it cancelled mid-flight as a provider error; surface the cancellation asked for.
-        catch (DbException ex) when (cancellationToken.IsCancellationRequested)
-        {
-            throw new OperationCanceledException(ex.Message, ex, cancellationToken);
-        }
+        return await SqlCancellation
+            .ObserveAsync(
+                _AdvanceAsync(connection, transaction, key, value, baseline, cancellationToken),
+                cancellationToken
+            )
+            .ConfigureAwait(false);
     }
 
     private async Task<long> _AdvanceAsync(

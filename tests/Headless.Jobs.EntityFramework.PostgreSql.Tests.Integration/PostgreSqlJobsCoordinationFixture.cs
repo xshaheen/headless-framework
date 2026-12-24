@@ -11,9 +11,9 @@ using Headless.Sql.PostgreSql;
 using Headless.Testing.Testcontainers;
 using Headless.UnitOfWork;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Npgsql.EntityFrameworkCore.PostgreSQL.Storage.Internal;
 
 namespace Tests;
 
@@ -61,6 +61,8 @@ public class PostgreSqlJobsCoordinationFixture
         + "DROP TABLE IF EXISTS jobs_probe;"
         + "DROP TABLE IF EXISTS coordination_liveness, coordination_descriptor, coordination_node_generation CASCADE;";
 
+    public KeptJobsSchema KeptSchema { get; } = new();
+
     public string CreateProbeTableSql => "DROP TABLE IF EXISTS jobs_probe; CREATE TABLE jobs_probe (id integer);";
 
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup)
@@ -76,9 +78,8 @@ public class PostgreSqlJobsCoordinationFixture
     public void ConfigureJobsStore(DbContextOptionsBuilder db)
     {
         ConfigureStore(db);
-#pragma warning disable EF1001 // EF exposes the strategy a provider runs by default only as this internal type.
-        StrategyOwnedTransactions.Require(db, static dependencies => new NpgsqlExecutionStrategy(dependencies));
-#pragma warning restore EF1001
+        // Npgsql has no default strategy of its own, so EF Core's runs.
+        StrategyOwnedTransactions.Require(db, static dependencies => new NonRetryingExecutionStrategy(dependencies));
     }
 
     public void ConfigureRetryingStore(DbContextOptionsBuilder db)

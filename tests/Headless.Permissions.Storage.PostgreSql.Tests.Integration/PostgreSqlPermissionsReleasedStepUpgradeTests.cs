@@ -103,9 +103,9 @@ public sealed class PostgreSqlPermissionsReleasedStepUpgradeTests(PostgreSqlPerm
     // 0.65.0 shipped step 2 with the tenant-led provider index in place of the 0.64.0 one.
     private static SchemaContribution _Shipped(SchemaContribution current, string release)
     {
-        var omitted = string.Equals(release, "0.69.0", StringComparison.Ordinal)
-            ? new HashSet<string>(StringComparer.Ordinal) { _AdvisoryMetadataStep }
-            : new HashSet<string>(StringComparer.Ordinal) { _TenantProviderIndexStep, _AdvisoryMetadataStep };
+        HashSet<string> omitted = string.Equals(release, "0.69.0", StringComparison.Ordinal)
+            ? [with(StringComparer.Ordinal), _AdvisoryMetadataStep]
+            : [with(StringComparer.Ordinal), _TenantProviderIndexStep, _AdvisoryMetadataStep];
 
         var steps = current.Steps.Where(s => !omitted.Contains(s.Version)).ToList();
 

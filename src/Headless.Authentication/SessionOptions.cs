@@ -51,7 +51,7 @@ public sealed class SessionOptions
     public Dictionary<
         string,
         Dictionary<SessionLifetimeClass, SessionLifetimePolicy>
-    > AccountTypeLifetimes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    > AccountTypeLifetimes { get; set; } = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// Grace window after a rotation during which presenting the immediately preceding generation is handled by
@@ -81,7 +81,7 @@ public sealed class SessionOptions
     public string Pepper { get; set; } = string.Empty;
 
     /// <summary>Optional previous pepper keys keyed by key id, kept verifiable during zero-downtime key rotation.</summary>
-    public Dictionary<string, string> PreviousPeppers { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> PreviousPeppers { get; set; } = [with(StringComparer.Ordinal)];
 
     internal (TimeSpan Idle, TimeSpan Absolute) ResolveLifetimes(
         SessionLifetimeClass lifetimeClass,

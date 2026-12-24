@@ -558,7 +558,7 @@ internal static class HtmlRenderingGuards
 
         var trimmed = href.Trim();
 
-        if (trimmed.StartsWith('#'))
+        if (trimmed.StartsWith('#', StringComparison.Ordinal))
         {
             return trimmed;
         }

@@ -275,7 +275,7 @@ public sealed class NotificationsEndpointsTests : TestBase
             cookie,
             AbortToken
         );
-        var countsBody = JsonDocument.Parse(await countsResponse.Content.ReadAsStringAsync(AbortToken)).RootElement;
+        var countsBody = JsonElement.Parse(await countsResponse.Content.ReadAsStringAsync(AbortToken));
 
         // when: exact GUID resolve via shell resolve endpoint
         using var matchContent = new StringContent($$"""{"query":"{{_Id1:D}}"}""", Encoding.UTF8, "application/json");
@@ -286,7 +286,7 @@ public sealed class NotificationsEndpointsTests : TestBase
             AbortToken,
             matchContent
         );
-        var matchBody = JsonDocument.Parse(await matchResponse.Content.ReadAsStringAsync(AbortToken)).RootElement;
+        var matchBody = JsonElement.Parse(await matchResponse.Content.ReadAsStringAsync(AbortToken));
 
         // when: non-GUID text resolves nothing
         var module = host.App.Services.GetRequiredService<NotificationsModule>();

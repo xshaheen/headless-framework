@@ -6,6 +6,7 @@ using Headless.Jobs.Instrumentation;
 using Headless.Jobs.Internal;
 using Headless.Jobs.Provider;
 using Headless.MultiTenancy;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -148,31 +149,9 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
     [Fact]
     public void workflow_completions_metric_records_bounded_root_function_and_outcome()
     {
-        var recorded = new List<(long Value, Dictionary<string, object?> Tags)>();
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, meterListener) =>
-        {
-            if (
-                string.Equals(instrument.Meter.Name, JobsDiagnostics.SourceName, StringComparison.Ordinal)
-                && string.Equals(instrument.Name, "headless.jobs.workflow.completions", StringComparison.Ordinal)
-            )
-            {
-                meterListener.EnableMeasurementEvents(instrument);
-            }
-        };
-        listener.SetMeasurementEventCallback<long>(
-            (_, value, tags, _) =>
-            {
-                var copy = new Dictionary<string, object?>(StringComparer.Ordinal);
-                foreach (var pair in tags)
-                {
-                    copy[pair.Key] = pair.Value;
-                }
-
-                recorded.Add((value, copy));
-            }
-        );
-        listener.Start();
+        using var services = new ServiceCollection().AddMetrics().BuildServiceProvider();
+        var meterFactory = services.GetRequiredService<IMeterFactory>();
+        using var recorder = TelemetryRecorder.ForMeterFactory(meterFactory, JobsDiagnostics.SourceName);
 
         var catalog = new JobsCatalogBuilder();
         catalog.AddDescriptors(
@@ -182,13 +161,14 @@ public sealed class JobWorkflowInstanceUnitTests : TestBase
             }
         );
         var bound = new JobsFunctionTagBound(catalog.Build([], [], null, null));
-        var metrics = JobsMetrics.Default;
+        var metrics = JobsMetrics.Create(meterFactory);
 
         metrics.WorkflowCompleted(bound, "orders.start", JobWorkflowStatus.Succeeded);
         metrics.WorkflowCompleted(bound, "orders.start", JobWorkflowStatus.Failed);
         metrics.WorkflowCompleted(bound, "orders.start", JobWorkflowStatus.Cancelled);
         metrics.WorkflowCompleted(bound, "unregistered.other", JobWorkflowStatus.Succeeded);
 
+        var recorded = recorder.Of("headless.jobs.workflow.completions");
         recorded.Should().HaveCount(4);
         recorded[0]
             .Tags.Should()

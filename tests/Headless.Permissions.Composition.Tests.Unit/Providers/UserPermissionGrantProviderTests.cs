@@ -48,6 +48,25 @@ public sealed class UserPermissionGrantProviderTests : TestBase
         result["Users.Create"].ProviderKeys.Should().Contain(userId.ToString());
     }
 
+    [Theory]
+    [InlineData("test-user-123")]
+    [InlineData(null)]
+    public async Task should_return_one_status_per_name_when_permissions_repeat(string? userId)
+    {
+        // given
+        var permission = _CreatePermission("Users.Create");
+        var currentUser = _CreateCurrentUser(userId is null ? null : new UserId(userId));
+        _grantStore
+            .IsGrantedAsync(Arg.Any<IReadOnlyList<string>>(), Arg.Any<string>(), Arg.Any<string>(), AbortToken)
+            .Returns([with(StringComparer.Ordinal)]);
+
+        // when
+        var result = await _sut.CheckAsync([permission, permission], currentUser, AbortToken);
+
+        // then
+        result.Statuses.Should().ContainSingle().Which.Key.Should().Be("Users.Create");
+    }
+
     [Fact]
     public async Task should_return_undefined_for_unauthenticated_user()
     {
@@ -109,7 +128,7 @@ public sealed class UserPermissionGrantProviderTests : TestBase
                 userId.ToString(),
                 AbortToken
             )
-            .Returns(new Dictionary<string, PermissionGrantStatus>(StringComparer.Ordinal));
+            .Returns([with(StringComparer.Ordinal)]);
 
         // when
         var result = await _sut.CheckAsync([permission], currentUser, AbortToken);

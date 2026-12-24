@@ -27,6 +27,7 @@ public sealed class SqlServerJobsModelNamingTests : TestBase
 
         entity.GetTableName().Should().Be("TimeJobs");
         entity.ColumnName(nameof(TimeJobEntity.ExecutionTime)).Should().Be("ExecutionTime");
+        entity.ColumnName(nameof(TimeJobEntity.AuthoredExecutionTime)).Should().Be("AuthoredExecutionTime");
         entity.LeaseColumnName(nameof(RowLeaseSnapshot.ExpiresAt)).Should().Be("LeaseExpiresAt");
         entity.FindPrimaryKey()!.GetName().Should().Be("PK_TimeJobs");
         entity.GetForeignKeys().Single().GetConstraintName().Should().Be("FK_TimeJobs_TimeJobs_ParentId");

@@ -118,6 +118,9 @@ internal sealed class JobsMetrics
     /// <summary>Persisted workflow instances that reached a terminal status.</summary>
     internal const string WorkflowCompletionsName = "headless.jobs.workflow.completions";
 
+    /// <summary>Failed workflow instances reopened for forward retry by an operator.</summary>
+    internal const string WorkflowRetriesName = "headless.jobs.workflow.retries";
+
     /// <summary>Unmatched early workflow signal replies that expired before any wait claimed them.</summary>
     internal const string UnmatchedSignalRepliesExpiredName = "headless.jobs.signals.early_replies.expired";
 
@@ -223,6 +226,7 @@ internal sealed class JobsMetrics
     private readonly Counter<long> _postCommitSignalsDropped;
     private readonly Counter<long> _fingerprintSweepDeferred;
     private readonly Counter<long> _workflowCompletions;
+    private readonly Counter<long> _workflowRetries;
     private readonly Counter<long> _unmatchedSignalRepliesExpired;
 
     private JobsMetrics(Meter meter)
@@ -279,6 +283,11 @@ internal sealed class JobsMetrics
             WorkflowCompletionsName,
             unit: "{workflow}",
             description: "Workflow instances that reached a terminal outcome, tagged by root function and outcome."
+        );
+        _workflowRetries = meter.CreateCounter<long>(
+            WorkflowRetriesName,
+            unit: "{retry}",
+            description: "Failed workflow instances reopened for forward retry by an operator, tagged by root function."
         );
         _unmatchedSignalRepliesExpired = meter.CreateCounter<long>(
             UnmatchedSignalRepliesExpiredName,
@@ -518,6 +527,16 @@ internal sealed class JobsMetrics
             1,
             new TagList { { TagFunction, functions.Tag(rootFunction) }, { TagWorkflowOutcome, outcome } }
         );
+    }
+
+    internal void WorkflowRetried(JobsFunctionTagBound functions, string rootFunction)
+    {
+        if (!_workflowRetries.Enabled)
+        {
+            return;
+        }
+
+        _workflowRetries.Add(1, new TagList { { TagFunction, functions.Tag(rootFunction) } });
     }
 
     /// <summary>

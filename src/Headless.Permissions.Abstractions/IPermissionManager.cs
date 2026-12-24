@@ -210,6 +210,11 @@ public interface IPermissionManager
     /// Removes every permission grant (both grants and explicit prohibitions) recorded for the given provider
     /// target. Typically called when a user or role itself is deleted.
     /// </summary>
+    /// <remarks>
+    /// The provider registered under <paramref name="providerName"/> deletes its own records. For a name no provider is
+    /// registered under, the records left in the grant store are deleted, so an application can clean up after a provider
+    /// it retired. The other bulk deletes follow the same rule.
+    /// </remarks>
     /// <exception cref="ArgumentException">
     /// <paramref name="providerName"/> or <paramref name="providerKey"/> is text some provider would not keep unchanged as a key.
     /// </exception>

@@ -31,7 +31,7 @@ internal static class HtmlTokenizer
 
         while (index < length)
         {
-            var ltIndex = html.IndexOf('<', index);
+            var ltIndex = html.IndexOf('<', index, StringComparison.Ordinal);
 
             if (ltIndex < 0)
             {
@@ -89,7 +89,7 @@ internal static class HtmlTokenizer
                     continue;
                 }
 
-                var declEnd = html.IndexOf('>', index + 2);
+                var declEnd = html.IndexOf('>', index + 2, StringComparison.Ordinal);
                 if (declEnd < 0)
                 {
                     tokens.Add(HtmlToken.Doctype(html[index..], tokenLine));
@@ -106,7 +106,7 @@ internal static class HtmlTokenizer
             // Processing instruction: <? ... ?>
             if (index + 1 < length && html[index + 1] == '?')
             {
-                var piEnd = html.IndexOf('>', index + 2);
+                var piEnd = html.IndexOf('>', index + 2, StringComparison.Ordinal);
                 if (piEnd < 0)
                 {
                     break;
@@ -131,7 +131,7 @@ internal static class HtmlTokenizer
                     }
 
                     var tagName = html[nameStart..nameEnd].ToLowerInvariant();
-                    var gtIndex = html.IndexOf('>', nameEnd);
+                    var gtIndex = html.IndexOf('>', nameEnd, StringComparison.Ordinal);
                     if (gtIndex < 0)
                     {
                         tokens.Add(HtmlToken.EndTag(tagName, tokenLine));

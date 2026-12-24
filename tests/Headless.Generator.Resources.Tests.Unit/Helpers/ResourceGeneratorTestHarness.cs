@@ -170,9 +170,7 @@ internal static class ResourceGeneratorTestHarness
 
         private sealed class MapAnalyzerConfigOptions(Dictionary<string, string> values) : AnalyzerConfigOptions
         {
-            public static readonly MapAnalyzerConfigOptions Empty = new(
-                new Dictionary<string, string>(StringComparer.Ordinal)
-            );
+            public static readonly MapAnalyzerConfigOptions Empty = new([with(StringComparer.Ordinal)]);
 
             public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value) =>
                 values.TryGetValue(key, out value);

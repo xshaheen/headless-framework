@@ -193,7 +193,7 @@ internal static class OptionsConfigurationKeyFormatter
         }
 
         var start = markerIndex + marker.Length;
-        var end = text.IndexOf('\'', start);
+        var end = text.IndexOf('\'', start, StringComparison.Ordinal);
 
         return end < start ? null : text[start..end];
     }

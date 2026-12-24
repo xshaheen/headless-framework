@@ -30,7 +30,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         StartedJobsHost[] hosts = [hostA, hostB, hostC];
 
         var store = hostA.Persistence;
-        var overdue = DateTime.UtcNow.AddMinutes(-2);
+        var overdue = FixedInstants.LongPastUtc;
         TimeJobEntity[] limited = [.. Enumerable.Range(0, 8).Select(_ => _TimeJob(_Limited, overdue))];
         TimeJobEntity[] unlimited = [.. Enumerable.Range(0, 3).Select(_ => _TimeJob(_Unlimited, overdue))];
         await store.AddTimeJobsAsync([.. limited, .. unlimited], ct);
@@ -71,7 +71,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var ct = AbortToken;
         await using var host = await _StartHostAsync("cluster-survivor", cancellationToken: ct);
         var store = host.Persistence;
-        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
+        var lockedUntil = FixedInstants.FarFutureUtc;
         await fixture.SeedTimeJobAsync(
             Guid.NewGuid(),
             _Limited,
@@ -88,7 +88,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
             ct,
             lockedUntil: lockedUntil
         );
-        var overdue = DateTime.UtcNow.AddMinutes(-2);
+        var overdue = FixedInstants.LongPastUtc;
         await store.AddTimeJobsAsync([.. Enumerable.Range(0, 3).Select(_ => _TimeJob(_Limited, overdue))], ct);
 
         // The crashed node's live leases fill both slots.
@@ -107,7 +107,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var ct = AbortToken;
         await using var host = await _StartHostAsync("cluster-peek", cancellationToken: ct);
         var store = host.Persistence;
-        var lockedUntil = DateTime.UtcNow.AddMinutes(5);
+        var lockedUntil = FixedInstants.FarFutureUtc;
         for (var i = 0; i < _Limit; i++)
         {
             await fixture.SeedTimeJobAsync(
@@ -120,8 +120,8 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
             );
         }
 
-        var limited = _TimeJob(_Limited, DateTime.UtcNow.AddMinutes(5));
-        var unlimited = _TimeJob(_Unlimited, DateTime.UtcNow.AddMinutes(10));
+        var limited = _TimeJob(_Limited, FixedInstants.FarFutureUtc.AddMinutes(5));
+        var unlimited = _TimeJob(_Unlimited, FixedInstants.FarFutureUtc.AddMinutes(10));
         await store.AddTimeJobsAsync([limited, unlimited], ct);
 
         // A peeked row the claim cannot lease would hold the scheduler's wake at its due time and spin the loop.
@@ -138,12 +138,12 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var ct = AbortToken;
         await using var host = await _StartHostAsync("cluster-cron", cancellationToken: ct);
         var store = host.Persistence;
-        await store.AddTimeJobsAsync([_TimeJob(_Limited, DateTime.UtcNow.AddMinutes(-2))], ct);
+        await store.AddTimeJobsAsync([_TimeJob(_Limited, FixedInstants.LongPastUtc)], ct);
         (await store.QueueTimedOutTimeJobsAsync(ct).ToArrayAsync(ct)).Should().ContainSingle();
 
         CronJobEntity[] definitions = [_CronDefinition(), _CronDefinition(), _CronDefinition()];
         await store.InsertCronJobsAsync(definitions, ct);
-        var instant = DateTime.UtcNow.AddMinutes(30);
+        var instant = FixedInstants.FarFutureUtc;
 
         // One slot is left after the leased time job: one occurrence is leased, and the others are materialized
         // unleased for the fallback sweep instead of being dropped.
@@ -172,7 +172,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var store = hostA.Persistence;
         CronJobEntity[] definitions = [.. Enumerable.Range(0, 4).Select(_ => _CronDefinition())];
         await store.InsertCronJobsAsync(definitions, ct);
-        var overdue = DateTime.UtcNow.AddMinutes(-2);
+        var overdue = FixedInstants.LongPastUtc;
         await store.InsertCronJobOccurrencesAsync(
             [
                 .. definitions.Select(definition => new CronJobOccurrenceEntity<CronJobEntity>
@@ -199,7 +199,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var ct = AbortToken;
         await using var host = await _StartHostAsync("cluster-immediate", cancellationToken: ct);
         var store = host.Persistence;
-        var overdue = DateTime.UtcNow.AddMinutes(-2);
+        var overdue = FixedInstants.LongPastUtc;
         var limited = _TimeJob(_Limited, overdue);
         var unlimited = _TimeJob(_Unlimited, overdue);
         await store.AddTimeJobsAsync([limited, unlimited], ct);
@@ -229,7 +229,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         var ct = AbortToken;
         await using var host = await _StartHostAsync("cluster-future", cancellationToken: ct);
         var store = host.Persistence;
-        var future = _TimeJob(_Limited, DateTime.UtcNow);
+        var future = _TimeJob(_Limited, FixedInstants.LongPastUtc);
         await store.AddTimeJobsAsync([future], ct);
         // Ten minutes ahead on the database clock, so no node-to-database skew can make the row look due.
         await _SetExecutionTimeOnStoreClockAsync(future.Id, offsetSeconds: 600, ct);
@@ -272,13 +272,13 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         );
     }
 
-    private static async Task<int> _LiveLeasesAsync(
+    private async Task<int> _LiveLeasesAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,
         string function,
         CancellationToken cancellationToken
     )
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = new DateTimeOffset(await fixture.ReadStoreUtcNowAsync(cancellationToken));
         var timeJobs = await store.GetTimeJobsAsync(x => x.Function == function, cancellationToken);
         var occurrences = await store.GetAllCronJobOccurrencesAsync(x => x.Function == function, cancellationToken);
 
@@ -295,7 +295,7 @@ public abstract class JobsClusterConcurrencyConformanceTests<TFixture>(TFixture 
         fixture.ExecuteSqlAsync(
             $"UPDATE {fixture.QualifiedTimeJobsTable} SET \"LeaseExpiresAt\" = @past WHERE \"LeaseHolder\" = @owner;",
             cancellationToken,
-            ("@past", DateTimeOffset.UtcNow.AddMinutes(-1)),
+            ("@past", FixedInstants.LongPast),
             ("@owner", ownerId)
         );
 

@@ -43,7 +43,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             ahead ? "run-now-ahead" : "run-now-behind",
-            timeProvider: new SkewedTimeProvider(ahead ? _Skew : -_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(ahead ? _Skew : -_Skew, ct),
             runBackgroundServices: true,
             cancellationToken: ct
         );
@@ -52,13 +52,12 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var before = await fixture.ReadStoreUtcNowAsync(ct);
         var returned = await host.TimeJobs.AddAsync(job, ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
-        var enqueuedAt = DateTime.UtcNow;
 
         var stamp = await _ReadTimeJobExecutionTimeAsync(job.Id, ct);
         stamp.Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
         returned.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
 
-        await _WaitForImmediateSuccessAsync(job.Id, enqueuedAt, ct);
+        await _WaitForImmediateSuccessAsync(job.Id, ct);
     }
 
     /// <summary>
@@ -72,7 +71,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "run-now-coordinated",
-            timeProvider: new SkewedTimeProvider(-_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(-_Skew, ct),
             runBackgroundServices: true,
             configureServices: fixture.ConfigureUnitOfWork,
             cancellationToken: ct
@@ -98,7 +97,6 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             },
             ct
         );
-        var committedAt = DateTime.UtcNow;
 
         var stamp = await _ReadTimeJobExecutionTimeAsync(job.Id, ct);
         stamp.Should().BeOnOrAfter(beforeWrite - _Tolerance).And.BeOnOrBefore(afterWrite + _Tolerance);
@@ -107,7 +105,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             .BeAfter(transactionStart.AddSeconds(2), "the stamp is the statement's clock, not the transaction's start");
         returned!.ExecutionTime.Should().BeCloseTo(stamp, TimeSpan.FromMilliseconds(1));
 
-        await _WaitForImmediateSuccessAsync(job.Id, committedAt, ct);
+        await _WaitForImmediateSuccessAsync(job.Id, ct);
     }
 
     [Fact]
@@ -116,7 +114,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "run-now-batch",
-            timeProvider: new SkewedTimeProvider(_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_Skew, ct),
             cancellationToken: ct
         );
         TimeJobEntity[] runNow = [_RunNowJob(), _RunNowJob(), _RunNowJob()];
@@ -151,7 +149,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "run-now-idempotent",
-            timeProvider: new SkewedTimeProvider(_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_Skew, ct),
             cancellationToken: ct
         );
         var manager = host.TimeJobs;
@@ -186,7 +184,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var delay = delayed ? _Delay : TimeSpan.Zero;
         await using var host = await fixture.StartHostAsync(
             delayed ? "delayed-idempotent-coordinated" : "run-now-idempotent-coordinated",
-            timeProvider: new SkewedTimeProvider(_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_Skew, ct),
             configureServices: fixture.ConfigureUnitOfWork,
             cancellationToken: ct
         );
@@ -257,7 +255,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             cancellationToken: ct
         );
         var job = _RunNowJob();
-        job.ExecutionTime = DateTime.UtcNow.AddHours(1);
+        job.ExecutionTime = FixedInstants.FarFutureUtc;
 
         capture.Clear();
         await host.TimeJobs.AddAsync(job, ct);
@@ -279,7 +277,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             ahead ? "delayed-ahead" : "delayed-behind",
-            timeProvider: new SkewedTimeProvider(ahead ? _Skew : -_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(ahead ? _Skew : -_Skew, ct),
             cancellationToken: ct
         );
 
@@ -297,7 +295,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "delayed-idempotent",
-            timeProvider: new SkewedTimeProvider(_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_Skew, ct),
             cancellationToken: ct
         );
         var options = new JobOptions { IdempotencyKey = "delayed-key", IdempotencyTtl = TimeSpan.FromHours(1) };
@@ -320,7 +318,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "delayed-zero",
-            timeProvider: new SkewedTimeProvider(-_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(-_Skew, ct),
             runBackgroundServices: true,
             cancellationToken: ct
         );
@@ -328,12 +326,11 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var before = await fixture.ReadStoreUtcNowAsync(ct);
         var id = await host.Scheduler.ScheduleAfterAsync<CoordinatedJob>(TimeSpan.Zero, ct);
         var after = await fixture.ReadStoreUtcNowAsync(ct);
-        var enqueuedAt = DateTime.UtcNow;
 
         var stamp = await _ReadTimeJobExecutionTimeAsync(id, ct);
         stamp.Should().BeOnOrAfter(before - _Tolerance).And.BeOnOrBefore(after + _Tolerance);
 
-        await _WaitForImmediateSuccessAsync(id, enqueuedAt, ct);
+        await _WaitForImmediateSuccessAsync(id, ct);
     }
 
     [Fact]
@@ -375,7 +372,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         );
 
         (await fixture.CountTimeJobsAsync(ct)).Should().Be(1);
-        (await _ReadTimeJobExecutionTimeAsync(survivor, ct)).Should().BeAfter(DateTime.UtcNow);
+        (await _ReadTimeJobExecutionTimeAsync(survivor, ct)).Should().BeAfter(await fixture.ReadStoreUtcNowAsync(ct));
     }
 
     /// <summary>
@@ -389,7 +386,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         var ct = AbortToken;
         await using var host = await fixture.StartHostAsync(
             "run-now-cron-ahead",
-            timeProvider: new SkewedTimeProvider(_Skew),
+            timeProvider: await fixture.CreateSkewedNodeClockAsync(_Skew, ct),
             cancellationToken: ct
         );
         var persistence = host.Persistence;
@@ -437,7 +434,7 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             Request = [],
         };
 
-    private async Task _WaitForImmediateSuccessAsync(Guid id, DateTime startedAt, CancellationToken cancellationToken)
+    private async Task _WaitForImmediateSuccessAsync(Guid id, CancellationToken cancellationToken)
     {
         var status = await Eventually.UntilAsync(
             async token => (JobStatus)(await fixture.ReadTimeJobAsync(id, token)).Status,
@@ -449,7 +446,6 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
         );
 
         status.Should().Be(JobStatus.Succeeded, "a run-now job is taken by the immediate path");
-        (DateTime.UtcNow - startedAt).Should().BeLessThan(_ImmediateDispatchBound);
     }
 
     private Task<DateTime> _ReadTimeJobExecutionTimeAsync(Guid id, CancellationToken cancellationToken) =>
@@ -485,10 +481,4 @@ public abstract class JobsStoreClockEnqueueConformanceTests<TFixture>(TFixture f
             DateTime instant => DateTime.SpecifyKind(instant, DateTimeKind.Utc),
             _ => throw new InvalidOperationException("The store did not return an instant."),
         };
-
-    /// <summary>A TimeProvider deliberately offset from real time. Only <c>GetUtcNow</c> is skewed.</summary>
-    private sealed class SkewedTimeProvider(TimeSpan offset) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.Add(offset);
-    }
 }

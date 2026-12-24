@@ -125,6 +125,11 @@ public interface IJobsCoordinationFixture
     /// <summary>Provider DDL that drops every Jobs and Coordination table so each test starts empty.</summary>
     string ResetSql { get; }
 
+    /// <summary>
+    /// The tables kept from the previous test, or null when every host of this fixture starts on a rebuilt database.
+    /// </summary>
+    KeptJobsSchema? KeptSchema => null;
+
     /// <summary>Provider DDL that creates the atomicity probe table if absent and clears its rows.</summary>
     string CreateProbeTableSql { get; }
 
@@ -683,16 +688,15 @@ public static partial class JobsCoordinationFixtureExtensions
         );
 
     /// <summary>Resets the database, builds and starts a coordinated-enqueue host, optionally creating the probe table.</summary>
-    internal static async Task<StartedJobsHost> StartCoordinatedEnqueueHostAsync(
+    internal static Task<StartedJobsHost> StartCoordinatedEnqueueHostAsync(
         this IJobsCoordinationFixture fixture,
         string nodeId,
         bool createProbeTable = false,
         bool includeMessaging = false,
         JobsSideEffectsProbe? sideEffectsProbe = null,
         CancellationToken cancellationToken = default
-    )
-    {
-        var handle = await _BootstrapHostAsync<JobsDbContext>(
+    ) =>
+        _BootstrapHostAsync<JobsDbContext>(
             fixture,
             () => fixture.BuildCoordinatedEnqueueHost(nodeId, includeMessaging, sideEffectsProbe),
             resetDatabase: true,
@@ -700,24 +704,9 @@ public static partial class JobsCoordinationFixtureExtensions
             start: true,
             waitForStampOwner: false,
             stopBackgroundRecovery: false,
-            cancellationToken: cancellationToken
+            cancellationToken: cancellationToken,
+            createProbeTable: createProbeTable
         );
-        if (!createProbeTable)
-        {
-            return handle;
-        }
-
-        try
-        {
-            await fixture.CreateProbeTableAsync(cancellationToken);
-            return handle;
-        }
-        catch
-        {
-            await handle.DisposeAsync();
-            throw;
-        }
-    }
 
     private static async Task<StartedJobsHost> _BootstrapHostAsync<TDbContext>(
         IJobsCoordinationFixture fixture,
@@ -727,19 +716,28 @@ public static partial class JobsCoordinationFixtureExtensions
         bool start,
         bool waitForStampOwner,
         bool stopBackgroundRecovery,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool createProbeTable = false
     )
         where TDbContext : DbContext
     {
-        if (resetDatabase)
-        {
-            await fixture.ResetDatabaseAsync(cancellationToken);
-        }
-
         var handle = new StartedJobsHost(buildHost(), started: false);
         try
         {
-            if (createSchema)
+            var keptSchema = resetDatabase && createSchema ? fixture.KeptSchema : null;
+            var kept =
+                keptSchema is not null
+                && await keptSchema.TryEmptyAsync(
+                    fixture,
+                    KeptJobsSchema.Tables.Of<TDbContext>(handle.Host, start, createProbeTable),
+                    cancellationToken
+                );
+            if (resetDatabase && !kept)
+            {
+                await fixture.ResetDatabaseAsync(cancellationToken);
+            }
+
+            if (createSchema && !kept)
             {
                 await CreateJobsSchemaAsync<TDbContext>(handle.Host, cancellationToken);
             }
@@ -748,6 +746,16 @@ public static partial class JobsCoordinationFixtureExtensions
             {
                 await handle.Host.StartAsync(cancellationToken);
                 handle.MarkStarted();
+            }
+
+            if (createProbeTable && !kept)
+            {
+                await fixture.CreateProbeTableAsync(cancellationToken);
+            }
+
+            if (keptSchema is not null && !kept)
+            {
+                await keptSchema.KeepAsync(fixture, cancellationToken);
             }
 
             if (stopBackgroundRecovery)
@@ -1261,6 +1269,65 @@ public static partial class JobsCoordinationFixtureExtensions
         }
 
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Stores one copy of the row <paramref name="sourceId" /> for each of <paramref name="executionTimes" />, under a new
+    /// id and with every other column as stored. For a test that needs thousands of rows only as volume, where the store
+    /// copies a row far cheaper than the change tracker sends every column of every row.
+    /// </summary>
+    public static async Task CopyRowAsync<TEntity>(
+        this IJobsCoordinationFixture fixture,
+        StartedJobsHost host,
+        Guid sourceId,
+        IEnumerable<DateTime> executionTimes,
+        CancellationToken cancellationToken
+    )
+        where TEntity : class
+    {
+        // Two parameters per copy: 1000 copies stay under SQL Server's 2100 parameters per statement.
+        const int copiesPerStatement = 1000;
+
+        await using var db = await host
+            .Services.GetRequiredService<IDbContextFactory<JobsDbContext>>()
+            .CreateDbContextAsync(cancellationToken);
+        var names = db.GetService<ISqlGenerationHelper>();
+        var table = db.Model.FindEntityType(typeof(TEntity))!.GetTableMappings().Single().Table;
+        var target = names.DelimitIdentifier(table.Name, table.Schema);
+        var id = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "Id"));
+        var executionTime = names.DelimitIdentifier(HeadlessStorageNaming.Apply(fixture.NamingStyle, "ExecutionTime"));
+        var copied = table
+            .Columns.Select(column => names.DelimitIdentifier(column.Name))
+            .Where(column =>
+                !string.Equals(column, id, StringComparison.Ordinal)
+                && !string.Equals(column, executionTime, StringComparison.Ordinal)
+            )
+            .ToArray();
+        copied.Should().HaveCount(table.Columns.Count() - 2, "the copy replaces the id and the execution time");
+
+        foreach (var batch in executionTimes.Chunk(copiesPerStatement))
+        {
+            var stored = await fixture.ExecuteSqlAsync(
+                $"INSERT INTO {target} ({id}, {executionTime}, {string.Join(", ", copied)}) "
+                    + $"SELECT seed.new_id, seed.due, {string.Join(", ", copied.Select(column => "origin." + column))} "
+                    + $"FROM {target} AS origin CROSS JOIN (VALUES "
+                    + string.Join(", ", batch.Select((_, index) => $"(@id{index}, @due{index})"))
+                    + $") AS seed (new_id, due) WHERE origin.{id} = @sourceId;",
+                cancellationToken,
+                [
+                    ("@sourceId", sourceId),
+                    .. batch.SelectMany(
+                        (due, index) =>
+                            new (string Name, object? Value)[]
+                            {
+                                ($"@id{index}", Guid.NewGuid()),
+                                ($"@due{index}", due),
+                            }
+                    ),
+                ]
+            );
+            stored.Should().Be(batch.Length);
+        }
     }
 
     private static DbCommand _CreateCronOccurrenceInsert(

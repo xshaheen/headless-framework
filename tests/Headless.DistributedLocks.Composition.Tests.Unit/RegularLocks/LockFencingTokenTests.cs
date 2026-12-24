@@ -144,7 +144,7 @@ public sealed class LockFencingTokenTests : TestBase
             [
                 CSharpSyntaxTree.ParseText(
                     source,
-                    CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp14)
+                    CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp15)
                 ),
             ],
             _References.Value,

@@ -14,8 +14,8 @@ namespace Headless.Cloudflare;
 [PublicAPI]
 public sealed class HeadlessCloudflareSetupBuilder
 {
-    private readonly HashSet<string> _zoneNames = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _features = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _zoneNames = [with(StringComparer.Ordinal)];
+    private readonly HashSet<string> _features = [with(StringComparer.Ordinal)];
     private bool _hasDefaultZone;
 
     internal HeadlessCloudflareSetupBuilder() { }

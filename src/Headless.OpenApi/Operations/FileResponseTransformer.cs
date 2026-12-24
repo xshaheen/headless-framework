@@ -22,12 +22,12 @@ internal sealed class FileResponseTransformer : IOpenApiSchemaTransformer, IOpen
         if (
             context.ParameterDescription is null
             && context.JsonPropertyInfo is null
-            && schema.Type == JsonSchemaType.Object
+            && _IsGenerated(schema)
             && (type.IsAssignableTo(typeof(IFileHttpResult)) || type.IsAssignableTo(typeof(FileResult)))
         )
         {
             // One result can serve both text and binary files. Keep its schema inline and mark only the
-            // generated object so an operation transformer that supplies its own schema keeps it.
+            // generated schema so an operation transformer that supplies its own schema keeps it.
             schema.Metadata ??= new Dictionary<string, object>(StringComparer.Ordinal);
             schema.Metadata.Remove(OpenApiSchemaNullability.SchemaIdKey);
             schema.Metadata[_FileResultKey] = true;
@@ -45,7 +45,7 @@ internal sealed class FileResponseTransformer : IOpenApiSchemaTransformer, IOpen
         foreach (var (status, response) in operation.Responses ?? [])
         {
             if (
-                !status.StartsWith('2')
+                !status.StartsWith('2', StringComparison.Ordinal)
                 || status is "204" or "205"
                 || response is not OpenApiResponse { Content: { } content }
             )
@@ -56,11 +56,12 @@ internal sealed class FileResponseTransformer : IOpenApiSchemaTransformer, IOpen
             foreach (var (mediaType, media) in content)
             {
                 if (
-                    media.Schema is OpenApiSchema { Type: JsonSchemaType.Object } schema
+                    media is OpenApiMediaType { Schema: OpenApiSchema schema } inline
                     && schema.Metadata?.ContainsKey(_FileResultKey) == true
+                    && _IsGenerated(schema)
                 )
                 {
-                    media.Schema = new OpenApiSchema
+                    inline.Schema = new OpenApiSchema
                     {
                         Type = JsonSchemaType.String,
                         Format = mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ? null : "binary",
@@ -71,4 +72,9 @@ internal sealed class FileResponseTransformer : IOpenApiSchemaTransformer, IOpen
 
         return Task.CompletedTask;
     }
+
+    // ASP.NET Core describes the content and stream results as a binary string, and the physical and virtual file results as
+    // an object with the result's own properties.
+    private static bool _IsGenerated(OpenApiSchema schema) =>
+        schema is { Type: JsonSchemaType.Object } or { Type: JsonSchemaType.String, Format: "binary" };
 }

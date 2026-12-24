@@ -75,14 +75,14 @@ public sealed class HostCommandContext(
 
     /// <summary>Writes <paramref name="text" /> to <see cref="Output" /> and flushes it.</summary>
     /// <param name="text">The text, ending with <c>\n</c> when it is a whole line.</param>
-    /// <param name="cancellationToken">Abandons the flush.</param>
+    /// <param name="cancellationToken">Abandons the write.</param>
     /// <returns>A task that completes when the text is flushed.</returns>
     public Task WriteOutputAsync(string text, CancellationToken cancellationToken) =>
         HostCommandLine.WriteAsync(Output, text, cancellationToken);
 
     /// <summary>Writes <paramref name="text" /> to <see cref="Error" /> and flushes it.</summary>
     /// <param name="text">The text, ending with <c>\n</c> when it is a whole line.</param>
-    /// <param name="cancellationToken">Abandons the flush.</param>
+    /// <param name="cancellationToken">Abandons the write.</param>
     /// <returns>A task that completes when the text is flushed.</returns>
     public Task WriteErrorAsync(string text, CancellationToken cancellationToken) =>
         HostCommandLine.WriteAsync(Error, text, cancellationToken);
@@ -92,7 +92,7 @@ public sealed class HostCommandContext(
     /// syntax cannot express, such as two options that exclude each other.
     /// </summary>
     /// <param name="message">What is wrong with the arguments.</param>
-    /// <param name="cancellationToken">Abandons the flush.</param>
+    /// <param name="cancellationToken">Abandons the write.</param>
     /// <returns><see cref="HostCommandExitCodes.Usage" />.</returns>
     public async Task<int> UsageErrorAsync(string message, CancellationToken cancellationToken)
     {

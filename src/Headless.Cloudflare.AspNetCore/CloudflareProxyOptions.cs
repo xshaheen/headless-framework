@@ -160,7 +160,7 @@ internal sealed class CloudflareProxyOptionsValidator : AbstractValidator<Cloudf
 
     private static bool _IsValidExcludedPath(string? path) =>
         path is ['/', _, ..]
-        && !path.EndsWith('/')
+        && !path.EndsWith('/', StringComparison.Ordinal)
         && !path.Contains("//", StringComparison.Ordinal)
         && path.IndexOfAny(['?', '#']) < 0
         && !path.Any(char.IsWhiteSpace);

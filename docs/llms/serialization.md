@@ -356,7 +356,7 @@ The number rules match the Python `rfc8785` package. That package takes Python o
 
 #### `To<T>`
 
-`ToObjectExtensions.To<T>(this object?, JsonSerializerOptions? options = null)` (namespace `Headless.Serializer`) converts a value through `Convert.ChangeType`, a `TypeConverter`, an enum parse, or JSON deserialization, depending on the input type.
+`ToObjectExtensions.To<T>(this object?, JsonSerializerOptions? options = null)` (namespace `Headless.Serializer`) converts a value through `Convert.ChangeType`, a `TypeConverter`, an enum parse, or JSON deserialization, depending on the input type. A `double` or `float` becomes the `decimal` its text spells, `0.1m` for `0.1`.
 
 ---
 

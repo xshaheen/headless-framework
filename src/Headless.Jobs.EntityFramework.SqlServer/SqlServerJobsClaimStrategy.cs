@@ -915,7 +915,7 @@ internal sealed class SqlServerJobsClaimStrategy<TDbContext, TTimeJob, TCronJob>
                 var partCandidates = part.MatchesFunction is null
                     ? directCandidates
                     : [.. directCandidates.Where(x => part.MatchesFunction(x.Function))];
-                claim = new List<ClaimedRoot>(Math.Min(part.BatchSize, partCandidates.Length));
+                claim = [with(Math.Min(part.BatchSize, partCandidates.Length))];
                 var offset = 0;
                 // Chunk in peek order by the remaining batch size so a PK-pinned UPDLOCK never holds U locks on
                 // candidates past the batch size (which would block peer claimers scanning the same peek page).

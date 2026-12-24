@@ -72,7 +72,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                 definition.Id,
                 expectedScheduleRevision: 3,
                 anchor => _BuildReplayOccurrence(definition, anchor.AddMinutes(1), built),
-                DateTimeOffset.UtcNow,
+                FixedInstants.LongPast,
                 AbortToken
             );
 
@@ -119,7 +119,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
                         _BuildReplayOccurrence(edited, anchor.AddMinutes(10), built)
                     ),
                 ],
-                DateTimeOffset.UtcNow,
+                FixedInstants.LongPast,
                 AbortToken
             );
 
@@ -149,7 +149,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
 
     private static CronJobEntity _ReplayDefinition(string function)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = FixedInstants.LongPast;
         return new()
         {
             Id = Guid.NewGuid(),
@@ -168,7 +168,7 @@ public abstract partial class JobsKeyedSchedulingConformanceTests<TFixture>
     )
     {
         // A fresh instance per call, carrying the caller's definition, as the manager's occurrence factory builds it.
-        var now = DateTimeOffset.UtcNow;
+        var now = FixedInstants.LongPast;
         var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
         {
             Id = Guid.NewGuid(),

@@ -429,7 +429,7 @@ public sealed class TusFileSystemStoreTests : TestBase
         private const string _RetentionPrefix = "retention:";
         private int _fired;
 
-        public HashSet<string> Held { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> Held { get; } = [with(StringComparer.Ordinal)];
 
         public Func<Task>? WhileFirstHeld { get; set; }
 

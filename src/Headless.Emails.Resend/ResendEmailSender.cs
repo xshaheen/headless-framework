@@ -324,7 +324,7 @@ internal sealed class ResendEmailSender(
 
         if (body.Errors is { Count: > 0 } errors)
         {
-            errorByIndex = new Dictionary<int, string>(errors.Count);
+            errorByIndex = [with(errors.Count)];
 
             foreach (var error in errors)
             {
@@ -474,7 +474,9 @@ internal sealed class ResendEmailSender(
         string? idempotencyKey
     )
     {
-        var baseUri = settings.BaseUrl.EndsWith('/') ? settings.BaseUrl : $"{settings.BaseUrl}/";
+        var baseUri = settings.BaseUrl.EndsWith('/', StringComparison.Ordinal)
+            ? settings.BaseUrl
+            : $"{settings.BaseUrl}/";
         var uri = new Uri(new Uri(baseUri, UriKind.Absolute), relativePath);
 
         var request = new HttpRequestMessage(HttpMethod.Post, uri);

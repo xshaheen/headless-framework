@@ -179,8 +179,8 @@ internal sealed class RabbitMqVirtualHostOwnership : IAsyncDisposable
         bool allowMissing = false
     )
     {
-        var result = await ContainerExec
-            .ExecAsync(container, ["rabbitmqctl", .. arguments], timeout, cancellationToken)
+        var result = await RabbitMqCtl
+            .ExecAsync(container, arguments, cancellationToken, timeout)
             .ConfigureAwait(false);
 
         // Another sweeper may delete the same dead virtual host first.

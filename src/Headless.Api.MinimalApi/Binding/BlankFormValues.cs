@@ -153,9 +153,9 @@ internal sealed class BlankFormValues
     // was sent for the items around it too.
     private static string? _ItemOf(string key)
     {
-        for (var close = key.LastIndexOf(']'); close > 0; )
+        for (var close = key.LastIndexOf(']', StringComparison.Ordinal); close > 0; )
         {
-            var open = key.LastIndexOf('[', close);
+            var open = key.LastIndexOf('[', close, StringComparison.Ordinal);
 
             if (open < 0)
             {
@@ -168,7 +168,7 @@ internal sealed class BlankFormValues
                 return key[..(close + 1)];
             }
 
-            close = key.LastIndexOf(']', open);
+            close = key.LastIndexOf(']', open, StringComparison.Ordinal);
         }
 
         return null;

@@ -225,7 +225,7 @@ internal sealed class CloudflareIpRangeRefreshService(
                 return false;
             }
 
-            // .NET 10 masks host bits away and accepts 104.16.0.1/13 as 104.16.0.0/13; a published range with host
+            // TryParse masks host bits away and accepts 104.16.0.1/13 as 104.16.0.0/13; a published range with host
             // bits set is malformed, so the address part must already be the network address.
             var slash = cidr.IndexOf('/', StringComparison.Ordinal);
 
@@ -276,42 +276,9 @@ internal sealed class CloudflareIpRangeRefreshService(
         return true;
     }
 
-    // Two CIDR blocks of one family overlap exactly when their addresses agree on the shorter prefix. Compared on the
-    // bytes because IPNetwork.Contains on .NET 10 misreads IPv4-mapped addresses: 2400:cb00::/32 reports that it
-    // contains ::ffff:0:0, and ::ffff:0:0/96 reports that it does not contain ::ffff:104.16.0.0.
-    private static bool _Overlaps(IPNetwork first, IPNetwork second)
-    {
-        Span<byte> a = stackalloc byte[16];
-        Span<byte> b = stackalloc byte[16];
-
-        if (
-            !first.BaseAddress.TryWriteBytes(a, out var length)
-            || !second.BaseAddress.TryWriteBytes(b, out var otherLength)
-            || length != otherLength
-        )
-        {
-            return false;
-        }
-
-        var bits = Math.Min(first.PrefixLength, second.PrefixLength);
-        var wholeBytes = bits / 8;
-
-        if (!a[..wholeBytes].SequenceEqual(b[..wholeBytes]))
-        {
-            return false;
-        }
-
-        var remainingBits = bits % 8;
-
-        if (remainingBits == 0)
-        {
-            return true;
-        }
-
-        var mask = (byte)(0xFF << (8 - remainingBits));
-
-        return (a[wholeBytes] & mask) == (b[wholeBytes] & mask);
-    }
+    // Two CIDR blocks either nest or are disjoint, so they overlap exactly when one contains the other's first address.
+    private static bool _Overlaps(IPNetwork first, IPNetwork second) =>
+        first.Contains(second.BaseAddress) || second.Contains(first.BaseAddress);
 
     private static string _FamilyName(AddressFamily family) => family == AddressFamily.InterNetwork ? "IPv4" : "IPv6";
 }

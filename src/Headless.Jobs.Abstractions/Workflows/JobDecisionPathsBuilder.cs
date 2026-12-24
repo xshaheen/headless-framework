@@ -14,7 +14,7 @@ namespace Headless.Jobs;
 public sealed class JobDecisionPathsBuilder
 {
     private readonly JobWorkflowBuilder _owner;
-    private readonly HashSet<string> _declaredNames = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _declaredNames = [with(StringComparer.Ordinal)];
     private readonly List<(JobDecisionPath Path, JobWorkflowNodeBuilder? Root)> _entries = [];
     private bool _closed;
 

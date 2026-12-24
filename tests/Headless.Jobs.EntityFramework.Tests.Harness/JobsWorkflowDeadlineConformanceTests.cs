@@ -132,7 +132,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var aheadHost = await _StartLiveHostAsync(
                 "dl-skew-ahead",
                 ct,
-                timeProvider: new _SkewedTimeProvider(TimeSpan.FromHours(1))
+                timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromHours(1), ct)
             )
         )
         {
@@ -171,7 +171,7 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             var behindHost = await _StartLiveHostAsync(
                 "dl-skew-behind",
                 ct,
-                timeProvider: new _SkewedTimeProvider(TimeSpan.FromHours(-1))
+                timeProvider: await fixture.CreateSkewedNodeClockAsync(TimeSpan.FromHours(-1), ct)
             )
         )
         {
@@ -440,9 +440,4 @@ public abstract class JobsWorkflowDeadlineConformanceTests<TFixture>(TFixture fi
             runBackgroundServices: false,
             cancellationToken: ct
         );
-
-    private sealed class _SkewedTimeProvider(TimeSpan offset) : TimeProvider
-    {
-        public override DateTimeOffset GetUtcNow() => System.GetUtcNow() + offset;
-    }
 }

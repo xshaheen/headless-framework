@@ -108,7 +108,7 @@ internal static class HostCommandLine
     /// <summary>Writes <paramref name="text"/> to <paramref name="writer"/> and flushes it.</summary>
     public static async Task WriteAsync(TextWriter writer, string text, CancellationToken cancellationToken)
     {
-        await writer.WriteAsync(text).ConfigureAwait(false);
+        await writer.WriteAsync(text, cancellationToken).ConfigureAwait(false);
         await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 }

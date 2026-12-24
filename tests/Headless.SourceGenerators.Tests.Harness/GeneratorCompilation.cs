@@ -13,7 +13,7 @@ public static class GeneratorCompilation
 {
     /// <summary>Parse options for test sources: the language version the generators target.</summary>
     public static CSharpParseOptions ParseOptions { get; } =
-        CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp14);
+        CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp15);
 
     /// <summary>
     /// References to every assembly loaded in the test process plus <paramref name="additional"/>, so test sources

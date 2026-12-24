@@ -3,20 +3,11 @@
     <!-- Every project targets this unless it sets its own: project bodies evaluate after this file, so a project's own
          TargetFramework wins. A project that switches to TargetFrameworks must also clear TargetFramework, because the SDK
          cross-targets only when TargetFramework is empty. -->
-    <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0</TargetFramework>
-    <LangVersion>14.0</LangVersion>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net11.0</TargetFramework>
+    <LangVersion>15.0</LangVersion>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <EmitCompilerGeneratedFiles>false</EmitCompilerGeneratedFiles>
     <GenerateSBOM Condition="'$(GenerateSBOM)' == ''">true</GenerateSBOM>
-  </PropertyGroup>
-  <!-- The version holds the commit height and the commit id, and the SourceLink file holds the id again. Both are inputs of
-       the compiler, so stamping them recompiles every project after each commit, amend, or rebase, although no source
-       changed. Only CI and packages need them: any other build keeps the SDK's default version and links its symbols to the
-       local files. Pass StampVersion=true to stamp a local build. -->
-  <PropertyGroup Condition="'$(ContinuousIntegrationBuild)' != 'true' and '$(_IsPacking)' != 'true' and '$(StampVersion)' != 'true'">
-    <MinVerSkip>true</MinVerSkip>
-    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-    <EnableSourceLink>false</EnableSourceLink>
   </PropertyGroup>
   <!-- ReferenceTrimmer findings are a report, not a build break: `make quality-references` lists them after the build. -->
   <PropertyGroup Condition="'$(HeadlessReferenceTrimmer)' == 'true'">

@@ -336,7 +336,7 @@ public abstract class JobsCronMaterializationConformanceTests(Action<DbContextOp
         }
 
         private static bool _Matches(DbCommand command, string verb, string pascal, string snake) =>
-            command.CommandText.StartsWith(verb, StringComparison.Ordinal)
+            SqlStatementKind.Is(command.CommandText, verb)
             && (
                 command.CommandText.Contains(pascal, StringComparison.Ordinal)
                 || command.CommandText.Contains(snake, StringComparison.Ordinal)

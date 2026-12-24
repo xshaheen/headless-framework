@@ -91,6 +91,7 @@ internal static class MappingExtensions
             SignalOccurrence = e.SignalOccurrence,
             WaitTimeoutTicks = e.WaitTimeoutTicks,
             WaitArmedAt = e.WaitArmedAt,
+            AuthoredExecutionTime = e.AuthoredExecutionTime,
             HasDirectWaitChild = e.HasDirectWaitChild,
             HasStaticCompensation = e.HasStaticCompensation,
             CompensationForStepId = e.CompensationForStepId,
@@ -351,6 +352,22 @@ internal static class MappingExtensions
                 x => x.Lease.TakeoverCount,
                 x => x.Lease.State == RowLeaseState.Active ? 0 : x.Lease.TakeoverCount
             );
+    }
+
+    /// <summary>
+    /// Revokes ownership and clears the lease holder and expiry during a forward workflow retry without rewinding
+    /// <see cref="RowLeaseSnapshot.Generation"/>, so late writes from prior attempts are still fenced out.
+    /// </summary>
+    internal static UpdateSettersBuilder<TTimeJob> ResetLeaseForWorkflowRetry<TTimeJob>(
+        this UpdateSettersBuilder<TTimeJob> setters
+    )
+        where TTimeJob : TimeJobEntity<TTimeJob>
+    {
+        return setters
+            .SetProperty(x => x.Lease.State, x => x.Lease.Generation > 0 ? RowLeaseState.Revoked : RowLeaseState.Idle)
+            .SetProperty(x => x.Lease.Holder, (string?)null)
+            .SetProperty(x => x.Lease.ExpiresAt, (DateTimeOffset?)null)
+            .SetProperty(x => x.Lease.TakeoverCount, 0);
     }
 
     /// <summary>

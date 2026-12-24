@@ -82,7 +82,7 @@ internal static class HeadlessLocalizedSearchSync
                 // Derived-type mappings take precedence over base-type mappings targeting the same search column.
                 if (entityType.BaseType is not null || syncedSearchColumns is not null)
                 {
-                    syncedSearchColumns ??= new HashSet<string>(StringComparer.Ordinal);
+                    syncedSearchColumns ??= [with(StringComparer.Ordinal)];
                     if (!syncedSearchColumns.Add(mapping.SearchPropertyName))
                     {
                         continue;

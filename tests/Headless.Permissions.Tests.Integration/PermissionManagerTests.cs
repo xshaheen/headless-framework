@@ -54,6 +54,26 @@ public sealed class PermissionManagerTests(PermissionsTestFixture fixture) : Per
         permission.Providers.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task should_let_every_concurrent_writer_of_a_new_grant_succeed()
+    {
+        // given
+        await Fixture.ResetAsync();
+        using var host = CreateHost(b => b.Services.AddPermissionDefinitionProvider<PermissionsDefinitionProvider>());
+        var permissionManager = host.Services.GetRequiredService<IPermissionManager>();
+        var repository = host.Services.GetRequiredService<IPermissionGrantRepository>();
+        var name = _GroupDefinitions[0].Permissions[0].Name;
+
+        // when
+        await Task.WhenAll(
+            Enumerable.Range(0, 8).Select(_ => permissionManager.SetAsync(name, "Role", "racing", true, AbortToken))
+        );
+
+        // then
+        var stored = await repository.GetListAsync("Role", "racing", AbortToken);
+        stored.Should().ContainSingle().Which.IsGranted.Should().BeTrue();
+    }
+
     [Theory]
     [InlineData("Role1", "Role2")]
     [InlineData("Role2", "Role1")]

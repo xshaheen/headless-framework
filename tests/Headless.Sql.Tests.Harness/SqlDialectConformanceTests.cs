@@ -52,6 +52,12 @@ public abstract class SqlDialectConformanceTests : TestBase
     /// </summary>
     protected abstract string DeadlockSurvivorSql { get; }
 
+    /// <summary>
+    /// A query for the engine's current UTC instant, written in the engine's own SQL rather than rendered by the
+    /// dialect, so a dialect that stamps the wrong clock cannot agree with itself.
+    /// </summary>
+    protected abstract string EngineClockSql { get; }
+
     private string _Column(string pascal) => Dialect.Quote(Dialect.Name(pascal));
 
     [Fact]
@@ -405,9 +411,10 @@ public abstract class SqlDialectConformanceTests : TestBase
     [Fact]
     public virtual async Task should_step_a_change_marker_past_a_previous_marker_the_clock_has_not_passed()
     {
-        // given: one marker a day ahead of the database clock and one long behind it
+        // given: one marker far ahead of the database clock and one long behind it
         var table = await _CreateTableAsync();
-        var ahead = DateTimeOffset.UtcNow.AddDays(1);
+        // Finer than any engine stores, so the step is taken from a marker the engine already cut to its precision.
+        var ahead = new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero).AddTicks(1_234_567);
         var behind = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
         await _ExecuteAsync(
             $"INSERT INTO {table} ({_Column("Key")}, {_Column("Value")}, {_Column("Stamp")}) VALUES ('ahead', 1, @a), ('behind', 2, @b)",
@@ -432,8 +439,11 @@ public abstract class SqlDialectConformanceTests : TestBase
             return _Instant((await command.ExecuteScalarAsync(AbortToken))!);
         }
 
+        await using var clock = await _OpenAsync();
         var stepped = await nextMarker("ahead");
+        var before = await _ReadDatabaseNowAsync(clock);
         var clocked = await nextMarker("behind");
+        var after = await _ReadDatabaseNowAsync(clock);
 
         // then: a marker the clock has not passed moves by exactly the dialect's precision; a passed one takes the clock
         var stored = _Instant(
@@ -445,7 +455,7 @@ public abstract class SqlDialectConformanceTests : TestBase
             )!
         );
         stepped.Should().Be(stored + Dialect.TimestampPrecision);
-        clocked.Should().BeAfter(DateTimeOffset.UtcNow.AddHours(-1)).And.BeBefore(ahead);
+        clocked.Should().BeOnOrAfter(before).And.BeOnOrBefore(after);
     }
 
     [Fact]
@@ -1097,7 +1107,7 @@ public abstract class SqlDialectConformanceTests : TestBase
     private async Task<DateTimeOffset> _ReadDatabaseNowAsync(DbConnection connection)
     {
         await using var command = connection.CreateCommand();
-        command.CommandText = Dialect.Render(new SqlClockedStatement($"SELECT {SqlDialectTokens.Now}"));
+        command.CommandText = EngineClockSql;
 
         return _Instant((await command.ExecuteScalarAsync(AbortToken))!);
     }

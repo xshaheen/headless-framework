@@ -459,7 +459,7 @@ public sealed class NatsTopologyProvisionerTests : TestBase
     /// <summary>A JetStream server that keeps its streams and consumers in memory.</summary>
     private sealed class FakeJetStream
     {
-        public Dictionary<string, StreamConfig> Streams { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, StreamConfig> Streams { get; } = [with(StringComparer.Ordinal)];
 
         public Dictionary<(string Stream, string Name), ConsumerConfig> Consumers { get; } = [];
 

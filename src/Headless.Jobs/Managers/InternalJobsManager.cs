@@ -398,7 +398,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
         merged.AddRange(cronFunctions);
         foreach (var item in timeFunctions)
         {
-            seenTimeJobIds ??= new HashSet<Guid>(timeFunctions.Length + deadlineFunctions.Length);
+            seenTimeJobIds ??= [with(timeFunctions.Length + deadlineFunctions.Length)];
             if (seenTimeJobIds.Add(item.JobId))
             {
                 merged.Add(item);
@@ -407,7 +407,7 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
 
         foreach (var item in deadlineFunctions)
         {
-            seenTimeJobIds ??= new HashSet<Guid>(deadlineFunctions.Length);
+            seenTimeJobIds ??= [with(deadlineFunctions.Length)];
             if (seenTimeJobIds.Add(item.JobId))
             {
                 merged.Add(item);

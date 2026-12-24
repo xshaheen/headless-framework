@@ -16,6 +16,7 @@ namespace Tests;
 public sealed class IdempotentEnqueueTests : TestBase
 {
     private const string _Function = "idem-sample";
+    private static readonly DateTimeOffset _NotDueAt = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     private static (
         ServiceProvider Provider,
@@ -178,7 +179,7 @@ public sealed class IdempotentEnqueueTests : TestBase
             Function = _Function,
             ContractVersion = "v1",
             Request = [],
-            ExecutionTime = DateTime.UtcNow.AddMinutes(5),
+            ExecutionTime = _NotDueAt.UtcDateTime,
         };
         var zeroTtl = () => manager.AddIdempotentAsync(entity, "manager-ttl", TimeSpan.Zero, AbortToken);
         var negativeTtl = () => manager.AddIdempotentAsync(entity, "manager-ttl", TimeSpan.FromSeconds(-5), AbortToken);
@@ -194,13 +195,7 @@ public sealed class IdempotentEnqueueTests : TestBase
     {
         var (provider, scheduler, _) = _Host();
         var keyed = () =>
-            scheduler.ScheduleKeyedAsync(
-                new JobKey("b"),
-                new IdemRequest("x"),
-                DateTimeOffset.UtcNow,
-                _Options("k6"),
-                AbortToken
-            );
+            scheduler.ScheduleKeyedAsync(new JobKey("b"), new IdemRequest("x"), _NotDueAt, _Options("k6"), AbortToken);
         await keyed.Should().ThrowAsync<ArgumentException>();
         await provider.DisposeAsync();
     }

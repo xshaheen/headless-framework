@@ -72,7 +72,7 @@ internal sealed class InMemoryTotpReplayGuard(
 ) : ITotpReplayGuard
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, DateTimeOffset> _entries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _entries = [with(StringComparer.Ordinal)];
     private readonly TimeProvider _timeProvider = Argument.IsNotNull(timeProvider);
     private readonly IOptionsMonitor<IdentityVerifierOptions> _optionsMonitor = Argument.IsNotNull(optionsMonitor);
 

@@ -4,7 +4,7 @@ The Jobs module of the Headless dashboard: runs, cron jobs, functions, and live 
 
 ## Why use this package
 
-Operators see every job run and workflow in the same dashboard as the rest of the application: failed runs grouped by cause, each attempt's exception and node, workflow deadlines, end causes, compensation timelines, repair actions, and cron schedules with their next fires. They can requeue, cancel, or delete one run or every run a filter matches. The module is embedded in the host and served by `Headless.Dashboard` under its base path and sign-in.
+Operators see every job run and workflow in the same dashboard as the rest of the application: failed runs grouped by cause, each attempt's exception and node, workflow deadlines, end causes, compensation timelines, repair and forward retry actions, and cron schedules with their next fires. They can requeue, cancel, or delete one run or every run a filter matches. The module is embedded in the host and served by `Headless.Dashboard` under its base path and sign-in.
 
 ## Install
 

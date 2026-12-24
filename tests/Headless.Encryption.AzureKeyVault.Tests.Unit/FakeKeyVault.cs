@@ -20,7 +20,10 @@ namespace Tests;
 public sealed class FakeKeyVault : IDisposable
 {
     // Key Vault object names compare case-insensitively.
-    private readonly Dictionary<string, List<(string Version, Key Key)>> _keys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(string Version, Key Key)>> _keys =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
+    ];
 
     public FakeKeyVault(string host = "test-vault.vault.azure.net")
     {

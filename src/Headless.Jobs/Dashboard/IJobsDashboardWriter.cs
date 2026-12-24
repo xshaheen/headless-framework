@@ -98,6 +98,9 @@ internal interface IJobsDashboardWriter
 
     /// <summary>Accepts outstanding rollback risk and marks a <see cref="JobWorkflowStatus.CompensationFailed"/> workflow as <see cref="JobWorkflowStatus.Resolved"/>.</summary>
     Task<bool> ResolveWorkflowAsync(Guid workflowId, JobWorkflowRepair repair, CancellationToken cancellationToken);
+
+    /// <summary>Reopens an eligible <see cref="JobWorkflowStatus.Failed"/> workflow for forward retry.</summary>
+    Task<bool> RetryWorkflowAsync(Guid workflowId, JobWorkflowRepair repair, CancellationToken cancellationToken);
 }
 
 /// <summary>A time job, or the root of a chain, an operator is creating.</summary>

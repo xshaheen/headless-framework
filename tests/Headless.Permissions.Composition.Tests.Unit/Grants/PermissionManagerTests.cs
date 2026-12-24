@@ -485,6 +485,35 @@ public sealed class PermissionManagerTests : TestBase
     }
 
     [Fact]
+    public async Task should_return_one_result_per_name_when_names_repeat()
+    {
+        // given — the real User provider, which keys its statuses by name
+        var currentUser = Substitute.For<ICurrentUser>();
+        currentUser.UserId.Returns(new UserId("42"));
+        _definitionManager.FindAsync("Users.Create", AbortToken).Returns(_CreatePermission("Users.Create"));
+        _definitionManager.FindAsync("Missing", AbortToken).Returns((PermissionDefinition?)null);
+        _grantStore
+            .IsGrantedAsync(Arg.Any<IReadOnlyList<string>>(), "User", "42", AbortToken)
+            .Returns(
+                new Dictionary<string, PermissionGrantStatus>(StringComparer.Ordinal)
+                {
+                    ["Users.Create"] = PermissionGrantStatus.Granted,
+                }
+            );
+        _grantProviderManager.ValueProviders.Returns([new UserPermissionGrantProvider(_grantStore)]);
+
+        // when
+        var result = await _sut.GetAllAsync(
+            ["Users.Create", "Missing", "Users.Create", "Missing"],
+            currentUser,
+            cancellationToken: AbortToken
+        );
+
+        // then
+        result.Select(x => (x.Name, x.IsGranted)).Should().Equal(("Users.Create", true), ("Missing", false));
+    }
+
+    [Fact]
     public async Task should_handle_undefined_in_batch()
     {
         // given

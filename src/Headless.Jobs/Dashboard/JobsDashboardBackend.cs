@@ -539,6 +539,36 @@ internal sealed class JobsDashboardBackend<TTimeJob, TCronJob>(IServiceProvider 
         return result.Accepted;
     }
 
+    public async Task<bool> RetryWorkflowAsync(
+        Guid workflowId,
+        JobWorkflowRepair repair,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = await Store
+            .RetryWorkflowAsync(workflowId, repair, callerTenantId: null, rejectCrossTenant: false, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (result.Accepted)
+        {
+            if (
+                result.RootFunction is { } rootFunction
+                && _services.GetService<JobsMetrics>() is { } metrics
+                && _services.GetService<JobsFunctionTagBound>() is { } tagBound
+            )
+            {
+                metrics.WorkflowRetried(tagBound, rootFunction);
+            }
+
+            if (result.WakeScheduler)
+            {
+                HostScheduler.Restart();
+            }
+        }
+
+        return result.Accepted;
+    }
+
     public async Task<bool> DeleteAsync(
         JobRunKind kind,
         Guid id,

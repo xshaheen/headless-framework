@@ -4,6 +4,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Reflection;
 using Headless.Checks;
+using Headless.Primitives.Internal;
 using Headless.Threading;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -3730,14 +3731,12 @@ public sealed class InMemoryCache
                 || _IsNumeric(t)
             )
             {
-                return (T?)Convert.ChangeType(val, t, CultureInfo.InvariantCulture);
+                return (T?)InvariantConvert.ChangeType(val, t);
             }
 
             if (t == typeof(bool?) || t == typeof(char?) || t == typeof(DateTime?) || _IsNullableNumeric(t))
             {
-                return val is null
-                    ? default
-                    : (T?)Convert.ChangeType(val, Nullable.GetUnderlyingType(t)!, CultureInfo.InvariantCulture);
+                return val is null ? default : (T?)InvariantConvert.ChangeType(val, Nullable.GetUnderlyingType(t)!);
             }
 
             return (T?)val;

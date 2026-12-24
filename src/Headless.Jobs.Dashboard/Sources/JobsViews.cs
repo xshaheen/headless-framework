@@ -213,7 +213,7 @@ internal static class JobsViews
     /// </summary>
     public static (string? Type, string? Message, string? Stack) ReadException(string? stored)
     {
-        if (string.IsNullOrEmpty(stored) || !stored.StartsWith('{'))
+        if (string.IsNullOrEmpty(stored) || !stored.StartsWith('{', StringComparison.Ordinal))
         {
             return (null, stored, null);
         }
@@ -729,7 +729,7 @@ internal sealed record JobsWorkflowDetailView(
 {
     public static JobsWorkflowDetailView From(JobWorkflowRun run)
     {
-        var actions = new List<string>(4);
+        var actions = new List<string>(5);
         if (run.AvailableActions.HasFlag(JobWorkflowActions.Cancel))
         {
             actions.Add("cancel");
@@ -748,6 +748,11 @@ internal sealed record JobsWorkflowDetailView(
         if (run.AvailableActions.HasFlag(JobWorkflowActions.Resolve))
         {
             actions.Add("resolve");
+        }
+
+        if (run.AvailableActions.HasFlag(JobWorkflowActions.Retry))
+        {
+            actions.Add("retry");
         }
 
         return new(

@@ -6,7 +6,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
     <PackageReference Include="Verify.SourceGenerators" />
     <PackageReference Include="Verify.XunitV3" />
     <PackageReference Include="xunit.v3.mtp-v2" />
@@ -22,5 +21,11 @@
     <Compile Remove="Snapshots\**" />
     <EmbeddedResource Remove="Snapshots\**" />
     <None Remove="Snapshots\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\RepositoryFiles.cs" Link="RepositoryFiles.cs" />
+  </ItemGroup>
+  <ItemGroup Label="Guide whose anchors the diagnostics' help links name">
+    <None Include="..\..\docs\llms\jobs.md" Link="Docs\jobs.md" />
   </ItemGroup>
 </Project>

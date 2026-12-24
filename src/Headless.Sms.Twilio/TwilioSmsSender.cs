@@ -231,7 +231,7 @@ internal sealed class TwilioSmsSender(
 
         var separator =
             !url.Contains('?', StringComparison.Ordinal) ? "?"
-            : url.EndsWith('?') || url.EndsWith('&') ? string.Empty
+            : url.EndsWith('?', StringComparison.Ordinal) || url.EndsWith('&', StringComparison.Ordinal) ? string.Empty
             : "&";
 
         var encodedName = Uri.EscapeDataString(messageIdQueryParameter);

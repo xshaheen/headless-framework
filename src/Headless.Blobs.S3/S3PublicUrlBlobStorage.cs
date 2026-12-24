@@ -91,7 +91,7 @@ internal sealed class S3PublicUrlBlobStorage(
 
         while (true)
         {
-            var slash = objectKey.IndexOf('/', start);
+            var slash = objectKey.IndexOf('/', start, StringComparison.Ordinal);
 
             if (slash < 0)
             {

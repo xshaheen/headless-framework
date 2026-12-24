@@ -31,7 +31,7 @@ internal sealed class ChangeReaderCoordinator(
 ) : IDisposable
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, WatchedTopic> _nodeTopics = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, WatchedTopic> _nodeTopics = [with(StringComparer.Ordinal)];
     private ChangeReader[] _readers = [];
     private int _openStreams;
     private bool _disposed;
@@ -50,6 +50,10 @@ internal sealed class ChangeReaderCoordinator(
         {
             if (!_disposed && _openStreams++ == 0)
             {
+                // Set before the readers take their start cursor, so a change is either published by its module or
+                // committed before the stream's page refetches.
+                publisher.HasOpenStreams = true;
+
                 try
                 {
                     _Start();
@@ -58,6 +62,7 @@ internal sealed class ChangeReaderCoordinator(
                 {
                     // The stream fails to open, so it is not counted; the next stream tries the start again.
                     _openStreams--;
+                    publisher.HasOpenStreams = false;
                     throw;
                 }
             }
@@ -76,6 +81,7 @@ internal sealed class ChangeReaderCoordinator(
         lock (_lock)
         {
             _disposed = true;
+            publisher.HasOpenStreams = false;
             _Stop();
 
             // Every watched topic is unwatched once: here, or when its last stream closes, whichever comes first.
@@ -121,6 +127,7 @@ internal sealed class ChangeReaderCoordinator(
             }
 
             _openStreams = 0;
+            publisher.HasOpenStreams = false;
             _Stop();
         }
     }
@@ -229,7 +236,8 @@ internal sealed class ChangeReaderCoordinator(
             );
         }
 
-        // Only a store read can miss a change while stopped; a module's own publishes always reach the ring.
+        // Only a module with a change source can miss a change while stopped: its store read stopped, and it may skip
+        // its own publishes. Every other module's publishes always reach the ring.
         if (readers.Count > 0)
         {
             buffer.MarkGap();

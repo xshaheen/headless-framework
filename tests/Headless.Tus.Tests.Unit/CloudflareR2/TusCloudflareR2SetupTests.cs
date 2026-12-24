@@ -471,16 +471,16 @@ public sealed class TusCloudflareR2SetupTests : TestBase
     }
 
     [Fact]
-    public void should_fail_startup_validation_with_options_validation_exception_not_aggregate()
+    public async Task should_fail_startup_validation_with_options_validation_exception_not_aggregate()
     {
         var services = new ServiceCollection();
         services.AddHeadlessTus(tus => tus.UseCloudflareR2(_ => { }));
         using var provider = services.BuildServiceProvider();
 
-        var validator = provider.GetRequiredService<IStartupValidator>();
-        var act = () => validator.Validate();
+        var validator = provider.GetRequiredService<IAsyncStartupValidator>();
+        var act = () => validator.ValidateAsync(AbortToken);
 
-        act.Should().ThrowExactly<OptionsValidationException>();
+        await act.Should().ThrowExactlyAsync<OptionsValidationException>();
     }
 
     [Fact]

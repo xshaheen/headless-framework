@@ -91,7 +91,7 @@ internal sealed class RecordingConsumeBatchMiddlewarePipeline(
                 var wait = store.WaitForPublishedRecordAsync(messageId, _publishedRecordTimeout, cancellationToken);
                 if (!wait.IsCompletedSuccessfully)
                 {
-                    waits ??= new List<Task>(recorded.Count);
+                    waits ??= [with(recorded.Count)];
                     waits.Add(wait);
                 }
             }

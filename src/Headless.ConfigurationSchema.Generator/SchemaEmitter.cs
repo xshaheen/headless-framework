@@ -12,7 +12,7 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
     private const string _TimeSpanPattern =
         @"^-?(\d{1,8}|(\d{1,8}\.)?([01]?\d|2[0-3]):[0-5]?\d(:[0-5]?\d(\.\d{1,7})?)?)$";
 
-    private readonly HashSet<ITypeSymbol> _visitingTypes = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ITypeSymbol> _visitingTypes = [with(SymbolEqualityComparer.Default)];
     private readonly JsonObject _definitions = [];
 
     public JsonObject Emit(IReadOnlyList<ConfigurationSchemaDeclaration> declarations)
@@ -622,7 +622,7 @@ internal sealed class SchemaEmitter(DefaultValueExtractor defaultValues)
         return names;
     }
 
-    private static readonly HashSet<string> _EmptyPropertyNames = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> _EmptyPropertyNames = [with(StringComparer.OrdinalIgnoreCase)];
 
     private IReadOnlyDictionary<string, object?> _GetDefaultsForHierarchy(INamedTypeSymbol typeSymbol)
     {

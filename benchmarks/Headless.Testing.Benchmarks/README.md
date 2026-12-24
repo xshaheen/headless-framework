@@ -15,7 +15,7 @@ Each benchmark process starts its own container (the image the integration fixtu
 database in it. To run against a server you already have, set `HEADLESS_BENCH_POSTGRES` to an admin connection
 string; the run creates its own database there and drops it afterwards.
 
-On a machine that also has a newer .NET major installed, pin the run to .NET 10 with `DOTNET_ROLL_FORWARD=Major`:
+On a machine that also has a newer .NET major installed, pin the run to .NET 11 with `DOTNET_ROLL_FORWARD=Major`:
 the SDK writes `rollForward: LatestMajor`, and BenchmarkDotNet 0.15.8 fails its validation on a runtime it does not
 recognize.
 

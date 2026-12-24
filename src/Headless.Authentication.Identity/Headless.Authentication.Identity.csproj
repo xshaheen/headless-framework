@@ -1,6 +1,6 @@
 <Project Sdk="Headless.NET.Sdk">
   <PropertyGroup>
-    <Description>ASP.NET Core Identity credential verifiers for Headless authentication: password, replay-guarded TOTP, and .NET 10 passkey assertion verifiers that feed a single session-minting path.</Description>
+    <Description>ASP.NET Core Identity credential verifiers for Headless authentication: password, replay-guarded TOTP, and passkey assertion verifiers that feed a single session-minting path.</Description>
     <PackageTags>headless;authentication;identity;password;totp;passkey;webauthn;dotnet</PackageTags>
     <RootNamespace>Headless.Authentication.Identity</RootNamespace>
   </PropertyGroup>

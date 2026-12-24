@@ -206,7 +206,7 @@ public static class SetupFeatures
             messaging.OptionalMessage<FeatureChangedMessage>(FeatureChangedMessage.MessageName, MessageLanes.Bus, "1")
         );
 
-        services.AddSingleton<IFeatureErrorsDescriptor, DefaultFeatureErrorsDescriptor>();
+        services.TryAddSingleton<IFeatureErrorsDescriptor, DefaultFeatureErrorsDescriptor>();
 
         // Definition Services
         /*
@@ -216,6 +216,7 @@ public static class SetupFeatures
          */
         services.TryAddSingleton<IFeatureDefinitionSerializer, FeatureDefinitionSerializer>();
         services.TryAddSingleton<IStaticFeatureDefinitionStore, StaticFeatureDefinitionStore>();
+        services.AddStartupValidator<FeatureDefinitionsStartupValidator>();
         services.TryAddSingleton<IDynamicFeatureDefinitionStore, DynamicFeatureDefinitionStore>();
         services.TryAddSingleton<IFeatureDefinitionManager, FeatureDefinitionManager>();
 

@@ -113,8 +113,9 @@ internal sealed class MessagePublishRequestFactory(
         $"Options.TenantId must be {MessageOptions.TenantIdMaxLength} characters or fewer before durable storage."
     );
 
-    private static readonly HashSet<string> _ReservedHeaders = new(StringComparer.Ordinal)
-    {
+    private static readonly HashSet<string> _ReservedHeaders =
+    [
+        with(StringComparer.Ordinal),
         Headers.MessageId,
         Headers.ContractVersion,
         Headers.RoutingAffinityKey,
@@ -140,7 +141,7 @@ internal sealed class MessagePublishRequestFactory(
         Headers.ClaimCheck,
         Headers.Culture,
         Headers.UICulture,
-    };
+    ];
 
     private static readonly HashSet<string> _ProviderReservedHeaders = new(_ReservedHeaders, StringComparer.Ordinal)
     {
@@ -156,7 +157,7 @@ internal sealed class MessagePublishRequestFactory(
 
     private readonly FrozenDictionary<Type, MessageContract> _contracts = hostRegistry?.Contracts.ToFrozenDictionary(
         static contract => contract.MessageType
-    ) ?? FrozenDictionary<Type, MessageContract>.Empty;
+    ) ?? [];
 
     public void EnsureLaneAllowed(Type declaredMessageType, MessageLane lane, MessageOptions? options)
     {

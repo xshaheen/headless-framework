@@ -15,12 +15,14 @@ internal sealed class HarnessStubRegistry
     private readonly Dictionary<Guid, Func<JobContext, CancellationToken, ValueTask>> _byJobId = [];
     private readonly Dictionary<(string Name, string Version), Func<JobContext, CancellationToken, ValueTask>> _byKey =
     [];
-    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask>> _byLabel = new(
-        StringComparer.Ordinal
-    );
-    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask>> _byFunction = new(
-        StringComparer.Ordinal
-    );
+    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask>> _byLabel =
+    [
+        with(StringComparer.Ordinal),
+    ];
+    private readonly Dictionary<string, Func<JobContext, CancellationToken, ValueTask>> _byFunction =
+    [
+        with(StringComparer.Ordinal),
+    ];
     private readonly List<(long Sequence, JobWorkflowInvocation Invocation)> _invocations = [];
     private long _nextSequence;
 

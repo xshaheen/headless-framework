@@ -211,7 +211,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
                     EarliestMissedUtc = missedInstant,
                     MissedInstantsUtc = [missedInstant],
                     CoalescedOccurrenceId = coalescedId,
-                    OperationTimeUtc = DateTimeOffset.UtcNow,
+                    OperationTimeUtc = FixedInstants.LongPast,
                 },
                 ct
             );
@@ -286,7 +286,7 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
             {
                 var cronId = Guid.NewGuid();
                 await fixture.SeedCronJobAsync(cronId, "matrix-claim", "* * * * *", NodeDeathPolicy.Retry, ct);
-                var executionTime = _WholeSecondsUtcNow().AddMinutes(-1);
+                var executionTime = (await _ReadWholeSecondStoreNowAsync(ct)).AddMinutes(-1);
                 var occurrenceId = Guid.NewGuid();
                 await _SeedCaseAsync(cronId, occurrenceId, testCase, executionTime, ct);
 
@@ -440,9 +440,9 @@ public abstract class JobsOccupiedInstantConformanceTests<TFixture>(TFixture fix
     /// PostgreSQL materializes <c>DateTime</c> at microsecond granularity, so a tick-precision instant would miss
     /// every equality predicate under test and the scenario would pass for a reason unrelated to accounting.
     /// </summary>
-    private static DateTime _WholeSecondsUtcNow()
+    private async Task<DateTime> _ReadWholeSecondStoreNowAsync(CancellationToken cancellationToken)
     {
-        var now = DateTime.UtcNow;
+        var now = await fixture.ReadStoreUtcNowAsync(cancellationToken);
 
         return new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, now.Second, DateTimeKind.Utc);
     }

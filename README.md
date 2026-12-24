@@ -8,7 +8,7 @@
 
 **Production backend infrastructure for .NET, without a framework taking over your app.**
 
-[![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com)
+[![.NET 11](https://img.shields.io/badge/.NET-11-512BD4)](https://dotnet.microsoft.com)
 [![NuGet](https://img.shields.io/nuget/v/Headless.Extensions?label=nuget)](https://www.nuget.org/packages?q=Headless.)
 [![GitHub Stars](https://img.shields.io/github/stars/xshaheen/headless-framework?style=social)](https://github.com/xshaheen/headless-framework)
 
@@ -224,7 +224,7 @@ Production readiness is a composition choice, not a global switch.
 
 The framework is published on nuget.org at `0.4.x`. It is pre-1.0 and this is a greenfield project: breaking changes land when they materially improve correctness or the API, rather than accumulating compatibility shims. Pin your versions and read the release notes before upgrading.
 
-- Most packages target `.NET 10`. Source generator packages target `netstandard2.0`.
+- Packages target `net11.0`, so an application that references them targets `net11.0` and builds with the .NET 11 SDK or Visual Studio 2026 18.12 or later. Source generator and analyzer packages target `netstandard2.0` and need the compiler those tools ship.
 - The repository pins the .NET SDK in [`global.json`](global.json).
 - Release notes are published from [GitHub releases](https://github.com/xshaheen/headless-framework/releases).
 
@@ -321,7 +321,7 @@ Sign-in infrastructure: hashed purpose-bound challenges, credential verifiers, s
 | [Headless.Authentication.InMemory](src/Headless.Authentication.InMemory/README.md) | In-memory challenge and session stores for development and tests |
 | [Headless.Authentication.PostgreSql](src/Headless.Authentication.PostgreSql/README.md) | PostgreSQL challenge and session storage with schema provisioning |
 | [Headless.Authentication.SqlServer](src/Headless.Authentication.SqlServer/README.md) | SQL Server challenge and session storage with schema provisioning |
-| [Headless.Authentication.Identity](src/Headless.Authentication.Identity/README.md) | ASP.NET Core Identity verifiers: password, replay-guarded TOTP, and .NET 10 passkeys |
+| [Headless.Authentication.Identity](src/Headless.Authentication.Identity/README.md) | ASP.NET Core Identity verifiers: password, replay-guarded TOTP, and passkeys |
 | [Headless.Authentication.AspNetCore](src/Headless.Authentication.AspNetCore/README.md) | JWT bearer setup with automatic impersonation liveness checks, JWKS endpoint, and MVC/Minimal API step-up gates |
 
 ### Blob Storage
@@ -578,7 +578,7 @@ Database-backed permission system. Define permissions as code, store assignments
 |---------|-------------|
 | [Headless.Permissions.Abstractions](src/Headless.Permissions.Abstractions/README.md) | Permission system interfaces |
 | [Headless.Permissions](src/Headless.Permissions/README.md) | Permission system implementation |
-| [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Test-only always-allow permission and authorization doubles, and an assertion that every endpoint declares a permission |
+| [Headless.Permissions.Testing](src/Headless.Permissions.Testing/README.md) | Test-only always-allow permission and authorization doubles, an assertion that every endpoint declares a permission, and bulk grant seeding |
 | [Headless.Permissions.Storage.EntityFramework](src/Headless.Permissions.Storage.EntityFramework/README.md) | EF Core permission storage |
 | [Headless.Permissions.Storage.PostgreSql](src/Headless.Permissions.Storage.PostgreSql/README.md) | PostgreSQL raw-DDL permission storage |
 | [Headless.Permissions.Storage.SqlServer](src/Headless.Permissions.Storage.SqlServer/README.md) | SQL Server raw-DDL permission storage |

@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
@@ -148,6 +149,29 @@ public sealed class EntityTagConcurrencyTests : TestBase
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
         body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+    }
+
+    // EF Core's real exception types, in the shape each provider gives a deadlock: Npgsql's is a lost concurrency check,
+    // SQL Server's is a failed save. The tag was accepted and may still be current, so neither is a 412.
+    [Theory]
+    [InlineData("", "postgresql")]
+    [InlineData("", "sqlserver")]
+    [InlineData(_MvcPrefix, "postgresql")]
+    [InlineData(_MvcPrefix, "sqlserver")]
+    public async Task should_answer_409_when_a_write_that_sent_an_accepted_if_match_tag_deadlocks(
+        string prefix,
+        string provider
+    )
+    {
+        await using var app = await _CreateAppAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+
+        using var request = new HttpRequestMessage(HttpMethod.Put, $"{prefix}/deadlocked/{provider}");
+        request.Headers.TryAddWithoutValidation("If-Match", "\"version-42\"");
+        using var response = await client.SendAsync(request, AbortToken);
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await _FirstErrorCodeAsync(response)).Should().Be(GeneralErrors.Codes.ConcurrencyFailure);
     }
 
     // An error handler path with CreateScopeForErrors runs the exception handler in a fresh service scope, whose
@@ -560,6 +584,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
 
         app.MapPut("/stale/42", () => _ThrowStaleWrite()).RequireIfMatch();
         app.MapPut("/unguarded-stale/42", () => _ThrowStaleWrite());
+        app.MapPut("/deadlocked/{provider}", (string provider) => _ThrowDeadlock(provider)).RequireIfMatch();
         app.MapPut("/stale-version/{code}", (string code) => _ThrowVersionMismatch(code)).RequireIfMatch();
         app.MapPut("/unguarded-stale-version/{code}", (string code) => _ThrowVersionMismatch(code));
 
@@ -642,6 +667,24 @@ public sealed class EntityTagConcurrencyTests : TestBase
 
     private static string _ThrowStaleWrite() => throw new DbUpdateConcurrencyException("The order changed.");
 
+    private static string _ThrowDeadlock(string provider) => throw CreateDeadlock(provider);
+
+    internal static Exception CreateDeadlock(string provider) =>
+        provider switch
+        {
+            "postgresql" => new DbUpdateConcurrencyException("The save failed.", new PostgreSqlDeadlock()),
+            "sqlserver" => new DbUpdateException(
+                "The save failed.",
+                new Microsoft.Data.SqlClient.SqlException(number: 1205)
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, message: null),
+        };
+
+    private sealed class PostgreSqlDeadlock() : DbException("deadlock detected")
+    {
+        public override string SqlState => "40P01";
+    }
+
     private static string _ThrowVersionMismatch(string code) =>
         throw new VersionMismatchException(new ErrorDescriptor(code, "The group changed."));
 
@@ -688,6 +731,10 @@ public sealed class EntityTagConcurrencyController : ControllerBase
 
     [HttpPut("unguarded-stale/42")]
     public string UpdateUnguardedStale() => throw new DbUpdateConcurrencyException("The order changed.");
+
+    [HttpPut("deadlocked/{provider}")]
+    [RequireIfMatch]
+    public string UpdateDeadlocked(string provider) => throw EntityTagConcurrencyTests.CreateDeadlock(provider);
 
     [HttpPut("stale-version/{code}")]
     [RequireIfMatch]

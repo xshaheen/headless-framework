@@ -20,6 +20,7 @@ namespace Tests;
 /// </summary>
 public sealed class JobsDurableRetryTests : TestBase
 {
+    private static readonly DateTimeOffset _Now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private const string _Function = "durable.retry";
     private const string _OtherFunction = "durable.retry.other";
     private static readonly TimeSpan _RunBound = TimeSpan.FromSeconds(20);
@@ -128,7 +129,6 @@ public sealed class JobsDurableRetryTests : TestBase
         {
             var scheduler = host.Services.GetRequiredService<IJobScheduler>();
             var store = _Store(host);
-            var beforeEnqueue = DateTime.UtcNow;
             var id = await scheduler.EnqueueAsync<RetryJob>(
                 o => o.WithRetries(2).WithRetryIntervals(5).WithNodeDeathPolicy(policy),
                 AbortToken
@@ -140,7 +140,8 @@ public sealed class JobsDurableRetryTests : TestBase
             // then the row waits in the store, by none of the node-death policies, with its attempt's lease released
             waiting.Status.Should().Be(JobStatus.Idle);
             waiting.Lease.State.Should().NotBe(RowLeaseState.Active);
-            waiting.ExecutionTime.Should().BeOnOrAfter(beforeEnqueue.AddSeconds(5));
+            // The store stamps both from one read of its clock, so the delay is exact.
+            waiting.ExecutionTime.Should().Be(waiting.UpdatedAt.UtcDateTime.AddSeconds(5));
 
             // and the only worker runs other work meanwhile
             await scheduler.EnqueueAsync<OtherJob>(o => o.WithRetries(0), AbortToken);
@@ -464,7 +465,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 });
 
             // A frozen clock: a retry that waits in process never reaches its next attempt during a test.
-            var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+            var clock = new FakeTimeProvider(_Now);
             var scheduler = new JobsTaskScheduler(maxConcurrency: 1, timeProvider: TimeProvider.System);
             var registry = JobFunctionRegistryBuilder.Build([], [], []);
             var handler = new JobsExecutionTaskHandler(
@@ -491,7 +492,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 JobId = Guid.NewGuid(),
                 FunctionName = _Function,
                 Type = type,
-                ExecutionTime = DateTime.UtcNow,
+                ExecutionTime = _Now.UtcDateTime,
                 RetryIntervals = retryIntervals,
                 Retries = 3,
                 RetryCount = 0,

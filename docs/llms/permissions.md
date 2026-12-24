@@ -12,7 +12,7 @@ packages: Permissions.Abstractions, Permissions, Permissions.Storage.EntityFrame
 - `Headless.Permissions.Abstractions`: the contracts for domain and application code. `IPermissionManager`, `IPermissionDefinitionProvider`, the definition model, and `unit.Permissions`.
 - `Headless.Permissions`: the runtime. Grant resolution, the grant cache, the definitions seeder, and the ASP.NET Core authorization integration.
 - One storage provider: `Headless.Permissions.Storage.EntityFramework` (schema through your EF migrations), `Headless.Permissions.Storage.PostgreSql`, or `Headless.Permissions.Storage.SqlServer` (schema through `resources provision`).
-- `Headless.Permissions.Testing`: always-allow doubles for integration tests, and an assertion that every endpoint declares a permission.
+- `Headless.Permissions.Testing`: always-allow doubles for integration tests, an assertion that every endpoint declares a permission, and `SeedPermissionGrantsAsync`, which seeds a subject's grants in one statement.
 
 Register the prerequisites, the definitions, and the runtime with one storage provider:
 
@@ -55,6 +55,7 @@ Read a grant with `IPermissionManager.GetAsync` or `IsGrantedAsync`. Protect an 
 - Write grants only through `IPermissionManager`, `unit.Permissions`, or the EF `IPermissionGrantRepository`. Raw SQL, a direct `DbContext` write, or a direct call to the PostgreSQL or SQL Server repository leaves the grant cache stale for up to `GrantCacheExpiration` (5 hours).
 - Use the hybrid cache ([`UseHybrid`](caching/hybrid.md#headlesscachinghybrid)) in production. Every authorized request reads the grant cache. See [Grant Store and Caching](#grant-store-and-caching).
 - In integration tests that do not test authorization, call `services.AddAlwaysAllowAuthorization()` from `Headless.Permissions.Testing`.
+- To give a test role many real grants, call `db.SeedPermissionGrantsAsync(...)` from `Headless.Permissions.Testing`, not raw SQL against the grants table and not one `PermissionGrantRecord` per permission through `SaveChangesAsync`. Never call it in production code, because it skips the audit log and the tenant write guard.
 - To catch an endpoint that ships without a permission name, call `EndpointPermissionAssertions.ShouldDeclarePermissionOnEveryEndpointAsync(factory.Services, options => options.RequirePermissionName = true)` in one test. Mark an endpoint that any signed-in user may call with `[ExemptFromPermissions("<reason>")]` beside its `[Authorize]`. See [Asserting every endpoint declares a permission](#asserting-every-endpoint-declares-a-permission).
 
 ## Core Concepts
@@ -91,12 +92,24 @@ public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
 
 ### Grant Providers and Resolution Order
 
-Two built-in grant providers resolve a permission, from lowest to highest priority:
+Two built-in grant providers resolve a permission:
 
 1. **Role** (`PermissionGrantProviderNames.Role`) checks the grants of every role the current user holds, in one store read. A name any role prohibits is prohibited. Otherwise a name any role grants is granted. Role order never decides a conflict. A user with no roles gets `Undefined`.
 2. **User** (`PermissionGrantProviderNames.User`) checks the grants on the user's id. An anonymous principal gets `Undefined`.
 
-The last-registered provider has the highest priority, so User wins over Role. A provider you add with `services.AddPermissionGrantProvider<T>()` goes after both built-ins and outranks them.
+Every registered provider is asked, and order never decides the outcome: a prohibition from any provider denies, and otherwise a grant from any provider grants. A role prohibition therefore denies a user who holds a direct grant. A provider you add with `services.AddPermissionGrantProvider<T>()` joins on the same terms. Order only decides the order of `GrantedPermissionResult.Providers`.
+
+### Custom Grant Providers
+
+Implement `IPermissionGrantProvider` to resolve grants from a source of your own. `IPermissionManager` routes every write, unset, and delete for the provider's name through it.
+
+- **Keep records in the grant store** by deriving from `StorePermissionGrantProvider`. You implement `Name` and the batch `CheckAsync`, and inherit every write and delete.
+- **Keep records elsewhere** by implementing `SetAsync`, `UnsetAsync`, both `DeleteAllAsync` overloads, and `DeleteByProviderKeyPrefixAsync` yourself. Return the names you removed, because `PermissionGrantChangedMessage` lists them.
+- **Delete a batch as one operation** in `DeleteAllAsync(providerKeys)` and `DeleteByProviderKeyPrefixAsync`. When the call throws, no `PermissionGrantChangedMessage` is sent, so a key you already deleted stays unannounced.
+- To support `unit.Permissions`, also implement `IEnlistablePermissionGrantProvider`. `StorePermissionGrantProvider` already does. Without it, a write or delete through the unit throws `NotSupportedException` naming the interface.
+- After you stop registering a provider, `DeleteAsync` with its name still removes the records it left in the grant store. `UnsetAsync` throws `ConflictException` for that name.
+
+**Verify:** in a test, write a grant through your provider, call `IPermissionManager.DeleteAsync(providerName, providerKey)`, and assert that your source no longer holds it.
 
 ### Grant States
 
@@ -114,6 +127,7 @@ The grant store caches each grant status in the registered `ICache`, keyed by th
 
 - **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was.
 - **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`.
+- **Concurrent writers.** When a concurrent writer inserts or deletes one of the batch's rows during a grant or revoke, or the write loses a deadlock, the store reads again and retries, up to three attempts. The last writer wins. A `unit.Permissions` write makes one attempt, because a failed statement can end the unit's transaction.
 - **Retrying a single write.** Granting or revoking one permission refreshes the cached status even when the database already holds the requested decision.
 - **Races resolve to the last commit.** A check that read the rows before a concurrent write never overwrites the newer status. Two writes to one grant leave the last committed status cached. Each write costs one extra repository read to guarantee this.
 - **Bypassing writes go stale.** A direct EF `IPermissionGrantRepository` write updates the cache too. Raw SQL, a direct `DbContext` write, or a direct PostgreSQL or SQL Server repository call does not, and the old status stays cached for `PermissionManagementOptions.GrantCacheExpiration` (default 5 hours).
@@ -231,7 +245,7 @@ await factory.RunAsync(db, async (unit, ct) =>
 - **Validation is unchanged.** Definition, provider, and key checks throw `ConflictException` or `ArgumentException` before the unit is touched, as `IPermissionManager.SetAsync` does. Like `IPermissionManager.UnsetAsync`, an unset accepts a permission name that is no longer defined.
 - **Replay.** Inside an owned `RunAsync` block the writes replay with the block. Inside a domain-event handler running in the `HeadlessDbContext` save pipeline, the first write calls `IUnitOfWork.PreventRetry()`, because that replay cannot restore rows written outside the change tracker.
 - **EF with a retrying execution strategy.** A context with `EnableRetryOnFailure` joins only from inside `RunAsync(db, …)`. From a raw-ADO unit it throws `InvalidOperationException` naming `RunAsync(db, …)`.
-- **Custom extensions.** A custom `IPermissionGrantProvider` or `IPermissionGrantRepository` joins a unit only by implementing its `*EnlistedAsync` members. The defaults throw `NotSupportedException`. Replacing `IPermissionManager` does not disable `unit.Permissions`, which is registered separately.
+- **Custom extensions.** An enlisted unset or delete goes through the provider registered under the name, as an enlisted grant does. A custom `IPermissionGrantProvider` joins a unit by also implementing `IEnlistablePermissionGrantProvider`, and a custom `IPermissionGrantRepository` by implementing its `*EnlistedAsync` members. Otherwise the write throws `NotSupportedException`. Replacing `IPermissionManager` does not disable `unit.Permissions`, which is registered separately.
 
 **Verify:** in a test, throw inside the `RunAsync` block after the grant and assert that `IsGrantedAsync` still returns `false`.
 
@@ -251,6 +265,7 @@ The dynamic store reads definitions from the database. It is off by default (`Is
 
 - **Run it on every release.** The host start does not seed. Run `dotnet app.dll seed` (or `deploy`) in the deployment. In development, call `services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None)`. `HeadlessTestServer` seeds by default. See [Database Seeders](utilities.md#database-seeders).
 - **Retries.** A failed save retries up to 10 times with jittered exponential back-off capped at 30 seconds. Cancellation, `ArgumentException`, and `NotSupportedException` fail at once. The back-off waits real time, even under a `FakeTimeProvider`. A failed seed fails the `seed` verb, or the host start under `AddDeployStepsOnStartup`.
+- **Announcement.** When the definition rows commit but `DynamicPermissionDefinitionsChanged` cannot be published, the attempt fails and the next one announces the same names. A broker that stays down fails the seed after its last retry, with the definitions already saved.
 - **Cache refresh.** If the definition rows committed before the common cache stamp could be updated, the next seed attempt updates the stamp so warm peers can reload.
 - **Extra properties.** `ExtraProperties` are stored as JSON. Keys keep their case, and values read back as `string`, `bool`, `long`, `decimal`, or `JsonElement`. Read them with `GetProperty<T>(name)`. Re-seeding unchanged definitions writes nothing.
 - **Deleting definitions.** List removed names in `PermissionManagementProvidersOptions.DeletedPermissions` or `DeletedPermissionGroups` (`services.Configure<PermissionManagementProvidersOptions>(...)`). The next seed removes them.
@@ -563,8 +578,8 @@ setup.ConfigureStorage(o => o.PermissionGrantsProviderKeyMaxLength = 128);
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
   ALTER TABLE headless.permission_grants ALTER COLUMN provider_key TYPE character varying(128);
 
-  -- SQL Server: restate the nullability, or the column takes the session default
-  ALTER TABLE [headless].[PermissionGrants] ALTER COLUMN [ProviderKey] nvarchar(128) NOT NULL;
+  -- SQL Server: restate the collation and the nullability, or the column takes the database and session defaults
+  ALTER TABLE [headless].[PermissionGrants] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL;
   ```
 
 Widen the column before, or together with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.
@@ -629,9 +644,9 @@ If your context derives from `HeadlessDbContext`, call `builder.Services.AddHead
 - `setup.UseEntityFramework<TContext>()` registers the EF storage provider.
 - `modelBuilder.ConfigureHeadlessPermissions(DbContext context)` maps the entities. It reads `PermissionsStorageOptions` from the context's service provider and picks snake_case on Npgsql, PascalCase on every other provider.
 - `modelBuilder.ConfigureHeadlessPermissions(PermissionsStorageOptions options, StorageNamingStyle style)` maps them from options you hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
-- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `PermissionGrantRecord.TenantId` to `Latin1_General_100_BIN2` so IDs that differ in case or accent identify separate tenants. If you pass `PermissionsStorageOptions` directly or map the entity yourself, set the column collation with `UseCollation("Latin1_General_100_BIN2")`.
-- Startup throws `InvalidOperationException` if the SQL Server model gives `PermissionGrantRecord.TenantId` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the column inherits it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering the column. Recreate the index afterward. EF Core only rebuilds indexes that list `TenantId` as a key or included column.
+- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `PermissionGrantRecord.TenantId` and `PermissionGrantRecord.ProviderKey` to `Latin1_General_100_BIN2`, so values that differ in case or accent identify separate tenants, roles, or users: a grant to `admin` never applies to `Admin`. If you pass `PermissionsStorageOptions` directly or map the entity yourself, set both column collations with `UseCollation("Latin1_General_100_BIN2")`.
+- Startup throws `InvalidOperationException` if the SQL Server model gives `PermissionGrantRecord.TenantId` or `PermissionGrantRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
+- For an existing EF-managed SQL Server database, generate and apply a collation migration for both columns. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering `TenantId`. Recreate the index afterward. EF Core only rebuilds indexes that list the altered column as a key or included column, and that index lists `ProviderKey` but not `TenantId`.
 
 ### Design and runtime behavior
 
@@ -738,7 +753,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 `UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), and `Permissions/4` (advisory metadata columns on definitions) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), `Permissions/4` (advisory metadata columns on definitions), and `Permissions/5` (ordinal provider key collation, which rebuilds the grant indexes) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 
@@ -757,7 +772,7 @@ Configure schema and table names through `PermissionsStorageOptions` with `setup
 
 ## Headless.Permissions.Testing
 
-Test helpers for permissions: always-allow doubles for integration tests that do not test authorization, and an assertion that every endpoint declares a permission. It is a separate package so production code never references an authorization bypass.
+Test helpers for permissions: always-allow doubles for integration tests that do not test authorization, an assertion that every endpoint declares a permission, and bulk seeding of real grants through a `DbContext`. It is a separate package so production code never references an authorization bypass.
 
 ### Install
 
@@ -780,6 +795,33 @@ builder.Services.AddAlwaysAllowAuthorization();
 - `AlwaysAllowPermissionManager` reports every permission as granted. `GetVersionedAsync` reports every requested permission as granted under one fixed version. `SetAsync`, `SetVersionedAsync`, and `DeleteAsync` do nothing.
 - `AlwaysAllowAuthorizationService` returns `AuthorizationResult.Success()` for every call.
 - Policy resolution is unchanged. On the endpoint path, `[Authorize("<name>")]` still resolves the policy first, so an undefined name still throws "policy not found". A direct `IAuthorizationService.AuthorizeAsync(user, name)` call succeeds for any name, typos included.
+
+### Seeding real grants in bulk
+
+A test that exercises real authorization often creates a role holding every permission. Saving those grants through EF Core writes one row, and one audit row when grants are audited, per permission. `SeedPermissionGrantsAsync` writes them in one `INSERT` per 1,000 names instead:
+
+```csharp
+// Save the role first: the grants are written immediately, not on the next SaveChangesAsync.
+await db.SaveChangesAsync(ct);
+
+await db.SeedPermissionGrantsAsync(
+    ["Orders.Read", "Orders.Edit"],
+    PermissionGrantProviderNames.Role,
+    providerKey: "admin",
+    tenantId: "acme",
+    ct
+);
+```
+
+`db` is any `DbContext` whose model calls `modelBuilder.ConfigureHeadlessPermissions(...)`, on PostgreSQL or SQL Server. The table and column names come from that model. A context without the mapping throws `InvalidOperationException`.
+
+- **It bypasses `SaveChanges`.** It writes no audit rows, raises no domain events, applies no tenant write guard, and does not check that a name is a defined permission. To test grant auditing, grant through `IPermissionManager`.
+- **The tenant is explicit.** The rows belong to `tenantId`, and `null` means the host. An empty string is refused. The ambient tenant is ignored.
+- **It only inserts.** When the subject already holds a grant or a denial for a name, the database rejects the statement with its unique-key exception. A name repeated in one call is granted once.
+- **It joins the context's current transaction.** Without one, each statement commits on its own.
+- **It drops the subject's cached statuses** for those names when the context comes from the application's container. Inside a transaction, commit before the first permission check. An earlier check caches the uncommitted grants as undefined.
+
+**Verify:** in the test, `IPermissionManager.GetAsync("Orders.Edit", user)` for a user in the role returns `IsGranted` as `true`.
 
 ### Asserting every endpoint declares a permission
 

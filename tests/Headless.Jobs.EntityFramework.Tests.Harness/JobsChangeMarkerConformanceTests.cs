@@ -63,7 +63,12 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
         {
             var id = await _SeedRunningTimeJobAsync(owner, ct);
             // A marker an hour ahead of the store clock stands for a clock that stepped back after the last write.
-            await _WriteMarkerAsync(fixture.QualifiedTimeJobsTable, id, DateTime.UtcNow.AddHours(1), ct);
+            await _WriteMarkerAsync(
+                fixture.QualifiedTimeJobsTable,
+                id,
+                (await fixture.ReadStoreUtcNowAsync(ct)).AddHours(1),
+                ct
+            );
             var previous = await _TimeJobMarkerAsync(id, ct);
 
             (await store.UpdateTimeJobAsync(_State(id, owner).SetProperty(x => x.RetryCount, 1), ct)).Should().Be(1);
@@ -77,7 +82,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
     public virtual Task time_job_add_and_claims_stamp_the_marker() => _RunAsync("change-claim", async (store, _, ct) =>
         {
             var before = await fixture.ReadStoreUtcNowAsync(ct);
-            var scheduled = _TimeJob(DateTime.UtcNow);
+            var scheduled = _TimeJob(FixedInstants.LongPastUtc);
             var immediate = _TimeJob(executionTime: null);
             (await store.AddTimeJobsAsync([scheduled, immediate], ct)).Should().Be(2);
             var added = await _TimeJobMarkerAsync(scheduled.Id, ct);
@@ -102,7 +107,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             var created = await store
                 .QueueCronJobOccurrencesAsync(
                     (
-                        DateTime.UtcNow.AddMinutes(1),
+                        FixedInstants.FarFutureUtc,
                         [new JobManagerDispatchContext(cronId) { FunctionName = _Function, Expression = "* * * * *" }]
                     ),
                     ct
@@ -119,7 +124,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 ownerId: null,
                 NodeDeathPolicy.Retry,
                 lockedUntil: null,
-                DateTime.UtcNow.AddMinutes(-1),
+                FixedInstants.LongPastUtc,
                 ct
             );
             var seeded = await _OccurrenceMarkerAsync(idle, ct);
@@ -205,7 +210,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                 ownerId: null,
                 NodeDeathPolicy.Retry,
                 lockedUntil: null,
-                DateTime.UtcNow.AddMinutes(-1),
+                FixedInstants.LongPastUtc,
                 ct
             );
             var seeded = new Dictionary<Guid, DateTime>
@@ -235,7 +240,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
     public virtual Task deleting_a_child_stamps_the_surviving_parent() =>
         _RunAsync("change-delete-child", async (store, _, ct) =>
         {
-            var parent = _TimeJob(DateTime.UtcNow.AddHours(1));
+            var parent = _TimeJob(FixedInstants.FarFutureUtc);
             var child = _TimeJob(executionTime: null);
             child.ParentId = parent.Id;
             child.RunCondition = RunCondition.OnSuccess;
@@ -250,13 +255,13 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
     [Fact]
     public virtual Task editing_a_time_job_stamps_the_marker() => _RunAsync("change-edit", async (store, _, ct) =>
         {
-            var job = _TimeJob(DateTime.UtcNow.AddHours(1));
+            var job = _TimeJob(FixedInstants.FarFutureUtc);
             (await store.AddTimeJobsAsync([job], ct)).Should().Be(1);
             var seeded = await _TimeJobMarkerAsync(job.Id, ct);
             var stored = (await store.GetTimeJobByIdAsync(job.Id, ct))!;
             stored.Description = "edited";
             // A value the caller set on the entity never reaches the column: the store owns the marker.
-            stored.ChangedAt = DateTime.UtcNow.AddYears(-1);
+            stored.ChangedAt = FixedInstants.LongPastUtc;
 
             (await store.UpdateTimeJobsAsync([stored], ct)).Should().Be(1);
 
@@ -279,7 +284,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             var added = await _CronJobMarkerAsync(definition.Id, ct);
             added.Should().BeOnOrAfter(before).And.BeOnOrBefore(await fixture.ReadStoreUtcNowAsync(ct));
 
-            var paused = await store.PauseCronJobAsync(definition.Id, DateTimeOffset.UtcNow, ct);
+            var paused = await store.PauseCronJobAsync(definition.Id, FixedInstants.LongPast, ct);
             paused.Should().NotBeNull();
             var pausedMarker = await _CronJobMarkerAsync(definition.Id, ct);
             pausedMarker.Should().BeAfter(added, "pausing the definition");
@@ -294,7 +299,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
                     Status = JobStatus.Idle,
                     ExecutionTime = anchor.AddMinutes(5),
                 },
-                DateTimeOffset.UtcNow,
+                FixedInstants.LongPast,
                 ct
             );
             resumed.Should().NotBeNull();
@@ -428,7 +433,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             Id = Guid.NewGuid(),
             Function = JobsCoordinationFixtureExtensions.CoordinatedFunctionName,
             Request = [],
-            ExecutionTime = DateTime.UtcNow.AddHours(1),
+            ExecutionTime = FixedInstants.FarFutureUtc,
         };
         var autonomous = _TimeJob(null);
         var seen = new ConcurrentDictionary<Guid, byte>();
@@ -538,7 +543,7 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.InProgress,
             owner,
             cancellationToken,
-            lockedUntil: DateTime.UtcNow.AddMinutes(10)
+            lockedUntil: FixedInstants.FarFutureUtc
         );
         return id;
     }
@@ -557,8 +562,8 @@ public abstract class JobsChangeMarkerConformanceTests<TFixture>(TFixture fixtur
             (int)JobStatus.InProgress,
             owner,
             NodeDeathPolicy.Retry,
-            DateTime.UtcNow.AddMinutes(5),
-            DateTime.UtcNow.AddMinutes(-1),
+            FixedInstants.FarFutureUtc,
+            FixedInstants.LongPastUtc,
             cancellationToken
         );
 

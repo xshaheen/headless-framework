@@ -62,7 +62,7 @@ internal static class HttpSyntax
 
         var authorityStart = origin.IndexOf("://", StringComparison.Ordinal) + 3;
 
-        if (origin.IndexOf('/', authorityStart) >= 0)
+        if (origin.IndexOf('/', authorityStart, StringComparison.Ordinal) >= 0)
         {
             return "must not contain a path or trailing slash.";
         }

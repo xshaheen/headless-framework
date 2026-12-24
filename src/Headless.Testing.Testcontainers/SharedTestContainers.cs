@@ -66,7 +66,7 @@ public static class SharedTestContainers
     private const int _MaxAttachDelayMilliseconds = 2_000;
 
     private static readonly SemaphoreSlim _LeaseGate = new(1, 1);
-    private static readonly Dictionary<string, IVolume> _Leases = new(StringComparer.Ordinal);
+    private static readonly Dictionary<string, IVolume> _Leases = [with(StringComparer.Ordinal)];
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> _StartGates = new(StringComparer.Ordinal);
     private static bool _releaseOnExit;
 
