@@ -418,51 +418,58 @@ describe('jobs recurring jobs list', () => {
     await waitFor(() => expect(described(remove)).toBe('Needs operate permission'))
   })
 
-  it('confirms a delete with the stored occurrence count, and shows how many went with it', async () => {
-    const actor = user()
-    const job = cronJob()
-    const cronJobs = [job]
-    const view = open(
-      {
-        cronJobs,
-        runs: [
-          run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id }),
-          run('Idle', { kind: 'CronJobOccurrence', cronJobId: job.id }),
-        ],
-        extra: (request) =>
-          request.method === 'POST' && request.path === 'jobs/commands/jobs.delete-cron'
-            ? (cronJobs.splice(0), { rows: [{ id: job.id, outcome: 'done', reason: '12 stored occurrences removed' }] })
-            : undefined,
-      },
-      { path: `cron-jobs/${job.id}` },
-    )
+  it.each([
+    ['page', (id: string) => `cron-jobs/${id}`],
+    ['docked panel', (id: string) => `cron-jobs?open=${id}`],
+  ])(
+    'confirms a delete on the %s with the stored occurrence count, and shows how many went with it',
+    async (_, path) => {
+      const actor = user()
+      const job = cronJob()
+      const cronJobs = [job]
+      const view = open(
+        {
+          cronJobs,
+          runs: [
+            run('Succeeded', { kind: 'CronJobOccurrence', cronJobId: job.id }),
+            run('Idle', { kind: 'CronJobOccurrence', cronJobId: job.id }),
+          ],
+          extra: (request) =>
+            request.method === 'POST' && request.path === 'jobs/commands/jobs.delete-cron'
+              ? (cronJobs.splice(0),
+                { rows: [{ id: job.id, outcome: 'done', reason: '12 stored occurrences removed' }] })
+              : undefined,
+        },
+        { path: path(job.id) },
+      )
 
-    const remove = await screen.findByRole('button', { name: 'Delete' })
-    await waitFor(() => expect(remove.getAttribute('aria-disabled')).toBeNull())
-    await actor.click(remove)
-    const dialog = await screen.findByRole('alertdialog')
-    expect(within(dialog).getByText('2 stored occurrences go with it')).toBeTruthy()
-    await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'Replaced by a new schedule')
-    await actor.click(within(dialog).getByRole('button', { name: 'Delete cron job' }))
+      const remove = await screen.findByRole('button', { name: 'Delete' })
+      await waitFor(() => expect(remove.getAttribute('aria-disabled')).toBeNull())
+      await actor.click(remove)
+      const dialog = await screen.findByRole('alertdialog')
+      expect(within(dialog).getByText('2 stored occurrences go with it')).toBeTruthy()
+      await actor.type(within(dialog).getByRole('textbox', { name: /Reason/ }), 'Replaced by a new schedule')
+      await actor.click(within(dialog).getByRole('button', { name: 'Delete cron job' }))
 
-    expect(await screen.findByText('Deleted: 12 stored occurrences removed')).toBeTruthy()
+      expect(await screen.findByText('Deleted: 12 stored occurrences removed')).toBeTruthy()
 
-    // The server announces the removal; the page then finds the job gone and still says what went with it.
-    view.stream.push('change', {
-      module: 'jobs',
-      kind: 'cron-job',
-      id: job.id,
-      topic: 'jobs.cron-job',
-      version: '9223372036854775807',
-      projection: null,
-    })
-    expect(await screen.findByText('This recurring job no longer exists.')).toBeTruthy()
-    expect(screen.getByText('Deleted: 12 stored occurrences removed')).toBeTruthy()
-    expect(view.requests.find((request) => request.path === 'jobs/commands/jobs.delete-cron')?.body).toMatchObject({
-      ids: [job.id],
-      reason: 'Replaced by a new schedule',
-    })
-  })
+      // The server announces the removal; the page then finds the job gone and still says what went with it.
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        id: job.id,
+        topic: 'jobs.cron-job',
+        version: '9223372036854775807',
+        projection: null,
+      })
+      expect(await screen.findByText('This recurring job no longer exists.')).toBeTruthy()
+      expect(screen.getByText('Deleted: 12 stored occurrences removed')).toBeTruthy()
+      expect(view.requests.find((request) => request.path === 'jobs/commands/jobs.delete-cron')?.body).toMatchObject({
+        ids: [job.id],
+        reason: 'Replaced by a new schedule',
+      })
+    },
+  )
 
   it('says the open recurring job no longer exists once it is deleted', async () => {
     const job = cronJob()

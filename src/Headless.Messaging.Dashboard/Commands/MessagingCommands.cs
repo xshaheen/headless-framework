@@ -770,13 +770,13 @@ internal sealed class MessagingCommands(
 
         try
         {
-            await ledger.RecordOutboxReceiptAsync(store.Name, applied, cancellationToken).ConfigureAwait(false);
+            // Not the caller's token: the row already changed, so a caller that leaves must not cost its receipt.
+            await ledger.RecordOutboxReceiptAsync(store.Name, applied, CancellationToken.None).ConfigureAwait(false);
 
             return (applied, null);
         }
 #pragma warning disable CA1031 // The row already changed on the outbox; any receipt failure is reported beside that outcome, not as a failed write.
         catch (Exception exception)
-            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
         {
             _services

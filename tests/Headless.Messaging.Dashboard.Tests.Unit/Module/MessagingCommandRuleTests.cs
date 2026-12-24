@@ -385,6 +385,58 @@ public sealed class MessagingCommandRuleTests : TestBase
     }
 
     [Fact]
+    public async Task should_record_the_receipt_and_tell_the_views_the_row_is_gone_when_the_caller_leaves_after_the_outbox_delete()
+    {
+        // given: the caller leaves once the outbox has deleted the row, before the main store records the receipt
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var main = _MainStore(out var primary);
+        await using var billing = _MainStore(out var backing);
+        var row = await MessagingRows.PublishedAsync(backing, "invoice-1", StatusName.Failed, AbortToken);
+        var outbox = _Outbox(backing);
+        var operations = backing.GetPublishedOperationsApi();
+        ((IAdditionalOutboxOperations)outbox)
+            .ApplyPublishedWithoutReceiptAsync(
+                MessagingOperationType.Purge,
+                Arg.Any<PublishedOperationRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => purgeThenLeaveAsync(call.Arg<PublishedOperationRequest>()));
+        var stores = _Stores(primary, outbox);
+        var published = new RecordingEventPublisher();
+        await using var services = new ServiceCollection()
+            .AddSingleton(_ => new MessagingChangePublisher(
+                stores,
+                published,
+                NullLogger<MessagingChangePublisher>.Instance
+            ))
+            .BuildServiceProvider();
+        var module = _Module(stores, services);
+        var id = $"node-a~billing~{row.StorageId:D}";
+
+        // when
+        var result = await module.ExecuteAsync(_Request(MessagingCommands.DeleteId, id), request.Token);
+
+        // then
+        var done = result.Rows.Should().ContainSingle().Subject;
+        done.Outcome.Should().Be(DashboardRowOutcome.Done);
+        done.Reason.Should().BeNull();
+        (await _PublishedReceiptsAsync(primary)).Should().ContainSingle().Which.StorageId.Should().Be(row.StorageId);
+        published
+            .Changes.Where(change => change.Projection is null)
+            .Select(change => change.Target.Id)
+            .Should()
+            .Equal(id);
+
+        async ValueTask<PublishedOperationResult> purgeThenLeaveAsync(PublishedOperationRequest write)
+        {
+            var applied = await operations.PurgeAsync(write, AbortToken);
+            await request.CancelAsync();
+
+            return applied;
+        }
+    }
+
+    [Fact]
     public async Task should_skip_the_row_as_not_supported_when_the_outbox_storage_cannot_write_without_a_receipt()
     {
         // given
