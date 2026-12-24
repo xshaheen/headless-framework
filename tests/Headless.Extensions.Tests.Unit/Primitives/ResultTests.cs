@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Headless.Primitives;
 
 namespace Tests.Primitives;
@@ -153,6 +154,18 @@ public sealed class ResultTests
     }
 
     [Fact]
+    public void should_compare_and_describe_a_result_that_was_never_assigned()
+    {
+        // A dictionary key, a record member, or a debugger compares and prints a default result, so none of it throws.
+        var unassigned = default(Result<Order>);
+
+        unassigned.Equals(default).Should().BeTrue();
+        unassigned.Equals(_Find(id: 1)).Should().BeFalse();
+        unassigned.GetHashCode().Should().Be(default(Result<Order>).GetHashCode());
+        unassigned.ToString().Should().Be("(unassigned result)");
+    }
+
+    [Fact]
     public void should_refuse_a_null_value_and_a_null_error()
     {
         string missing = null!;
@@ -171,6 +184,26 @@ public sealed class ResultTests
 
         write.Should().Throw<NotSupportedException>().WithMessage("*not a JSON contract*");
         read.Should().Throw<NotSupportedException>().WithMessage("*not a JSON contract*");
+    }
+
+    [Fact]
+    public void should_refuse_a_source_generated_contract_with_the_same_message()
+    {
+        Result<ResultJsonOrder> order = new ResultJsonOrder(1);
+        var context = ResultTestsJsonContext.Default;
+
+        Action[] uses =
+        [
+            () => JsonSerializer.Serialize(order, typeof(Result<ResultJsonOrder>), context),
+            () => JsonSerializer.Deserialize("{}", typeof(Result<ResultJsonOrder>), context),
+            () => JsonSerializer.Serialize(new ResultJsonEnvelope(order), typeof(ResultJsonEnvelope), context),
+            () => JsonSerializer.Deserialize("""{"Outcome":{}}""", typeof(ResultJsonEnvelope), context),
+        ];
+
+        foreach (var use in uses)
+        {
+            use.Should().Throw<NotSupportedException>().WithMessage("*not a JSON contract*serialize the value*");
+        }
     }
 
     [Fact]
@@ -219,3 +252,11 @@ public sealed class ResultTests
 
     private sealed record Order(int Id);
 }
+
+internal sealed record ResultJsonOrder(int Id);
+
+internal sealed record ResultJsonEnvelope(Result<ResultJsonOrder> Outcome);
+
+[JsonSerializable(typeof(Result<ResultJsonOrder>))]
+[JsonSerializable(typeof(ResultJsonEnvelope))]
+internal sealed partial class ResultTestsJsonContext : JsonSerializerContext;

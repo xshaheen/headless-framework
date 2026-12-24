@@ -360,7 +360,7 @@ None. You construct the types directly; there is no DI registration or options.
 
 ### Design and runtime behavior
 
-- **Results.** The `Error` factories copy the error collections you pass. Reading a `default` `Result<T>` throws `InvalidOperationException` from every member except `ToString()`. A pattern tests the content, not the result: `result is User` asks whether it succeeded. Reading a result with `TryGetValue` allocates nothing.
+- **Results.** The `Error` factories copy the error collections you pass. Reading the value or the error of a `default` `Result<T>` throws `InvalidOperationException`; equality, `GetHashCode()`, and `ToString()` do not. A pattern tests the content, not the result: `result is User` asks whether it succeeded. Reading a result with `TryGetValue` allocates nothing.
 - **`ErrorDescriptor`.** It is immutable: constructors copy `(Key, Value)` tuples or `ReadOnlySpan<(string Key, object? Value)>` into a case-insensitive camelCase parameter bag, and `WithParam`/`WithParams` return a new instance without mutating `this`, so parameterless descriptors can be safely cached as static singletons.
 - **`MessageDescriptor`.** Construct with an explicit machine-readable `Code` and localized `Description` (or generate via `Headless.Generator.Resources`).
 - **`BidiText`.** Wrap LTR tokens (dates, negative amounts, hyphenated codes) with `BidiText.IsolateLtrIfRtl(value, uiCulture)` when interpolating into Arabic/RTL prose; it is a no-op for LTR cultures and empty strings. Use `BidiText.IsolateLtr(value)` to wrap unconditionally.

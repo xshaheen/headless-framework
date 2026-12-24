@@ -59,7 +59,7 @@ internal static class ErrorProblemDetails
         return error switch
         {
             NotFoundError => NotFound(creator),
-            ValidationError e => Validation(creator, e.Errors),
+            ValidationError e => Validation(creator, _CamelizeFields(e.Errors)),
             ForbiddenError e => Forbidden(creator, e.Descriptor),
             UnauthorizedError e => Unauthorized(creator, e.Descriptor),
             PreconditionFailedError e => PreconditionFailed(creator, e.Descriptor),
@@ -141,7 +141,15 @@ internal static class ErrorProblemDetails
     /// </summary>
     public static ProblemDetails Mapped(IProblemDetailsCreator creator, int statusCode, ErrorDescriptor? error)
     {
-        var problemDetails = new ProblemDetails { Status = statusCode };
+        var problemDetails = new ProblemDetails
+        {
+            Status = statusCode,
+            // Normalize titles any other 404 endpoint-not-found, which tells the client that the route does not exist.
+            Title =
+                statusCode == StatusCodes.Status404NotFound
+                    ? HeadlessProblemDetailsConstants.Titles.EntityNotFound
+                    : null,
+        };
 
         if (error is not null)
         {
@@ -190,5 +198,22 @@ internal static class ErrorProblemDetails
             ConflictError => StatusCodes.Status409Conflict,
             CustomError => null,
         };
+    }
+
+    // A validator's failure carries a camelCase property path, so a key an endpoint wrote with nameof(...) answers under
+    // the name the client already knows for that field.
+    private static Dictionary<string, IReadOnlyList<ErrorDescriptor>> _CamelizeFields(
+        IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>> errors
+    )
+    {
+        var fields = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(errors.Count, StringComparer.Ordinal);
+
+        foreach (var (field, descriptors) in errors)
+        {
+            var path = field.CamelizePropertyPath();
+            fields[path] = fields.TryGetValue(path, out var sameField) ? [.. sameField, .. descriptors] : descriptors;
+        }
+
+        return fields;
     }
 }

@@ -26,7 +26,8 @@ namespace Headless.Primitives;
 /// <c>result is Result&lt;Order&gt;</c> does not compile.
 /// </para>
 /// <para>
-/// <c>default(Result&lt;T&gt;)</c> is neither outcome, and reading it throws <see cref="InvalidOperationException"/>.
+/// <c>default(Result&lt;T&gt;)</c> is neither outcome, and reading its value or error throws
+/// <see cref="InvalidOperationException"/>. Equality, <see cref="GetHashCode"/>, and <see cref="ToString"/> do not throw.
 /// The type is not a JSON contract: serializing one throws <see cref="NotSupportedException"/>. Convert it to an HTTP
 /// response, or serialize the value.
 /// </para>
@@ -194,15 +195,23 @@ public readonly record struct Result<T> : Result<T>.IUnionMembers, IResultFactor
 
 /// <summary>
 /// Refuses to serialize a <see cref="Result{T}"/> with a message that says what to do instead of the serializer's own
-/// error about union cases.
+/// error about union cases. Not meant to be used by application code.
 /// </summary>
-internal sealed class ResultJsonConverter : JsonConverterFactory
+/// <remarks>
+/// It is public because the JSON source generator constructs it from the application's own assembly.
+/// </remarks>
+[PublicAPI]
+[EditorBrowsable(EditorBrowsableState.Never)]
+public sealed class ResultJsonConverter : JsonConverterFactory
 {
+    /// <inheritdoc/>
     public override bool CanConvert(Type typeToConvert)
     {
         return typeToConvert.IsGenericType && typeToConvert.GetGenericTypeDefinition() == typeof(Result<>);
     }
 
+    /// <inheritdoc/>
+    /// <exception cref="NotSupportedException">Always: a result is not a JSON contract.</exception>
     public override JsonConverter CreateConverter(Type typeToConvert, JsonSerializerOptions options)
     {
         throw new NotSupportedException(

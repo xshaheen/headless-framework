@@ -281,7 +281,7 @@ public sealed class ResultExtensionsTests : TestBase
             .Received(1)
             .UnprocessableEntity(
                 Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
-                    d.ContainsKey("Email") && d["Email"].Count == 2 && d.ContainsKey("Name") && d["Name"].Count == 1
+                    d.ContainsKey("email") && d["email"].Count == 2 && d.ContainsKey("name") && d["name"].Count == 1
                 )
             );
     }

@@ -147,6 +147,7 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 
 - A mapping covers the registered type and every type derived from it. The most derived registration wins, and registering a type again replaces its mapping.
 - Without `describe`, a mapped exception writes only the standard fields. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
+- A failure you map to 404 has the title `entity-not-found`, so a client can tell it from a route that does not exist (`endpoint-not-found`).
 - The framework's statuses never change. Mapping an exception in the table above, or one derived from it, throws `InvalidOperationException`. `MapError<TError>` takes only a type derived from `CustomError`, so mapping a framework error kind does not compile.
 - An `ErrorException` answers as its `Error` does, so a `CustomError` gets one status returned or thrown.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](../openapi.md#headlessopenapi).

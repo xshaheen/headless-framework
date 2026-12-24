@@ -40,6 +40,46 @@ public sealed class ErrorProblemDetailsTests : TestBase
     }
 
     [Fact]
+    public void should_write_validation_fields_as_the_camel_case_paths_a_validator_failure_has()
+    {
+        // given
+        var creator = _CreateCreator(localizer: null);
+        var error = Error.Validation(
+            ("Name", "Name is required."),
+            ("Lines[0].Quantity", "Quantity must be positive."),
+            ("name", "Name is too short.")
+        );
+
+        // when
+        var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
+
+        // then
+        var errors = problem
+            .Extensions["errors"]
+            .Should()
+            .BeAssignableTo<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>()
+            .Subject;
+        errors.Keys.Should().BeEquivalentTo("name", "lines[0].quantity");
+        errors["name"].Select(x => x.Description).Should().Equal("Name is required.", "Name is too short.");
+    }
+
+    [Fact]
+    public void should_title_an_application_error_mapped_to_404_as_a_missing_entity()
+    {
+        // given
+        var creator = _CreateCreator(localizer: null);
+        var mappings = new HeadlessProblemDetailsOptions().MapError<BranchClosedError>(StatusCodes.Status404NotFound);
+
+        // when
+        var problem = ErrorProblemDetails.Create(new BranchClosedError(), creator, mappings);
+
+        // then
+        problem.Status.Should().Be(StatusCodes.Status404NotFound);
+        problem.Title.Should().Be(HeadlessProblemDetailsConstants.Titles.EntityNotFound);
+        problem.Detail.Should().Be("The branch is closed.");
+    }
+
+    [Fact]
     public void should_use_the_forbidden_error_description_as_the_detail()
     {
         // given
@@ -174,6 +214,13 @@ public sealed class ErrorProblemDetailsTests : TestBase
         services.AddHeadlessProblemDetails();
 
         return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
+    }
+
+    private sealed record BranchClosedError : CustomError
+    {
+        public override string Code => "app:branch_closed";
+
+        public override string Message => "The branch is closed.";
     }
 
     private sealed class NoAccessLocalizer : IErrorDescriptionLocalizer
