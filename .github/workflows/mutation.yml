@@ -114,4 +114,4 @@ jobs:
           name: mutation-${{ strategy.job-index }}
           path: artifacts/mutation/**
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 5
