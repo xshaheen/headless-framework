@@ -386,8 +386,8 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
     {
         // given
         using var renewed = TestCertificates.CreateClient(
-            DateTimeOffset.UtcNow.AddDays(-1),
-            DateTimeOffset.UtcNow.AddDays(365)
+            TestCertificates.HandshakeNotBefore,
+            TestCertificates.HandshakeNotAfter
         );
         _server.AcceptClientCertificate(renewed.Thumbprint);
         var configuration = new ConfigurationBuilder()
@@ -431,7 +431,7 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
     )
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
         using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
@@ -479,7 +479,7 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
     public void should_swap_in_a_valid_renewed_certificate_and_keep_the_replaced_one_usable()
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
         using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
@@ -505,7 +505,7 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
     public void should_not_reload_when_a_change_leaves_the_certificate_fields_alone()
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
         using var logs = new RecordingLoggerProvider();
         using var holder = _CreateHolder(monitor, clock, logs);
@@ -529,7 +529,7 @@ public sealed class ApnsCertificateAuthTests(ApnsCertificateFixture certificates
     public void should_ignore_a_change_to_another_instance()
     {
         // given
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 9, 25, 10, 0, 0, TimeSpan.Zero));
         var monitor = new TestOptionsMonitor(_CertificateOptions(_clientPkcs12));
         using var holder = _CreateHolder(monitor, clock);
         var original = holder.Certificate;
@@ -879,9 +879,8 @@ public sealed class ApnsCertificateFixture : IDisposable
 
     public ApnsCertificateFixture()
     {
-        var now = DateTimeOffset.UtcNow;
-        Server = TestCertificates.CreateServer(now.AddDays(-1), now.AddDays(30));
-        Client = TestCertificates.CreateClient(now.AddDays(-1), now.AddDays(300));
+        Server = TestCertificates.CreateServer(TestCertificates.HandshakeNotBefore, TestCertificates.HandshakeNotAfter);
+        Client = TestCertificates.CreateClient(TestCertificates.HandshakeNotBefore, TestCertificates.HandshakeNotAfter);
         ClientPkcs12 = TestCertificates.ToPkcs12Base64(Client, Password);
     }
 
@@ -906,6 +905,11 @@ internal static class TestCertificates
 {
     private const string _ServerAuthOid = "1.3.6.1.5.5.7.3.1";
     private const string _ClientAuthOid = "1.3.6.1.5.5.7.3.2";
+
+    // The operating system's clock judges a certificate in a real TLS handshake, and no test controls that clock, so
+    // the window is wide enough to be valid whenever the tests run.
+    public static readonly DateTimeOffset HandshakeNotBefore = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    public static readonly DateTimeOffset HandshakeNotAfter = new(2099, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
     public static X509Certificate2 CreateServer(DateTimeOffset notBefore, DateTimeOffset notAfter)
     {

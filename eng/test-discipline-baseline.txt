@@ -147,7 +147,6 @@ create-timer 1 tests/Headless.Messaging.Tests.Unit/Processor/InfiniteRetryProces
 create-timer 1 tests/Headless.Messaging.Tests.Unit/RequestReply/PendingRequestsTests.cs
 create-timer 1 tests/Headless.Messaging.Tests.Unit/Simulation/LeaseRenewalStepTests.cs
 create-timer 1 tests/Headless.Messaging.Tests.Unit/Transport/ReplyListenerSupervisorTests.cs
-wall-clock 7 tests/Headless.PushNotifications.Apns.Tests.Unit/ApnsCertificateAuthTests.cs
 create-timer 1 tests/Headless.PushNotifications.Firebase.Tests.Unit/Fakes/RecordingTimeProvider.cs
 wall-clock 2 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs
 wall-clock 1 tests/Headless.Settings.Storage.SqlServer.Tests.Integration/SqlServerSettingsStorageTests.cs
