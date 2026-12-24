@@ -46,7 +46,11 @@ namespace Headless.Testing.AspNetCore;
 ///   <item><description>
 ///     a constructor parameter of a form type that is nullable or has a default, such as the members of
 ///     <c>record Profile(string Name, string? Nickname)</c>. ASP.NET Core requires every constructor parameter of a form
-///     type, so a form without the field answers 400.
+///     type, so a form without the field answers 400;
+///   </description></item>
+///   <item><description>
+///     a nullable struct of several values in a form, such as <c>Point? Location</c>, which ASP.NET Core never fills, so it
+///     is always <see langword="null"/>.
 ///   </description></item>
 /// </list>
 /// <para>
@@ -218,7 +222,7 @@ public static class EndpointBindingAssertions
 
         if (metadata.Any(static x => x is IFromFormMetadata))
         {
-            foreach (var finding in _InspectForm(type, []))
+            foreach (var finding in _InspectForm(type, subject, []))
             {
                 yield return finding;
             }
@@ -251,14 +255,29 @@ public static class EndpointBindingAssertions
         }
     }
 
-    private static IEnumerable<string> _InspectForm(Type type, HashSet<Type> visited)
+    private static IEnumerable<string> _InspectForm(Type type, string subject, HashSet<Type> visited)
     {
-        while (_ItemType(type) is { } item)
+        // A collection type may hold itself, so each one is unwrapped once.
+        HashSet<Type> unwrapped = [];
+
+        while (!_IsSimple(type) && _ItemType(type) is { } item && unwrapped.Add(type))
         {
             type = item;
         }
 
-        if (_IsSimple(type) || typeof(IEnumerable).IsAssignableFrom(type) || !visited.Add(type))
+        if (_IsSimple(type))
+        {
+            yield break;
+        }
+
+        if (Nullable.GetUnderlyingType(type) is { } underlying)
+        {
+            yield return $"{subject} holds a nullable struct, {_NameOf(type)}, which ASP.NET Core never fills from a form, so it is "
+                + $"always null. Declare {_NameOf(underlying)} as a class, or the value as non-nullable.";
+            yield break;
+        }
+
+        if (typeof(IEnumerable).IsAssignableFrom(type) || !visited.Add(type))
         {
             yield break;
         }
@@ -274,7 +293,9 @@ public static class EndpointBindingAssertions
                     + "with a setter, and apply a default where the value is read.";
             }
 
-            foreach (var finding in _InspectForm(parameter.ParameterType, visited))
+            var member = $"'{_NameOf(type)}.{parameter.Name}'";
+
+            foreach (var finding in _InspectForm(parameter.ParameterType, member, visited))
             {
                 yield return finding;
             }
@@ -299,24 +320,26 @@ public static class EndpointBindingAssertions
                     + "400 instead of binding null. Remove 'required'.";
             }
 
-            foreach (var finding in _InspectForm(property.PropertyType, visited))
+            var member = $"'{_NameOf(type)}.{property.Name}'";
+
+            foreach (var finding in _InspectForm(property.PropertyType, member, visited))
             {
                 yield return finding;
             }
         }
     }
 
-    // What a nullable value, a collection, or a dictionary holds.
+    // What a collection or a dictionary holds, found through the interface as binding does, so a subclass of one counts.
     private static Type? _ItemType(Type type)
     {
-        if (type.IsArray)
-        {
-            return type.GetElementType();
-        }
+        var item = type.GetInterfaces()
+            .Prepend(type)
+            .FirstOrDefault(static x => x.IsGenericType && x.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+            ?.GetGenericArguments()[0];
 
-        return type.IsGenericType && typeof(IEnumerable).IsAssignableFrom(type)
-            ? type.GetGenericArguments()[^1]
-            : Nullable.GetUnderlyingType(type);
+        return item is { IsGenericType: true } && item.GetGenericTypeDefinition() == typeof(KeyValuePair<,>)
+            ? item.GetGenericArguments()[1]
+            : item;
     }
 
     private static bool _HasDefault(object? value, Type type)

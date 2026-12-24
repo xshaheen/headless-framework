@@ -231,6 +231,8 @@ builder.AddHeadless(configureServices: options =>
 );
 ```
 
+HTTP requests and responses follow the naming only where Headless configures them: call `AddHeadless(...)`, `ConfigureHeadlessMinimalApi()`, or `ConfigureHeadlessMvc()`. On a host with plain `AddControllers()` or `MapGet(...)` alone, HTTP keeps ASP.NET Core's spelling without an error.
+
 The place of the call among the registrations does not matter. A second call with the same policy instance and storage choice does nothing, and a different one throws `InvalidOperationException`.
 
 | Layer | With `SnakeCaseLower` |

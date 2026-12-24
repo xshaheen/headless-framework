@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using Headless.Testing.AspNetCore;
 using Headless.Testing.AspNetCore.Tests.TestHost;
 using Headless.Testing.Tests;
@@ -157,6 +158,54 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     }
 
     [Fact]
+    public async Task should_report_a_nullable_struct_that_a_form_never_fills()
+    {
+        await using var app = await _StartAsync(static app =>
+        {
+            app.MapPost("/place", ([FromForm] PlaceForm place) => place.Location is null ? "null" : "filled")
+                .DisableAntiforgery();
+            app.MapPost("/fixed", ([FromForm] FixedPlaceForm place) => $"{place.Location.X},{place.Location.Y}")
+                .DisableAntiforgery();
+        });
+        using var filled = new FormUrlEncodedContent(
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Name"] = "Home",
+                ["Location.X"] = "1",
+                ["Location.Y"] = "2",
+            }
+        );
+        using var filledAgain = new FormUrlEncodedContent(
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["Location.X"] = "1", ["Location.Y"] = "2" }
+        );
+
+        using var nullable = await app.GetTestClient().PostAsync("/place", filled, AbortToken);
+        using var plain = await app.GetTestClient().PostAsync("/fixed", filledAgain, AbortToken);
+
+        (await nullable.Content.ReadAsStringAsync(AbortToken)).Should().Be("null");
+        (await plain.Content.ReadAsStringAsync(AbortToken)).Should().Be("1,2");
+        _Failure(app)
+            .Should()
+            .Contain("2 declaration(s)")
+            .And.Contain("'PlaceForm.Location' holds a nullable struct, Point?, which ASP.NET Core never fills")
+            .And.Contain("'PlaceForm.Stops' holds a nullable struct, Point?")
+            .And.Contain("Declare Point as a class, or the value as non-nullable.");
+    }
+
+    [Fact]
+    public async Task should_look_inside_a_collection_subclass_of_a_form()
+    {
+        await using var app = await _StartAsync(static app =>
+            app.MapPost("/visits", ([FromForm] VisitBook book) => book.Stops?.Count ?? 0)
+        );
+
+        _Failure(app)
+            .Should()
+            .Contain("1 declaration(s)")
+            .And.Contain("'VisitStop.Note' is an optional constructor parameter of a form type");
+    }
+
+    [Fact]
     public async Task should_pass_types_that_bind_as_declared()
     {
         await using var app = await _StartAsync(static app =>
@@ -280,7 +329,7 @@ public sealed class EndpointBindingAssertionsTests : TestBase
 
         public Dictionary<string, List<ProfileContact[]>> Contacts { get; init; } = [];
 
-        public ImmutableArray<ProfileBadge>? Badges { get; init; }
+        public ImmutableArray<ProfileBadge> Badges { get; init; }
     }
 
     private sealed class ProfileBadge
@@ -310,6 +359,38 @@ public sealed class EndpointBindingAssertionsTests : TestBase
     {
         public string? Contact => phone;
     }
+
+    private sealed class PlaceForm
+    {
+        public string? Name { get; init; }
+
+        public Point? Location { get; init; }
+
+        public List<Point?>? Stops { get; init; }
+    }
+
+    private sealed class FixedPlaceForm
+    {
+        public Point Location { get; init; }
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private record struct Point(int X, int Y);
+
+    private sealed class VisitBook
+    {
+        public VisitStops? Stops { get; init; }
+
+        public VisitIndex? Index { get; init; }
+
+        public VisitGroups? Groups { get; init; }
+    }
+
+    private sealed class VisitStops : List<VisitStop>;
+
+    private sealed class VisitIndex : Dictionary<string, VisitStop>;
+
+    private sealed class VisitGroups : List<VisitGroups>;
 
     private sealed record RequiredForm(string Name, int Count)
     {
