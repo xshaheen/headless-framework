@@ -5,7 +5,6 @@ using Headless.Messaging.Retry;
 
 namespace Headless.Messaging.Benchmarks.Scenarios;
 
-#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 /// <summary>
 /// Cost of entering the retry engine for a delivery whose first attempt succeeds, the overwhelmingly common case,
 /// against calling the attempt directly.

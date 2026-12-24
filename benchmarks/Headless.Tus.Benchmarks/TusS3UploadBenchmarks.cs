@@ -3,7 +3,7 @@
 using System.Globalization;
 using BenchmarkDotNet.Attributes;
 
-#pragma warning disable BDN1605, CA1303 // BDN1605: A cancellable token would take another path than the one measured here. CA1303: The request summary is console output a person reads, not a localized message.
+#pragma warning disable CA1303 // The request summary is console output a person reads, not a localized message.
 
 namespace Headless.Tus.Benchmarks;
 

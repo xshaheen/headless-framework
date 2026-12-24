@@ -4,7 +4,6 @@ using BenchmarkDotNet.Attributes;
 
 namespace Headless.Blobs.Benchmarks;
 
-#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 public class BlobJsonBenchmarks : IAsyncDisposable
 {
     private static readonly BlobLocation _Location = new("benchmarks", "payload.json");

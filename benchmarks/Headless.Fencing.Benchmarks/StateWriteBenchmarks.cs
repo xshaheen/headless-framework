@@ -8,7 +8,6 @@ using Headless.Sql.SqlServer;
 
 namespace Headless.Fencing.Benchmarks;
 
-#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 /// <summary>
 /// One fenced-row state write on the caller's open connection, in a transaction of the helper's own, as a durable
 /// message store runs one per message: <see cref="FencedRows.WriteAsync{TKey,TAccepted}" /> and

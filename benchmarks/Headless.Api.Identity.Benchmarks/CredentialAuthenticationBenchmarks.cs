@@ -9,7 +9,6 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Headless.Api.Identity.Benchmarks;
 
-#pragma warning disable BDN1605 // A cancellable token would take another path than the one measured here.
 /// <summary>
 /// One authenticated request through the real Basic or API-key handler, ASP.NET Core Identity's real sign-in manager,
 /// password hasher, and claims factory, over in-memory credential and version stores. The figures measure the CPU
