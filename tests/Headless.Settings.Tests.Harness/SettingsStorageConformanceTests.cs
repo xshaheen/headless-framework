@@ -179,7 +179,6 @@ public abstract class SettingsStorageConformanceTests<TFixture>(TFixture fixture
             services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
             // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
             services.AddSingleton(Substitute.For<IDistributedLock>());
-            services.AddSingleton(Substitute.For<ICurrentUser>());
             services.AddSingleton(resolver);
         });
         await host.StartAsync(AbortToken);

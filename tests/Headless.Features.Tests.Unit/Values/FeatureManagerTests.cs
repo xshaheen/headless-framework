@@ -36,6 +36,7 @@ public sealed class FeatureManagerTests : TestBase
 
         _sut = new FeatureManager(
             _definitionManager,
+            Substitute.For<IFeatureValueStore>(),
             _valueProviderManager,
             new DefaultFeatureErrorsDescriptor(),
             _hostIdentity,
@@ -578,6 +579,7 @@ public sealed class FeatureManagerTests : TestBase
         _definitionManager.FindAsync(featureName, AbortToken).Returns(definition);
         var busless = new FeatureManager(
             _definitionManager,
+            Substitute.For<IFeatureValueStore>(),
             _valueProviderManager,
             new DefaultFeatureErrorsDescriptor(),
             _hostIdentity,
@@ -968,7 +970,7 @@ public sealed class FeatureManagerTests : TestBase
         principal.Principal.Returns(new ClaimsPrincipal());
         _valueProviderManager.ValueProviders.Returns([
             new TenantFeatureValueProvider(store, tenant),
-            new EditionFeatureValueProvider(store, principal, tenant),
+            new EditionFeatureValueProvider(store, tenant, principal),
         ]);
 
         var fromTenant = new FeatureDefinition("FromTenant");

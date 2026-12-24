@@ -282,6 +282,7 @@ public static class SetupFeatures
     private static FeatureManager _CreateFeatureManager(IServiceProvider sp) =>
         new(
             sp.GetRequiredService<IFeatureDefinitionManager>(),
+            sp.GetRequiredService<IFeatureValueStore>(),
             sp.GetRequiredService<IFeatureValueProviderManager>(),
             sp.GetRequiredService<IFeatureErrorsDescriptor>(),
             sp.GetRequiredService<IHostIdentityAccessor>(),

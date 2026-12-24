@@ -10,8 +10,10 @@ namespace Headless.Features;
 internal sealed class ClientVisibleFeaturesReader(
     IFeatureDefinitionManager definitionManager,
     IFeatureManager featureManager,
-    ICurrentPrincipalAccessor principalAccessor,
-    ICurrentTenant currentTenant
+    ICurrentTenant currentTenant,
+    // Optional: only Headless.Api.ServiceDefaults registers an accessor. A host without one has no ambient
+    // principal for the edition value provider to read, so there is nothing to switch.
+    ICurrentPrincipalAccessor? principalAccessor = null
 ) : IClientVisibleFeaturesReader
 {
     public async Task<IReadOnlyDictionary<string, string?>> GetAsync(
@@ -22,7 +24,7 @@ internal sealed class ClientVisibleFeaturesReader(
         Argument.IsNotNull(context);
 
         // The value providers read the ambient tenant and principal, so resolve under the context's identity.
-        using var principalScope = principalAccessor.Change(context.Principal);
+        using var principalScope = principalAccessor?.Change(context.Principal);
         using var tenantScope = currentTenant.Change(context.TenantId);
 
         var definitions = await definitionManager.GetFeaturesAsync(cancellationToken).ConfigureAwait(false);

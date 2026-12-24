@@ -155,8 +155,6 @@ public abstract class SettingsUnitOfWorkConformanceTests<TFixture>(TFixture fixt
             services.AddSettingDefinitionProvider<ThemeSettingDefinitionProvider>();
             // The definition manager takes a lock only for the dynamic store, which these hosts leave off.
             services.AddSingleton(Substitute.For<IDistributedLock>());
-            // The User provider takes the current user; these tests write Global and Tenant values only.
-            services.AddSingleton(Substitute.For<ICurrentUser>());
         });
         await host.StartAsync(AbortToken);
 

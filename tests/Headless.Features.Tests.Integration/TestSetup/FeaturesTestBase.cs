@@ -47,10 +47,8 @@ public abstract class FeaturesTestBase(FeaturesTestFixture fixture) : TestBase
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IGuidGenerator>(new SequentialGuidGenerator(SequentialGuidType.Version7));
         services.AddSingleton<ICancellationTokenProvider>(DefaultCancellationTokenProvider.Instance);
-        services.AddSingleton(Substitute.For<ICurrentUser>());
         services.AddSingleton(Substitute.For<ICurrentTenant>());
         services.AddSingleton(Substitute.For<IHostIdentityAccessor>());
-        services.AddSingleton(Substitute.For<ICurrentPrincipalAccessor>());
         services.AddHeadlessDomainEventDispatcher();
 
         // Cache
