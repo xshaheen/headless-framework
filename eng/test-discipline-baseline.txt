@@ -136,5 +136,4 @@ create-timer 1 tests/Headless.PushNotifications.Firebase.Tests.Unit/Fakes/Record
 wall-clock 2 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs
 create-timer 1 tests/Headless.Settings.Tests.Unit/Fakes/TimerCountingTimeProvider.cs
 create-timer 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotHostedServiceTests.cs
-wall-clock 2 tests/Headless.Sql.Sqlite.Tests.Integration/SqliteDialectTests.cs
-wall-clock 2 tests/Headless.Sql.Tests.Harness/SqlDialectConformanceTests.cs
+wall-clock 1 tests/Headless.Sql.Sqlite.Tests.Integration/SqliteDialectTests.cs

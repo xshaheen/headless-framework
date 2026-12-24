@@ -13,6 +13,8 @@ public sealed class PostgreSqlDialectConformanceTests(NpgsqlTestFixture fixture)
 
     protected override string ConnectionString => fixture.ConnectionString;
 
+    protected override string EngineClockSql => "SELECT clock_timestamp()";
+
     protected override string CreateTableSql(string schema, string table)
     {
         return $"""
