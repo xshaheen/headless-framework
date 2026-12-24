@@ -106,6 +106,7 @@ Cancellation of the run's own token and `TerminateExecutionException` never reac
   - Lease loss leaves the row non-terminal for reclaim and does not call `OnExhausted`.
   - Host shutdown settles the run by its node-death policy without charging the budget ([graceful stop](#graceful-stop)).
 - **An `OperationCanceledException` while the token is live**, such as an `HttpClient` timeout or the handler's own `CancelAfter`, is an ordinary failure. Fail rules see it, and the budget retries it. Declare `FailOn<OperationCanceledException>()` to end it at once. The rule also matches `TaskCanceledException`.
+- **An execution timeout** cancels the handler's token and raises `JobTimeoutException` (which derives from `TimeoutException`, fingerprint `JobFailureFingerprints.ExecutionTimedOut`). Unlike run-level cancellation, fail rules see it and the retry budget applies; declare `FailOn<JobTimeoutException>()` to end a timed-out job `Failed` without retrying ([execution.md](execution.md#execution-timeouts)).
 - Never serialize fail-rule predicates or callback delegates into job arguments.
 
 Handle an expected failure inside the job when it should complete instead of retry:

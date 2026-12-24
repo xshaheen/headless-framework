@@ -84,6 +84,55 @@ Every claimed time job and cron occurrence holds a lease: a holder, an expiry, a
 - **Membership loss cancels at once.** When the node loses coordination membership outside a host stop, every job running on it has its token cancelled immediately, without waiting for the next renewal.
 - **Start check.** Before user code starts, the job checks that the node's live identity is the one that claimed the row. With no live identity the node starts nothing and hands the row back to `Idle` with `RetryCount` unchanged.
 - **Stalled runs.** A job stuck `InProgress` whose lease lapses is reclaimed by its `OnNodeDeath` policy within about one `LeaseDuration`, whether or not its node died. On the durable store, add the takeover bound of the [maintenance sweeps](#maintenance-sweeps) when the host that holds the stall sweep hangs.
+
+## Execution timeouts
+
+Lease renewal proves the worker process is alive, not that a handler is making progress. Set a per-job execution timeout to end a hung attempt even while the host keeps renewing leases. Execution timeouts are off by default, so jobs without one run with no attempt limit and incur no extra store round trip.
+
+```csharp
+using Headless.Jobs;
+using Headless.Reliability;
+
+public sealed class TimeoutFailFastPolicy : FailurePolicy
+{
+    protected override void Configure(FailurePolicyBuilder policy) =>
+        policy.Delayed(3, TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(2)).FailOn<JobTimeoutException>();
+}
+
+[Job("reports.export", TimeoutSeconds = 60, FailurePolicy = typeof(TimeoutFailFastPolicy))]
+public sealed class ExportReportJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+// Opt one job out of a host default on its attribute with TimeoutSeconds = 0.
+[Job("reports.annual-backfill", TimeoutSeconds = 0)]
+public sealed class AnnualBackfillJob : IJob
+{
+    public ValueTask ExecuteAsync(JobContext context, CancellationToken cancellationToken) => ValueTask.CompletedTask;
+}
+
+// Host default, per-job tuning, and explicit opt-out:
+builder.Services.AddHeadlessJobs(options =>
+{
+    options.DefaultTimeout(TimeSpan.FromMinutes(5));
+    options.Tune("reports.export", job => job.Timeout(TimeSpan.FromSeconds(90)));
+    options.Tune("reports.annual-backfill", job => job.NoTimeout());
+});
+```
+
+Configuration overrides tuning without a redeploy under `Headless:Jobs:Jobs:{identity}:Timeout` (a positive invariant `TimeSpan` up to 30 days, such as `"00:02:00"`, or `"None"` to disable).
+
+- **Resolution order.** `Headless:Jobs:Jobs:{identity}:Timeout` wins over `Tune(...).Timeout(...)` / `NoTimeout()`, which wins over `[Job(TimeoutSeconds = ...)]`, which wins over `options.DefaultTimeout(...)`. Leaving all four unset runs with no timeout. An invalid value (`< 0` or `> 2_592_000` seconds on `[Job]`, non-positive or `> 30` days in code or configuration) fails build or startup.
+- **Per-attempt scope.** The timer starts on the executing host's monotonic clock once the attempt opens and stops when the attempt settles. Queue wait, retry delays, and earlier attempts do not count. Each retry starts with a full new timeout. Applies to time jobs, cron occurrences, and workflow steps that run a handler.
+- **When the timeout passes.** The executor cancels the handler's `CancellationToken`, invalidates its `JobContext`, stops waiting without blocking on an uncooperative handler, stops renewing the attempt's lease on settlement, and records a failure carrying `JobTimeoutException` with fingerprint `JobFailureFingerprints.ExecutionTimedOut` (`v1:execution-timed-out`). The job's failure policy then decides between retrying and ending `Failed`; declare `FailOn<JobTimeoutException>()` to fail immediately without retries.
+- **Cooperative handlers and races.** A cooperative handler that throws `OperationCanceledException` after the execution timeout cancelled its token counts as `JobTimeoutException`, not cancellation. Host shutdown, durable cancellation, lease loss, membership loss, and workflow deadlines settle under their own cause when they arrive first; if a step's execution timeout and its workflow deadline pass together, the store clock decides and the workflow deadline wins if it passed first.
+- **Compensation undo jobs.** Store-clock `JobCompensationOptions.AttemptTimeout` stays the authoritative ceiling for undo jobs. A job execution timeout strictly shorter than `AttemptTimeout` tightens the undo locally; an equal or longer one has no effect and never lengthens `AttemptTimeout`.
+- **Late writes from an abandoned handler.** Once an attempt times out, any late return, exception, `SetResult`, `Decide`, `Fail`, `ReportProgress`, `SaveCheckpointAsync`, or `RegisterCompensationAsync` from the abandoned handler is refused and changes nothing. Standalone time job retries after abandonment defer through the store so the next attempt runs under a new `ClaimGeneration`. Late faults are observed and logged so they never raise unobserved task exceptions.
+- **What the timeout does not do.** .NET cannot safely kill a running thread. A handler that ignores its `CancellationToken` keeps running on the thread pool (or its thread if synchronous/blocking) and keeps its DI scope and scoped services (such as a `DbContext` or unit of work) alive until the handler finishes or the process exits; the executor never disposes a scope the handler may still use. Any call the handler already made to an external service or database may still take effect.
+- **Concurrency slots and overlap.** `MaxConcurrency`, `ClusterMaxConcurrency`, and the scheduler worker are released once the attempt settles, and `OnOverlap = Skip` stops skipping once the timed-out occurrence finishes, so one wedged handler cannot permanently starve retries or later runs. While abandoned handlers remain alive in process, actual in-process work can temporarily exceed those limits.
+
+**Verify:** the `jobs` section of `describe` lists `timeoutSeconds` for jobs with a timeout. When a run times out, the Jobs dashboard shows `JobTimeoutException` and `v1:execution-timed-out` on the run and its attempt history, and `headless.jobs.execution.outcomes` records `headless.jobs.outcome = failed` with `error.type = Headless.Jobs.JobTimeoutException`.
 - **Claimed but waiting.** A claimed row waits `Queued` for a worker. Keep `LeaseDuration` at least `FallbackIntervalChecker` to give a waiting worker time to admit it. A claim with an expired lease cannot start. When this node reclaims a row already parked behind an ordinary function gate, the fresh claim takes the row's place in that queue.
 - **Database clock.** On the EF store, leases are judged and stamped with the database clock, so cross-node clock skew cannot reclaim a healthy job. The in-memory store uses the registered `TimeProvider`, so in EF tests a fake application clock does not control lease deadlines.
 - **Lease writes bypass EF interceptors.** Claims, renewals, settles, and progress run as raw SQL on the context's connection, so application EF interceptors do not see them.

@@ -510,7 +510,8 @@ internal sealed record JobsFunctionView(
     int Running,
     int Waiting,
     DateTimeOffset? LastExecutedAt,
-    IReadOnlyList<Guid> CronJobs
+    IReadOnlyList<Guid> CronJobs,
+    long? TimeoutMilliseconds = null
 );
 
 internal sealed record JobsFunctionList(IReadOnlyList<JobsFunctionView> Items);

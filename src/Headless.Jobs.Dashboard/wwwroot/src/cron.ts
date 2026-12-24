@@ -52,6 +52,7 @@ export interface JobFunction {
   contractVersion: string
   priority: string
   maxConcurrency: number
+  timeoutMilliseconds?: number
   requestType?: string
   cronExpression?: string
   /** The live nodes whose run filter claims it. */
