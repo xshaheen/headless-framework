@@ -89,6 +89,122 @@ public sealed class InMemoryWorkflowRetryConformanceTests : TestBase
             }
         );
 
+    [Fact]
+    public Task retry_in_memory_publishes_parents_before_children_and_blocks_sweep_race() =>
+        _RunStoppedAsync(
+            async (services, ct) =>
+            {
+                var store = _Store(services);
+                var now = new DateTimeOffset(
+                    DateTime.SpecifyKind(
+                        (await store.GetNextWorkflowDeadlineAsync(ct)).StoreUtcNow!.Value,
+                        DateTimeKind.Utc
+                    )
+                );
+
+                // Explicitly pick childId < parentId so ascending-Id publication would publish child before parent.
+                var childId = Guid.Parse("00000000-0000-0000-0000-000000000001");
+                var parentId = Guid.Parse("00000000-0000-0000-0000-000000000002");
+                var completionId = Guid.Parse("00000000-0000-0000-0000-000000000003");
+                childId.CompareTo(parentId).Should().BeNegative();
+
+                var child = new TimeJobEntity
+                {
+                    Id = childId,
+                    ParentId = parentId,
+                    WorkflowId = parentId,
+                    Function = WorkflowRetryTestModule.StepFunction,
+                    RunCondition = RunCondition.OnSuccess,
+                    ExecutionTime = now.UtcDateTime.AddHours(2),
+                    AuthoredExecutionTime = now.UtcDateTime.AddHours(2),
+                    Status = JobStatus.Skipped,
+                    SkippedReason = ChainRunConditionRules.RunConditionMismatchReason,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                    ExecutedAt = now,
+                };
+                var parent = new TimeJobEntity
+                {
+                    Id = parentId,
+                    WorkflowId = parentId,
+                    Function = WorkflowRetryTestModule.StepFunction,
+                    ExecutionTime = now.UtcDateTime,
+                    AuthoredExecutionTime = now.UtcDateTime,
+                    Status = JobStatus.Failed,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                    ExecutedAt = now,
+                    Children = [child],
+                };
+                var completion = new TimeJobEntity
+                {
+                    Id = completionId,
+                    WorkflowId = parentId,
+                    Function = JobContract.WorkflowCompletionFunction,
+                    ExecutionTime = now.UtcDateTime,
+                    Status = JobStatus.Succeeded,
+                    OnNodeDeath = NodeDeathPolicy.Retry,
+                    CreatedAt = now,
+                    UpdatedAt = now,
+                    ExecutedAt = now,
+                };
+                var instance = new JobWorkflowInstanceEntity
+                {
+                    Id = parentId,
+                    Name = "inmem-sweep-race",
+                    RootFunction = WorkflowRetryTestModule.StepFunction,
+                    Status = JobWorkflowStatus.Failed,
+                    EndReason = JobWorkflowEndReason.Failure,
+                    Revision = 2,
+                    CreatedAt = now,
+                    CompletedAt = now,
+                    ChangedAt = now.UtcDateTime,
+                };
+
+                await store.AddWorkflowAsync(instance, parent, completion, [], null, null, ct);
+
+                var publishOrder = new List<Guid>();
+                Task<int>? concurrentSweep = null;
+                store.OnRetryWorkflowAfterRowPublish = id =>
+                {
+                    publishOrder.Add(id);
+                    if (publishOrder.Count == 1)
+                    {
+                        // Fire a concurrent sweep from another thread right after the first row is published.
+                        concurrentSweep = Task.Run(() => store.SkipStrandedTimedChildrenAsync(ct), ct);
+                    }
+                };
+
+                try
+                {
+                    var rev = (await store.GetWorkflowAsync(parentId, ct))!.Revision;
+                    var res = await store.RetryWorkflowAsync(
+                        parentId,
+                        new JobWorkflowRepair
+                        {
+                            ExpectedRevision = rev,
+                            Actor = "ops",
+                            Reason = "sweep-race-test",
+                        },
+                        null,
+                        false,
+                        ct
+                    );
+                    res.Accepted.Should().BeTrue();
+                }
+                finally
+                {
+                    store.OnRetryWorkflowAfterRowPublish = null;
+                }
+
+                concurrentSweep.Should().NotBeNull();
+                (await concurrentSweep!).Should().Be(0, "a sweep racing retry must never skip a reset child");
+                publishOrder.IndexOf(parentId).Should().BeLessThan(publishOrder.IndexOf(childId));
+                (await store.GetTimeJobByIdAsync(parentId, ct))!.Status.Should().Be(JobStatus.Idle);
+                (await store.GetTimeJobByIdAsync(childId, ct))!.Status.Should().Be(JobStatus.Idle);
+            }
+        );
+
     private static JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity> _Store(IServiceProvider services) =>
         (JobsInMemoryPersistenceProvider<TimeJobEntity, CronJobEntity>)
             services.GetRequiredService<IJobPersistenceProvider<TimeJobEntity, CronJobEntity>>();

@@ -1355,9 +1355,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
     }
 
-    // Test seam: invoked inside RetryWorkflowAsync after staging every mutated row/instance and before publishing any
-    // change to the live dictionaries, so tests can prove a mid-reset fault leaves the store completely untouched.
+    // Test seams: invoked inside RetryWorkflowAsync (while holding _keyedOperations) right before any mutation is
+    // published or after a staged row is published, allowing deterministic atomicity and sweep-race tests.
     internal Action? OnRetryWorkflowBeforePublish { get; set; }
+
+    internal Action<Guid>? OnRetryWorkflowAfterRowPublish { get; set; }
 
     public Task<WorkflowRepairResult> RetryWorkflowAsync(
         Guid workflowId,
@@ -1460,6 +1462,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 $"Reset {plan.SelectedIds.Count} step(s) from {plan.FrontierRootIds.Count} frontier root(s)."
             );
 
+            // Publish parents before children and only index reconcile candidates after every staged row is live so
+            // no reader can ever observe a reset child beside an old terminal parent.
+            stagedJobs.Sort(
+                (a, b) =>
+                {
+                    var depthA = _DepthInWorkflow(a, forwardById);
+                    var depthB = _DepthInWorkflow(b, forwardById);
+                    var cmp = depthA.CompareTo(depthB);
+                    return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+                }
+            );
+
             // Stage complete: allow fault injection before touching any shared dictionary or index.
             OnRetryWorkflowBeforePublish?.Invoke();
 
@@ -1473,7 +1487,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 var staged = stagedJobs[i];
                 staged.ChangedAt = _NextChangeMarker();
                 _timeJobs[staged.Id] = staged;
-                _SyncReconcileCandidate(staged);
+                OnRetryWorkflowAfterRowPublish?.Invoke(staged.Id);
+            }
+
+            for (var i = 0; i < stagedJobs.Count; i++)
+            {
+                _SyncReconcileCandidate(stagedJobs[i]);
             }
 
             _RecordWorkflowEventLocked(
@@ -1604,6 +1623,24 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return JobWorkflowOutcomeEvaluator.PlanRetry(retryMembers, signalStates);
+    }
+
+    private static int _DepthInWorkflow(TTimeJob row, Dictionary<Guid, TTimeJob> forwardById)
+    {
+        if (JobContract.IsWorkflowCompletionFunction(row.Function))
+        {
+            return int.MaxValue;
+        }
+
+        var depth = 0;
+        var current = row;
+        while (current.ParentId is { } parentId && forwardById.TryGetValue(parentId, out var parent) && depth < 1024)
+        {
+            depth++;
+            current = parent;
+        }
+
+        return depth;
     }
 
     private static void _ClearRuntimeFieldsForWorkflowRetry(

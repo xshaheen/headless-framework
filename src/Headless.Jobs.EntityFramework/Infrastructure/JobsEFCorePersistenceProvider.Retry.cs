@@ -70,8 +70,9 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return WorkflowRepairResult.Refused;
                     }
 
-                    var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
-                    if (instance.DeadlineAt is { } deadlineAt && now >= deadlineAt)
+                    // Fast refusal before taking member/detail locks if the deadline has already passed.
+                    var preLockNow = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                    if (instance.DeadlineAt is { } preLockDeadlineAt && preLockNow >= preLockDeadlineAt)
                     {
                         return WorkflowRepairResult.Refused;
                     }
@@ -89,45 +90,22 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                         return WorkflowRepairResult.Refused;
                     }
 
-                    var byId = new Dictionary<Guid, LockedRetryMember>(lockedMembers.Count);
-                    var retryMembers = new List<WorkflowRetryMember>(lockedMembers.Count);
                     var hasWaits = false;
-
                     for (var i = 0; i < lockedMembers.Count; i++)
                     {
                         var member = lockedMembers[i];
-                        if (member.CompensationForStepId is not null)
+                        if (
+                            member.CompensationForStepId is not null
+                            || !ChainRunConditionRules.IsTerminal(member.Status)
+                        )
                         {
                             return WorkflowRepairResult.Refused;
                         }
 
-                        var leaseLive = member.LeaseState == RowLeaseState.Active && member.LeaseExpiresAt > now;
-                        if (!ChainRunConditionRules.IsTerminal(member.Status) || leaseLive)
-                        {
-                            return WorkflowRepairResult.Refused;
-                        }
-
-                        byId[member.Id] = member;
                         if (JobContract.IsWorkflowWaitFunction(member.Function))
                         {
                             hasWaits = true;
                         }
-
-                        retryMembers.Add(
-                            new WorkflowRetryMember
-                            {
-                                Id = member.Id,
-                                ParentId = member.ParentId,
-                                RunCondition = member.RunCondition,
-                                JoinId = member.JoinId,
-                                JoinPolicy = member.JoinPolicy,
-                                Status = member.Status,
-                                SkippedReason = member.SkippedReason,
-                                FailureFingerprint = member.FailureFingerprint,
-                                Function = member.Function,
-                                WaitArmedAt = member.WaitArmedAt,
-                            }
-                        );
                     }
 
                     // Level 3: lock completion row(s) after non-completion members.
@@ -140,10 +118,7 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
 
                     for (var i = 0; i < completionRows.Count; i++)
                     {
-                        var completion = completionRows[i];
-                        var leaseLive =
-                            completion.LeaseState == RowLeaseState.Active && completion.LeaseExpiresAt > now;
-                        if (!ChainRunConditionRules.IsTerminal(completion.Status) || leaseLive)
+                        if (!ChainRunConditionRules.IsTerminal(completionRows[i].Status))
                         {
                             return WorkflowRepairResult.Refused;
                         }
@@ -170,6 +145,53 @@ internal sealed partial class JobsEfCorePersistenceProvider<TDbContext, TTimeJob
                     {
                         signalStates = await _LockWorkflowSignalKeyStatesForRetryAsync(dbContext, workflowId, ct)
                             .ConfigureAwait(false);
+                    }
+
+                    // Authoritative post-lock store clock read: re-check the deadline after all lock waits so a
+                    // deadline that elapsed while waiting on row locks refuses cleanly instead of reopening.
+                    var now = await GetStoreUtcNowAsync(dbContext, ct).ConfigureAwait(false);
+                    if (instance.DeadlineAt is { } deadlineAt && now >= deadlineAt)
+                    {
+                        return WorkflowRepairResult.Refused;
+                    }
+
+                    var byId = new Dictionary<Guid, LockedRetryMember>(lockedMembers.Count);
+                    var retryMembers = new List<WorkflowRetryMember>(lockedMembers.Count);
+
+                    for (var i = 0; i < lockedMembers.Count; i++)
+                    {
+                        var member = lockedMembers[i];
+                        var leaseLive = member.LeaseState == RowLeaseState.Active && member.LeaseExpiresAt > now;
+                        if (leaseLive)
+                        {
+                            return WorkflowRepairResult.Refused;
+                        }
+
+                        byId[member.Id] = member;
+                        retryMembers.Add(
+                            new WorkflowRetryMember
+                            {
+                                Id = member.Id,
+                                ParentId = member.ParentId,
+                                RunCondition = member.RunCondition,
+                                JoinId = member.JoinId,
+                                JoinPolicy = member.JoinPolicy,
+                                Status = member.Status,
+                                SkippedReason = member.SkippedReason,
+                                FailureFingerprint = member.FailureFingerprint,
+                                Function = member.Function,
+                                WaitArmedAt = member.WaitArmedAt,
+                            }
+                        );
+                    }
+
+                    for (var i = 0; i < completionRows.Count; i++)
+                    {
+                        var completion = completionRows[i];
+                        if (completion.LeaseState == RowLeaseState.Active && completion.LeaseExpiresAt > now)
+                        {
+                            return WorkflowRepairResult.Refused;
+                        }
                     }
 
                     // Compute the causal frontier and validate every refusal rule strictly against the locked rows.
