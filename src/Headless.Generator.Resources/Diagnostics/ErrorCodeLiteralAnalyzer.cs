@@ -14,7 +14,7 @@ namespace Headless.Generator.Resources.Diagnostics;
 /// Companion Roslyn analyzer shipped with <c>Headless.Generator.Resources</c>:
 /// <list type="bullet">
 /// <item><c>HRESX100</c>: flags raw string literals passed as error codes to <c>ErrorDescriptor</c>,
-/// <c>ConflictError</c>, <c>ApiResult.Conflict/Forbidden/Unauthorized</c>, and <c>ApiResultError.Custom</c>.</item>
+/// <c>ConflictError</c>, and the factories of <c>Error</c> such as <c>Error.Conflict</c>.</item>
 /// <item><c>HRESX010</c>: flags duplicate wire codes shared between generated catalogs and hand-written
 /// <c>*ErrorCodes</c> classes in the same compilation.</item>
 /// </list>
@@ -22,17 +22,6 @@ namespace Headless.Generator.Resources.Diagnostics;
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
 {
-    private static readonly HashSet<string> _ApiResultCodeMethods =
-    [
-        with(StringComparer.Ordinal),
-        "Conflict",
-        "Forbidden",
-        "Unauthorized",
-        "PreconditionFailed",
-        "TooManyRequests",
-        "ServiceUnavailable",
-    ];
-
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [DiagnosticDescriptors.RawErrorCodeLiteral, DiagnosticDescriptors.DuplicateWireCode];
 
@@ -46,17 +35,9 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
             var compilation = startContext.Compilation;
             var errorDescriptorType = compilation.GetTypeByMetadataName("Headless.Primitives.ErrorDescriptor");
             var conflictErrorType = compilation.GetTypeByMetadataName("Headless.Primitives.ConflictError");
-            var apiResultType = compilation.GetTypeByMetadataName("Headless.Primitives.ApiResult");
-            var apiResultGenericType = compilation.GetTypeByMetadataName("Headless.Primitives.ApiResult`1");
-            var apiResultErrorType = compilation.GetTypeByMetadataName("Headless.Primitives.ApiResultError");
+            var errorType = compilation.GetTypeByMetadataName("Headless.Primitives.Error");
 
-            if (
-                errorDescriptorType is not null
-                || conflictErrorType is not null
-                || apiResultType is not null
-                || apiResultGenericType is not null
-                || apiResultErrorType is not null
-            )
+            if (errorDescriptorType is not null || conflictErrorType is not null || errorType is not null)
             {
                 startContext.RegisterOperationAction(
                     opContext => _AnalyzeObjectCreation(opContext, errorDescriptorType, conflictErrorType),
@@ -64,7 +45,7 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
                 );
 
                 startContext.RegisterOperationAction(
-                    opContext => _AnalyzeInvocation(opContext, apiResultType, apiResultGenericType, apiResultErrorType),
+                    opContext => _AnalyzeInvocation(opContext, errorType),
                     OperationKind.Invocation
                 );
             }
@@ -97,32 +78,15 @@ public sealed class ErrorCodeLiteralAnalyzer : DiagnosticAnalyzer
         _CheckCodeArgument(context, creation.Arguments);
     }
 
-    private static void _AnalyzeInvocation(
-        OperationAnalysisContext context,
-        INamedTypeSymbol? apiResultType,
-        INamedTypeSymbol? apiResultGenericType,
-        INamedTypeSymbol? apiResultErrorType
-    )
+    private static void _AnalyzeInvocation(OperationAnalysisContext context, INamedTypeSymbol? errorType)
     {
         var invocation = (IInvocationOperation)context.Operation;
-        var method = invocation.TargetMethod;
-        var containingType = method.ContainingType;
-        if (containingType is null)
-        {
-            return;
-        }
 
-        var isApiResultMethod =
-            (
-                SymbolEqualityComparer.Default.Equals(containingType, apiResultType)
-                || SymbolEqualityComparer.Default.Equals(containingType.OriginalDefinition, apiResultGenericType)
-            ) && _ApiResultCodeMethods.Contains(method.Name);
-
-        var isCustomErrorMethod =
-            SymbolEqualityComparer.Default.Equals(containingType, apiResultErrorType)
-            && string.Equals(method.Name, "Custom", StringComparison.Ordinal);
-
-        if (!isApiResultMethod && !isCustomErrorMethod)
+        // Only the factories that take a code have a parameter named "code", so no list of method names is needed.
+        if (
+            errorType is null
+            || !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.ContainingType, errorType)
+        )
         {
             return;
         }

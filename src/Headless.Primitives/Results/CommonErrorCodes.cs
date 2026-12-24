@@ -2,18 +2,18 @@
 
 using Headless.Primitives;
 
-[assembly: ResourceCatalog(typeof(ApiResultErrorCodesCatalog))]
+[assembly: ResourceCatalog(typeof(CommonErrorCodesCatalog))]
 
 namespace Headless.Primitives;
 
-/// <summary>Stable general error codes emitted by the built-in <see cref="ApiResultError"/> types.</summary>
+/// <summary>Stable general error codes emitted by the built-in <see cref="Error"/> types.</summary>
 /// <remarks>
 /// Each failure status has its own default code, so a client can tell an unauthorized, a forbidden, and a conflict
 /// error apart by <c>code</c> alone: <see cref="Unauthorized"/> (401), <see cref="Forbidden"/> (403), and
 /// <see cref="Conflict"/> (409).
 /// </remarks>
 [PublicAPI]
-public static class ApiResultErrorCodes
+public static class CommonErrorCodes
 {
     /// <summary>
     /// The request lacks valid authentication credentials: the default code of an unauthorized (401) error created
@@ -48,68 +48,68 @@ public static class ApiResultErrorCodes
     public const string ServiceUnavailable = "g:service_unavailable";
 }
 
-internal sealed class ApiResultErrorCodesCatalog : IResourceCatalog
+internal sealed class CommonErrorCodesCatalog : IResourceCatalog
 {
     private const string _Package = "Headless.Primitives";
-    private const string _TypeName = "Headless.Primitives.ApiResultErrorCodes";
-    private const string _Group = nameof(ApiResultErrorCodes);
+    private const string _TypeName = "Headless.Primitives.CommonErrorCodes";
+    private const string _Group = nameof(CommonErrorCodes);
 
     public IReadOnlyList<ResourceCatalogEntry> Entries { get; } =
     [
         new(
-            ApiResultErrorCodes.Unauthorized,
+            CommonErrorCodes.Unauthorized,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.Unauthorized),
+            nameof(CommonErrorCodes.Unauthorized),
             _Group
         ),
         new(
-            ApiResultErrorCodes.Forbidden,
+            CommonErrorCodes.Forbidden,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.Forbidden),
+            nameof(CommonErrorCodes.Forbidden),
             _Group
         ),
         new(
-            ApiResultErrorCodes.Conflict,
+            CommonErrorCodes.Conflict,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.Conflict),
+            nameof(CommonErrorCodes.Conflict),
             _Group
         ),
         new(
-            ApiResultErrorCodes.PreconditionFailed,
+            CommonErrorCodes.PreconditionFailed,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.PreconditionFailed),
+            nameof(CommonErrorCodes.PreconditionFailed),
             _Group
         ),
         new(
-            ApiResultErrorCodes.ValidationFailed,
+            CommonErrorCodes.ValidationFailed,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.ValidationFailed),
+            nameof(CommonErrorCodes.ValidationFailed),
             _Group
         ),
         new(
-            ApiResultErrorCodes.RateLimitExceeded,
+            CommonErrorCodes.RateLimitExceeded,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.RateLimitExceeded),
+            nameof(CommonErrorCodes.RateLimitExceeded),
             _Group
         ),
         new(
-            ApiResultErrorCodes.ServiceUnavailable,
+            CommonErrorCodes.ServiceUnavailable,
             ResourceCatalogKind.Error,
             _Package,
             _TypeName,
-            nameof(ApiResultErrorCodes.ServiceUnavailable),
+            nameof(CommonErrorCodes.ServiceUnavailable),
             _Group
         ),
     ];

@@ -11,11 +11,11 @@ namespace Headless.OpenApi;
 
 /// <summary>
 /// Adds the 404, 409, and 422 problem responses to every operation, the statuses the exception handler and the
-/// <c>ApiResult</c> conversion write for not-found, conflict, and validation failures.
+/// <c>Result&lt;T&gt;</c> conversion write for not-found, conflict, and validation failures.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Any handler or service can raise these, whether the endpoint returns <c>ApiResult</c> or a plain value and throws,
+/// Any handler or service can raise these, whether the endpoint returns <c>Result&lt;T&gt;</c> or a plain value and throws,
 /// so endpoint metadata cannot tell which operations return them. Listing them everywhere over-states a few
 /// operations rather than hiding a failure a client must handle. The responses start without content;
 /// <see cref="ProblemDetailsTransformer"/> then describes their typed problem bodies. An operation that already

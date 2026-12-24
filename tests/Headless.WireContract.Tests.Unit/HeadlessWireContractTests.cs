@@ -48,15 +48,13 @@ public sealed partial class HeadlessWireContractTests : TestBase
     [Fact]
     public void should_read_a_repeated_assembly_once()
     {
-        var once = HeadlessWireContract.FindErrorCodeClasses([
-            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
-        ]);
+        var once = HeadlessWireContract.FindErrorCodeClasses([typeof(Headless.Primitives.CommonErrorCodes).Assembly]);
         var twice = HeadlessWireContract.FindErrorCodeClasses([
-            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
-            typeof(Headless.Primitives.ApiResultErrorCodes).Assembly,
+            typeof(Headless.Primitives.CommonErrorCodes).Assembly,
+            typeof(Headless.Primitives.CommonErrorCodes).Assembly,
         ]);
 
-        once.Should().Contain(typeof(Headless.Primitives.ApiResultErrorCodes));
+        once.Should().Contain(typeof(Headless.Primitives.CommonErrorCodes));
         twice.Should().Equal(once);
     }
 
@@ -131,7 +129,7 @@ public sealed partial class HeadlessWireContractTests : TestBase
     }
 
     [Theory]
-    [InlineData(typeof(Headless.Primitives.ApiResultErrorCodes))]
+    [InlineData(typeof(Headless.Primitives.CommonErrorCodes))]
     [InlineData(typeof(Headless.FluentValidation.FluentValidatorErrorCodes))]
     public void should_register_framework_error_code_classes_as_resource_catalogs(Type errorCodesType)
     {

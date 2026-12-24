@@ -57,4 +57,20 @@ public class TooManyRequestsException : Exception
 
     /// <summary>The descriptor naming the exhausted budget, when the thrower supplied one.</summary>
     public ErrorDescriptor? Error { get; }
+
+    /// <summary>The permits allowed in each window, written to the response's <c>limit</c> when set.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is supplied and not positive.</exception>
+    public int? Limit
+    {
+        get;
+        init => field = Argument.IsPositive(value);
+    }
+
+    /// <summary>The window length in whole seconds, written to the response's <c>windowSeconds</c> when set.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The value is supplied and not positive.</exception>
+    public int? WindowSeconds
+    {
+        get;
+        init => field = Argument.IsPositive(value);
+    }
 }

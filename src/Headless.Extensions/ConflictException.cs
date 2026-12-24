@@ -19,7 +19,7 @@ namespace Headless;
 public class ConflictException : Exception
 {
     /// <summary>The error code applied to conflict errors created without an explicit code: <c>g:conflict</c>.</summary>
-    public const string DefaultErrorCode = ApiResultErrorCodes.Conflict;
+    public const string DefaultErrorCode = CommonErrorCodes.Conflict;
 
     /// <summary>Initializes a conflict exception from a single <see cref="ErrorDescriptor"/>.</summary>
     /// <param name="error">The descriptor of the conflicting condition.</param>

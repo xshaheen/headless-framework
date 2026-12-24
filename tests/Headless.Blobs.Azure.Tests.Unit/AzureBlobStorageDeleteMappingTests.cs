@@ -10,44 +10,44 @@ namespace Tests;
 /// Pins the <c>AzureBlobStorage.MapDeleteResponse</c> contract deterministically. The live Azurite integration path
 /// cannot exercise the 404 branch — Azurite reports an already-absent blob as success, not 404 — so the two
 /// <c>bulk_delete_reports_*</c> conformance tests are skipped there. This unit test drives the mapping directly with a
-/// fake batch sub-response so the 404 → <c>Ok(false)</c> and error → <c>Fail</c> branches stay covered.
+/// fake batch sub-response so the 404 → not found and error → failure branches stay covered.
 /// </summary>
 public sealed class AzureBlobStorageDeleteMappingTests
 {
     [Theory]
     [InlineData(200)] // deleted
     [InlineData(202)] // Azure batch delete accepts with 202
-    public void maps_a_successful_subresponse_to_ok_true(int status)
+    public void maps_a_successful_subresponse_to_deleted(int status)
     {
         using var response = new FakeResponse(status);
-        var result = AzureBlobStorage.MapDeleteResponse(response);
+        var (deleted, failure) = AzureBlobStorage.MapDeleteResponse(response);
 
-        result.IsSuccess.Should().BeTrue();
-        result.Value.Should().BeTrue("a non-error sub-response means the blob was deleted");
+        failure.Should().BeNull();
+        deleted.Should().BeTrue("a non-error sub-response means the blob was deleted");
     }
 
     [Fact]
-    public void maps_a_404_subresponse_to_ok_false_not_found()
+    public void maps_a_404_subresponse_to_not_found()
     {
         using var response = new FakeResponse(404);
-        var result = AzureBlobStorage.MapDeleteResponse(response);
+        var (deleted, failure) = AzureBlobStorage.MapDeleteResponse(response);
 
-        result.IsSuccess.Should().BeTrue("a 404 is a benign 'already gone', not a failure");
-        result.Value.Should().BeFalse("404 means the blob did not exist -> not found");
+        failure.Should().BeNull("a 404 is a benign 'already gone', not a failure");
+        deleted.Should().BeFalse("404 means the blob did not exist -> not found");
     }
 
     [Theory]
     [InlineData(403)] // forbidden
     [InlineData(429)] // throttled
     [InlineData(500)] // server error
-    public void maps_a_non_404_error_subresponse_to_fail(int status)
+    public void maps_a_non_404_error_subresponse_to_a_failure(int status)
     {
         using var response = new FakeResponse(status);
-        var result = AzureBlobStorage.MapDeleteResponse(response);
+        var (deleted, failure) = AzureBlobStorage.MapDeleteResponse(response);
 
-        result.IsFailure.Should().BeTrue("a non-404 error must surface the real cause, not a misleading 'not found'");
-        result.Error.Should().BeOfType<RequestFailedException>();
-        ((RequestFailedException)result.Error).Status.Should().Be(status);
+        deleted.Should().BeFalse();
+        failure.Should().NotBeNull("a non-404 error must surface the real cause, not a misleading 'not found'");
+        failure.Status.Should().Be(status);
     }
 
     // Minimal hand-rolled Azure.Response so the mapping can be driven off a chosen status without a live backend.

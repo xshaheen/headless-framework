@@ -21,8 +21,11 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 ## Agent Rules
 
-- Return `ApiResult` or `ApiResult<T>` from service methods for expected failures (not found, conflict, validation) instead of throwing. Use `Result<TValue, TError>` when you need your own error type. Throw only for programmer errors and truly exceptional conditions.
-- Create results through `Ok`, `Fail`, a typed factory such as `NotFound`, or the implicit conversion from `T` or `ApiResultError`. Never use a `default` `ApiResult` or `ApiResult<T>`: it is neither success nor failure, its try-accessors return `false`, and direct access or branch operations throw.
+- Return `Result<T>` from service methods for expected failures (not found, conflict, validation) instead of throwing, and `Result<Success>` when there is no value to return. Throw only for programmer errors and truly exceptional conditions.
+- Return the value or the error itself: `return user;`, `return Error.NotFound("User", id);`, or `return Result.Success;`. `Result<T>` is a C# union of `T` and `Error`, so either converts. Never use a `default` `Result<T>`: it is neither outcome, and reading it throws `InvalidOperationException`.
+- Read a result with `TryGetValue(out var value, out var error)`, a `switch` over the value and the error kinds, or `Match`. There is no `.Value` or `.Error` property. In a job, message consumer, or hosted service, whose retry policy acts on exceptions, call `GetValueOrThrow()`.
+- Derive your own errors from `CustomError`. `Error` is `closed`, so no other base compiles, and a `switch` that handles every framework kind plus `CustomError` needs no default arm.
+- Never serialize a `Result<T>` or put one in a cache, message, or response body: `System.Text.Json` throws `NotSupportedException`. Serialize the value, or convert the result to an HTTP response.
 - Scale `Money` only by a `decimal`: `price * 1.15m`. `*` and `/` never take another `Money`. `+` and `-` take a `Money` and throw `InvalidOperationException` when the currency codes differ.
 - Use `Money` when an amount travels with its currency code. `MoneyAmount` is a `decimal` primitive with no currency code; `GetRounded()` rounds it to 2 decimal places with banker's rounding (`MidpointRounding.ToEven`).
 - Treat a `null` bound of `Range<T>` as infinity: a `null` `From` is unbounded below and a `null` `To` is unbounded above. Never use `null` as a concrete point value.
@@ -44,19 +47,23 @@ To define your own strongly-typed primitive, use the source generator in `Headle
 
 ### Result pattern vs. exceptions
 
-`ApiResult` and `ApiResult<T>` carry either a value or an `ApiResultError`. `Result<TValue, TError>` and `Result<TError>` are the same idea with your own error type. `ApiResultError` is an abstract `record` with nine built-in subtypes: `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `PreconditionFailedError`, `ValidationError`, `TooManyRequestsError`, `ServiceUnavailableError`, and `AggregateError`. Each exposes a machine-readable `Code` and a human `Message`, and applications can derive their own subtypes and map them to HTTP statuses through `AddHeadlessProblemDetails(problems => problems.MapError<TError>(status))`.
+`Result<T>` holds either a value or an `Error`. `Error` is a closed `record` with eight framework kinds, `NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `PreconditionFailedError`, `ValidationError`, `TooManyRequestsError`, and `ServiceUnavailableError`, and one open kind, `CustomError`, that applications derive from. Each exposes a machine-readable `Code` and a human `Message`. Map your own kind to an HTTP status with `AddHeadlessProblemDetails(problems => problems.MapError<TError>(status))`; an unmapped one answers 409.
 
-The factories carry the same data as the exception path:
+A result never carries an HTTP success status. The endpoint picks 200, 201, 202, or 204 when it converts the result.
 
-- Conflict takes a message, one `ErrorDescriptor`, or many. A message-only conflict uses `ApiResultErrorCodes.Conflict` (`g:conflict`).
-- Unauthorized and forbidden keep their descriptors. A message-only unauthorized result uses `ApiResultErrorCodes.Unauthorized` (`g:unauthorized`), and a forbidden reason uses `ApiResultErrorCodes.Forbidden` (`g:forbidden`).
-- Precondition failed takes an optional `ErrorDescriptor` or message (default `ApiResultErrorCodes.PreconditionFailed`, `g:precondition_failed`) and maps to 412.
-- Too many requests takes `retryAfter` plus an optional `ErrorDescriptor`, `limit`, and `windowSeconds` (default `ApiResultErrorCodes.RateLimitExceeded`, `g:rate_limit_exceeded`) and maps to 429 with `Retry-After`.
-- Service unavailable takes an optional `ErrorDescriptor` and optional `retryAfter` (default `ApiResultErrorCodes.ServiceUnavailable`, `g:service_unavailable`) and maps to 503 with `Cache-Control: no-store`.
-- Not found takes a `string`, `Guid`, `int`, or `long` key.
-- Validation takes a field-keyed descriptor map. A string-only validation pair uses `ApiResultErrorCodes.ValidationFailed`.
+The factories on `Error` carry the same data as the exception path:
 
-To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It searches nested aggregates depth first and checks individual conflict and validation descriptors in order, skipping group codes. You get the original descriptor with its `Params` and `Severity`. A leaf without a descriptor uses its code, message and metadata. Use `AggregateError.ToErrorDescriptors()` when you need every leaf.
+- `Conflict` takes a message, a code and message, one `ErrorDescriptor`, or many. A message-only conflict uses `CommonErrorCodes.Conflict` (`g:conflict`).
+- `Unauthorized` and `Forbidden` keep their descriptors. A message-only unauthorized error uses `CommonErrorCodes.Unauthorized` (`g:unauthorized`), and a forbidden message uses `CommonErrorCodes.Forbidden` (`g:forbidden`).
+- `PreconditionFailed` takes an optional `ErrorDescriptor` or message (default `CommonErrorCodes.PreconditionFailed`, `g:precondition_failed`) and maps to 412.
+- `TooManyRequests` takes `retryAfter` plus an optional `ErrorDescriptor`, `limit`, and `windowSeconds` (default `CommonErrorCodes.RateLimitExceeded`, `g:rate_limit_exceeded`) and maps to 429 with `Retry-After`.
+- `ServiceUnavailable` takes an optional `ErrorDescriptor` and optional `retryAfter` (default `CommonErrorCodes.ServiceUnavailable`, `g:service_unavailable`) and maps to 503 with `Cache-Control: no-store`.
+- `NotFound` takes the entity name and any key.
+- `Validation` takes `(field, message)` pairs or a field-keyed descriptor map. A pair uses `CommonErrorCodes.ValidationFailed`.
+
+`GetValueOrThrow()` and `Error.ToException()` (`Headless.Extensions`, namespace `Headless.Primitives`) throw the exception that answers a request the same way: `NotFoundError` gives `EntityNotFoundException`, `ConflictError` `ConflictException`, `ForbiddenError` `ForbiddenException`, `UnauthorizedError` `UnauthorizedException`, `TooManyRequestsError` `TooManyRequestsException`, and `ServiceUnavailableError` `ServiceUnavailableException`. `ValidationError`, `PreconditionFailedError`, and a `CustomError` give an `ErrorException` whose `Error` is the error.
+
+To read parameters for one code, call `error.FindDescriptor(code)` after `result.TryGetError(out var error)` succeeds. It returns the first ordinal, case-sensitive match or `null`. It checks individual conflict and validation descriptors in order, skipping group codes. You get the original descriptor with its `Params` and `Severity`. An error without a descriptor uses its code, message, and metadata.
 
 ### Domain primitives and value objects
 
@@ -101,20 +108,31 @@ dotnet add package Headless.Extensions
 ```csharp
 using Headless.Primitives;
 
-public async Task<ApiResult<User>> GetUserAsync(Guid id, CancellationToken ct)
+public async Task<Result<User>> GetUserAsync(Guid id, CancellationToken ct)
 {
     var user = await _repo.FindAsync(id, ct);
     if (user is null)
-        return ApiResult<User>.NotFound(entity: "User", key: id.ToString());
+        return Error.NotFound("User", id);
 
-    return user; // implicit conversion from T to ApiResult<T>
+    return user;
 }
 
-// Consume without unwrapping.
-var message = result.Match(
-    success: u => $"Hello {u.Name}",
-    failure: error => error.Message
-);
+// Read either outcome.
+if (result.TryGetValue(out var user, out var error))
+    logger.LogInformation("Hello {Name}", user.Name);
+else
+    logger.LogWarning("{Code}", error.Code);
+
+// Or handle each kind you care about.
+var message = result switch
+{
+    User u => $"Hello {u.Name}",
+    NotFoundError => "No such user.",
+    Error e => e.Message,
+};
+
+// In a job or a consumer, let the retry policy see the failure as an exception.
+var required = result.GetValueOrThrow();
 ```
 
 **Verify:** no startup signal; the package registers nothing. Prove each behavior your code relies on with a unit test assertion, such as `keyedLock.TryLock(key)` returning `null` while another caller holds `key`.
@@ -287,23 +305,21 @@ dotnet add package Headless.Primitives
 ```csharp
 using Headless.Primitives;
 
-public async Task<ApiResult<User>> GetUserAsync(Guid id, CancellationToken ct)
+public async Task<Result<User>> GetUserAsync(Guid id, CancellationToken ct)
 {
     var user = await _repo.FindAsync(id, ct);
     if (user is null)
-        return ApiResult<User>.NotFound(entity: "User", key: id.ToString());
+        return Error.NotFound("User", id);
 
-    return user; // implicit conversion from T to ApiResult<T>
+    return user;
 }
 
-var conflicts = ApiResult.Conflict(
+var conflict = Error.Conflict(
     new ErrorDescriptor("user:duplicate_email", "Email already exists", ("email", email)),
     new ErrorDescriptor("user:duplicate_phone", "Phone already exists")
 );
 
-var duplicateEmail = conflicts.TryGetError(out var error)
-    ? error.FindDescriptor("user:duplicate_email")?.Params?.GetValueOrDefault("email")
-    : null;
+var duplicateEmail = conflict.FindDescriptor("user:duplicate_email")?.Params?.GetValueOrDefault("email");
 
 var contextualError = new ErrorDescriptor(
     "user:conflict",
@@ -328,11 +344,11 @@ var total = price + new Money(20m, "USD"); // same-code addition; throws on code
 var amount = new MoneyAmount(9.875m).GetRounded(); // 9.88 (MidpointRounding.ToEven)
 ```
 
-**Verify:** no startup signal; the package registers nothing. Assert the behavior in a unit test: `price + new Money(1m, "EUR")` throws `InvalidOperationException`, and `default(ApiResult<User>)` reports `IsSuccess` and `IsFailure` both `false`.
+**Verify:** no startup signal; the package registers nothing. Assert the behavior in a unit test: `price + new Money(1m, "EUR")` throws `InvalidOperationException`, and reading `default(Result<User>).IsSuccess` throws `InvalidOperationException`.
 
 ### API
 
-- **Results:** `ApiResult`, `ApiResult<T>`, `Result<TValue, TError>`, `Result<TError>`, the `ApiResultError` hierarchy (`NotFoundError`, `UnauthorizedError`, `ForbiddenError`, `ConflictError`, `PreconditionFailedError`, `ValidationError`, `TooManyRequestsError`, `ServiceUnavailableError`, `AggregateError`), `ErrorDescriptor`, `ApiResultErrorBuilder`, and `ApiResultErrorCodes`. `Match`, `Map`, and `Bind` have `…Async` forms, including overloads that pass your cancellation token to the delegate.
+- **Results:** `Result<T>` (`IsSuccess`, `TryGetValue`, `TryGetError`, `Match`, `Map`, and `Failure(error)`), `Success` with `Result.Success`, `Error` with its factories and kinds, `CustomError`, `ErrorDescriptor`, and `CommonErrorCodes`. `IResultFactory<TSelf>` lets generic code, such as a pipeline behavior, create a failed result of the response type.
 - **Generated primitives** (`IPrimitive<T>`): `UserId`, `AccountId`, `MoneyAmount`, and `Month` (1 to 12).
 - **Value objects:** `Money`, `PhoneNumber` (country calling code and national number), `GeoCoordinate` and `FullGeoCoordinate` (range-checked latitude and longitude, Haversine distance), `Range<T>` (inclusive and exclusive containment, overlap), `PreferredLocale`, `LocalizedText` (immutable `culture -> value` map for translated entity fields), and `TimeUnit` (duration strings).
 - **Paging and collections:** `IndexPageRequest` (a sealed request with required `Index` and `Size`, so JSON and model binding create it directly) and `IndexPage<T>` (offset), `ContinuationPageRequest` (a base class: derive your query from it) and `ContinuationPage<T>` (cursor), and `CollectionEnvelope<T>` (unpaged `{ "items": [...] }` wrapper with `CollectionEnvelope.Empty<T>()`, `From`, `FromArray`, `FromList`, `FromHashSet`, and `FromEnumerable` factories), each with `Select` and `Where` projection; `PageMetadata`, `OrderBy`, `IHasOrderByRequest`, and `IHasMultiOrderByRequest`.
@@ -344,7 +360,7 @@ None. You construct the types directly; there is no DI registration or options.
 
 ### Design and runtime behavior
 
-- **Results.** Factories copy the error collections you pass. A default `ApiResult` or `ApiResult<T>` is neither success nor failure: try-accessors return `false` and branch operations throw. The generic `Result<…>` types keep their guarded default-failure behavior.
+- **Results.** The `Error` factories copy the error collections you pass. Reading a `default` `Result<T>` throws `InvalidOperationException` from every member except `ToString()`. A pattern tests the content, not the result: `result is User` asks whether it succeeded. Reading a result with `TryGetValue` allocates nothing.
 - **`ErrorDescriptor`.** It is immutable: constructors copy `(Key, Value)` tuples or `ReadOnlySpan<(string Key, object? Value)>` into a case-insensitive camelCase parameter bag, and `WithParam`/`WithParams` return a new instance without mutating `this`, so parameterless descriptors can be safely cached as static singletons.
 - **`MessageDescriptor`.** Construct with an explicit machine-readable `Code` and localized `Description` (or generate via `Headless.Generator.Resources`).
 - **`BidiText`.** Wrap LTR tokens (dates, negative amounts, hyphenated codes) with `BidiText.IsolateLtrIfRtl(value, uiCulture)` when interpolating into Arabic/RTL prose; it is a no-op for LTR cultures and empty strings. Use `BidiText.IsolateLtr(value)` to wrap unconditionally.

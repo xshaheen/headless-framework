@@ -40,6 +40,7 @@ internal static class FrameworkMappedExceptions
         typeof(CrossTenantWriteException),
         typeof(TenantMismatchException),
         typeof(ServiceUnavailableException),
+        typeof(ErrorException),
         typeof(TimeoutException),
         typeof(NotImplementedException),
         typeof(BadHttpRequestException),

@@ -14,9 +14,9 @@ using ValidationException = FluentValidation.ValidationException;
 namespace Tests;
 
 /// <summary>
-/// Keeps <see cref="HeadlessProblemDetailsOptions"/>, <c>HeadlessApiExceptionHandler</c>,
-/// <c>ApiResultErrorProblemDetails</c>, and the built-in <see cref="ApiResultError"/> hierarchy in lockstep so adding
-/// a framework error or exception mapping in one place cannot silently drift from the others.
+/// Keeps <see cref="HeadlessProblemDetailsOptions"/> and <c>HeadlessApiExceptionHandler</c> in lockstep, so an exception
+/// the framework starts to handle cannot stay mappable by an application. The error kinds need no such test: the
+/// compiler checks them, because <see cref="Error"/> is closed and only a <see cref="CustomError"/> can be mapped.
 /// </summary>
 public sealed partial class ProblemDetailsContractSyncTests : TestBase
 {
@@ -47,60 +47,6 @@ public sealed partial class ProblemDetailsContractSyncTests : TestBase
         "MalformedForm.Is",
         "problemMappings.Value.TryGetMapping",
     ];
-
-    [Fact]
-    public void should_reject_mapping_every_builtin_api_result_error_subtype()
-    {
-        var builtinErrors = typeof(ApiResultError)
-            .Assembly.GetExportedTypes()
-            .Where(type => type is { IsAbstract: false, IsClass: true } && type.IsAssignableTo(typeof(ApiResultError)))
-            .OrderBy(type => type.Name, StringComparer.Ordinal)
-            .ToList();
-
-        builtinErrors.Should().NotBeEmpty();
-
-        var options = new HeadlessProblemDetailsOptions();
-        var mapError = typeof(HeadlessProblemDetailsOptions).GetMethod(
-            nameof(HeadlessProblemDetailsOptions.MapError),
-            BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly
-        )!;
-
-        foreach (var errorType in builtinErrors)
-        {
-            var invoke = () => mapError.MakeGenericMethod(errorType).Invoke(options, [StatusCodes.Status400BadRequest]);
-
-            invoke
-                .Should()
-                .Throw<TargetInvocationException>(
-                    $"built-in {errorType.Name} must be rejected by HeadlessProblemDetailsOptions.MapError<T>"
-                )
-                .WithInnerException<InvalidOperationException>();
-        }
-
-        // Verify ApiResultErrorProblemDetails handles every built-in error type in both Create and GetStatusCode.
-        var mapperPath = RepositoryFiles.FullPath("src/Headless.Api/ApiResultErrorProblemDetails.cs");
-        var mapperSource = File.ReadAllText(mapperPath);
-        var getStatusCodeIndex = mapperSource.IndexOf("public static int? GetStatusCode(", StringComparison.Ordinal);
-        getStatusCodeIndex.Should().BePositive();
-        var createSection = mapperSource[..getStatusCodeIndex];
-        var getStatusCodeSection = mapperSource[getStatusCodeIndex..];
-
-        foreach (var errorType in builtinErrors)
-        {
-            createSection
-                .Should()
-                .Contain(
-                    $"case {errorType.Name}",
-                    $"ApiResultErrorProblemDetails.Create must explicitly handle built-in {errorType.Name}"
-                );
-            getStatusCodeSection
-                .Should()
-                .Contain(
-                    errorType.Name,
-                    $"ApiResultErrorProblemDetails.GetStatusCode must explicitly handle built-in {errorType.Name}"
-                );
-        }
-    }
 
     [Fact]
     public void should_reject_mapping_every_exception_handled_by_framework_exception_handler()

@@ -1,9 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless;
 using Headless.Fencing;
 using Headless.Jobs;
 using Headless.Jobs.Instrumentation;
 using Headless.Jobs.JobsThreadPool;
+using Headless.Primitives;
 using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.DependencyInjection;
@@ -51,6 +53,34 @@ public sealed class JobsDurableRetryTests : TestBase
             .ExceptionHandler.Received(1)
             .HandleExceptionAsync(
                 Arg.Any<InvalidOperationException>(),
+                context.JobId,
+                JobType.TimeJob,
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task should_retry_a_job_that_unwraps_a_failed_result()
+    {
+        // given: a job that calls a service returning a result, and lets the retry policy see the failure
+        await using var fixture = HandlerFixture.Create(rescheduled: 1);
+        var context = fixture.Context(retryIntervals: [60], run: () =>
+            Result<string>.Failure(Error.NotFound("Invoice", 7)).GetValueOrThrow()
+        );
+
+        // when
+        await fixture
+            .Handler.ExecuteTaskAsync(context, isDue: false, cancellationToken: AbortToken)
+            .WaitAsync(_RunBound, AbortToken);
+
+        // then
+        await fixture
+            .Manager.Received(1)
+            .RescheduleRetryAsync(context, 1, TimeSpan.FromSeconds(60), CancellationToken.None);
+        await fixture
+            .ExceptionHandler.Received(1)
+            .HandleExceptionAsync(
+                Arg.Any<EntityNotFoundException>(),
                 context.JobId,
                 JobType.TimeJob,
                 Arg.Any<CancellationToken>()
@@ -485,7 +515,7 @@ public sealed class JobsDurableRetryTests : TestBase
             return new HandlerFixture(services, manager, exceptionHandler, scheduler, handler, observed);
         }
 
-        public JobExecutionState Context(int[] retryIntervals, JobType type = JobType.TimeJob)
+        public JobExecutionState Context(int[] retryIntervals, JobType type = JobType.TimeJob, Action? run = null)
         {
             return new JobExecutionState
             {
@@ -501,6 +531,7 @@ public sealed class JobsDurableRetryTests : TestBase
                 CachedDelegate = (_, _, _) =>
                 {
                     Interlocked.Increment(ref _invocations);
+                    run?.Invoke();
                     return Task.FromException(new InvalidOperationException("the attempt fails"));
                 },
             };

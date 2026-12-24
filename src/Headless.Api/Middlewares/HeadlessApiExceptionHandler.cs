@@ -117,18 +117,15 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     statusCode = StatusCodes.Status403Forbidden;
                     break;
 
-                // The failures an endpoint can also return as an ApiResultError build their body through the same
+                // The failures an endpoint can also return as an Error build their body through the same
                 // per-kind builder the result conversion uses, so a thrown failure and a returned one look alike.
                 case UnauthorizedException unauthorized:
-                    problemDetails = ApiResultErrorProblemDetails.Unauthorized(
-                        problemDetailsCreator,
-                        unauthorized.Error
-                    );
+                    problemDetails = ErrorProblemDetails.Unauthorized(problemDetailsCreator, unauthorized.Error);
                     statusCode = StatusCodes.Status401Unauthorized;
                     break;
 
                 case ForbiddenException forbidden:
-                    problemDetails = ApiResultErrorProblemDetails.Forbidden(problemDetailsCreator, forbidden.Error);
+                    problemDetails = ErrorProblemDetails.Forbidden(problemDetailsCreator, forbidden.Error);
                     statusCode = StatusCodes.Status403Forbidden;
                     break;
 
@@ -143,23 +140,23 @@ internal sealed partial class HeadlessApiExceptionHandler(
                         break;
                     }
 
-                    problemDetails = ApiResultErrorProblemDetails.Conflict(
-                        problemDetailsCreator,
-                        versionMismatch.Errors
-                    );
+                    problemDetails = ErrorProblemDetails.Conflict(problemDetailsCreator, versionMismatch.Errors);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
                 case ConflictException conflict:
-                    problemDetails = ApiResultErrorProblemDetails.Conflict(problemDetailsCreator, conflict.Errors);
+                    problemDetails = ErrorProblemDetails.Conflict(problemDetailsCreator, conflict.Errors);
                     statusCode = StatusCodes.Status409Conflict;
                     break;
 
                 case TooManyRequestsException tooManyRequests:
                     retryAfterSeconds = RetryAfterSeconds.From(tooManyRequests.RetryAfter);
-                    problemDetails = problemDetailsCreator.TooManyRequests(
+                    problemDetails = ErrorProblemDetails.TooManyRequests(
+                        problemDetailsCreator,
                         retryAfterSeconds.Value,
-                        error: tooManyRequests.Error
+                        error: tooManyRequests.Error,
+                        limit: tooManyRequests.Limit,
+                        windowSeconds: tooManyRequests.WindowSeconds
                     );
                     statusCode = StatusCodes.Status429TooManyRequests;
                     break;
@@ -186,7 +183,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     break;
 
                 case ValidationException validation:
-                    problemDetails = ApiResultErrorProblemDetails.Validation(
+                    problemDetails = ErrorProblemDetails.Validation(
                         problemDetailsCreator,
                         validation.Errors.ToErrorDescriptors()
                     );
@@ -194,7 +191,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                     break;
 
                 case EntityNotFoundException:
-                    problemDetails = ApiResultErrorProblemDetails.NotFound(problemDetailsCreator);
+                    problemDetails = ErrorProblemDetails.NotFound(problemDetailsCreator);
                     statusCode = StatusCodes.Status404NotFound;
                     break;
 
@@ -266,9 +263,26 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // serving the outage to the next client after the dependency has recovered.
                 case ServiceUnavailableException unavailable:
                     _LogServiceUnavailable(logger, exception);
-                    problemDetails = problemDetailsCreator.ServiceUnavailable(error: unavailable.Error);
+                    retryAfterSeconds = unavailable.RetryAfter is { } delay ? RetryAfterSeconds.From(delay) : null;
+                    problemDetails = ErrorProblemDetails.ServiceUnavailable(
+                        problemDetailsCreator,
+                        retryAfterSeconds,
+                        unavailable.Error
+                    );
                     statusCode = StatusCodes.Status503ServiceUnavailable;
                     noStore = true;
+                    break;
+
+                // An error kind without an exception of its own, thrown through GetValueOrThrow() or ToException().
+                case ErrorException thrown:
+                    problemDetails = ErrorProblemDetails.Create(
+                        thrown.Error,
+                        problemDetailsCreator,
+                        problemMappings.Value,
+                        out retryAfterSeconds,
+                        out noStore
+                    );
+                    statusCode = problemDetails.Status!.Value;
                     break;
 
                 // A TimeoutException is the server's own wait running out (a cache factory, Redis, a database command),
@@ -331,7 +345,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
                 // framework-known case above runs first, and registering one of those types throws, so a mapping
                 // never changes a framework status.
                 case not null when problemMappings.Value.TryGetMapping(exception, out var mapping):
-                    problemDetails = ApiResultErrorProblemDetails.Mapped(
+                    problemDetails = ErrorProblemDetails.Mapped(
                         problemDetailsCreator,
                         mapping.StatusCode,
                         mapping.Describe?.Invoke(exception)
@@ -389,7 +403,7 @@ internal sealed partial class HeadlessApiExceptionHandler(
         }
 
         httpContext.Response.StatusCode = statusCode;
-        ApiResultErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
+        ErrorProblemDetails.ApplyResponseHeaders(httpContext.Response, retryAfterSeconds, noStore);
 
         bool written;
         try

@@ -14,7 +14,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Extensions;
 
-public sealed class ApiResultExtensionsTests : TestBase
+public sealed class ResultExtensionsTests : TestBase
 {
     #region OpenAPI metadata
 
@@ -33,9 +33,9 @@ public sealed class ApiResultExtensionsTests : TestBase
         var builder = _CreateEndpointBuilder();
         Delegate endpoint = endpointKind switch
         {
-            "valued" => (Func<ApiResultHttpResult<string>>)_GenericEndpoint,
-            "unit" => (Func<ApiResultHttpResult>)_UnitEndpoint,
-            "async-valued" => (Func<Task<ApiResultHttpResult<string>>>)_GenericAsyncEndpoint,
+            "valued" => (Func<ApiHttpResult<string>>)_GenericEndpoint,
+            "unit" => (Func<ApiHttpResult<Success>>)_UnitEndpoint,
+            "async-valued" => (Func<Task<ApiHttpResult<string>>>)_GenericAsyncEndpoint,
             _ => throw new ArgumentOutOfRangeException(nameof(endpointKind), endpointKind, message: null),
         };
 
@@ -98,7 +98,7 @@ public sealed class ApiResultExtensionsTests : TestBase
 
     #endregion
 
-    #region ApiResult<T> and ApiResult Tests
+    #region Result<T> and Result<Success> Tests
 
     [Theory]
     [InlineData(true, true, StatusCodes.Status200OK)]
@@ -113,14 +113,14 @@ public sealed class ApiResultExtensionsTests : TestBase
         // when
         IResult httpResult = (hasValue, isSuccess) switch
         {
-            (true, true) => ApiResult<string>.Ok("test-value").ToHttpResult(),
-            (true, false) => ApiResult<string>.Fail(error).ToHttpResult(),
-            (false, true) => ApiResult.Ok().ToHttpResult(),
-            (false, false) => ApiResult.Fail(error).ToHttpResult(),
+            (true, true) => ((Result<string>)"test-value").ToHttpResult(),
+            (true, false) => Result<string>.Failure(error).ToHttpResult(),
+            (false, true) => ((Result<Success>)Result.Success).ToHttpResult(),
+            (false, false) => Result<Success>.Failure(error).ToHttpResult(),
         };
 
         // then
-        httpResult.Should().BeOfType(hasValue ? typeof(ApiResultHttpResult<string>) : typeof(ApiResultHttpResult));
+        httpResult.Should().BeOfType(hasValue ? typeof(ApiHttpResult<string>) : typeof(ApiHttpResult<Success>));
         ((IStatusCodeHttpResult)httpResult).StatusCode.Should().Be(expectedStatus);
 
         if (hasValue && isSuccess)
@@ -136,8 +136,8 @@ public sealed class ApiResultExtensionsTests : TestBase
     {
         // when
         Action action = hasValue
-            ? () => _ = default(ApiResult<string>).ToHttpResult()
-            : () => _ = default(ApiResult).ToHttpResult();
+            ? () => _ = default(Result<string>).ToHttpResult()
+            : () => _ = default(Result<Success>).ToHttpResult();
 
         // then
         action.Should().Throw<InvalidOperationException>();
@@ -145,14 +145,13 @@ public sealed class ApiResultExtensionsTests : TestBase
 
     #endregion
 
-    #region ApiResultError Mapping Tests
+    #region Error Mapping Tests
 
     [Theory]
     [InlineData("not-found", StatusCodes.Status404NotFound)]
     [InlineData("validation", StatusCodes.Status422UnprocessableEntity)]
     [InlineData("forbidden", StatusCodes.Status403Forbidden)]
     [InlineData("unauthorized", StatusCodes.Status401Unauthorized)]
-    [InlineData("aggregate", StatusCodes.Status409Conflict)]
     [InlineData("conflict", StatusCodes.Status409Conflict)]
     [InlineData("unknown", StatusCodes.Status409Conflict)]
     public void should_map_error_to_problem_http_result_with_expected_status(string errorCase, int expectedStatus)
@@ -179,7 +178,7 @@ public sealed class ApiResultExtensionsTests : TestBase
     {
         // given — verify the g: prefix is used (framework snake_case convention)
         var creator = _CreateProblemDetailsCreator();
-        var error = new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied"));
+        var error = new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied"));
 
         // when
         _ = error.ToHttpResult(_RequestFor(creator));
@@ -195,9 +194,9 @@ public sealed class ApiResultExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = ApiResult.Unauthorized("Session expired").Error.ToHttpResult(_RequestFor(creator));
-        _ = ApiResult.Forbidden("Only owners can edit").Error.ToHttpResult(_RequestFor(creator));
-        _ = ApiResult.Conflict("Email already exists").Error.ToHttpResult(_RequestFor(creator));
+        _ = Error.Unauthorized("Session expired").ToHttpResult(_RequestFor(creator));
+        _ = Error.Forbidden("Only owners can edit").ToHttpResult(_RequestFor(creator));
+        _ = Error.Conflict("Email already exists").ToHttpResult(_RequestFor(creator));
 
         // then
         creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthorized"));
@@ -263,63 +262,6 @@ public sealed class ApiResultExtensionsTests : TestBase
             );
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void should_map_validation_aggregate_to_422(bool nested)
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        ApiResultError first = ValidationError.FromFields(("email", "Email is required"));
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                nested ? new AggregateError { Errors = [first] } : first,
-                ValidationError.FromFields(("name", "Name is required")),
-            ],
-        };
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult
-            .Should()
-            .BeOfType<ProblemHttpResult>()
-            .Which.StatusCode.Should()
-            .Be(StatusCodes.Status422UnprocessableEntity);
-        creator
-            .Received(1)
-            .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(actual =>
-                    actual.Count == 2 && actual.ContainsKey("email") && actual.ContainsKey("name")
-                )
-            );
-    }
-
-    [Fact]
-    public void should_map_mixed_nested_aggregate_to_409()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                new AggregateError { Errors = [ValidationError.FromFields(("email", "Email is required"))] },
-                new ConflictError("user:duplicate", "User already exists"),
-            ],
-        };
-
-        // when
-        var httpResult = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        httpResult.StatusCode.Should().Be(StatusCodes.Status409Conflict);
-        creator.Received(1).Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Count == 2));
-    }
-
     [Fact]
     public void should_pass_validation_errors_dictionary_to_creator()
     {
@@ -340,37 +282,6 @@ public sealed class ApiResultExtensionsTests : TestBase
             .UnprocessableEntity(
                 Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(d =>
                     d.ContainsKey("Email") && d["Email"].Count == 2 && d.ContainsKey("Name") && d["Name"].Count == 1
-                )
-            );
-    }
-
-    [Fact]
-    public void should_pass_all_aggregate_errors_to_creator()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                new ConflictError("error1", "First error"),
-                new ConflictError("error2", "Second error"),
-                new ConflictError("error3", "Third error"),
-            ],
-        };
-
-        // when
-        _ = error.ToHttpResult(_RequestFor(creator));
-
-        // then
-        creator
-            .Received(1)
-            .Conflict(
-                Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(errors =>
-                    errors.Count == 3
-                    && errors.Any(e => e.Code == "error1" && e.Description == "First error")
-                    && errors.Any(e => e.Code == "error2" && e.Description == "Second error")
-                    && errors.Any(e => e.Code == "error3" && e.Description == "Third error")
                 )
             );
     }
@@ -400,22 +311,25 @@ public sealed class ApiResultExtensionsTests : TestBase
 
     #region Helper Methods
 
-    private static ApiResultError _CreateErrorCase(string errorCase)
+    private static Error _CreateErrorCase(string errorCase)
     {
         return errorCase switch
         {
             "not-found" => new NotFoundError { Entity = "User", Key = "123" },
             "validation" => ValidationError.FromFields(("Name", "Name is required")),
-            "forbidden" => new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied")),
+            "forbidden" => new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied")),
             "unauthorized" => UnauthorizedError.Instance,
-            "aggregate" => new AggregateError
-            {
-                Errors = [new ConflictError("error1", "First error"), new ConflictError("error2", "Second error")],
-            },
             "conflict" => new ConflictError("duplicate:email", "Email already exists"),
-            "unknown" => ApiResultError.Custom("custom:error", "Custom error message"),
+            "unknown" => new UnmappedError(),
             _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
         };
+    }
+
+    private sealed record UnmappedError : CustomError
+    {
+        public override string Code => "custom:error";
+
+        public override string Message => "Custom error message";
     }
 
     // Resolves the real creator through the public registration so the test also proves that a
@@ -438,7 +352,7 @@ public sealed class ApiResultExtensionsTests : TestBase
             string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 
-    private sealed record QuotaError : ApiResultError
+    private sealed record QuotaError : CustomError
     {
         public override string Code => "app:quota";
 
@@ -498,15 +412,15 @@ public sealed class ApiResultExtensionsTests : TestBase
         );
     }
 
-    private static ApiResultHttpResult<string> _GenericEndpoint() => throw new NotSupportedException();
+    private static ApiHttpResult<string> _GenericEndpoint() => throw new NotSupportedException();
 
-    private static Task<ApiResultHttpResult<string>> _GenericAsyncEndpoint() => throw new NotSupportedException();
+    private static Task<ApiHttpResult<string>> _GenericAsyncEndpoint() => throw new NotSupportedException();
 
-    private static ApiResultHttpResult _UnitEndpoint() => throw new NotSupportedException();
+    private static ApiHttpResult<Success> _UnitEndpoint() => throw new NotSupportedException();
 
     #endregion
 
-    private sealed record OrderLockedError(int OrderId) : ApiResultError
+    private sealed record OrderLockedError(int OrderId) : CustomError
     {
         public override string Code => "order:locked";
 

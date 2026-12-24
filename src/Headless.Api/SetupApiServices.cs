@@ -204,7 +204,7 @@ public static class SetupApiServices
 
         /// <summary>
         /// Registers the problem-details services and maps the application's own exceptions and
-        /// <see cref="Headless.Primitives.ApiResultError"/> types to statuses.
+        /// <see cref="Headless.Primitives.CustomError"/> types to statuses.
         /// </summary>
         /// <remarks>
         /// Safe to call alongside <c>AddHeadless()</c>, which registers the same services: the mappings from every

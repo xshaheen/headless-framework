@@ -26,16 +26,15 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
                 {
                     _ = new ErrorDescriptor("sample:raw_1", "Raw description");
                     _ = new ConflictError("sample:raw_2", "Raw conflict");
-                    _ = ApiResult.Conflict("sample:raw_3", "Raw conflict");
-                    _ = ApiResult.Unauthorized("Raw unauthorized", "sample:raw_4");
-                    _ = ApiResult.PreconditionFailed("Raw precondition", "sample:raw_5");
-                    _ = ApiResultError.Custom("sample:raw_6", "Raw custom");
+                    _ = Error.Conflict("sample:raw_3", "Raw conflict");
+                    _ = Error.Unauthorized("Raw unauthorized", "sample:raw_4");
+                    _ = Error.PreconditionFailed("Raw precondition", "sample:raw_5");
 
                     // Valid: constant references and default code arguments should not be flagged.
                     _ = new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok");
-                    _ = ApiResult.Conflict(SampleErrorCodes.Duplicate, "Ok");
-                    _ = ApiResult.Conflict(new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok"));
-                    _ = ApiResult.Unauthorized("Default unauthorized code");
+                    _ = Error.Conflict(SampleErrorCodes.Duplicate, "Ok");
+                    _ = Error.Conflict(new ErrorDescriptor(SampleErrorCodes.Duplicate, "Ok"));
+                    _ = Error.Unauthorized("Default unauthorized code");
                 }
             }
             """;
@@ -46,7 +45,7 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
         );
 
         var hresx100 = diagnostics.Where(d => string.Equals(d.Id, "HRESX100", StringComparison.Ordinal)).ToList();
-        hresx100.Should().HaveCount(6);
+        hresx100.Should().HaveCount(5);
         hresx100
             .Select(d => d.GetMessage())
             .Should()
@@ -54,7 +53,7 @@ public sealed class ErrorCodeLiteralAnalyzerTests : TestBase
         hresx100
             .Select(d => d.GetMessage())
             .Should()
-            .Contain(m => m.Contains("sample:raw_6", StringComparison.Ordinal));
+            .Contain(m => m.Contains("sample:raw_5", StringComparison.Ordinal));
     }
 
     [Fact]

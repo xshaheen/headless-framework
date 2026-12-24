@@ -9,13 +9,13 @@ packages:
 
 ## Problem details and error codes
 
-`AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code uses `prefix:lower_snake_case` (`g:` for general and domain modules such as `g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`, `g:setting_version_mismatch`; `auth:` and `user:` for Identity) and appears in `error.code` or `errors[].code`. Branch on the `public const string` values in `ApiResultErrorCodes` (`Headless.Primitives`), `FluentValidatorErrorCodes` (FluentValidation's built-in validators), and the `Codes` class of each module's generated catalog: `GeneralErrors` (`Headless.Api`), `IdentityErrors` (`Headless.Api.Identity`), `HttpIdempotencyErrors` (`Headless.Idempotency`), `FluentValidatorErrors` (`Headless.FluentValidation`), `TenancyErrors` (`Headless.MultiTenancy`), `CaptchaErrors` (`Headless.Captcha`), `FeatureErrors` (`Headless.Features`), `PermissionErrors` (`Headless.Permissions`), `SettingErrors` (`Headless.Settings`), and `PaymobErrors` (`Headless.Payments.Paymob`). Each code has one constant.
+`AddHeadlessProblemDetails()`, which `AddHeadless()` calls, registers `IProblemDetailsCreator` and one exception handler for every exception the framework knows (see [the exception table](#map-your-own-exceptions-and-errors)). Every problem body carries the extensions `traceId`, `buildNumber`, `commitNumber`, `instance`, and `timestamp`. Every framework error code uses `prefix:lower_snake_case` (`g:` for general and domain modules such as `g:tenant_required`, `g:cross_tenant_write`, `g:idempotency_key_reused`, `g:setting_version_mismatch`; `auth:` and `user:` for Identity) and appears in `error.code` or `errors[].code`. Branch on the `public const string` values in `CommonErrorCodes` (`Headless.Primitives`), `FluentValidatorErrorCodes` (FluentValidation's built-in validators), and the `Codes` class of each module's generated catalog: `GeneralErrors` (`Headless.Api`), `IdentityErrors` (`Headless.Api.Identity`), `HttpIdempotencyErrors` (`Headless.Idempotency`), `FluentValidatorErrors` (`Headless.FluentValidation`), `TenancyErrors` (`Headless.MultiTenancy`), `CaptchaErrors` (`Headless.Captcha`), `FeatureErrors` (`Headless.Features`), `PermissionErrors` (`Headless.Permissions`), `SettingErrors` (`Headless.Settings`), and `PaymobErrors` (`Headless.Payments.Paymob`). Each code has one constant.
 
 ### The wire contract for non-.NET clients
 
 A client written in another language, such as a TypeScript web client, reads codes and header names from the OpenAPI document your server serves, such as `GET /openapi/v1.json` (see [Client semantics extensions](../openapi.md#client-semantics-extensions)). Never copy a code or header string into client code by hand: a renamed code then fails only at run time. Generate from the document of the build you deploy, because the document is built from the running code and so is the only copy that cannot drift from it.
 
-- `x-headless-error-codes` (document root): each `code` and the `constants` that declare it, each with its NuGet `package`, `type`, `group`, and `name`. `type` is the declaring class's full name (`MyApp.Orders.OrderErrors.Codes`). `group` is the name to give the constants in a client: a generated catalog's class and nested groups without the namespace or `Codes` (`OrderErrors`, `OrderErrors.Payment`), or an `*ErrorCodes` class without the namespace (`ApiResultErrorCodes`). Error definitions are decoupled from HTTP statuses; HTTP status mapping is owned by `ApiResult`, the exception handler, and per-endpoint `ProducesErrorCode` declarations.
+- `x-headless-error-codes` (document root): each `code` and the `constants` that declare it, each with its NuGet `package`, `type`, `group`, and `name`. `type` is the declaring class's full name (`MyApp.Orders.OrderErrors.Codes`). `group` is the name to give the constants in a client: a generated catalog's class and nested groups without the namespace or `Codes` (`OrderErrors`, `OrderErrors.Payment`), or an `*ErrorCodes` class without the namespace (`CommonErrorCodes`). Error definitions are decoupled from HTTP statuses; HTTP status mapping is owned by the `Result<T>` conversions, the exception handler, and per-endpoint `ProducesErrorCode` declarations.
 - `x-headless-message-codes` (document root, present when generated message catalogs are registered): each message `code` from `*Messages` catalogs with its `constants`.
 - `x-headless-headers` (document root): every `HttpHeaderNames` constant (`If-Match`, `If-None-Match`, `Retry-After`, `WWW-Authenticate`, `Idempotency-Key`, `Idempotent-Replayed`, ...), with its `package` and `constant` name.
 - `x-headless-problem-codes` (each operation): the codes that one operation can answer, paired with the HTTP statuses that operation returns them under.
@@ -137,7 +137,7 @@ builder.Services.AddHeadlessProblemDetails(problems =>
         e => new ErrorDescriptor("billing:declined", e.Reason)
     );
 
-    // Returned as ApiResult.Fail(new QuotaExceededError()): 429 instead of the default 409.
+    // A CustomError a handler returns, or GetValueOrThrow() throws: 429 instead of the default 409.
     problems.MapError<QuotaExceededError>(StatusCodes.Status429TooManyRequests);
 });
 ```
@@ -146,7 +146,8 @@ builder.Services.AddHeadlessProblemDetails(problems =>
 
 - A mapping covers the registered type and every type derived from it. The most derived registration wins, and registering a type again replaces its mapping.
 - Without `describe`, a mapped exception writes only the standard fields. Its message never reaches the response. A mapped error always carries its `ToErrorDescriptor()`.
-- Mapping a failure the framework already maps throws `InvalidOperationException`: every exception in the table above or derived from one, and `NotFoundError`, `ValidationError`, `ForbiddenError`, `UnauthorizedError`, `ConflictError`, `PreconditionFailedError`, `TooManyRequestsError`, `ServiceUnavailableError`, and `AggregateError`. The framework's statuses never change.
+- The framework's statuses never change. Mapping an exception in the table above, or one derived from it, throws `InvalidOperationException`. `MapError<TError>` takes only a type derived from `CustomError`, so mapping a framework error kind does not compile.
+- An `ErrorException` answers as its `Error` does, so a `CustomError` gets one status returned or thrown.
 - The status must be 400 to 599. `Headless.OpenApi` lists every mapped status on every operation, under the same switch as 404, 409, and 422. See [openapi.md](../openapi.md#headlessopenapi).
 
 ## Map a request language to formatting and UI cultures

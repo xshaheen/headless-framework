@@ -19,7 +19,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new GetItem("a1");
-        sender.Send(request, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+        sender.Send(request, AbortToken).Returns((Result<ItemView>)new ItemView("a1", "Pen"));
 
         // when
         var result = await sender.DispatchAsync(request, AbortToken);
@@ -37,7 +37,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var request = new GetItem("a1");
         sender
             .Send(request, AbortToken)
-            .Returns(ApiResult<ItemView>.Fail(new NotFoundError { Entity = "Item", Key = "a1" }));
+            .Returns(Result<ItemView>.Failure(new NotFoundError { Entity = "Item", Key = "a1" }));
 
         // when
         var result = await sender.DispatchAsync(request, AbortToken);
@@ -52,7 +52,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new ArchiveItem("a1");
-        sender.Send(request, AbortToken).Returns(ApiResult.Ok());
+        sender.Send(request, AbortToken).Returns((Result<Success>)Result.Success);
 
         // when
         var result = await sender.DispatchAsync(request, AbortToken);
@@ -67,7 +67,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new CreateItem("Pen");
-        sender.Send(request, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
+        sender.Send(request, AbortToken).Returns((Result<ItemView>)new ItemView("a1", "Pen"));
 
         // when
         var result = await sender.DispatchCreatedAsync(request, item => $"/items/{item.Id}", AbortToken);
@@ -83,7 +83,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new CreateItem("Pen");
-        sender.Send(request, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("j1", "Pen")));
+        sender.Send(request, AbortToken).Returns((Result<ItemView>)new ItemView("j1", "Pen"));
 
         // when
         var bare = await sender.DispatchAcceptedAsync(request, AbortToken);
@@ -103,7 +103,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         // given
         var sender = Substitute.For<ISender>();
         var request = new ArchiveItem("a1");
-        sender.Send(request, AbortToken).Returns(ApiResult.Ok());
+        sender.Send(request, AbortToken).Returns((Result<Success>)Result.Success);
 
         // when
         var bare = await sender.DispatchAcceptedAsync(request, AbortToken);
@@ -133,7 +133,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         located.Location.Should().BeNull();
         ((IStatusCodeHttpResult)unit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         unit.Location.Should().BeNull();
-        await sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
+        _ = await sender.DidNotReceiveWithAnyArgs().Send(default(CreateItem)!, AbortToken);
     }
 
     [Fact]
@@ -173,7 +173,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         ((IStatusCodeHttpResult)valued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)unit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        await sender.DidNotReceiveWithAnyArgs().Send(default(GetItem)!, AbortToken);
+        _ = await sender.DidNotReceiveWithAnyArgs().Send(default(GetItem)!, AbortToken);
         httpContext.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         var body = await MinimalApiTestHost.ReadJsonAsync(httpContext, AbortToken);
         body.GetProperty("status").GetInt32().Should().Be(StatusCodes.Status400BadRequest);
@@ -235,7 +235,7 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
 
         // when
         _ = RequestDelegateFactory.Create(
-            (Func<ValueTask<ApiResultHttpResult<ItemView>>>)_DispatchEndpoint,
+            (Func<ValueTask<ApiHttpResult<ItemView>>>)_DispatchEndpoint,
             new RequestDelegateFactoryOptions { EndpointBuilder = builder }
         );
 
@@ -252,8 +252,8 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var sender = Substitute.For<ISender>();
         var create = new CreateItemCommand("Pen");
         var archive = new ArchiveItemCommand("a1");
-        sender.Send(create, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
-        sender.Send(archive, AbortToken).Returns(ApiResult.Ok());
+        sender.Send(create, AbortToken).Returns((Result<ItemView>)new ItemView("a1", "Pen"));
+        sender.Send(archive, AbortToken).Returns((Result<Success>)Result.Success);
 
         // when
         var ok = await sender.DispatchAsync(create, AbortToken);
@@ -299,8 +299,8 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         ((IStatusCodeHttpResult)created).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)acceptedValued).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
         ((IStatusCodeHttpResult)acceptedUnit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
-        await sender.DidNotReceiveWithAnyArgs().Send(default(CreateItemCommand)!, AbortToken);
-        await sender.DidNotReceiveWithAnyArgs().Send(default(ArchiveItemCommand)!, AbortToken);
+        _ = await sender.DidNotReceiveWithAnyArgs().Send(default(CreateItemCommand)!, AbortToken);
+        _ = await sender.DidNotReceiveWithAnyArgs().Send(default(ArchiveItemCommand)!, AbortToken);
     }
 
     [Fact]
@@ -310,8 +310,8 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         var sender = Substitute.For<ISender>();
         var get = new GetItemQuery("a1");
         var check = new CheckItemQuery("a1");
-        sender.Send(get, AbortToken).Returns(ApiResult<ItemView>.Ok(new ItemView("a1", "Pen")));
-        sender.Send(check, AbortToken).Returns(ApiResult.Ok());
+        sender.Send(get, AbortToken).Returns((Result<ItemView>)new ItemView("a1", "Pen"));
+        sender.Send(check, AbortToken).Returns((Result<Success>)Result.Success);
 
         // when
         var ok = await sender.DispatchAsync(get, AbortToken);
@@ -327,21 +327,21 @@ public sealed class HeadlessSenderExtensionsTests : TestBase
         ((IStatusCodeHttpResult)nullUnit).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
     }
 
-    private static ValueTask<ApiResultHttpResult<ItemView>> _DispatchEndpoint() => throw new NotSupportedException();
+    private static ValueTask<ApiHttpResult<ItemView>> _DispatchEndpoint() => throw new NotSupportedException();
 
     public sealed record ItemView(string Id, string Name);
 
-    public sealed record GetItem(string Id) : IRequest<ApiResult<ItemView>>;
+    public sealed record GetItem(string Id) : IRequest<Result<ItemView>>;
 
-    public sealed record CreateItem(string Name) : IRequest<ApiResult<ItemView>>;
+    public sealed record CreateItem(string Name) : IRequest<Result<ItemView>>;
 
-    public sealed record ArchiveItem(string Id) : IRequest<ApiResult>;
+    public sealed record ArchiveItem(string Id) : IRequest<Result<Success>>;
 
-    public sealed record CreateItemCommand(string Name) : ICommand<ApiResult<ItemView>>;
+    public sealed record CreateItemCommand(string Name) : ICommand<Result<ItemView>>;
 
-    public sealed record ArchiveItemCommand(string Id) : ICommand<ApiResult>;
+    public sealed record ArchiveItemCommand(string Id) : ICommand<Result<Success>>;
 
-    public sealed record GetItemQuery(string Id) : IQuery<ApiResult<ItemView>>;
+    public sealed record GetItemQuery(string Id) : IQuery<Result<ItemView>>;
 
-    public sealed record CheckItemQuery(string Id) : IQuery<ApiResult>;
+    public sealed record CheckItemQuery(string Id) : IQuery<Result<Success>>;
 }

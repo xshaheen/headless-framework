@@ -312,15 +312,15 @@ dotnet add package Headless.Permissions.Abstractions
 ```csharp
 public sealed class OrderService(IPermissionManager permissions, ICurrentUser currentUser)
 {
-    public async Task<ApiResult> DeleteOrderAsync(Guid orderId, CancellationToken ct)
+    public async Task<Result<Success>> DeleteOrderAsync(Guid orderId, CancellationToken ct)
     {
         var result = await permissions.GetAsync("Orders.Delete", currentUser, cancellationToken: ct);
 
         if (!result.IsGranted)
-            return ApiResult.Forbidden("Orders.Delete is not granted."); // maps to 403
+            return Error.Forbidden("Orders.Delete is not granted."); // maps to 403
 
         // Delete order...
-        return ApiResult.Ok();
+        return Result.Success;
     }
 }
 

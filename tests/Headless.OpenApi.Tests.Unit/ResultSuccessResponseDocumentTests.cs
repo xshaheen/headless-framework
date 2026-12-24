@@ -14,10 +14,10 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Tests;
 
 /// <summary>
-/// Pins the success response the 201 and 202 <see cref="ApiResult"/> conversions publish: the declared status replaces
+/// Pins the success response the 201 and 202 <see cref="Result{T}"/> conversions publish: the declared status replaces
 /// the default 200, a valued result documents its schema, and a unit result documents no body.
 /// </summary>
-public sealed class ApiResultSuccessResponseDocumentTests : TestBase
+public sealed class ResultSuccessResponseDocumentTests : TestBase
 {
     private static readonly SharedDocuments _Documents = new(cancellationToken =>
         OpenApiTestHost.GetDocumentsAsync(
@@ -35,12 +35,12 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
                 app.MapControllers();
 
                 var jobs = app.MapGroup("/minimal/jobs").AllowAnonymous();
-                jobs.MapPost("/created", () => ApiResult<JobView>.Ok(new JobView("j1")).ToCreatedHttpResult(j => j.Id));
-                jobs.MapPost("/valued", () => ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult());
+                jobs.MapPost("/created", () => ((Result<JobView>)new JobView("j1")).ToCreatedHttpResult(j => j.Id));
+                jobs.MapPost("/valued", () => ((Result<JobView>)new JobView("j1")).ToAcceptedHttpResult());
                 jobs.MapPost("/valued-location", () =>
-                    ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
+                    ((Result<JobView>)new JobView("j1")).ToAcceptedHttpResult(j => $"/jobs/{j.Id}")
                 );
-                jobs.MapPost("/unit", () => ApiResult.Ok().ToAcceptedHttpResult());
+                jobs.MapPost("/unit", () => ((Result<Success>)Result.Success).ToAcceptedHttpResult());
                 jobs.MapPost(
                     "/dispatched",
                     (StartJob request, [FromServices] Mediator.ISender sender, CancellationToken cancellationToken) =>
@@ -106,7 +106,7 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
             .AsObject()
             .Select(x => x.Key)
             .Should()
-            .NotContain(key => key.StartsWith("ApiResult", StringComparison.Ordinal))
+            .NotContain(key => key.StartsWith("Result<Success>", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiCreated", StringComparison.Ordinal))
             .And.NotContain(key => key.StartsWith("ApiAccepted", StringComparison.Ordinal));
     }
@@ -117,9 +117,9 @@ public sealed class ApiResultSuccessResponseDocumentTests : TestBase
 
 public sealed record JobView(string Id);
 
-public sealed record StartJob(string Name) : Mediator.IRequest<ApiResult<JobView>>;
+public sealed record StartJob(string Name) : Mediator.IRequest<Result<JobView>>;
 
-public sealed record StopJob(string Id) : Mediator.IRequest<ApiResult>;
+public sealed record StopJob(string Id) : Mediator.IRequest<Result<Success>>;
 
 [NonController]
 [ApiController]
@@ -129,21 +129,23 @@ public sealed class JobsController(IProblemDetailsCreator problems) : Controller
 {
     [HttpPost]
     public ApiCreatedActionResult<JobView> Create() =>
-        ApiResult<JobView>.Ok(new JobView("j1")).ToCreatedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}");
+        ((Result<JobView>)new JobView("j1")).ToCreatedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}");
 
     [HttpPost("start")]
     public ApiAcceptedActionResult<JobView> Start() =>
-        ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedActionResult(this, problems);
+        ((Result<JobView>)new JobView("j1")).ToAcceptedActionResult(this, problems);
 
     [HttpPost("start-tracked")]
     public Task<ApiAcceptedActionResult<JobView>> StartTrackedAsync() =>
         Task.FromResult(
-            ApiResult<JobView>.Ok(new JobView("j1")).ToAcceptedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}")
+            ((Result<JobView>)new JobView("j1")).ToAcceptedActionResult(this, problems, j => $"/mvc/jobs/{j.Id}")
         );
 
     [HttpPost("stop")]
-    public ApiAcceptedActionResult Stop() => ApiResult.Ok().ToAcceptedActionResult(this, problems);
+    public ApiAcceptedActionResult<Success> Stop() =>
+        ((Result<Success>)Result.Success).ToAcceptedActionResult(this, problems);
 
     [HttpPost("stop-tracked")]
-    public ApiAcceptedActionResult StopTracked() => ApiResult.Ok().ToAcceptedActionResult(this, problems, "/mvc/jobs");
+    public ApiAcceptedActionResult<Success> StopTracked() =>
+        ((Result<Success>)Result.Success).ToAcceptedActionResult(this, problems, "/mvc/jobs");
 }

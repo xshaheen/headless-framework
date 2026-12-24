@@ -27,7 +27,7 @@ internal static class FrameworkErrorCodes
     /// </summary>
     public static readonly IReadOnlyList<Type> AssemblyAnchors =
     [
-        typeof(ApiResultErrorCodes),
+        typeof(CommonErrorCodes),
         typeof(HttpHeaderNames),
         typeof(GeneralErrors),
         typeof(FluentValidatorErrorCodes),

@@ -129,7 +129,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     [Theory]
@@ -148,7 +148,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     // EF Core's real exception types, in the shape each provider gives a deadlock: Npgsql's is a lost concurrency check,
@@ -192,7 +192,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     // Only a tag the If-Match check accepted makes the failure a precondition; a header the endpoint never required
@@ -245,7 +245,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     [Theory]
@@ -267,7 +267,7 @@ public sealed class EntityTagConcurrencyTests : TestBase
         var body = await _JsonAsync(response);
         body.GetProperty("title").GetString().Should().Be(HeadlessProblemDetailsConstants.Titles.PreconditionFailed);
         body.GetProperty("type").GetString().Should().Be(HeadlessProblemDetailsConstants.Types.PreconditionFailed);
-        body.GetProperty("error").GetProperty("code").GetString().Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        body.GetProperty("error").GetProperty("code").GetString().Should().Be(CommonErrorCodes.PreconditionFailed);
     }
 
     [Theory]

@@ -81,14 +81,15 @@ public sealed class ContractTypesTests : TestBase
         var error = new InvalidOperationException("Invalid path.");
 
         // Act
-        var result = new BlobBulkResult("bucket", "../escape.txt", Result<bool, Exception>.Fail(error));
+        var result = BlobBulkResult.Failed("bucket", "../escape.txt", error);
 
         // Assert
         result.Container.Should().Be("bucket");
         result.Path.Should().Be("../escape.txt");
         result.Location.Should().BeNull();
-        result.Result.IsFailure.Should().BeTrue();
-        result.Result.Error.Should().BeSameAs(error);
+        result.Outcome.Should().Be(BlobBulkOutcome.Failed);
+        result.IsFailed.Should().BeTrue();
+        result.Exception.Should().BeSameAs(error);
     }
 
     #endregion

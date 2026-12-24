@@ -204,10 +204,11 @@ A `false` from either call means the source was not found (or, for `MoveAsync`, 
 
 A failed or cancelled `UploadAsync` leaves the earlier blob and its metadata unchanged on every provider. On FileSystem and SFTP, `CopyAsync` gives the destination the same protection, and a concurrent reader sees the old content or the new, never a partial file.
 
-`BulkUploadAsync(container, requests, ct)` and `BulkDeleteAsync(container, paths, ct)` return `IReadOnlyList<BlobBulkResult>`, one per entry. Each carries the raw `Container` and `Path`, a `Location` (`null` when the path was invalid), and a `Result<bool, Exception>`:
+`BulkUploadAsync(container, requests, ct)` and `BulkDeleteAsync(container, paths, ct)` return `IReadOnlyList<BlobBulkResult>`, one per entry. Each carries the raw `Container` and `Path`, a `Location` (`null` when the path was invalid), an `Outcome`, and the `Exception` of a failed entry:
 
-- Upload: `Ok(true)` on success, `Fail(ex)` on failure.
-- Delete: `Ok(true)` deleted, `Ok(false)` not found, `Fail(ex)` on failure.
+- `BlobBulkOutcome.Succeeded`: the blob was uploaded or deleted.
+- `BlobBulkOutcome.NotFound`: a delete found no blob. This is not a failure.
+- `BlobBulkOutcome.Failed`: `Exception` holds the cause. `IsFailed` tests for it.
 
 Match results by `Container` and `Path`, not by position. One failed entry does not stop the batch. `DeleteAllAsync(BlobQuery)` returns a count only when every delete succeeds. Otherwise it tries every matched blob, then throws one `AggregateException` with the failures.
 

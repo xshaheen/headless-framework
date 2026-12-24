@@ -19,7 +19,7 @@ public sealed class CurrentUserExtensionsTests : TestBase
 
         var exception = act.Should().Throw<UnauthorizedException>().Which;
         exception.Error.Should().NotBeNull();
-        exception.Error!.Code.Should().Be(ApiResultErrorCodes.Unauthorized);
+        exception.Error!.Code.Should().Be(CommonErrorCodes.Unauthorized);
     }
 
     [Fact]
@@ -32,7 +32,7 @@ public sealed class CurrentUserExtensionsTests : TestBase
 
         var exception = act.Should().Throw<UnauthorizedException>().Which;
         exception.Error.Should().NotBeNull();
-        exception.Error!.Code.Should().Be(ApiResultErrorCodes.Unauthorized);
+        exception.Error!.Code.Should().Be(CommonErrorCodes.Unauthorized);
     }
 
     [Fact]

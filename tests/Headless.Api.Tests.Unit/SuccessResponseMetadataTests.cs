@@ -1,6 +1,7 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
 using Headless.Api;
+using Headless.Primitives;
 using Headless.Testing.Tests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
@@ -10,7 +11,7 @@ using Microsoft.AspNetCore.Routing.Patterns;
 
 namespace Tests;
 
-public sealed class ApiResultResponseMetadataTests : TestBase
+public sealed class SuccessResponseMetadataTests : TestBase
 {
     [Fact]
     public void should_publish_only_the_json_success_response()
@@ -19,7 +20,7 @@ public sealed class ApiResultResponseMetadataTests : TestBase
         var builder = _CreateEndpointBuilder();
 
         // when
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status200OK, typeof(string));
+        SuccessResponseMetadata.Populate(builder, StatusCodes.Status200OK, typeof(string));
 
         // then
         var responses = builder.Metadata.OfType<IProducesResponseTypeMetadata>().ToList();
@@ -36,7 +37,7 @@ public sealed class ApiResultResponseMetadataTests : TestBase
         var builder = _CreateEndpointBuilder();
 
         // when
-        ApiResultResponseMetadata.Populate(builder, StatusCodes.Status204NoContent, successType: null);
+        SuccessResponseMetadata.Populate(builder, StatusCodes.Status204NoContent, typeof(Success));
 
         // then
         var success = builder.Metadata.OfType<IProducesResponseTypeMetadata>().First();

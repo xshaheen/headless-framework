@@ -1,10 +1,11 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using Headless;
 using Headless.Primitives;
 
 namespace Tests.Primitives;
 
-public sealed class ApiResultErrorTests
+public sealed class ErrorTests
 {
     [Fact]
     public void should_create_not_found_error_with_correct_code()
@@ -74,7 +75,7 @@ public sealed class ApiResultErrorTests
         // given
         var generic = UnauthorizedError.Instance;
         var structured = new UnauthorizedError(
-            new ErrorDescriptor(ApiResultErrorCodes.Unauthorized, "Authentication required.")
+            new ErrorDescriptor(CommonErrorCodes.Unauthorized, "Authentication required.")
         );
 
         // then
@@ -107,7 +108,7 @@ public sealed class ApiResultErrorTests
 
         // then
         error.Errors["Contact.Email"].Should().ContainSingle();
-        error.Errors["Contact.Email"][0].Code.Should().Be(ApiResultErrorCodes.ValidationFailed);
+        error.Errors["Contact.Email"][0].Code.Should().Be(CommonErrorCodes.ValidationFailed);
     }
 
     [Fact]
@@ -120,7 +121,7 @@ public sealed class ApiResultErrorTests
         );
 
         // when
-        var error = ValidationError.FromErrorDescriptors(
+        var error = Error.Validation(
             new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal) { ["email"] = [descriptor] }
         );
 
@@ -133,10 +134,10 @@ public sealed class ApiResultErrorTests
     public void should_create_forbidden_error()
     {
         // when
-        var error = new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "You cannot delete this"));
+        var error = new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "You cannot delete this"));
 
         // then
-        error.Code.Should().Be(ApiResultErrorCodes.Forbidden);
+        error.Code.Should().Be(CommonErrorCodes.Forbidden);
         error.Message.Should().Be("You cannot delete this");
     }
 
@@ -152,9 +153,9 @@ public sealed class ApiResultErrorTests
         var unauthorizedError = new UnauthorizedError(unauthorized);
 
         // then
-        forbiddenError.Error.Should().BeSameAs(forbidden);
+        forbiddenError.Descriptor.Should().BeSameAs(forbidden);
         forbiddenError.Code.Should().Be("permission:missing");
-        unauthorizedError.Error.Should().BeSameAs(unauthorized);
+        unauthorizedError.Descriptor.Should().BeSameAs(unauthorized);
         unauthorizedError.Code.Should().Be("auth:expired");
     }
 
@@ -167,7 +168,7 @@ public sealed class ApiResultErrorTests
 
         // then
         error1.Should().BeSameAs(error2);
-        error1.Code.Should().Be(ApiResultErrorCodes.Unauthorized);
+        error1.Code.Should().Be(CommonErrorCodes.Unauthorized);
         error1.Message.Should().Be("Authentication required.");
     }
 
@@ -193,7 +194,7 @@ public sealed class ApiResultErrorTests
         var unavailableStructured = new ServiceUnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(15));
 
         // then
-        preconditionDefault.Code.Should().Be(ApiResultErrorCodes.PreconditionFailed);
+        preconditionDefault.Code.Should().Be(CommonErrorCodes.PreconditionFailed);
         preconditionDefault.Message.Should().Be("A precondition the request sent evaluated to false.");
         preconditionDefault.Should().NotBe(preconditionStructured);
         preconditionDefault.GetHashCode().Should().Be(PreconditionFailedError.Instance.GetHashCode());
@@ -226,7 +227,7 @@ public sealed class ApiResultErrorTests
             .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), rateDescriptor, limit: 5, windowSeconds: 61));
         tooManyA
             .Should()
-            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), error: null, limit: 5, windowSeconds: 60));
+            .NotBe(new TooManyRequestsError(TimeSpan.FromSeconds(30), descriptor: null, limit: 5, windowSeconds: 60));
         tooManyA
             .Should()
             .NotBe(
@@ -247,13 +248,13 @@ public sealed class ApiResultErrorTests
                     windowSeconds: 60
                 )
             );
-        new TooManyRequestsError(TimeSpan.FromSeconds(10)).Code.Should().Be(ApiResultErrorCodes.RateLimitExceeded);
+        new TooManyRequestsError(TimeSpan.FromSeconds(10)).Code.Should().Be(CommonErrorCodes.RateLimitExceeded);
         new TooManyRequestsError(TimeSpan.FromSeconds(10)).Message.Should().Be("Too many requests. Try again later.");
         tooManyA.Code.Should().Be("app:otp_limit");
         tooManyA.Limit.Should().Be(5);
         tooManyA.WindowSeconds.Should().Be(60);
 
-        unavailableDefault.Code.Should().Be(ApiResultErrorCodes.ServiceUnavailable);
+        unavailableDefault.Code.Should().Be(CommonErrorCodes.ServiceUnavailable);
         unavailableDefault.Message.Should().Be("The service is temporarily unavailable. Try again later.");
         unavailableDefault.RetryAfter.Should().BeNull();
         unavailableDefault.GetHashCode().Should().Be(ServiceUnavailableError.Instance.GetHashCode());
@@ -278,7 +279,7 @@ public sealed class ApiResultErrorTests
         unavailableStructured
             .Should()
             .NotBe(new ServiceUnavailableError(unavailableDescriptor, TimeSpan.FromSeconds(20)));
-        unavailableStructured.Should().NotBe(new ServiceUnavailableError(error: null, TimeSpan.FromSeconds(15)));
+        unavailableStructured.Should().NotBe(new ServiceUnavailableError(descriptor: null, TimeSpan.FromSeconds(15)));
         unavailableStructured
             .Should()
             .NotBe(
@@ -314,173 +315,27 @@ public sealed class ApiResultErrorTests
     }
 
     [Fact]
-    public void should_construct_412_429_and_503_results_from_api_result_factories()
-    {
-        var genericPrecondition = ApiResult<string>.PreconditionFailed();
-        var genericPreconditionMsg = ApiResult<string>.PreconditionFailed("Version changed.");
-        var genericPreconditionDescriptor = ApiResult<string>.PreconditionFailed(
-            new ErrorDescriptor("app:stale", "Stale.")
-        );
-        var unitPreconditionDefault = ApiResult.PreconditionFailed();
-        var unitPrecondition = ApiResult.PreconditionFailed("Version changed.");
-        var genericTooMany = ApiResult<string>.TooManyRequests(TimeSpan.FromSeconds(12));
-        var unitTooMany = ApiResult.TooManyRequests(
-            TimeSpan.FromSeconds(12),
-            new ErrorDescriptor("app:limit", "Slow down."),
-            limit: 3,
-            windowSeconds: 60
-        );
-        var genericUnavailable = ApiResult<string>.ServiceUnavailable();
-        var genericUnavailableStructured = ApiResult<string>.ServiceUnavailable(
-            new ErrorDescriptor("app:down", "Try later."),
-            TimeSpan.FromSeconds(5)
-        );
-        var unitUnavailableDefault = ApiResult.ServiceUnavailable();
-        var unitUnavailable = ApiResult.ServiceUnavailable(
-            new ErrorDescriptor("app:down", "Try later."),
-            TimeSpan.FromSeconds(5)
-        );
-
-        genericPrecondition.Error.Should().BeSameAs(PreconditionFailedError.Instance);
-        genericPreconditionMsg
-            .Error.Should()
-            .BeOfType<PreconditionFailedError>()
-            .Which.Message.Should()
-            .Be("Version changed.");
-        genericPreconditionDescriptor
-            .Error.Should()
-            .BeOfType<PreconditionFailedError>()
-            .Which.Code.Should()
-            .Be("app:stale");
-        unitPreconditionDefault.Error.Should().BeSameAs(PreconditionFailedError.Instance);
-        unitPrecondition
-            .Error.Should()
-            .BeOfType<PreconditionFailedError>()
-            .Which.Message.Should()
-            .Be("Version changed.");
-        genericTooMany
-            .Error.Should()
-            .BeOfType<TooManyRequestsError>()
-            .Which.RetryAfter.Should()
-            .Be(TimeSpan.FromSeconds(12));
-        unitTooMany.Error.Should().BeOfType<TooManyRequestsError>().Which.Limit.Should().Be(3);
-        genericUnavailable.Error.Should().BeSameAs(ServiceUnavailableError.Instance);
-        genericUnavailableStructured
-            .Error.Should()
-            .BeOfType<ServiceUnavailableError>()
-            .Which.RetryAfter.Should()
-            .Be(TimeSpan.FromSeconds(5));
-        unitUnavailableDefault.Error.Should().BeSameAs(ServiceUnavailableError.Instance);
-        unitUnavailable
-            .Error.Should()
-            .BeOfType<ServiceUnavailableError>()
-            .Which.RetryAfter.Should()
-            .Be(TimeSpan.FromSeconds(5));
-    }
-
-    [Fact]
-    public void should_preserve_structured_descriptors_when_flattening_412_429_and_503_errors()
-    {
-        var stale = new ErrorDescriptor("app:stale", "Stale version.", ValidationSeverity.Warning, ("version", 7));
-        var limited = new ErrorDescriptor("app:limit", "Slow down.", ValidationSeverity.Warning, ("budget", 3));
-        var down = new ErrorDescriptor("app:down", "Try later.", ValidationSeverity.Information, ("region", "west"));
-        var aggregate = new AggregateError
-        {
-            Errors =
-            [
-                new PreconditionFailedError(stale),
-                new AggregateError
-                {
-                    Errors =
-                    [
-                        new TooManyRequestsError(TimeSpan.FromMinutes(1), limited),
-                        new ServiceUnavailableError(down),
-                    ],
-                },
-            ],
-        };
-
-        aggregate
-            .ToErrorDescriptors()
-            .Should()
-            .BeEquivalentTo(new[] { stale, limited, down }, options => options.WithStrictOrdering());
-    }
-
-    [Fact]
-    public void should_create_aggregate_error()
-    {
-        // given
-        var errors = new ApiResultError[]
-        {
-            new NotFoundError { Entity = "User", Key = "1" },
-            new NotFoundError { Entity = "Order", Key = "2" },
-        };
-
-        // when
-        var error = new AggregateError { Errors = errors };
-
-        // then
-        error.Code.Should().Be("aggregate:multiple_errors");
-        error.Message.Should().Be("2 errors occurred.");
-        error.Errors.Should().HaveCount(2);
-    }
-
-    [Fact]
-    public void should_compare_independent_aggregates_by_ordered_errors()
-    {
-        // given
-        var a = new AggregateError
-        {
-            Errors = [new ConflictError("first", "First"), new ConflictError("second", "Second")],
-        };
-        var b = new AggregateError
-        {
-            Errors = [new ConflictError("first", "First"), new ConflictError("second", "Second")],
-        };
-
-        // then
-        a.Should().Be(b);
-        a.GetHashCode().Should().Be(b.GetHashCode());
-    }
-
-    [Fact]
-    public void should_snapshot_conflict_aggregate_and_validation_collections()
+    public void should_snapshot_conflict_and_validation_collections()
     {
         // given
         var first = new ErrorDescriptor("first", "First");
         var conflictInput = new[] { first };
-        var aggregateInput = new ApiResultError[] { new ConflictError(first) };
         var validationInput = new[] { first };
         var validationMap = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
         {
             ["email"] = validationInput,
         };
         var conflict = new ConflictError(conflictInput);
-        var aggregate = new AggregateError { Errors = aggregateInput };
-        var validation = ValidationError.FromErrorDescriptors(validationMap);
+        var validation = Error.Validation(validationMap);
 
         // when
         conflictInput[0] = new ErrorDescriptor("changed", "Changed");
-        aggregateInput[0] = new ConflictError("changed", "Changed");
         validationInput[0] = new ErrorDescriptor("changed", "Changed");
         validationMap["email"] = [new ErrorDescriptor("replaced", "Replaced")];
 
         // then
         conflict.Errors.Should().ContainSingle().Which.Should().BeSameAs(first);
-        aggregate.Errors.Should().ContainSingle().Which.Code.Should().Be("first");
         validation.Errors["email"].Should().ContainSingle().Which.Should().BeSameAs(first);
-    }
-
-    [Fact]
-    public void should_create_custom_error()
-    {
-        // when
-        var error = ApiResultError.Custom("custom:error", "Custom error message");
-
-        // then
-        error.Code.Should().Be("custom:error");
-        error.Message.Should().Be("Custom error message");
-        error.Metadata.Should().BeNull();
     }
 
     [Fact]
@@ -506,7 +361,7 @@ public sealed class ApiResultErrorTests
         // given - two errors sharing the same FieldErrors instance, so they are logically equal
         var fieldErrors = new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
         {
-            ["email"] = [new ErrorDescriptor(ApiResultErrorCodes.ValidationFailed, "Email is required")],
+            ["email"] = [new ErrorDescriptor(CommonErrorCodes.ValidationFailed, "Email is required")],
         };
         var a = new ValidationError { Errors = fieldErrors };
         var b = a with { };
@@ -524,13 +379,13 @@ public sealed class ApiResultErrorTests
     public void should_compare_separately_created_validation_errors_by_field_code_and_message()
     {
         // given
-        var a = ValidationError.FromErrorDescriptors(
+        var a = Error.Validation(
             new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
             {
                 ["email"] = [new ErrorDescriptor("g:required", "Email is required")],
             }
         );
-        var b = ValidationError.FromErrorDescriptors(
+        var b = Error.Validation(
             new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
             {
                 ["email"] = [new ErrorDescriptor("g:required", "Email is required")],
@@ -540,5 +395,146 @@ public sealed class ApiResultErrorTests
         // then
         a.Should().Be(b);
         a.GetHashCode().Should().Be(b.GetHashCode());
+    }
+
+    [Fact]
+    public void should_create_each_kind_from_its_factory()
+    {
+        var descriptor = new ErrorDescriptor("app:code", "Message.");
+        var second = new ErrorDescriptor("app:second", "Second.");
+        var retryAfter = TimeSpan.FromSeconds(12);
+
+        Error.NotFound("Order", 7).Should().Be(new NotFoundError { Entity = "Order", Key = "7" });
+        Error.Conflict("Taken.").Should().Be(new ConflictError(CommonErrorCodes.Conflict, "Taken."));
+        Error.Conflict("app:code", "Message.").Should().Be(new ConflictError(descriptor));
+        Error.Conflict(descriptor).Errors.Should().ContainSingle().Which.Should().BeSameAs(descriptor);
+        Error.Conflict(descriptor, second).Errors.Should().Equal(descriptor, second);
+        Error.Validation(("email", "Required.")).Should().Be(ValidationError.FromFields(("email", "Required.")));
+        Error.Forbidden("No.").Code.Should().Be(CommonErrorCodes.Forbidden);
+        Error.Forbidden(descriptor).Descriptor.Should().BeSameAs(descriptor);
+        Error.Unauthorized().Should().BeSameAs(UnauthorizedError.Instance);
+        Error.Unauthorized("Expired.").Code.Should().Be(CommonErrorCodes.Unauthorized);
+        Error.Unauthorized("Expired.", "auth:expired").Code.Should().Be("auth:expired");
+        Error.Unauthorized(descriptor).Descriptor.Should().BeSameAs(descriptor);
+        Error.PreconditionFailed().Should().BeSameAs(PreconditionFailedError.Instance);
+        Error.PreconditionFailed("Changed.").Code.Should().Be(CommonErrorCodes.PreconditionFailed);
+        Error.PreconditionFailed("Changed.", "app:stale").Code.Should().Be("app:stale");
+        Error.PreconditionFailed(descriptor).Descriptor.Should().BeSameAs(descriptor);
+        Error
+            .TooManyRequests(retryAfter, descriptor, limit: 3, windowSeconds: 60)
+            .Should()
+            .Be(new TooManyRequestsError(retryAfter, descriptor, limit: 3, windowSeconds: 60));
+        Error.ServiceUnavailable().Should().BeSameAs(ServiceUnavailableError.Instance);
+        Error
+            .ServiceUnavailable(descriptor, retryAfter)
+            .Should()
+            .Be(new ServiceUnavailableError(descriptor, retryAfter));
+    }
+
+    [Fact]
+    public void should_write_a_not_found_key_with_the_invariant_culture()
+    {
+        using var _ = CultureHelper.Use("ar-EG");
+
+        Error.NotFound("Rate", 1234.5m).Key.Should().Be("1234.5");
+        Error.NotFound("Order", new MoneyAmount(1234.5m)).Key.Should().Be("1234.5");
+        Error.NotFound("Order", new Uri("urn:a")).Key.Should().Be("urn:a");
+    }
+
+    [Fact]
+    public void should_find_the_descriptor_inside_a_conflict_or_a_validation_error()
+    {
+        var first = new ErrorDescriptor("user:taken", "Taken.", ValidationSeverity.Warning, ("field", "email"));
+        var other = new ErrorDescriptor("user:required", "Required.");
+        var validation = Error.Validation(
+            new Dictionary<string, IReadOnlyList<ErrorDescriptor>>(StringComparer.Ordinal)
+            {
+                ["name"] = [other],
+                ["email"] = [other, first],
+            }
+        );
+        var conflict = Error.Conflict(other, first);
+
+        validation.FindDescriptor(first.Code).Should().BeSameAs(first);
+        conflict.FindDescriptor(first.Code).Should().BeSameAs(first);
+        validation.FindDescriptor("user:TAKEN").Should().BeNull();
+        validation.FindDescriptor(validation.Code).Should().BeNull();
+        conflict.FindDescriptor(conflict.Code).Should().BeNull();
+    }
+
+    [Fact]
+    public void should_keep_the_original_descriptor_on_single_errors()
+    {
+        var descriptor = new ErrorDescriptor("app:locked", "Locked.", ValidationSeverity.Warning, ("id", 17));
+        Error[] errors =
+        [
+            Error.Forbidden(descriptor),
+            Error.Unauthorized(descriptor),
+            Error.PreconditionFailed(descriptor),
+            Error.TooManyRequests(TimeSpan.FromSeconds(5), descriptor),
+            Error.ServiceUnavailable(descriptor),
+        ];
+
+        foreach (var error in errors)
+        {
+            error.FindDescriptor(descriptor.Code).Should().BeSameAs(descriptor);
+            error.FindDescriptor("app:missing").Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public void should_describe_an_error_that_carries_no_descriptor_by_its_code_message_and_metadata()
+    {
+        Error[] errors =
+        [
+            Error.NotFound("User", 1),
+            Error.Unauthorized(),
+            Error.PreconditionFailed(),
+            Error.TooManyRequests(TimeSpan.FromSeconds(5)),
+            Error.ServiceUnavailable(),
+            new AppError(),
+        ];
+
+        foreach (var error in errors)
+        {
+            var match = error.FindDescriptor(error.Code);
+
+            match.Should().NotBeNull();
+            match.Code.Should().Be(error.Code);
+            match.Description.Should().Be(error.Message);
+            match.Params.Should().BeEquivalentTo(error.Metadata);
+        }
+    }
+
+    [Fact]
+    public void should_match_every_kind_in_a_switch_without_a_default_arm()
+    {
+        // The build treats the compiler's missing-kind warning as an error, so this compiles only while it is complete.
+        static int status(Error error) =>
+            error switch
+            {
+                NotFoundError => 404,
+                UnauthorizedError => 401,
+                ForbiddenError => 403,
+                ConflictError => 409,
+                PreconditionFailedError => 412,
+                ValidationError => 422,
+                TooManyRequestsError => 429,
+                ServiceUnavailableError => 503,
+                CustomError => 400,
+            };
+
+        status(Error.Conflict("Taken.")).Should().Be(409);
+        status(new AppError()).Should().Be(400);
+    }
+
+    private sealed record AppError : CustomError
+    {
+        public override string Code => "app:custom";
+
+        public override string Message => "Custom failure.";
+
+        public override IReadOnlyDictionary<string, object?> Metadata =>
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["count"] = 2 };
     }
 }

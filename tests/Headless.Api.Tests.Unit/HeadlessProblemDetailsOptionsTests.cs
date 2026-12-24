@@ -34,25 +34,6 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         mapDbUpdate.Should().Throw<InvalidOperationException>().WithMessage("*DbUpdateException*");
     }
 
-    [Fact]
-    public void should_refuse_to_map_an_error_the_framework_already_maps()
-    {
-        // given
-        var options = new HeadlessProblemDetailsOptions();
-
-        // when
-        var mapNotFound = () => options.MapError<NotFoundError>(StatusCodes.Status410Gone);
-        var mapPrecondition = () => options.MapError<PreconditionFailedError>(StatusCodes.Status409Conflict);
-        var mapTooMany = () => options.MapError<TooManyRequestsError>(StatusCodes.Status503ServiceUnavailable);
-        var mapUnavailable = () => options.MapError<ServiceUnavailableError>(StatusCodes.Status500InternalServerError);
-
-        // then
-        mapNotFound.Should().Throw<InvalidOperationException>().WithMessage("*NotFoundError*");
-        mapPrecondition.Should().Throw<InvalidOperationException>().WithMessage("*PreconditionFailedError*");
-        mapTooMany.Should().Throw<InvalidOperationException>().WithMessage("*TooManyRequestsError*");
-        mapUnavailable.Should().Throw<InvalidOperationException>().WithMessage("*ServiceUnavailableError*");
-    }
-
     [Theory]
     [InlineData(200)]
     [InlineData(399)]
@@ -127,8 +108,8 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
         var error = new QuotaError();
 
         // when
-        var status = ApiResultErrorProblemDetails.GetStatusCode(error, options);
-        var problem = ApiResultErrorProblemDetails.Create(error, creator, options);
+        var status = ErrorProblemDetails.GetStatusCode(error, options);
+        var problem = ErrorProblemDetails.Create(error, creator, options);
 
         // then
         status.Should().Be(StatusCodes.Status429TooManyRequests);
@@ -141,15 +122,9 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
     public void should_report_no_status_for_an_unknown_error_until_the_mappings_are_known()
     {
         // when
-        var unknown = ApiResultErrorProblemDetails.GetStatusCode(new QuotaError(), mappings: null);
-        var known = ApiResultErrorProblemDetails.GetStatusCode(
-            new ConflictError("app:taken", "Taken."),
-            mappings: null
-        );
-        var unmapped = ApiResultErrorProblemDetails.GetStatusCode(
-            new QuotaError(),
-            new HeadlessProblemDetailsOptions()
-        );
+        var unknown = ErrorProblemDetails.GetStatusCode(new QuotaError(), mappings: null);
+        var known = ErrorProblemDetails.GetStatusCode(new ConflictError("app:taken", "Taken."), mappings: null);
+        var unmapped = ErrorProblemDetails.GetStatusCode(new QuotaError(), new HeadlessProblemDetailsOptions());
 
         // then
         unknown.Should().BeNull();
@@ -172,7 +147,7 @@ public sealed class HeadlessProblemDetailsOptionsTests : TestBase
 
     private sealed class QuotaException : Exception;
 
-    private record QuotaError : ApiResultError
+    private record QuotaError : CustomError
     {
         public override string Code => "app:quota";
 

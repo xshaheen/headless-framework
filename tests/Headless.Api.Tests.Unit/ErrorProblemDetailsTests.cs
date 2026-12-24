@@ -9,14 +9,14 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests;
 
-public sealed class ApiResultErrorProblemDetailsTests : TestBase
+public sealed class ErrorProblemDetailsTests : TestBase
 {
     [Fact]
     public void should_report_the_same_status_the_problem_body_carries_for_every_error_kind()
     {
         // given
         var creator = _CreateCreator(localizer: null);
-        ApiResultError[] errors =
+        Error[] errors =
         [
             new NotFoundError { Entity = "Order", Key = "1" },
             ValidationError.FromFields(("name", "Name is required")),
@@ -25,20 +25,15 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
             PreconditionFailedError.Instance,
             new TooManyRequestsError(TimeSpan.FromSeconds(10)),
             ServiceUnavailableError.Instance,
-            new AggregateError { Errors = [ValidationError.FromFields(("name", "Name is required"))] },
-            new AggregateError
-            {
-                Errors = [ValidationError.FromFields(("name", "Name is required")), new ConflictError("a", "b")],
-            },
             new ConflictError("app:taken", "Taken."),
-            ApiResultError.Custom("app:custom", "Custom."),
+            new UnmappedError(),
         ];
 
         foreach (var error in errors)
         {
             // when
-            var status = ApiResultErrorProblemDetails.GetStatusCode(error, new HeadlessProblemDetailsOptions());
-            var problem = ApiResultErrorProblemDetails.Create(error, creator, mappings: null);
+            var status = ErrorProblemDetails.GetStatusCode(error, new HeadlessProblemDetailsOptions());
+            var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
 
             // then
             problem.Status.Should().Be(status, "the status of {0} must match its body", error.GetType().Name);
@@ -53,7 +48,7 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         var error = new ForbiddenError(new ErrorDescriptor("app:no_access", "Only owners can archive."));
 
         // when
-        var problem = ApiResultErrorProblemDetails.Create(error, creator, mappings: null);
+        var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
 
         // then
         problem.Status.Should().Be(StatusCodes.Status403Forbidden);
@@ -68,7 +63,7 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         var error = new ForbiddenError(new ErrorDescriptor("app:no_access", "Only owners can archive."));
 
         // when
-        var problem = ApiResultErrorProblemDetails.Create(error, creator, mappings: null);
+        var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
 
         // then
         problem.Detail.Should().Be("المالك فقط يمكنه الأرشفة");
@@ -83,7 +78,7 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         var error = new UnauthorizedError(new ErrorDescriptor("auth:expired", "Session expired."));
 
         // when
-        var problem = ApiResultErrorProblemDetails.Create(error, creator, mappings: null);
+        var problem = ErrorProblemDetails.Create(error, creator, mappings: null);
 
         // then
         problem.Status.Should().Be(StatusCodes.Status401Unauthorized);
@@ -97,7 +92,7 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         var creator = _CreateCreator(localizer: null);
 
         // when
-        var problem = ApiResultErrorProblemDetails.Create(UnauthorizedError.Instance, creator, mappings: null);
+        var problem = ErrorProblemDetails.Create(UnauthorizedError.Instance, creator, mappings: null);
 
         // then
         problem.Detail.Should().Be(creator.Unauthorized().Detail);
@@ -122,21 +117,21 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         );
 
         // when
-        var rateProblem = ApiResultErrorProblemDetails.Create(
+        var rateProblem = ErrorProblemDetails.Create(
             rateLimit,
             creator,
             mappings: null,
             out var rateRetryAfter,
             out var rateNoStore
         );
-        var unavailableProblemA = ApiResultErrorProblemDetails.Create(
+        var unavailableProblemA = ErrorProblemDetails.Create(
             unavailableWithoutRetry,
             creator,
             mappings: null,
             out var unavailableRetryA,
             out var unavailableNoStoreA
         );
-        var unavailableProblemB = ApiResultErrorProblemDetails.Create(
+        var unavailableProblemB = ErrorProblemDetails.Create(
             unavailableWithRetry,
             creator,
             mappings: null,
@@ -180,6 +175,13 @@ public sealed class ApiResultErrorProblemDetailsTests : TestBase
         services.AddHeadlessProblemDetails();
 
         return services.BuildServiceProvider().GetRequiredService<IProblemDetailsCreator>();
+    }
+
+    private sealed record UnmappedError : CustomError
+    {
+        public override string Code => "app:custom";
+
+        public override string Message => "Custom.";
     }
 
     private sealed class NoAccessLocalizer : IErrorDescriptionLocalizer

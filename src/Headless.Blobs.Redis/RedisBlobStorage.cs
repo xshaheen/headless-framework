@@ -491,7 +491,7 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                results[i] = new BlobBulkResult(container, items[i], Result<bool, Exception>.Fail(e));
+                results[i] = BlobBulkResult.Failed(container, items[i], e);
             }
         }
 
@@ -515,10 +515,9 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
 
                     for (var j = 0; j < chunk.Length; j++)
                     {
-                        results[chunk[j].Index] = new BlobBulkResult(
-                            chunk[j].Location,
-                            Result<bool, Exception>.Ok(outcomes[j])
-                        );
+                        results[chunk[j].Index] = outcomes[j]
+                            ? BlobBulkResult.Succeeded(chunk[j].Location)
+                            : BlobBulkResult.NotFound(chunk[j].Location);
                     }
                 }
                 catch (OperationCanceledException oce) when (oce.CancellationToken == cancellationToken)
@@ -529,10 +528,7 @@ internal sealed class RedisBlobStorage : IBlobStorage, IStorageJsonOptionsSource
                 {
                     for (var j = 0; j < chunk.Length; j++)
                     {
-                        results[chunk[j].Index] = new BlobBulkResult(
-                            chunk[j].Location,
-                            Result<bool, Exception>.Fail(e)
-                        );
+                        results[chunk[j].Index] = BlobBulkResult.Failed(chunk[j].Location, e);
                     }
                 }
             }

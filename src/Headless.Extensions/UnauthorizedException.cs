@@ -18,7 +18,11 @@ namespace Headless;
 public class UnauthorizedException : Exception
 {
     /// <summary>The error code applied when no explicit code is provided: <c>g:unauthorized</c>.</summary>
-    public const string DefaultErrorCode = ApiResultErrorCodes.Unauthorized;
+    public const string DefaultErrorCode = CommonErrorCodes.Unauthorized;
+
+    /// <summary>Initializes an unauthorized exception whose response carries only the standard 401 title and detail.</summary>
+    public UnauthorizedException()
+        : base("Unauthorized.") { }
 
     /// <summary>Initializes an unauthorized exception from a single <see cref="ErrorDescriptor"/>.</summary>
     /// <param name="error">The descriptor of the unauthorized condition.</param>
@@ -48,6 +52,6 @@ public class UnauthorizedException : Exception
         Error = Argument.IsNotNull(error);
     }
 
-    /// <summary>The error descriptor describing the unauthorized condition.</summary>
-    public ErrorDescriptor Error { get; }
+    /// <summary>The error descriptor describing the unauthorized condition, when the thrower supplied one.</summary>
+    public ErrorDescriptor? Error { get; }
 }

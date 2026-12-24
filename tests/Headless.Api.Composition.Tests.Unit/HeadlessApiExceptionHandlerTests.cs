@@ -87,7 +87,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         StatusCodes.Status412PreconditionFailed,
         HeadlessProblemDetailsConstants.Titles.PreconditionFailed,
         "error",
-        ApiResultErrorCodes.PreconditionFailed,
+        CommonErrorCodes.PreconditionFailed,
         null
     )]
     public async Task should_map_known_exceptions_to_expected_status_and_problem_details(
@@ -215,7 +215,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 .Should()
                 .BeOfType<ErrorDescriptor>()
                 .Which.Code.Should()
-                .Be(ApiResultErrorCodes.PreconditionFailed);
+                .Be(CommonErrorCodes.PreconditionFailed);
         }
         else
         {
@@ -380,7 +380,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
                 .Should()
                 .BeOfType<ErrorDescriptor>()
                 .Which.Code.Should()
-                .Be(ApiResultErrorCodes.PreconditionFailed);
+                .Be(CommonErrorCodes.PreconditionFailed);
         }
         else
         {
@@ -503,7 +503,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
         var reason = new ErrorDescriptor("app:session_expired", "Your session expired.");
         var conflicts = new[] { new ErrorDescriptor("app:taken", "The name is taken.") };
         var failures = new[] { new ValidationFailure("Name", "Name is required") { ErrorCode = "NotEmpty" } };
-        (Exception Thrown, ApiResultError Returned)[] pairs =
+        (Exception Thrown, Error Returned)[] pairs =
         [
             (new UnauthorizedException(reason), new UnauthorizedError(reason)),
             (new ForbiddenException(reason), new ForbiddenError(reason)),
@@ -533,7 +533,7 @@ public sealed class HeadlessApiExceptionHandlerTests : TestBase
             await harness.Handler.TryHandleAsync(httpContext, thrown, AbortToken);
 
             // then
-            var expected = ApiResultErrorProblemDetails.Create(
+            var expected = ErrorProblemDetails.Create(
                 returned,
                 creator,
                 mappings: null,

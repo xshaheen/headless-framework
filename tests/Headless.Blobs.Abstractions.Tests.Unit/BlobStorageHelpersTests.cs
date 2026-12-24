@@ -82,8 +82,8 @@ public sealed class BlobStorageHelpersTests : TestBase
     {
         IReadOnlyCollection<BlobBulkResult> results =
         [
-            new(new BlobLocation("container", "a.txt"), Result<bool, Exception>.Ok(true)),
-            new(new BlobLocation("container", "b.txt"), Result<bool, Exception>.Ok(false)),
+            BlobBulkResult.Succeeded(new BlobLocation("container", "a.txt")),
+            BlobBulkResult.NotFound(new BlobLocation("container", "b.txt")),
         ];
 
         BlobStorageHelpers.CountDeletedOrThrow(results, "delete all").Should().Be(1);
@@ -94,8 +94,8 @@ public sealed class BlobStorageHelpersTests : TestBase
     {
         IReadOnlyCollection<BlobBulkResult> results =
         [
-            new(new BlobLocation("container", "a.txt"), Result<bool, Exception>.Ok(true)),
-            new("container", "../escape.txt", Result<bool, Exception>.Fail(new InvalidOperationException("boom"))),
+            BlobBulkResult.Succeeded(new BlobLocation("container", "a.txt")),
+            BlobBulkResult.Failed("container", "../escape.txt", new InvalidOperationException("boom")),
         ];
 
         var act = () => BlobStorageHelpers.CountDeletedOrThrow(results, "delete all");

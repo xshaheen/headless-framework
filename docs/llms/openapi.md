@@ -292,12 +292,12 @@ route.WithMetadata(attachment);
 
 A status the operation already documents keeps its description. Every operation also documents the standard problem responses and the range responses below. Any other status, such as 500, is covered by the `5XX` range and appears as an exact status only when declared.
 
-**Every operation documents 404, 409, and 422.** The exception handler and the `ApiResult` conversion write these statuses for not-found, conflict, and validation failures. Any handler or service can raise them, so endpoint metadata cannot tell which operations return them. They are documented whether the handler returns an `ApiResult` result type or a plain value and throws. An operation that does not raise them over-states its contract, and a client generated from it only gains branches it never takes.
+**Every operation documents 404, 409, and 422.** The exception handler and the `Result<T>` conversions write these statuses for not-found, conflict, and validation failures. Any handler or service can raise them, so endpoint metadata cannot tell which operations return them. They are documented whether the handler returns a converted `Result<T>` or a plain value and throws. An operation that does not raise them over-states its contract, and a client generated from it only gains branches it never takes.
 
 - Every status the application mapped its own exceptions and errors to through `AddHeadlessProblemDetails(problems => ...)` joins them. It is typed with `HeadlessProblemDetails` unless the status already has a Headless problem shape (429, for example), and it follows the same control.
 - The innermost setting decides, in both directions: a `StandardProblemResponsesAttribute` on the action, then on its controller, then a marker on the endpoint, its route group, or a `MapControllers()` convention, then the surface's `OpenApi.StandardProblemResponses`, then `HeadlessOpenApiOptions.StandardProblemResponses`. A marker always beats the surface setting, even on a route group around `MapApiSurface(...)`.
 - Turning them off changes the document only. The endpoint still returns these statuses, and a `ValidateArguments()` endpoint with them off answers 422 with only the `4XX` range documenting it.
-- An app that reads API Explorer metadata without this package (its own Swashbuckle setup, for example) sees no error statuses from the `ApiResult` result types.
+- An app that reads API Explorer metadata without this package (its own Swashbuckle setup, for example) sees no error statuses from the converted `Result<T>` types.
 
 **Range responses cover the statuses no rule predicts.** Every operation lists `4XX` and `5XX` responses typed with `HeadlessProblemDetails`, the base shape every Headless problem shares, after its exact statuses, so those keep their specific schemas. Every error the framework writes is problem details, so a range is always true: a timeout, an unavailable dependency, or an application's own mapped exception reaches a generated client as a typed problem. The endpoint markers and the surface setting do not remove the ranges. `HeadlessOpenApiOptions.ProblemResponseRanges = false` does, API-wide.
 
@@ -326,10 +326,12 @@ For a document that feeds NSwag or `typescript-fetch`, set `ProblemResponseRange
 
 An entry the operation already has keeps its own description. A header the handler binds is reused and becomes required only when the metadata requires it. A declared response or response header is not replaced. `.RequireIdempotencyKey()` and `.WithIdempotency(...)` attach this metadata, so an idempotent endpoint documents its key header and rejections. See [Headless.Idempotency.ResponseReplay](idempotency.md#headlessidempotencyresponsereplay). A controller action renders the metadata a `MapControllers()` convention attaches (`MapControllers().WithMetadata(...)`, `.RequireIdempotencyKey()`) as well as its attributes.
 
-**`ApiResult` result types publish only their success response.** These types publish 200 with `T`, 201, 202 with `T` or without a body, or a bodyless 204:
+**A converted `Result<T>` publishes only its success response.** These types publish 200 with `T`, 201, 202 with `T` or without a body, or a bodyless 204:
 
-- MVC actions declared as `ApiActionResult<T>` or `ApiActionResult` (what `ApiResult.ToActionResult(...)` returns in `Headless.Api.Mvc`), with `ApiCreatedActionResult<T>` for 201 and `ApiAcceptedActionResult<T>` or `ApiAcceptedActionResult` for 202.
-- Minimal API endpoints that return `ApiResultHttpResult<T>`, `ApiResultHttpResult`, `ApiResultCreatedHttpResult<T>`, `ApiResultAcceptedHttpResult<T>`, or `ApiResultAcceptedHttpResult`.
+- MVC actions declared as `ApiActionResult<T>` (what `ToActionResult(...)` returns in `Headless.Api.Mvc`), with `ApiCreatedActionResult<T>` for 201 and `ApiAcceptedActionResult<T>` for 202.
+- Minimal API endpoints that return `ApiHttpResult<T>`, `ApiCreatedHttpResult<T>`, or `ApiAcceptedHttpResult<T>`.
+
+`Success` as `T` publishes the bodyless form: 204, or 202 with no body.
 
 Their error responses come from the transformers like any other operation's, so an anonymous action lists no 401 or 403.
 

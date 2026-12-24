@@ -19,7 +19,7 @@ namespace Headless;
 public class ForbiddenException : Exception
 {
     /// <summary>The error code applied when no explicit code is provided: <c>g:forbidden</c>.</summary>
-    public const string DefaultErrorCode = ApiResultErrorCodes.Forbidden;
+    public const string DefaultErrorCode = CommonErrorCodes.Forbidden;
 
     /// <summary>Initializes a forbidden exception from a single <see cref="ErrorDescriptor"/>.</summary>
     /// <param name="error">The descriptor of the reason the request is refused.</param>

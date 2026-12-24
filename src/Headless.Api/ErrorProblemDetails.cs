@@ -10,17 +10,16 @@ using Microsoft.Extensions.Options;
 namespace Headless.Api;
 
 /// <summary>
-/// The one mapping from an <see cref="ApiResultError"/> to its problem-details response, shared by the Minimal API and
+/// The one mapping from an <see cref="Error"/> to its problem-details response, shared by the Minimal API and
 /// MVC result conversions, so the two never disagree on which status an error kind gets.
 /// </summary>
 /// <remarks>
 /// <para>
 /// <see cref="NotFoundError"/> 404, <see cref="ValidationError"/> 422, <see cref="ForbiddenError"/> 403,
 /// <see cref="UnauthorizedError"/> 401, <see cref="PreconditionFailedError"/> 412, <see cref="TooManyRequestsError"/>
-/// 429, <see cref="ServiceUnavailableError"/> 503, an <see cref="AggregateError"/> of only validation errors 422, any
-/// other <see cref="AggregateError"/> 409, <see cref="ConflictError"/> 409, an error the application mapped through
-/// <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every other error 409. The
-/// status is the returned <see cref="ProblemDetails.Status"/>.
+/// 429, <see cref="ServiceUnavailableError"/> 503, <see cref="ConflictError"/> 409, a <see cref="CustomError"/> the
+/// application mapped through <see cref="HeadlessProblemDetailsOptions.MapError{TError}"/> its mapped status, and every
+/// other <see cref="CustomError"/> 409. The status is the returned <see cref="ProblemDetails.Status"/>.
 /// </para>
 /// <para>
 /// The per-kind builders (<see cref="NotFound"/>, <see cref="Unauthorized"/>, <see cref="Forbidden"/>,
@@ -30,10 +29,10 @@ namespace Headless.Api;
 /// response headers.
 /// </para>
 /// </remarks>
-internal static class ApiResultErrorProblemDetails
+internal static class ErrorProblemDetails
 {
     public static ProblemDetails Create(
-        ApiResultError error,
+        Error error,
         IProblemDetailsCreator creator,
         HeadlessProblemDetailsOptions? mappings
     )
@@ -42,49 +41,44 @@ internal static class ApiResultErrorProblemDetails
     }
 
     public static ProblemDetails Create(
-        ApiResultError error,
+        Error error,
         IProblemDetailsCreator creator,
         HeadlessProblemDetailsOptions? mappings,
         out int? retryAfterSeconds,
         out bool noStore
     )
     {
-        retryAfterSeconds = null;
-        noStore = false;
-
-        switch (error)
+        retryAfterSeconds = error switch
         {
-            case NotFoundError:
-                return NotFound(creator);
-            case ValidationError e:
-                return Validation(creator, e.Errors);
-            case ForbiddenError e:
-                return Forbidden(creator, e.Error);
-            case UnauthorizedError e:
-                return Unauthorized(creator, e.Error);
-            case PreconditionFailedError e:
-                return PreconditionFailed(creator, e.Error);
-            case TooManyRequestsError e:
-                retryAfterSeconds = RetryAfterSeconds.From(e.RetryAfter);
-                return TooManyRequests(creator, retryAfterSeconds.Value, e.Error, e.Limit, e.WindowSeconds);
-            case ServiceUnavailableError e:
-                noStore = true;
-                retryAfterSeconds = e.RetryAfter is { } delay ? RetryAfterSeconds.From(delay) : null;
-                return ServiceUnavailable(creator, retryAfterSeconds, e.Error);
-            case AggregateError e when e.TryGetValidationErrors(out var validationErrors):
-                return Validation(creator, validationErrors);
-            case AggregateError e:
-                return Conflict(creator, e.ToErrorDescriptors());
-            case ConflictError e:
-                return Conflict(creator, e.Errors);
-            default:
-                if (mappings?.TryGetStatusCode(error, out var statusCode) == true)
-                {
-                    return Mapped(creator, statusCode, error.ToErrorDescriptor());
-                }
+            TooManyRequestsError e => RetryAfterSeconds.From(e.RetryAfter),
+            ServiceUnavailableError { RetryAfter: { } delay } => RetryAfterSeconds.From(delay),
+            _ => null,
+        };
+        noStore = error is ServiceUnavailableError;
 
-                return Conflict(creator, [error.ToErrorDescriptor()]);
-        }
+        return error switch
+        {
+            NotFoundError => NotFound(creator),
+            ValidationError e => Validation(creator, e.Errors),
+            ForbiddenError e => Forbidden(creator, e.Descriptor),
+            UnauthorizedError e => Unauthorized(creator, e.Descriptor),
+            PreconditionFailedError e => PreconditionFailed(creator, e.Descriptor),
+            TooManyRequestsError e => TooManyRequests(
+                creator,
+                retryAfterSeconds!.Value,
+                e.Descriptor,
+                e.Limit,
+                e.WindowSeconds
+            ),
+            ServiceUnavailableError e => ServiceUnavailable(creator, retryAfterSeconds, e.Descriptor),
+            ConflictError e => Conflict(creator, e.Errors),
+            CustomError e when mappings?.TryGetStatusCode(e, out var statusCode) == true => Mapped(
+                creator,
+                statusCode,
+                e.ToErrorDescriptor()
+            ),
+            CustomError e => Conflict(creator, [e.ToErrorDescriptor()]),
+        };
     }
 
     /// <summary>Applies the response headers (<c>Retry-After</c>, <c>Cache-Control: no-store</c>) a problem requires.</summary>
@@ -156,7 +150,9 @@ internal static class ApiResultErrorProblemDetails
 
         creator.Normalize(problemDetails);
 
-        return problemDetails;
+        // MVC names only the statuses in its ClientErrorMapping, so a 402 or 502 would lose the title and type every other
+        // path writes. The constructor behind TypedResults.Problem fills what is still missing from ASP.NET Core's own list.
+        return TypedResults.Problem(problemDetails).ProblemDetails;
     }
 
     /// <summary>The 409 body listing every conflicting condition.</summary>
@@ -172,16 +168,15 @@ internal static class ApiResultErrorProblemDetails
     ) => creator.UnprocessableEntity(errors);
 
     /// <summary>
-    /// The status <see cref="Create(ApiResultError, IProblemDetailsCreator, HeadlessProblemDetailsOptions?)"/> gives
+    /// The status <see cref="Create(Error, IProblemDetailsCreator, HeadlessProblemDetailsOptions?)"/> gives
     /// <paramref name="error"/>, known without building the body, so a result can report its status before a request
     /// supplies the <see cref="IProblemDetailsCreator"/>.
     /// </summary>
     /// <returns>
-    /// The status, or <see langword="null"/> for an error the framework does not know when
-    /// <paramref name="mappings"/> is <see langword="null"/>: the application may map it, and only the request's
-    /// services can say.
+    /// The status, or <see langword="null"/> for a <see cref="CustomError"/> when <paramref name="mappings"/> is
+    /// <see langword="null"/>: the application may map it, and only the request's services can say.
     /// </returns>
-    public static int? GetStatusCode(ApiResultError error, HeadlessProblemDetailsOptions? mappings)
+    public static int? GetStatusCode(Error error, HeadlessProblemDetailsOptions? mappings)
     {
         return error switch
         {
@@ -192,11 +187,10 @@ internal static class ApiResultErrorProblemDetails
             PreconditionFailedError => StatusCodes.Status412PreconditionFailed,
             TooManyRequestsError => StatusCodes.Status429TooManyRequests,
             ServiceUnavailableError => StatusCodes.Status503ServiceUnavailable,
-            AggregateError e when e.TryGetValidationErrors(out _) => StatusCodes.Status422UnprocessableEntity,
-            AggregateError or ConflictError => StatusCodes.Status409Conflict,
-            _ when mappings is null => null,
-            _ when mappings.TryGetStatusCode(error, out var statusCode) => statusCode,
-            _ => StatusCodes.Status409Conflict,
+            ConflictError => StatusCodes.Status409Conflict,
+            CustomError when mappings is null => null,
+            CustomError custom when mappings.TryGetStatusCode(custom, out var statusCode) => statusCode,
+            CustomError => StatusCodes.Status409Conflict,
         };
     }
 }

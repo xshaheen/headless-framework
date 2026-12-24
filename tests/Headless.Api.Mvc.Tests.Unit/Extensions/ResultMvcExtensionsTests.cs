@@ -15,10 +15,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Tests.Extensions;
 
-public sealed class ApiResultMvcExtensionsTests : TestBase
+public sealed class ResultMvcExtensionsTests : TestBase
 {
     // PopulateMetadata ignores the method; any method stands in for the action.
-    private static readonly MethodInfo _ActionMethod = ((Func<ApiActionResult?>)_Action).Method;
+    private static readonly MethodInfo _ActionMethod = ((Func<ApiActionResult<Success>?>)_Action).Method;
 
     #region OpenAPI metadata
 
@@ -49,7 +49,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
                 ApiActionResult<string>.PopulateMetadata(_ActionMethod, builder);
                 break;
             case "unit":
-                ApiActionResult.PopulateMetadata(_ActionMethod, builder);
+                ApiActionResult<Success>.PopulateMetadata(_ActionMethod, builder);
                 break;
             case "created":
                 ApiCreatedActionResult<string>.PopulateMetadata(_ActionMethod, builder);
@@ -58,7 +58,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
                 ApiAcceptedActionResult<string>.PopulateMetadata(_ActionMethod, builder);
                 break;
             case "accepted-unit":
-                ApiAcceptedActionResult.PopulateMetadata(_ActionMethod, builder);
+                ApiAcceptedActionResult<Success>.PopulateMetadata(_ActionMethod, builder);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(kind), kind, message: null);
@@ -89,7 +89,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         // given
         var controller = _CreateController();
         var creator = _CreateLocalizingCreator(new OutOfStockLocalizer());
-        var result = ApiResult<string>.Fail(new ConflictError("app:out_of_stock", "Out of stock."));
+        var result = Result<string>.Failure(new ConflictError("app:out_of_stock", "Out of stock."));
 
         // when
         var actionResult = result.ToActionResult(controller, creator);
@@ -107,7 +107,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
     #endregion
 
-    #region ApiResult<T> and ApiResult Tests
+    #region Result<T> and Result<Success> Tests
 
     [Fact]
     public void should_return_ok_with_value_when_valued_result_succeeds()
@@ -116,9 +116,10 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         const string expectedValue = "test-value";
 
         // when
-        var actionResult = ApiResult<string>
-            .Ok(expectedValue)
-            .ToActionResult(_CreateController(), _CreateProblemDetailsCreator());
+        var actionResult = ((Result<string>)expectedValue).ToActionResult(
+            _CreateController(),
+            _CreateProblemDetailsCreator()
+        );
 
         // then
         var okResult = actionResult.Result.Should().BeOfType<OkObjectResult>().Subject;
@@ -131,7 +132,10 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     public void should_return_no_content_when_unit_result_succeeds()
     {
         // when
-        var actionResult = ApiResult.Ok().ToActionResult(_CreateController(), _CreateProblemDetailsCreator());
+        var actionResult = ((Result<Success>)Result.Success).ToActionResult(
+            _CreateController(),
+            _CreateProblemDetailsCreator()
+        );
 
         // then
         var noContentResult = actionResult.Result.Should().BeOfType<NoContentResult>().Subject;
@@ -151,8 +155,8 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
         // when
         var innerResult = hasValue
-            ? ApiResult<string>.Fail(error).ToActionResult(controller, creator).Result
-            : ApiResult.Fail(error).ToActionResult(controller, creator).Result;
+            ? Result<string>.Failure(error).ToActionResult(controller, creator).Result
+            : Result<Success>.Failure(error).ToActionResult(controller, creator).Result;
 
         // then
         _AssertProblemResult<ConflictObjectResult>(innerResult, StatusCodes.Status409Conflict);
@@ -169,8 +173,8 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
         // when
         Action action = hasValue
-            ? () => _ = default(ApiResult<string>).ToActionResult(controller, creator)
-            : () => _ = default(ApiResult).ToActionResult(controller, creator);
+            ? () => _ = default(Result<string>).ToActionResult(controller, creator)
+            : () => _ = default(Result<Success>).ToActionResult(controller, creator);
 
         // then
         action.Should().Throw<InvalidOperationException>();
@@ -184,9 +188,11 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     public void should_return_created_with_location_and_value_when_success()
     {
         // when
-        var actionResult = ApiResult<string>
-            .Ok("a1")
-            .ToCreatedActionResult(_CreateController(), _CreateProblemDetailsCreator(), id => $"/items/{id}");
+        var actionResult = ((Result<string>)"a1").ToCreatedActionResult(
+            _CreateController(),
+            _CreateProblemDetailsCreator(),
+            id => $"/items/{id}"
+        );
 
         // then
         var created = actionResult.Result.Should().BeOfType<CreatedResult>().Subject;
@@ -203,8 +209,8 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         var locationCalls = 0;
 
         // when
-        var actionResult = ApiResult<string>
-            .Fail(new NotFoundError { Entity = "Item", Key = "a1" })
+        var actionResult = Result<string>
+            .Failure(new NotFoundError { Entity = "Item", Key = "a1" })
             .ToCreatedActionResult(_CreateController(), _CreateProblemDetailsCreator(), id =>
             {
                 locationCalls++;
@@ -230,13 +236,14 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         // when
         IActionResult? innerResult = (hasValue, expectedLocation) switch
         {
-            (true, null) => ApiResult<string>.Ok("job-1").ToAcceptedActionResult(controller, creator).Result,
-            (true, not null) => ApiResult<string>
-                .Ok("job-1")
+            (true, null) => ((Result<string>)"job-1").ToAcceptedActionResult(controller, creator).Result,
+            (true, not null) => ((Result<string>)"job-1")
                 .ToAcceptedActionResult(controller, creator, id => $"/jobs/{id}")
                 .Result,
-            (false, null) => ApiResult.Ok().ToAcceptedActionResult(controller, creator).Result,
-            (false, not null) => ApiResult.Ok().ToAcceptedActionResult(controller, creator, expectedLocation).Result,
+            (false, null) => ((Result<Success>)Result.Success).ToAcceptedActionResult(controller, creator).Result,
+            (false, not null) => ((Result<Success>)Result.Success)
+                .ToAcceptedActionResult(controller, creator, expectedLocation)
+                .Result,
         };
 
         // then
@@ -255,8 +262,8 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         var error = new ConflictError("job:busy", "Busy.");
 
         // when
-        var valued = ApiResult<string>.Fail(error).ToAcceptedActionResult(controller, creator);
-        var unit = ApiResult.Fail(error).ToAcceptedActionResult(controller, creator, "/jobs/x");
+        var valued = Result<string>.Failure(error).ToAcceptedActionResult(controller, creator);
+        var unit = Result<Success>.Failure(error).ToAcceptedActionResult(controller, creator, "/jobs/x");
 
         // then
         valued.Result.Should().BeOfType<ConflictObjectResult>();
@@ -271,10 +278,10 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        var created = () => ApiResult<string>.Ok("a1").ToCreatedActionResult(controller, creator, null!);
+        var created = () => ((Result<string>)"a1").ToCreatedActionResult(controller, creator, null!);
         var accepted = () =>
-            ApiResult<string>.Ok("a1").ToAcceptedActionResult(controller, creator, (Func<string, string>)null!);
-        var unit = () => ApiResult.Ok().ToAcceptedActionResult(controller, creator, (string)null!);
+            ((Result<string>)"a1").ToAcceptedActionResult(controller, creator, (Func<string, string>)null!);
+        var unit = () => ((Result<Success>)Result.Success).ToAcceptedActionResult(controller, creator, (string)null!);
 
         // then
         created.Should().Throw<ArgumentNullException>();
@@ -284,7 +291,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
     #endregion
 
-    #region ApiResultError Mapping Tests
+    #region Error Mapping Tests
 
     [Theory]
     [InlineData("not-found", StatusCodes.Status404NotFound)]
@@ -294,7 +301,6 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
     [InlineData("precondition-failed", StatusCodes.Status412PreconditionFailed)]
     [InlineData("too-many-requests", StatusCodes.Status429TooManyRequests)]
     [InlineData("service-unavailable", StatusCodes.Status503ServiceUnavailable)]
-    [InlineData("aggregate", StatusCodes.Status409Conflict)]
     [InlineData("conflict", StatusCodes.Status409Conflict)]
     [InlineData("unknown", StatusCodes.Status409Conflict)]
     public void should_map_error_to_expected_action_result_and_problem_details(string errorCase, int expectedStatus)
@@ -322,7 +328,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
         // when
         _ = new TooManyRequestsError(TimeSpan.FromSeconds(12)).ToActionResult(rateLimitedController, creator);
-        _ = new ServiceUnavailableError(error: null, TimeSpan.FromSeconds(5)).ToActionResult(
+        _ = new ServiceUnavailableError(descriptor: null, TimeSpan.FromSeconds(5)).ToActionResult(
             unavailableController,
             creator
         );
@@ -341,9 +347,9 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         var creator = _CreateProblemDetailsCreator();
 
         // when
-        _ = ApiResult.Unauthorized("Session expired").Error.ToActionResult(_CreateController(), creator);
-        _ = ApiResult.Forbidden("Only owners can edit").Error.ToActionResult(_CreateController(), creator);
-        _ = ApiResult.Conflict("Email already exists").Error.ToActionResult(_CreateController(), creator);
+        _ = Error.Unauthorized("Session expired").ToActionResult(_CreateController(), creator);
+        _ = Error.Forbidden("Only owners can edit").ToActionResult(_CreateController(), creator);
+        _ = Error.Conflict("Email already exists").ToActionResult(_CreateController(), creator);
 
         // then
         creator.Received(1).Unauthorized(error: Arg.Is<ErrorDescriptor>(e => e.Code == "g:unauthorized"));
@@ -387,59 +393,6 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
             .Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.SequenceEqual(errors)));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void should_map_validation_aggregate_to_422(bool nested)
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        ApiResultError first = ValidationError.FromFields(("email", "Email is required"));
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                nested ? new AggregateError { Errors = [first] } : first,
-                ValidationError.FromFields(("name", "Name is required")),
-            ],
-        };
-
-        // when
-        var actionResult = error.ToActionResult(_CreateController(), creator);
-
-        // then
-        actionResult.Should().BeOfType<UnprocessableEntityObjectResult>();
-        creator
-            .Received(1)
-            .UnprocessableEntity(
-                Arg.Is<IReadOnlyDictionary<string, IReadOnlyList<ErrorDescriptor>>>(actual =>
-                    actual.Count == 2 && actual.ContainsKey("email") && actual.ContainsKey("name")
-                )
-            );
-    }
-
-    [Fact]
-    public void should_map_mixed_nested_aggregate_to_409()
-    {
-        // given
-        var creator = _CreateProblemDetailsCreator();
-        var error = new AggregateError
-        {
-            Errors =
-            [
-                new AggregateError { Errors = [ValidationError.FromFields(("email", "Email is required"))] },
-                new ConflictError("user:duplicate", "User already exists"),
-            ],
-        };
-
-        // when
-        var actionResult = error.ToActionResult(_CreateController(), creator);
-
-        // then
-        actionResult.Should().BeOfType<ConflictObjectResult>();
-        creator.Received(1).Conflict(Arg.Is<IReadOnlyCollection<ErrorDescriptor>>(actual => actual.Count == 2));
-    }
-
     [Fact]
     public void should_map_an_error_the_application_mapped_with_its_status()
     {
@@ -467,7 +420,14 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
         problem.Detail.Should().Be("The quota is used up.");
     }
 
-    private sealed record QuotaError : ApiResultError
+    private sealed record UnmappedError : CustomError
+    {
+        public override string Code => "custom:error";
+
+        public override string Message => "Custom error message";
+    }
+
+    private sealed record QuotaError : CustomError
     {
         public override string Code => "app:quota";
 
@@ -478,7 +438,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
 
     #region Helper Methods
 
-    private static (ApiResultError Error, Type ExpectedResultType) _CreateErrorCase(string errorCase)
+    private static (Error Error, Type ExpectedResultType) _CreateErrorCase(string errorCase)
     {
         return errorCase switch
         {
@@ -488,22 +448,15 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
                 typeof(UnprocessableEntityObjectResult)
             ),
             "forbidden" => (
-                new ForbiddenError(new ErrorDescriptor(ApiResultErrorCodes.Forbidden, "Access denied")),
+                new ForbiddenError(new ErrorDescriptor(CommonErrorCodes.Forbidden, "Access denied")),
                 typeof(ObjectResult)
             ),
             "unauthorized" => (UnauthorizedError.Instance, typeof(UnauthorizedObjectResult)),
             "precondition-failed" => (PreconditionFailedError.Instance, typeof(ObjectResult)),
             "too-many-requests" => (new TooManyRequestsError(TimeSpan.FromSeconds(10)), typeof(ObjectResult)),
             "service-unavailable" => (ServiceUnavailableError.Instance, typeof(ObjectResult)),
-            "aggregate" => (
-                new AggregateError
-                {
-                    Errors = [new ConflictError("error1", "First error"), new ConflictError("error2", "Second error")],
-                },
-                typeof(ConflictObjectResult)
-            ),
             "conflict" => (new ConflictError("duplicate:email", "Email already exists"), typeof(ConflictObjectResult)),
-            "unknown" => (ApiResultError.Custom("custom:error", "Custom error message"), typeof(ConflictObjectResult)),
+            "unknown" => (new UnmappedError(), typeof(ConflictObjectResult)),
             _ => throw new ArgumentOutOfRangeException(nameof(errorCase), errorCase, message: null),
         };
     }
@@ -589,7 +542,7 @@ public sealed class ApiResultMvcExtensionsTests : TestBase
             string.Equals(error.Code, "app:out_of_stock", StringComparison.Ordinal) ? "نفدت الكمية" : null;
     }
 
-    private static ApiActionResult? _Action() => null;
+    private static ApiActionResult<Success>? _Action() => null;
 
     private static TestController _CreateController()
     {

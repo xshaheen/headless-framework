@@ -223,10 +223,10 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         var endpoints = new TestEndpointRouteBuilder(new ServiceCollection().BuildServiceProvider());
         var maps = new Action[]
         {
-            () => endpoints.MapGetRequest<FindApiResultItem, ApiResult<ItemView>>("/items/{id}"),
-            () => endpoints.MapPostRequest<FindApiResultItem, ApiResult<ItemView>>("/items", _ => "/items/a1"),
-            () => endpoints.MapGetQuery<CheckApiResultQuery, ApiResult>("/items/{id}"),
-            () => endpoints.MapPatchCommand<MutateApiResultCommand, ApiResult<ItemView>>("/items/{id}"),
+            () => endpoints.MapGetRequest<FindResultItem, Result<ItemView>>("/items/{id}"),
+            () => endpoints.MapPostRequest<FindResultItem, Result<ItemView>>("/items", _ => "/items/a1"),
+            () => endpoints.MapGetQuery<CheckResultQuery, Result<Success>>("/items/{id}"),
+            () => endpoints.MapPatchCommand<MutateResultCommand, Result<ItemView>>("/items/{id}"),
         };
 
         foreach (var map in maps)
@@ -235,7 +235,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
             var act = map;
 
             // then
-            act.Should().Throw<InvalidOperationException>().WithMessage("*ApiResult*");
+            act.Should().Throw<InvalidOperationException>().WithMessage("*Result<T>*");
         }
 
         endpoints.DataSources.Should().BeEmpty();
@@ -297,14 +297,14 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
         await using var services = _CreateServices();
         _sender.Send(Arg.Any<FindItem>(), Arg.Any<CancellationToken>()).Returns(new ItemView("plain", "Pen"));
         _sender
-            .Send(Arg.Any<FindApiResultItem>(), Arg.Any<CancellationToken>())
-            .Returns(ApiResult<ItemView>.NotFound("item", "a1"));
+            .Send(Arg.Any<FindResultItem>(), Arg.Any<CancellationToken>())
+            .Returns(Result<ItemView>.Failure(Error.NotFound("item", "a1")));
         var plain = new TestEndpointRouteBuilder(services);
         var apiResult = new TestEndpointRouteBuilder(services);
 
         // when
         plain.MapGetRequest<FindItem, ItemView>("/items/{id}");
-        apiResult.MapGetRequest<FindApiResultItem, ItemView>("/items/{id}");
+        apiResult.MapGetRequest<FindResultItem, ItemView>("/items/{id}");
         var plainContext = _GetContext(services);
         var apiResultContext = _GetContext(services);
         await MinimalApiTestHost.SingleEndpoint(plain).RequestDelegate!(plainContext);
@@ -374,7 +374,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
 
     public sealed record FindOptionalItem(string Id) : IRequest<ItemView?>;
 
-    public sealed record FindApiResultItem(string Id) : IRequest<ApiResult<ItemView>>;
+    public sealed record FindResultItem(string Id) : IRequest<Result<ItemView>>;
 
     public sealed record CreateItem(string Name) : IRequest<ItemView>;
 
@@ -388,7 +388,7 @@ public sealed class HeadlessPlainRequestEndpointRouteBuilderExtensionsTests : Te
 
     public sealed record CheckItemQuery(string Id) : IQuery<Unit>;
 
-    public sealed record CheckApiResultQuery(string Id) : IQuery<ApiResult>;
+    public sealed record CheckResultQuery(string Id) : IQuery<Result<Success>>;
 
-    public sealed record MutateApiResultCommand(string Id) : ICommand<ApiResult<ItemView>>;
+    public sealed record MutateResultCommand(string Id) : ICommand<Result<ItemView>>;
 }
