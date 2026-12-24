@@ -170,7 +170,8 @@ Exception messages, stacks, and reasons on spans hold at most 1,024 characters.
 | `headless.jobs.cron.occurrences.skipped` | Counter | `{occurrence}` | `headless.jobs.skip_reason`, `headless.jobs.function` | Due cron occurrences recorded as skipped instead of running |
 | `headless.jobs.post_commit_signals.dropped` | Counter | `{signal}` | `headless.jobs.drop_reason` | Post-commit signals dropped before the worker ran them; the next poll picks up the row |
 | `headless.jobs.cron.fingerprint_sweep.deferred` | Counter | `{pass}` | `headless.jobs.deferral_reason` | Cron rule sweeps deferred for [fleet agreement](recurring.md#fleet-agreement) |
-| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Workflow instances that reached a final status (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`) |
+| `headless.jobs.workflow.completions` | Counter | `{workflow}` | `headless.jobs.function`, `headless.jobs.workflow.outcome` | Observed final workflow transitions (`Succeeded`, `Failed`, `Cancelled`, `Compensated`, or `Resolved`); a retried workflow increments once per final transition (use `GetWorkflowEventsAsync` for audit history and `GetWorkflowAsync` for current state) |
+| `headless.jobs.workflow.retries` | Counter | `{retry}` | `headless.jobs.function` | Failed workflow instances reopened for forward retry via `RetryWorkflowAsync` |
 | `headless.jobs.signals.early_replies.expired` | Counter | `{reply}` | *(none)* | Unmatched early signal replies that expired before any workflow claimed them (emits warning log event `3245`; a version-mismatched early reply discarded at wait arming logs warning event `3246`) |
 
 Tag values:
