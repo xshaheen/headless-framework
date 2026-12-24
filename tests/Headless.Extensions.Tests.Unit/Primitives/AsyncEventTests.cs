@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Primitives;
 using Headless.Testing.Tests;
 
@@ -191,5 +192,280 @@ public sealed class AsyncEventTests : TestBase
         await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
         await asyncEvent.SafeInvokeAsync(this, new TestEventArgs(), errors.Add, AbortToken);
         errors.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_finish_async_lambda_before_raise_completes()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = false;
+        using var _ = asyncEvent.AddHandler(async _ =>
+        {
+            await gate.Task;
+            finished = true;
+        });
+
+        // when
+        var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
+        var waitedForHandler = !raise.IsCompleted;
+        gate.SetResult();
+        await raise.WaitAsync(AbortToken);
+
+        // then
+        waitedForHandler.Should().BeTrue();
+        finished.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_await_handler_that_returns_task()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var _ = asyncEvent.AddHandler(_ => gate.Task.WaitAsync(AbortToken));
+
+        // when
+        var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
+        var waitedForHandler = !raise.IsCompleted;
+        gate.SetResult();
+        await raise.WaitAsync(AbortToken);
+
+        // then
+        waitedForHandler.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task should_await_handler_that_returns_value_task()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var _ = asyncEvent.AddHandler(_ => new ValueTask(gate.Task));
+
+        // when
+        var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
+        var waitedForHandler = !raise.IsCompleted;
+        gate.SetResult();
+        await raise.WaitAsync(AbortToken);
+
+        // then
+        waitedForHandler.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_surface_exception_thrown_after_first_await(bool parallelInvoke)
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>(parallelInvoke);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var _1 = asyncEvent.AddHandler(async _ =>
+        {
+            await gate.Task;
+            throw new InvalidOperationException("boom");
+        });
+        using var _2 = asyncEvent.AddHandler(_ => { });
+
+        // when
+        var context = new RecordingSynchronizationContext();
+        var raise = context.Run(() => asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask());
+        gate.SetResult();
+        var exception = await Record.ExceptionAsync(() => raise.WaitAsync(AbortToken));
+
+        // then
+        exception.Should().BeOfType<InvalidOperationException>().Which.Message.Should().Be("boom");
+        context.UnhandledExceptions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_report_exception_thrown_after_first_await_when_safe_invoke()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var errors = new List<Exception>();
+        var lastRan = false;
+        using var _1 = asyncEvent.AddHandler(async _ =>
+        {
+            await gate.Task;
+            throw new InvalidOperationException("boom");
+        });
+        using var _2 = asyncEvent.AddHandler(_ => lastRan = true);
+
+        // when
+        var context = new RecordingSynchronizationContext();
+        var raise = context.Run(() =>
+            asyncEvent.SafeInvokeAsync(this, new TestEventArgs(), errors.Add, AbortToken).AsTask()
+        );
+        gate.SetResult();
+        await raise.WaitAsync(AbortToken);
+
+        // then
+        errors.Should().ContainSingle().Which.Should().BeOfType<InvalidOperationException>();
+        lastRan.Should().BeTrue();
+        context.UnhandledExceptions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_surface_exception_when_lambda_only_throws()
+    {
+        // given - this lambda converts to every one-parameter overload
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        using var _ = asyncEvent.AddHandler(_ => throw new InvalidOperationException("boom"));
+
+        // when
+        var act = async () => await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("boom");
+    }
+
+    [Fact]
+    public async Task should_invoke_a_synchronous_method_group()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var received = new List<TestEventArgs>();
+        var args = new TestEventArgs();
+        using var _ = asyncEvent.AddHandler(received.Add);
+
+        // when
+        await asyncEvent.InvokeAsync(this, args, AbortToken);
+
+        // then
+        received.Should().Equal(args);
+    }
+
+    [Fact]
+    public async Task should_not_invoke_any_kind_of_handler_after_its_registration_is_disposed()
+    {
+        // given
+        var asyncEvent = new AsyncEvent<TestEventArgs>();
+        var calls = new List<string>();
+        IDisposable[] registrations =
+        [
+            asyncEvent.AddHandler(_ => calls.Add("sync")),
+            asyncEvent.AddHandler(async _ =>
+            {
+                calls.Add("async lambda");
+                await Task.CompletedTask;
+            }),
+            asyncEvent.AddHandler(_ => recordAsync("task")),
+            asyncEvent.AddHandler(_ => new ValueTask(recordAsync("value task"))),
+        ];
+        await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
+
+        // when
+        foreach (var registration in registrations)
+        {
+            registration.Dispose();
+        }
+
+        await asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken);
+
+        // then - each ran once, for the raise before the disposal
+        calls.Should().Equal("sync", "async lambda", "task", "value task");
+        asyncEvent.HasHandlers.Should().BeFalse();
+
+        Task recordAsync(string kind)
+        {
+            calls.Add(kind);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_await_handler_when_implementer_declares_only_the_original_overloads(bool returnsTask)
+    {
+        // given
+        IAsyncEvent<TestEventArgs> asyncEvent = new MinimalAsyncEvent();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var _ = returnsTask
+            ? asyncEvent.AddHandler(_ => gate.Task.WaitAsync(AbortToken))
+            : asyncEvent.AddHandler(async _ => await gate.Task);
+
+        // when
+        var raise = asyncEvent.InvokeAsync(this, new TestEventArgs(), AbortToken).AsTask();
+        var waitedForHandler = !raise.IsCompleted;
+        gate.SetResult();
+        await raise.WaitAsync(AbortToken);
+
+        // then
+        waitedForHandler.Should().BeTrue();
+    }
+
+    // An async void handler rethrows its exception on the context it started on, or on the thread pool, where it ends
+    // the test process. Recording it here keeps a regression a failed assertion.
+    private sealed class RecordingSynchronizationContext : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<Exception> _unhandledExceptions = new();
+
+        public IReadOnlyCollection<Exception> UnhandledExceptions => _unhandledExceptions;
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            try
+            {
+                d(state);
+            }
+            catch (Exception exception)
+            {
+                _unhandledExceptions.Enqueue(exception);
+            }
+        }
+
+        public T Run<T>(Func<T> action)
+        {
+            var previous = Current;
+            SetSynchronizationContext(this);
+
+            try
+            {
+                return action();
+            }
+            finally
+            {
+                SetSynchronizationContext(previous);
+            }
+        }
+    }
+
+    // Declares only the members without a default implementation, as an existing implementer does.
+    private sealed class MinimalAsyncEvent : IAsyncEvent<TestEventArgs>
+    {
+        private readonly AsyncEvent<TestEventArgs> _inner = new();
+
+        public bool ParallelInvoke => _inner.ParallelInvoke;
+
+        public bool HasHandlers => _inner.HasHandlers;
+
+        public IDisposable AddHandler(Func<TestEventArgs, CancellationToken, ValueTask> callback) =>
+            _inner.AddHandler(callback);
+
+        public IDisposable AddHandler(Action<TestEventArgs> callback) => _inner.AddHandler(callback);
+
+        public IDisposable AddHandler(AsyncEventHandler<TestEventArgs> callback) => _inner.AddHandler(callback);
+
+        public ValueTask InvokeAsync(
+            object sender,
+            TestEventArgs eventArgs,
+            CancellationToken cancellationToken = default
+        ) => _inner.InvokeAsync(sender, eventArgs, cancellationToken);
+
+        public ValueTask SafeInvokeAsync(
+            object sender,
+            TestEventArgs eventArgs,
+            Action<Exception> onHandlerError,
+            CancellationToken cancellationToken = default
+        ) => _inner.SafeInvokeAsync(sender, eventArgs, onHandlerError, cancellationToken);
+
+        public void ClearHandlers() => _inner.ClearHandlers();
+
+        public IDisposable Subscribe(IObserver<TestEventArgs> observer) => _inner.Subscribe(observer);
     }
 }
