@@ -227,7 +227,9 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
     {
         // given - an app clock years ahead of Redis; members expire by Redis's clock
         await FlushAsync();
-        using var cache = CreateCache(timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow.AddYears(5)));
+        using var cache = CreateCache(
+            timeProvider: new FakeTimeProvider(new DateTimeOffset(2100, 1, 1, 0, 0, 0, TimeSpan.Zero))
+        );
         var key = Faker.Random.AlphaNumeric(10);
         await cache.SetAddAsync(key, [1, 2], TimeSpan.FromMinutes(5), AbortToken);
 
@@ -245,7 +247,9 @@ public sealed class SetOperationsTests(RedisCacheFixture fixture) : RedisCacheTe
     {
         // given - an app clock years behind Redis
         await FlushAsync();
-        using var cache = CreateCache(timeProvider: new FakeTimeProvider(DateTimeOffset.UtcNow.AddYears(-5)));
+        using var cache = CreateCache(
+            timeProvider: new FakeTimeProvider(new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero))
+        );
         var key = Faker.Random.AlphaNumeric(10);
         await cache.SetAddAsync(key, [1], TimeSpan.FromMilliseconds(200), AbortToken);
         await cache.SetAddAsync(key, [2], TimeSpan.FromMinutes(5), AbortToken);

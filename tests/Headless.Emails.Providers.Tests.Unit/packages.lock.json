@@ -547,7 +547,9 @@
           "AWSSDK.Extensions.NETCore.Setup": "[4.1.0.7, )",
           "AWSSDK.SimpleEmailV2": "[4.1.2.1, )",
           "Headless.Emails": "[1.0.0, )",
-          "Headless.Extensions": "[1.0.0, )"
+          "Headless.Extensions": "[1.0.0, )",
+          "Headless.Hosting": "[1.0.0, )",
+          "Microsoft.Extensions.Http": "[10.0.16, )"
         }
       },
       "headless.emails.azure": {

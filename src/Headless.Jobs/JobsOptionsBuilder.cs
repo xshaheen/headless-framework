@@ -26,6 +26,7 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     private JobOptions _jobDefaults = new();
     private readonly Dictionary<Type, JobOptions> _jobOptionsByRequest = [];
     private FailurePolicyDefinition? _defaultFailurePolicy;
+    private TimeSpan? _defaultTimeout;
 
     /// <summary>
     /// Adds one assembly's generated job functions and middleware, for example
@@ -127,6 +128,26 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
     )
     {
         _defaultFailurePolicy = FailurePolicyDefinition.Create(configure);
+        return this;
+    }
+
+    /// <summary>
+    /// Sets the host default execution timeout for every job that neither declares <c>[Job(TimeoutSeconds = ...)]</c>
+    /// nor tunes its timeout. Off (<see langword="null"/>) by default. Pass <see langword="null"/> to clear an earlier
+    /// default.
+    /// </summary>
+    /// <remarks>
+    /// A single job can opt out of the host default with <c>[Job(..., TimeoutSeconds = 0)]</c>,
+    /// <c>Tune(identity, j =&gt; j.NoTimeout())</c>, or <c>Headless:Jobs:Jobs:{identity}:Timeout = "None"</c>.
+    /// </remarks>
+    /// <param name="timeout">Positive finite duration up to 30 days, or <see langword="null"/> to disable.</param>
+    /// <returns>This builder, for chaining.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="timeout"/> is zero, negative, infinite, or exceeds 30 days.
+    /// </exception>
+    public JobsOptionsBuilder<TTimeJob, TCronJob> DefaultTimeout(TimeSpan? timeout)
+    {
+        _defaultTimeout = timeout is { } value ? JobContract.ValidateExecutionTimeout(value) : null;
         return this;
     }
 
@@ -319,6 +340,9 @@ public sealed class JobsOptionsBuilder<TTimeJob, TCronJob> : IJobsOptionsSeeding
 
     /// <summary>The <c>DefaultFailurePolicy</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
     internal FailurePolicyDefinition? FreezeDefaultFailurePolicy() => _defaultFailurePolicy;
+
+    /// <summary>The <c>DefaultTimeout</c> authored so far, captured when <c>AddHeadlessJobs</c> returns.</summary>
+    internal TimeSpan? FreezeDefaultTimeout() => _defaultTimeout;
 
     /// <summary>The <c>RunOnly</c> entries authored so far, snapshotted when <c>AddHeadlessJobs</c> returns.</summary>
     internal string[] FreezeRunOnly() => [.. _runOnly];

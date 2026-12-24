@@ -72,6 +72,11 @@ internal sealed class JobsHostManifestSection(
         writer.WriteNumber("maxConcurrency", function.MaxConcurrency);
         writer.WriteNumber("clusterMaxConcurrency", function.ClusterMaxConcurrency);
 
+        if (_registry.GetExecutionTimeout(name) is { } timeout)
+        {
+            writer.WriteNumber("timeoutSeconds", timeout.TotalSeconds);
+        }
+
         if (isCron)
         {
             // These seed the cron definition when it is first created; the scheduler default stands in for an

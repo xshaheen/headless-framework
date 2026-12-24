@@ -1300,8 +1300,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             affected = await persistenceProvider
                 .UpdateCronJobOccurrenceAsync(functionContext, cancellationToken)
                 .ConfigureAwait(false);
-            await notificationHubSender
-                .UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext)
+            await _NotifyBestEffortAsync(
+                    () => notificationHubSender.UpdateCronOccurrenceFromExecutionState<TCronJob>(functionContext),
+                    functionContext.JobId
+                )
                 .ConfigureAwait(false);
         }
         else
@@ -1311,8 +1313,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 .ConfigureAwait(false);
             if (!JobContract.IsWorkflowCompletionFunction(functionContext.FunctionName))
             {
-                await notificationHubSender
-                    .UpdateTimeJobFromExecutionState<TTimeJob>(functionContext)
+                await _NotifyBestEffortAsync(
+                        () => notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(functionContext),
+                        functionContext.JobId
+                    )
                     .ConfigureAwait(false);
             }
         }
@@ -1506,7 +1510,12 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
             {
                 if (!isCompletion)
                 {
-                    await notificationHubSender.CanceledJobNotifyAsync(context.JobId).ConfigureAwait(false);
+                    await _NotifyBestEffortAsync(
+                            () => notificationHubSender.CanceledJobNotifyAsync(context.JobId),
+                            context.JobId
+                        )
+                        .ConfigureAwait(false);
+
                     await _ReconcileAfterTerminalSettlementAsync(
                             context.JobId,
                             context.ParentId,
@@ -1525,8 +1534,10 @@ internal sealed partial class InternalJobsManager<TTimeJob, TCronJob>(
                 if (!isCompletion)
                 {
                     // The row left InProgress and the node stays up, so an open dashboard must refresh now, not after the wait.
-                    await notificationHubSender
-                        .UpdateTimeJobFromExecutionState<TTimeJob>(context)
+                    await _NotifyBestEffortAsync(
+                            () => notificationHubSender.UpdateTimeJobFromExecutionState<TTimeJob>(context),
+                            context.JobId
+                        )
                         .ConfigureAwait(false);
                 }
             }

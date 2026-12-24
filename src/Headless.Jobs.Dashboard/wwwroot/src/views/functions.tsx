@@ -204,6 +204,9 @@ function FunctionFields({ item }: { item: JobFunction }) {
         </GridField>
         <GridField label="Priority">{item.priority}</GridField>
         <GridField label="Running / limit">{limit(item)}</GridField>
+        <GridField label="Execution timeout">
+          {item.timeoutMilliseconds ? format.duration(item.timeoutMilliseconds) : 'No limit'}
+        </GridField>
         <GridField label="Request type" span={2}>
           {item.requestType ? <Mono>{item.requestType}</Mono> : 'None'}
         </GridField>

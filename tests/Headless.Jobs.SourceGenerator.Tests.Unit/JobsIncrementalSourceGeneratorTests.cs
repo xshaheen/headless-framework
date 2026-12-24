@@ -91,7 +91,7 @@ public sealed class JobsIncrementalSourceGeneratorTests
             .Should()
             .BeEquivalentTo(
                 Enumerable
-                    .Range(1, 23)
+                    .Range(1, 24)
                     .Where(number => number is not (2 or 6 or 10))
                     .Select(number => $"HF{number:000}")
             );

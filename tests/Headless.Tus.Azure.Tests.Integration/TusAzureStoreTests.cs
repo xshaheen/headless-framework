@@ -230,8 +230,7 @@ public sealed class TusAzureStoreTests(TusAzureFixture fixture) : TusStoreConfor
         var fileName = Faker.System.FileName();
         var metadata = $"filename {fileName.ToBase64()}";
         var fileId = await Store.CreateFileAsync(uploadLength, metadata, CancellationToken.None);
-        var expiration = TimeSpan.FromHours(1);
-        var expectedExpirationTime = DateTimeOffset.UtcNow.Add(expiration);
+        var expectedExpirationTime = new DateTimeOffset(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
         // when
         await Store.SetExpirationAsync(fileId, expectedExpirationTime, CancellationToken.None);
         // then

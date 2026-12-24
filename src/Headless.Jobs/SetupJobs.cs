@@ -105,6 +105,7 @@ public static class SetupJobs
         var schedulingPolicies = optionInstance.FreezeSchedulingPolicies();
         var runOnly = optionInstance.FreezeRunOnly();
         var defaultFailurePolicy = optionInstance.FreezeDefaultFailurePolicy();
+        var defaultTimeout = optionInstance.FreezeDefaultTimeout();
         services.AddSingleton(provider =>
         {
             var registry = provider.GetRequiredService<JobFunctionRegistry>();
@@ -438,7 +439,8 @@ public static class SetupJobs
                 provider.GetServices<JobsTuningContribution>(),
                 runOnly,
                 provider.GetService<IConfiguration>(),
-                defaultFailurePolicy
+                defaultFailurePolicy,
+                defaultTimeout
             )
         );
         services.TryAddSingleton(provider => new JobsFunctionTagBound(
@@ -568,7 +570,8 @@ public static class SetupJobs
         IEnumerable<JobsTuningContribution> tunings,
         IReadOnlyCollection<string> runOnly,
         IConfiguration? configuration,
-        FailurePolicyDefinition? defaultFailurePolicy
+        FailurePolicyDefinition? defaultFailurePolicy,
+        TimeSpan? defaultExecutionTimeout
     )
     {
         var catalog = new JobsCatalogBuilder();
@@ -585,7 +588,13 @@ public static class SetupJobs
         _AddTenancyMiddleware(catalog);
         _AddCultureMiddleware(catalog);
 
-        return catalog.Build(tunings.Select(x => x.Tuning), runOnly, configuration, defaultFailurePolicy);
+        return catalog.Build(
+            tunings.Select(x => x.Tuning),
+            runOnly,
+            configuration,
+            defaultFailurePolicy,
+            defaultExecutionTimeout
+        );
     }
 
     // Every host's catalog carries the framework tenancy middleware pair exactly once.

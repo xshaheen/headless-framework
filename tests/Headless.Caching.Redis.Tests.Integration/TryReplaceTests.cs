@@ -188,12 +188,13 @@ public sealed class TryReplaceTests(RedisCacheFixture fixture) : RedisCacheTestB
         // given — a frame with every optional section present (sliding, eager-refresh, last-modified,
         // etag, tags) so the CAS script has to skip the full variable-length chain to reach the value.
         await FlushAsync();
-        using var cache = CreateCache();
+        var clock = CreateFakeClock();
+        using var cache = CreateCache(timeProvider: clock);
         var store = (IFactoryCacheStore)cache;
         var key = Faker.Random.AlphaNumeric(10);
         var value = Faker.Lorem.Sentence();
         var newValue = Faker.Lorem.Sentence();
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var entry = new CacheStoreEntryWrite<string>
         {
             Value = value,

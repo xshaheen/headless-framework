@@ -23,6 +23,9 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
 {
     private const int _MiB = 1024 * 1024;
 
+    private static readonly DateTimeOffset _FarPast = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly S3TestClient _client = backend.CreateClient();
 
     private readonly TusS3StoreOptions _options = new()
@@ -53,7 +56,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     public virtual async Task should_remove_only_the_expired_upload_and_never_read_a_completed_one()
     {
         // given - an expired upload holding a part and a tail segment, a live upload, and a completed upload
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider();
         var store = _CreateStore(clock);
         var expired = await _CreateIncompleteAsync(store, 20 * _MiB, Faker.Random.Bytes(6 * _MiB));
         await store.SetExpirationAsync(expired, clock.GetUtcNow().AddMinutes(10), AbortToken);
@@ -103,7 +106,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         await _PatchAsync(host, location, Faker.Random.Bytes(1000), offset: 0);
         var before = (await _raw.ReadStateAsync(fileId, AbortToken))!;
 
-        var sweeper = _CreateStore(new FakeTimeProvider(DateTimeOffset.UtcNow.AddHours(2)));
+        var sweeper = _CreateStore(new FakeTimeProvider(_FarFuture));
         _client.Gate.Arm(S3Operation.PutObject, $"{fileId}/info");
 
         // when - the sweep reads the upload as expired and is held before its claim; a PATCH commits meanwhile
@@ -130,10 +133,10 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     [Fact]
     public virtual async Task should_remove_a_gone_upload_whatever_its_expiry()
     {
-        // given - an upload the provider lost the parts of, with an expiry a day away
+        // given - an upload the provider lost the parts of, with an expiry still far ahead
         var store = _CreateStore(timeProvider: null);
         var gone = await _CreateIncompleteAsync(store, 1000, Faker.Random.Bytes(300));
-        await store.SetExpirationAsync(gone, DateTimeOffset.UtcNow.AddDays(1), AbortToken);
+        await store.SetExpirationAsync(gone, _FarFuture, AbortToken);
         await _raw.RewriteStateAsync(gone, state => state.Status = TusS3UploadStatus.Gone, AbortToken);
 
         // when
@@ -151,7 +154,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     {
         // given - two completing uploads, one whose expiry from before completing is still ahead and one whose
         // expiry has passed and whose multipart upload already produced the finished object
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var clock = new FakeTimeProvider();
         var store = _CreateStore(clock);
         var fresh = await _CreateIncompleteAsync(store, 1000, Faker.Random.Bytes(300));
         await _MarkCompletingAsync(fresh, clock.GetUtcNow().AddHours(1));
@@ -179,18 +182,21 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     {
         // given - a tracked upload with a recorded multipart upload, an unrecorded one on the same key, and another
         // writer's multipart upload under the same prefix
-        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
-        var store = _CreateStore(clock);
+        var store = _CreateStore(timeProvider: null);
         var tracked = await _CreateIncompleteAsync(store, 20 * _MiB, Faker.Random.Bytes(6 * _MiB));
-        await store.SetExpirationAsync(tracked, clock.GetUtcNow().AddDays(1), AbortToken);
+        await store.SetExpirationAsync(tracked, _FarFuture, AbortToken);
         var recorded = (await _raw.ReadStateAsync(tracked, AbortToken))!.MultipartUploadId!;
         var leaked = await _InitiateMultipartUploadAsync(_raw.Keys.FinishedObject(tracked));
         var foreignKey = _options.NormalizedPrefix + "another-writer-object";
         var foreign = await _InitiateMultipartUploadAsync(foreignKey);
 
+        // and a sweep whose clock starts at the server's own stamp on the leak, which is what the grace is counted from
+        var clock = new FakeTimeProvider(await _ReadInitiatedAsync(_raw.Keys.FinishedObject(tracked), leaked));
+        var sweeper = _CreateStore(clock);
+
         // when - a sweep while the leak is younger than the grace period
         clock.Advance(TimeSpan.FromMinutes(30));
-        (await store.RemoveExpiredFilesAsync(AbortToken)).Should().Be(0);
+        (await sweeper.RemoveExpiredFilesAsync(AbortToken)).Should().Be(0);
 
         // then - it is left alone
         (await _ListMultipartUploadIdsAsync(_raw.Keys.FinishedObject(tracked)))
@@ -199,7 +205,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
 
         // when - a sweep once it is older
         clock.Advance(TimeSpan.FromHours(1));
-        (await store.RemoveExpiredFilesAsync(AbortToken)).Should().Be(0);
+        (await sweeper.RemoveExpiredFilesAsync(AbortToken)).Should().Be(0);
 
         // then - only the unrecorded one on the tracked key is aborted
         (await _ListMultipartUploadIdsAsync(_raw.Keys.FinishedObject(tracked))).Should().Equal(recorded);
@@ -290,8 +296,7 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
     {
         // given - an expired upload, and a host wired as an application wires the store and the cleanup job
         var fileId = await _CreateIncompleteAsync(_CreateStore(timeProvider: null), 1000, Faker.Random.Bytes(300));
-        await _CreateStore(timeProvider: null)
-            .SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddMinutes(-10), AbortToken);
+        await _CreateStore(timeProvider: null).SetExpirationAsync(fileId, _FarPast, AbortToken);
         var firstPass = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var builder = new HostBuilder().ConfigureServices(services =>
@@ -398,19 +403,28 @@ public abstract class ExpirationSweepTestsBase(IS3TestBackend backend) : TestBas
         return [.. (response.S3Objects ?? []).Select(o => o.Key)];
     }
 
+    private async Task<DateTimeOffset> _ReadInitiatedAsync(string key, string uploadId)
+    {
+        var upload = (await _ListMultipartUploadsAsync(key)).Single(u =>
+            string.Equals(u.UploadId, uploadId, StringComparison.Ordinal)
+        );
+
+        return new DateTimeOffset(upload.Initiated!.Value.NormalizeToUtc());
+    }
+
     private async Task<List<string>> _ListMultipartUploadIdsAsync(string key)
+    {
+        return [.. (await _ListMultipartUploadsAsync(key)).Select(u => u.UploadId)];
+    }
+
+    private async Task<List<MultipartUpload>> _ListMultipartUploadsAsync(string key)
     {
         var response = await _client.S3.ListMultipartUploadsAsync(
             new ListMultipartUploadsRequest { BucketName = _options.Bucket, Prefix = key },
             AbortToken
         );
 
-        return
-        [
-            .. (response.MultipartUploads ?? [])
-                .Where(u => string.Equals(u.Key, key, StringComparison.Ordinal))
-                .Select(u => u.UploadId),
-        ];
+        return [.. (response.MultipartUploads ?? []).Where(u => string.Equals(u.Key, key, StringComparison.Ordinal))];
     }
 
     // Forwards to the store and reports the first pass's result, so the test waits on the job instead of a delay.

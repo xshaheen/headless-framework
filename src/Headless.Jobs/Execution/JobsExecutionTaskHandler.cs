@@ -32,6 +32,7 @@ internal sealed class JobsExecutionTaskHandler
     private readonly TimeSpan _leaseRenewalInterval;
     private readonly TimeSpan _cancellationObservationInterval;
     private readonly TimeSpan _progressReportInterval;
+    private readonly TimeSpan _cancelledCleanupGrace;
     private readonly int _maxJobValueBytes;
     private readonly JobsRequestSerializationOptions _serializationOptions;
     private readonly IJobsExecutionLifecycleHook? _lifecycleHook;
@@ -90,6 +91,10 @@ internal sealed class JobsExecutionTaskHandler
         _leaseRenewalInterval = schedulerOptions.ResolveLeaseRenewalInterval();
         _cancellationObservationInterval = schedulerOptions.ResolveCancellationObservationInterval();
         _progressReportInterval = schedulerOptions.ProgressReportInterval;
+        _cancelledCleanupGrace =
+            schedulerOptions.ShutdownTimeout > JobContract.MaxExecutionTimeout
+                ? JobContract.MaxExecutionTimeout
+                : schedulerOptions.ShutdownTimeout;
         _maxJobValueBytes = schedulerOptions.MaxJobValueBytes;
         _serializationOptions = serviceProvider.GetService<JobsRequestSerializationOptions>()
             ?? JobsRequestSerializationOptions.Default;
@@ -1169,8 +1174,11 @@ internal sealed class JobsExecutionTaskHandler
             Exception? lastException = null;
             var success = false;
             var handlerInvoked = false;
+            var lastAttemptAbandoned = false;
+            JobAttemptState.FatalFailure? lastFatalVerdict = null;
             // When the handler was last invoked: the start of the attempt the next closing write ends.
             DateTime? attemptStartedAt = null;
+            var effectiveTimeout = _ResolveAttemptTimeout(context);
 
             JobAttemptEnd attemptEnd(
                 JobAttemptOutcome outcome,
@@ -1290,8 +1298,24 @@ internal sealed class JobsExecutionTaskHandler
                             // Each attempt gets its own JobContext and JobAttemptState so a stale captured context
                             // cannot write checkpoints or step results after the attempt ends.
                             success = false;
+                            lastAttemptAbandoned = false;
+                            lastFatalVerdict = null;
                             plannedRetryDelay = null;
                             lastAttemptState?.Dispose();
+                            lastAttemptState = null;
+
+                            // Dedicated timeout-only CTS: cancelling it on execution timeout cancels both the handler
+                            // token (via attemptLinkedCts) and any in-flight attempt-scoped writes in JobAttemptState,
+                            // while host shutdown or durable cancellation of attemptToken alone still lets a handler
+                            // save its final checkpoint with CancellationToken.None (matching the non-timed path).
+                            CancellationTokenSource? timeoutOnlyCts = effectiveTimeout is not null
+                                ? new CancellationTokenSource()
+                                : null;
+                            CancellationTokenSource? attemptLinkedCts = effectiveTimeout is not null
+                                ? CancellationTokenSource.CreateLinkedTokenSource(attemptToken, timeoutOnlyCts!.Token)
+                                : null;
+                            var handlerToken = attemptLinkedCts?.Token ?? attemptToken;
+
                             var attemptState = new JobAttemptState(
                                 context.JobId,
                                 context.Type,
@@ -1315,7 +1339,8 @@ internal sealed class JobsExecutionTaskHandler
                                 declaredDecisionPaths: context.DeclaredDecisionPaths,
                                 isCompensationJob: context.IsCompensationJob,
                                 onDeadlineExpired: () =>
-                                    _cancellationRegistry.TrySignalDurableCancellation(cancellationRegistration)
+                                    _cancellationRegistry.TrySignalDurableCancellation(cancellationRegistration),
+                                attemptToken: timeoutOnlyCts?.Token ?? CancellationToken.None
                             );
                             lastAttemptState = attemptState;
 
@@ -1342,179 +1367,463 @@ internal sealed class JobsExecutionTaskHandler
                                 DecisionPath = context.DecisionPath,
                                 CompensationForStepId = context.CompensationForStepId,
                                 Lateness = queueLateness,
-                                ProgressSink = progressReporter,
+                                ProgressSink = effectiveTimeout is not null
+                                    ? new AttemptProgressSink(progressReporter, attemptState)
+                                    : progressReporter,
                                 AttemptState = attemptState,
                             };
 
                             jobActivity?.SetTag("headless.job.current_attempt", retryCount + 1);
                             handlerInvoked = true;
                             attemptStartedAt = _timeProvider.GetUtcNow().UtcDateTime;
-                            await _OpenAttemptAsync(context, attemptStartedAt.Value, attemptToken)
-                                .ConfigureAwait(false);
-                            stopWatch.Start();
                             try
                             {
-                                // The scope is part of the attempt: a scoped service can still fail its work when the
-                                // scope disposes (a unit of work that flushes on dispose), so the attempt succeeds only once
-                                // the scope has disposed. A failed dispose fails the attempt like any other failure.
-                                // The causal scopes wrap the service scope, so work a scoped service does when it
-                                // disposes (a unit of work that flushes an aggregate or an audit row) still joins the job.
-                                // The shared scope lets Messaging, domain events, and audit rows written by the job join
-                                // its correlation. A run with no stored correlation is its own root, as it is for the jobs
-                                // it schedules. The scheduler's trace id rides along because the run's own span starts a
-                                // new trace, so its log entries can still be found by the request that scheduled it.
-                                using var causalScope = JobCausalContext.Enter(attemptContext);
-                                var runId = attemptContext.Id.ToString("D");
-                                using var sharedCausalScope = CausalScope.Begin(
-                                    attemptContext.CorrelationId ?? runId,
-                                    runId,
-                                    JobTraceParent.GetTraceId(context.TraceParent)
-                                );
-                                var armingRefused = false;
-                                async Task<bool> armBeforeInvokeAsync(CancellationToken token)
+                                await _OpenAttemptAsync(context, attemptStartedAt.Value, attemptToken)
+                                    .ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                attemptLinkedCts?.Dispose();
+                                timeoutOnlyCts?.Dispose();
+                                throw;
+                            }
+
+                            stopWatch.Start();
+                            var armingRefused = false;
+                            async Task<bool> armBeforeInvokeAsync(CancellationToken token)
+                            {
+                                if (!context.HasStaticCompensation || context.IsCompensationJob)
                                 {
-                                    if (!context.HasStaticCompensation || context.IsCompensationJob)
-                                    {
-                                        return true;
-                                    }
-
-                                    _lifecycleHook?.OnBeforeStaticCompensationArm(attemptContext);
-                                    var armOutcome = await _internalJobsManager
-                                        .ArmStaticCompensationAsync(context, token)
-                                        .ConfigureAwait(false);
-                                    if (
-                                        armOutcome
-                                        is not (
-                                            JobCompensationArmOutcome.Armed
-                                            or JobCompensationArmOutcome.AlreadyArmed
-                                        )
-                                    )
-                                    {
-                                        armingRefused = true;
-                                        if (armOutcome == JobCompensationArmOutcome.DeadlineExpired)
-                                        {
-                                            await _SettleDeadlineExpiredDuringAttemptAsync(
-                                                    context,
-                                                    cancellationRegistration,
-                                                    jobActivity,
-                                                    "Workflow deadline elapsed before compensation arming."
-                                                )
-                                                .ConfigureAwait(false);
-                                        }
-                                        else
-                                        {
-                                            var cancelRequested = await _internalJobsManager
-                                                .IsTimeJobCancellationRequestedAsync(
-                                                    context.JobId,
-                                                    CancellationToken.None
-                                                )
-                                                .ConfigureAwait(false);
-                                            if (cancelRequested == true)
-                                            {
-                                                _cancellationRegistry.TrySignalDurableCancellation(
-                                                    cancellationRegistration
-                                                );
-                                            }
-                                            else
-                                            {
-                                                context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
-                                                _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
-                                            }
-                                        }
-
-                                        throw new OperationCanceledException(cancellationTokenSource.Token);
-                                    }
-
-                                    _lifecycleHook?.OnAfterStaticCompensationArm(attemptContext);
                                     return true;
                                 }
 
-                                await using (var scope = _serviceProvider.CreateAsyncScope())
+                                if (attemptState.IsInvalidated)
                                 {
-                                    attemptContext.SetServiceScope(scope);
-                                    if (
-                                        _functionRegistry.Descriptors.TryGetValue(
-                                            context.FunctionName,
-                                            out var descriptor
-                                        )
-                                    )
-                                    {
-                                        async Task terminal(CancellationToken token)
-                                        {
-                                            if (!await armBeforeInvokeAsync(token).ConfigureAwait(false))
-                                            {
-                                                return;
-                                            }
+                                    return false;
+                                }
 
-                                            if (
-                                                _lifecycleHook?.TryResolveHandlerOverride(attemptContext) is
-                                                { } handlerOverride
+                                _lifecycleHook?.OnBeforeStaticCompensationArm(attemptContext);
+                                var armOutcome = await _internalJobsManager
+                                    .ArmStaticCompensationAsync(context, token)
+                                    .ConfigureAwait(false);
+                                if (attemptState.IsInvalidated)
+                                {
+                                    return false;
+                                }
+
+                                if (
+                                    armOutcome
+                                    is not (JobCompensationArmOutcome.Armed or JobCompensationArmOutcome.AlreadyArmed)
+                                )
+                                {
+                                    if (!attemptState.TryInvalidate())
+                                    {
+                                        return false;
+                                    }
+
+                                    armingRefused = true;
+                                    if (armOutcome == JobCompensationArmOutcome.DeadlineExpired)
+                                    {
+                                        await _SettleDeadlineExpiredDuringAttemptAsync(
+                                                context,
+                                                cancellationRegistration,
+                                                jobActivity,
+                                                "Workflow deadline elapsed before compensation arming."
                                             )
+                                            .ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        var cancelRequested = await _internalJobsManager
+                                            .IsTimeJobCancellationRequestedAsync(context.JobId, CancellationToken.None)
+                                            .ConfigureAwait(false);
+                                        if (cancelRequested == true)
+                                        {
+                                            _cancellationRegistry.TrySignalDurableCancellation(
+                                                cancellationRegistration
+                                            );
+                                        }
+                                        else
+                                        {
+                                            context.MarkLeaseLost(JobsLeaseLossReason.RowNotOwned);
+                                            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                        }
+                                    }
+
+                                    throw new OperationCanceledException(cancellationTokenSource.Token);
+                                }
+
+                                _lifecycleHook?.OnAfterStaticCompensationArm(attemptContext);
+                                return true;
+                            }
+
+                            async Task invokeAttemptInScopeAsync(AsyncServiceScope scope, CancellationToken token)
+                            {
+                                attemptContext.SetServiceScope(scope);
+                                if (_functionRegistry.Descriptors.TryGetValue(context.FunctionName, out var descriptor))
+                                {
+                                    async Task terminal(CancellationToken innerToken)
+                                    {
+                                        if (!await armBeforeInvokeAsync(innerToken).ConfigureAwait(false))
+                                        {
+                                            return;
+                                        }
+
+                                        // Re-check after middleware and compensation arming so an attempt that timed
+                                        // out before reaching the handler never invokes user code after settlement.
+                                        innerToken.ThrowIfCancellationRequested();
+                                        if (attemptState.IsInvalidated)
+                                        {
+                                            throw new OperationCanceledException(innerToken);
+                                        }
+
+                                        if (
+                                            _lifecycleHook?.TryResolveHandlerOverride(attemptContext) is
+                                            { } handlerOverride
+                                        )
+                                        {
+                                            await handlerOverride(attemptContext, innerToken).ConfigureAwait(false);
+                                            return;
+                                        }
+
+                                        await context
+                                            .CachedDelegate(scope.ServiceProvider, attemptContext, innerToken)
+                                            .ConfigureAwait(false);
+                                    }
+
+                                    await _functionRegistry
+                                        .Middleware.DispatchExecuteAsync(
+                                            new(descriptor, context, attemptContext, retryCount, scope.ServiceProvider),
+                                            terminal,
+                                            token
+                                        )
+                                        .ConfigureAwait(false);
+                                }
+                                else
+                                {
+                                    // Older generated assemblies can still supply a cached registration without descriptor
+                                    // metadata. Preserve tenant restoration and durable arming even though this
+                                    // compatibility path cannot use execute middleware.
+                                    using (_EnterTenantScope(context))
+                                    using (_EnterCultureScope(context))
+                                    {
+                                        if (await armBeforeInvokeAsync(token).ConfigureAwait(false))
+                                        {
+                                            token.ThrowIfCancellationRequested();
+                                            if (attemptState.IsInvalidated)
                                             {
-                                                await handlerOverride(attemptContext, token).ConfigureAwait(false);
-                                                return;
+                                                throw new OperationCanceledException(token);
                                             }
 
                                             await context
                                                 .CachedDelegate(scope.ServiceProvider, attemptContext, token)
                                                 .ConfigureAwait(false);
                                         }
+                                    }
+                                }
+                            }
 
-                                        await _functionRegistry
-                                            .Middleware.DispatchExecuteAsync(
-                                                new(
-                                                    descriptor,
-                                                    context,
-                                                    attemptContext,
-                                                    retryCount,
-                                                    scope.ServiceProvider
-                                                ),
-                                                terminal,
-                                                attemptToken
+                            if (effectiveTimeout is not { } attemptTimeout)
+                            {
+                                try
+                                {
+                                    // The scope is part of the attempt: a scoped service can still fail its work when the
+                                    // scope disposes (a unit of work that flushes on dispose), so the attempt succeeds only once
+                                    // the scope has disposed. A failed dispose fails the attempt like any other failure.
+                                    // The causal scopes wrap the service scope, so work a scoped service does when it
+                                    // disposes (a unit of work that flushes an aggregate or an audit row) still joins the job.
+                                    // The shared scope lets Messaging, domain events, and audit rows written by the job join
+                                    // its correlation. A run with no stored correlation is its own root, as it is for the jobs
+                                    // it schedules. The scheduler's trace id rides along because the run's own span starts a
+                                    // new trace, so its log entries can still be found by the request that scheduled it.
+                                    using var causalScope = JobCausalContext.Enter(attemptContext);
+                                    var runId = attemptContext.Id.ToString("D");
+                                    using var sharedCausalScope = CausalScope.Begin(
+                                        attemptContext.CorrelationId ?? runId,
+                                        runId,
+                                        JobTraceParent.GetTraceId(context.TraceParent)
+                                    );
+
+                                    await using (var scope = _serviceProvider.CreateAsyncScope())
+                                    {
+                                        await invokeAttemptInScopeAsync(scope, attemptToken).ConfigureAwait(false);
+                                    }
+
+                                    if (armingRefused)
+                                    {
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
+
+                                    // A fatal verdict recorded via JobContext.Fail, invalid SetResult, or invalid Decide
+                                    // survives even when middleware catches the thrown exception and returns normally.
+                                    // A decider that returns normally without selecting a path also records a fatal verdict.
+                                    if (attemptState.FatalVerdict is { } fatal)
+                                    {
+                                        throw fatal.Exception;
+                                    }
+
+                                    if (attemptState.RecordMissingDecisionIfNeeded() is { } missingDecision)
+                                    {
+                                        throw missingDecision.Exception;
+                                    }
+
+                                    success = true;
+                                }
+                                finally
+                                {
+                                    await attemptState.InvalidateAsync().ConfigureAwait(false);
+                                }
+                            }
+                            else
+                            {
+                                var timeoutState = new AttemptTimeoutState(timeoutOnlyCts!, attemptState, attemptToken);
+
+                                // Arm the monotonic timer AFTER _OpenAttemptAsync completed and BEFORE starting the
+                                // attempt task so the timer is guaranteed armed before user code runs and never starts
+                                // before the attempt row opens.
+                                using var attemptTimer = _timeProvider.CreateTimer(
+                                    static state => ((AttemptTimeoutState)state!).OnTimerFired(),
+                                    timeoutState,
+                                    attemptTimeout,
+                                    Timeout.InfiniteTimeSpan
+                                );
+                                _lifecycleHook?.OnAttemptTimeoutArmed(context.JobId, attemptTimeout);
+
+                                // Offload onto the ThreadPool (or a dedicated thread for LongRunning jobs, matching
+                                // JobsTaskScheduler) so a synchronous thread-blocking handler cannot block timeout
+                                // enforcement and AsyncLocal / tenant / culture mutations never flow back to the
+                                // executor or the next attempt.
+                                async Task runAttemptAsync()
+                                {
+                                    try
+                                    {
+                                        handlerToken.ThrowIfCancellationRequested();
+
+                                        using var causalScope = JobCausalContext.Enter(attemptContext);
+                                        var runId = attemptContext.Id.ToString("D");
+                                        using var sharedCausalScope = CausalScope.Begin(
+                                            attemptContext.CorrelationId ?? runId,
+                                            runId,
+                                            JobTraceParent.GetTraceId(context.TraceParent)
+                                        );
+
+                                        await using (var scope = _serviceProvider.CreateAsyncScope())
+                                        {
+                                            await invokeAttemptInScopeAsync(scope, handlerToken).ConfigureAwait(false);
+                                        }
+
+                                        timeoutState.TryComplete();
+                                    }
+                                    catch
+                                    {
+                                        timeoutState.TryComplete();
+                                        throw;
+                                    }
+                                }
+
+                                var attemptTask =
+                                    context.CachedPriority == JobPriority.LongRunning
+                                        ? Task
+                                            .Factory.StartNew(
+                                                runAttemptAsync,
+                                                CancellationToken.None,
+                                                TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach,
+                                                TaskScheduler.Default
+                                            )
+                                            .Unwrap()
+                                        : Task.Run(runAttemptAsync, CancellationToken.None);
+
+                                _ = await Task.WhenAny(attemptTask, timeoutState.WakeSignal.Task).ConfigureAwait(false);
+                                attemptTimer.Dispose();
+
+                                if (timeoutState.Outcome == AttemptTimeoutState.OutcomeRunning)
+                                {
+                                    // A run-level cancel (host shutdown, durable cancel, lease loss, membership loss,
+                                    // or workflow deadline) fired before the timeout instant. Keep the attempt context
+                                    // valid so cleanup (such as saving a final checkpoint with CancellationToken.None)
+                                    // can finish, bounded by _cancelledCleanupGrace so an uncooperative handler cannot
+                                    // hold worker or concurrency slots indefinitely.
+                                    using var graceCts = new CancellationTokenSource();
+                                    _ = await Task.WhenAny(
+                                            attemptTask,
+                                            Task.Delay(_cancelledCleanupGrace, _timeProvider, graceCts.Token)
+                                        )
+                                        .ConfigureAwait(false);
+                                    await graceCts.CancelAsync().ConfigureAwait(false);
+                                    timeoutState.TryAbandonCancelledRun();
+                                }
+
+                                if (timeoutState.Outcome == AttemptTimeoutState.OutcomeCompleted)
+                                {
+                                    try
+                                    {
+                                        await attemptTask.ConfigureAwait(false);
+
+                                        if (armingRefused)
+                                        {
+                                            throw new OperationCanceledException(cancellationTokenSource.Token);
+                                        }
+
+                                        if (attemptState.FatalVerdict is { } fatal)
+                                        {
+                                            throw fatal.Exception;
+                                        }
+
+                                        if (attemptState.RecordMissingDecisionIfNeeded() is { } missingDecision)
+                                        {
+                                            throw missingDecision.Exception;
+                                        }
+
+                                        success = true;
+                                    }
+                                    finally
+                                    {
+                                        await attemptState.InvalidateAsync().ConfigureAwait(false);
+                                        attemptLinkedCts!.Dispose();
+                                        timeoutOnlyCts!.Dispose();
+                                    }
+                                }
+                                else if (timeoutState.Outcome == AttemptTimeoutState.OutcomeRunCancelled)
+                                {
+                                    lastAttemptAbandoned = !attemptTask.IsCompleted;
+                                    lastAttemptState = null;
+                                    _ScheduleAbandonedAttemptCleanup(
+                                        attemptTask,
+                                        timeoutState.CancelTask,
+                                        attemptLinkedCts!,
+                                        timeoutOnlyCts!,
+                                        attemptState,
+                                        context.JobId,
+                                        context.FunctionName
+                                    );
+                                    throw new OperationCanceledException(cancellationTokenSource.Token);
+                                }
+                                else
+                                {
+                                    // Timeout won the per-attempt race. Give a cooperative handler a brief real-time
+                                    // window to observe cancellation and unwind before classifying the attempt as
+                                    // abandoned or reading its inner exception, without blocking on an uncooperative
+                                    // handler or waiting on a fakeable application clock.
+                                    if (!attemptTask.IsCompleted)
+                                    {
+                                        _ = await Task.WhenAny(
+                                                attemptTask,
+                                                Task.Delay(
+                                                    TimeSpan.FromMilliseconds(50),
+                                                    TimeProvider.System,
+                                                    CancellationToken.None
+                                                )
                                             )
                                             .ConfigureAwait(false);
                                     }
-                                    else
+
+                                    var abandoned = !attemptTask.IsCompleted;
+                                    Exception? completedInner = null;
+                                    if (attemptTask.IsFaulted)
                                     {
-                                        // Older generated assemblies can still supply a cached registration without descriptor
-                                        // metadata. Preserve tenant restoration and durable arming even though this
-                                        // compatibility path cannot use execute middleware.
-                                        using (_EnterTenantScope(context))
-                                        using (_EnterCultureScope(context))
+                                        completedInner = attemptTask.Exception?.InnerException;
+                                    }
+                                    else if (attemptTask.IsCanceled)
+                                    {
+                                        try
                                         {
-                                            if (await armBeforeInvokeAsync(attemptToken).ConfigureAwait(false))
-                                            {
-                                                await context
-                                                    .CachedDelegate(scope.ServiceProvider, attemptContext, attemptToken)
-                                                    .ConfigureAwait(false);
-                                            }
+                                            await attemptTask.ConfigureAwait(false);
+                                        }
+                                        catch (OperationCanceledException oce)
+                                        {
+                                            completedInner = oce;
                                         }
                                     }
-                                }
 
-                                if (armingRefused)
-                                {
-                                    throw new OperationCanceledException(cancellationTokenSource.Token);
-                                }
+                                    // Preserve any fatal verdict (JobContext.Fail / invalid output) already recorded
+                                    // before the timeout fired so a non-retryable failure is not retried.
+                                    var priorFatal = attemptState.FatalVerdict;
 
-                                // A fatal verdict recorded via JobContext.Fail, invalid SetResult, or invalid Decide
-                                // survives even when middleware catches the thrown exception and returns normally.
-                                // A decider that returns normally without selecting a path also records a fatal verdict.
-                                if (attemptState.FatalVerdict is { } fatal)
-                                {
-                                    throw fatal.Exception;
-                                }
+                                    void handOffAttemptResources()
+                                    {
+                                        lastAttemptAbandoned = abandoned;
+                                        lastFatalVerdict = priorFatal;
+                                        lastAttemptState = null;
+                                        _ScheduleAbandonedAttemptCleanup(
+                                            attemptTask,
+                                            timeoutState.CancelTask,
+                                            attemptLinkedCts!,
+                                            timeoutOnlyCts!,
+                                            attemptState,
+                                            context.JobId,
+                                            context.FunctionName
+                                        );
+                                    }
 
-                                if (attemptState.RecordMissingDecisionIfNeeded() is { } missingDecision)
-                                {
-                                    throw missingDecision.Exception;
-                                }
+                                    if (
+                                        !executionOwnsRegistration()
+                                        || context.SettledByWorkflowDeadline
+                                        || cancellationRegistration.Cause
+                                            is JobsExecutionCancellationCause.HostShutdown
+                                                or JobsExecutionCancellationCause.DurableCancellation
+                                    )
+                                    {
+                                        handOffAttemptResources();
+                                        throw new OperationCanceledException(cancellationTokenSource.Token);
+                                    }
 
-                                success = true;
-                            }
-                            finally
-                            {
-                                await attemptState.InvalidateAsync().ConfigureAwait(false);
+                                    if (
+                                        leaseVerification.HasWorkflowDeadline
+                                        && context.WorkflowId is not null
+                                        && !context.IsCompensationJob
+                                        && !JobContract.IsReservedWorkflowFunction(context.FunctionName)
+                                    )
+                                    {
+                                        var deadlineCheck = await _TryRenewLeaseAsync(context, CancellationToken.None)
+                                            .ConfigureAwait(false);
+                                        if (deadlineCheck.Loss is { } loss)
+                                        {
+                                            handOffAttemptResources();
+                                            context.MarkLeaseLost(loss);
+                                            _cancellationRegistry.TrySignalLeaseLoss(cancellationRegistration);
+                                            _LogLeaseLost(context, loss, deadlineCheck.Error);
+                                            throw new OperationCanceledException(cancellationTokenSource.Token);
+                                        }
+
+                                        if (deadlineCheck.DeadlineExpired)
+                                        {
+                                            handOffAttemptResources();
+                                            await _SettleDeadlineExpiredDuringAttemptAsync(
+                                                    context,
+                                                    cancellationRegistration,
+                                                    jobActivity,
+                                                    "Workflow deadline elapsed before step execution timeout settled."
+                                                )
+                                                .ConfigureAwait(false);
+                                            _internalJobsManager.WakeSchedulerForWorkflowDeadline();
+                                            throw new OperationCanceledException(cancellationTokenSource.Token);
+                                        }
+
+                                        if (deadlineCheck.CancellationRequested)
+                                        {
+                                            handOffAttemptResources();
+                                            _cancellationRegistry.TrySignalDurableCancellation(
+                                                cancellationRegistration
+                                            );
+                                            throw new OperationCanceledException(cancellationTokenSource.Token);
+                                        }
+                                    }
+
+                                    handOffAttemptResources();
+                                    if (priorFatal is not null)
+                                    {
+                                        throw priorFatal.Exception;
+                                    }
+
+                                    _logger.LogJobExecutionTimedOut(
+                                        context.JobId,
+                                        context.FunctionName,
+                                        retryCount + 1,
+                                        attemptTimeout.TotalSeconds
+                                    );
+
+                                    throw new JobTimeoutException(context.FunctionName, attemptTimeout, completedInner);
+                                }
                             }
                         },
                         async (retryCount, exception, retryDelay, retryToken) =>
@@ -1524,7 +1833,7 @@ internal sealed class JobsExecutionTaskHandler
                                 throw new OperationCanceledException(cancellationTokenSource.Token);
                             }
 
-                            var retryFingerprint = FailureFingerprint.Compute(exception);
+                            var retryFingerprint = _ComputeFailureFingerprint(exception);
                             context
                                 .SetProperty(x => x.RetryCount, retryCount)
                                 .SetProperty(x => x.FailureFingerprint, retryFingerprint)
@@ -1586,7 +1895,10 @@ internal sealed class JobsExecutionTaskHandler
                             }
                         },
                         cancellationTokenSource.Token,
-                        isFatal: () => lastAttemptState?.FatalVerdict is not null || context.SettledByWorkflowDeadline
+                        isFatal: () =>
+                            (lastFatalVerdict ?? lastAttemptState?.FatalVerdict) is not null
+                            || context.SettledByWorkflowDeadline,
+                        forceDefer: () => lastAttemptAbandoned
                     )
                     .ConfigureAwait(false);
             }
@@ -1766,7 +2078,7 @@ internal sealed class JobsExecutionTaskHandler
 
             if (deferral is not null)
             {
-                var deferredFingerprint = FailureFingerprint.Compute(deferral.Exception);
+                var deferredFingerprint = _ComputeFailureFingerprint(deferral.Exception);
 
                 await _RescheduleRetryAsync(
                         context,
@@ -1856,7 +2168,7 @@ internal sealed class JobsExecutionTaskHandler
             }
             else if (lastException != null)
             {
-                var fatalVerdict = lastAttemptState?.FatalVerdict;
+                var fatalVerdict = lastFatalVerdict ?? lastAttemptState?.FatalVerdict;
 
                 // Accepted durable cancellation takes precedence over JobContext.Fail / fatal verdicts even when the
                 // handler threw JobFailedException instead of OperationCanceledException. Ordinary handler failures
@@ -1904,7 +2216,7 @@ internal sealed class JobsExecutionTaskHandler
                 var failureException = fatalVerdict?.Exception ?? lastException;
                 var failedDetails = ExceptionDetailClassForSerialization.Serialize(failureException, _textMasker);
                 var failedFingerprint = fatalVerdict?.FailureFingerprint
-                    ?? FailureFingerprint.Compute(failureException);
+                    ?? _ComputeFailureFingerprint(failureException);
                 context
                     .SetProperty(x => x.Status, JobStatus.Failed)
                     .SetProperty(x => x.ExceptionDetails, failedDetails)
@@ -1933,21 +2245,21 @@ internal sealed class JobsExecutionTaskHandler
                     success: false
                 );
                 // Terminal-status write must persist regardless of host-stop/lease-loss (completion fence guards it).
-                // For fatal verdicts (JobContext.Fail / invalid step output), any time job—including standalone jobs—
+                // For fatal verdicts (JobContext.Fail / invalid step output) and execution timeouts, any time job
                 // yields to accepted durable cancellation rather than overwriting a cancel request with Failed.
-                if (fatalVerdict is not null)
+                if (fatalVerdict is not null || failureException is JobTimeoutException)
                 {
                     context.RequireNotCancelRequested = context.Type == JobType.TimeJob;
                 }
 
-                var affected = await _internalJobsManager
-                    .UpdateTickerAsync(context, CancellationToken.None)
-                    .ConfigureAwait(false);
+                var affected = await _TryWriteTerminalFailureAsync(context).ConfigureAwait(false);
                 if (affected == 0 && context.RequireNotCancelRequested)
                 {
                     var settledCancelled = await _TrySettleRefusedWriteAsCancelledAsync(
                             context,
-                            "Durable cancellation requested before fatal failure write.",
+                            fatalVerdict is not null
+                                ? "Durable cancellation requested before fatal failure write."
+                                : "Durable cancellation requested before execution timeout settled.",
                             jobActivity,
                             stopRenewalAsync
                         )
@@ -1968,9 +2280,10 @@ internal sealed class JobsExecutionTaskHandler
                 );
                 if (affected > 0)
                 {
-                    // The terminal row no longer owns a renewable lease. Stop renewal before invoking
-                    // user code so the renewal loop cannot mistake the expected terminal fence for loss.
+                    // The terminal row no longer owns a renewable lease. Stop renewal and release the registration
+                    // before invoking user code so a fast requeue does not collide with IsCompleting.
                     await stopRenewalAsync().ConfigureAwait(false);
+                    _cancellationRegistry.TryRemove(cancellationRegistration);
 
                     // Consumer callbacks follow the stored Failed, so a slow or throwing one can neither delay nor
                     // replace it. #278: each runs under the job's tenant scope, so tenant-aware alerting or
@@ -2041,21 +2354,13 @@ internal sealed class JobsExecutionTaskHandler
             .SetProperty(x => x.FailureFingerprint, failedAttempt.FailureFingerprint)
             .SetProperty(x => x.AttemptEnd, failedAttempt);
 
-        JobStatus? writtenStatus;
+        JobStatus? writtenStatus = null;
         try
         {
             // CancellationToken.None, as the terminal writes: a stop that lands now must not strand a failed attempt
-            // the store never charged.
-            writtenStatus = await _internalJobsManager
-                .RescheduleRetryAsync(context, deferral.RetryCount, deferral.Delay, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (Exception writeException)
-        {
-            // As with the in-process retry-count write: a reschedule the store never confirmed leaves this node unable
-            // to vouch for the row, so the run stops as lease loss and reclaim settles it by its node-death policy.
-            _logger.LogJobRetryCountWriteFailed(writeException, context.JobId, context.FunctionName);
-            writtenStatus = null;
+            // the store never charged. Retry bounded transient store faults so a brief blip after renewal stopped
+            // does not leave the row InProgress for a full lease duration.
+            writtenStatus = await _TryRescheduleRetryWriteAsync(context, deferral).ConfigureAwait(false);
         }
         finally
         {
@@ -2997,6 +3302,245 @@ internal sealed class JobsExecutionTaskHandler
         }
     }
 
+    private const int _MaxSettleWriteAttempts = 3;
+
+    private TimeSpan? _ResolveAttemptTimeout(JobExecutionState context)
+    {
+        var configured = _functionRegistry.GetExecutionTimeout(context.FunctionName);
+        if (configured is not { } timeout)
+        {
+            return null;
+        }
+
+        // Compensation undo jobs keep store-clock AttemptTimeout as their authoritative ceiling. A job timeout
+        // strictly shorter than AttemptTimeout tightens it locally; an equal or longer one never lengthens it or
+        // replaces CompensationAttemptTimedOut.
+        if (context.IsCompensationJob && context.CompensationAttemptTimeoutTicks is > 0)
+        {
+            var undoLimit = TimeSpan.FromTicks(context.CompensationAttemptTimeoutTicks.Value);
+            if (timeout >= undoLimit)
+            {
+                return null;
+            }
+        }
+
+        return timeout;
+    }
+
+    private static string _ComputeFailureFingerprint(Exception exception) =>
+        exception is JobTimeoutException
+            ? JobFailureFingerprints.ExecutionTimedOut
+            : FailureFingerprint.Compute(exception);
+
+    // Terminal failure writes are fenced on ClaimGeneration and idempotent via ClaimedWriteOutcome.Replayed, so
+    // bounded real-time retries absorb a transient store blip after renewal has already stopped.
+    private async Task<int> _TryWriteTerminalFailureAsync(JobExecutionState context)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await _internalJobsManager
+                    .UpdateTickerAsync(context, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception writeException) when (writeException is not OperationCanceledException)
+            {
+                if (attempt >= _MaxSettleWriteAttempts)
+                {
+                    _logger.LogJobTerminalFailureWriteFailed(writeException, context.JobId, context.FunctionName);
+                    return 0;
+                }
+
+                // Backoff waits real time (TimeProvider.System, never the fakeable app clock) so a frozen test clock
+                // never stalls store recovery.
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt), TimeProvider.System).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<JobStatus?> _TryRescheduleRetryWriteAsync(JobExecutionState context, JobsRetryDeferral deferral)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await _internalJobsManager
+                    .RescheduleRetryAsync(context, deferral.RetryCount, deferral.Delay, CancellationToken.None)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception writeException) when (writeException is not OperationCanceledException)
+            {
+                if (attempt >= _MaxSettleWriteAttempts)
+                {
+                    // As with the in-process retry-count write: a reschedule the store never confirmed leaves this
+                    // node unable to vouch for the row, so the run stops as lease loss and reclaim settles it by its
+                    // node-death policy.
+                    _logger.LogJobRetryCountWriteFailed(writeException, context.JobId, context.FunctionName);
+                    return null;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt), TimeProvider.System).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private void _ScheduleAbandonedAttemptCleanup(
+        Task attemptTask,
+        Task? cancelTask,
+        CancellationTokenSource attemptLinkedCts,
+        CancellationTokenSource timeoutOnlyCts,
+        JobAttemptState attemptState,
+        Guid jobId,
+        string functionName
+    )
+    {
+        if (attemptTask.IsCompleted && (cancelTask is null || cancelTask.IsCompleted))
+        {
+            // Observe any fault synchronously so no unobserved task exception can surface on GC.
+            _ = attemptTask.Exception;
+            attemptLinkedCts.Dispose();
+            timeoutOnlyCts.Dispose();
+            attemptState.Dispose();
+            return;
+        }
+
+#pragma warning disable CA2025 // The detached cleanup owns and disposes the CTS instances and attempt state after the abandoned handler completes.
+        _ = _ObserveAbandonedAttemptAsync(
+            attemptTask,
+            cancelTask,
+            attemptLinkedCts,
+            timeoutOnlyCts,
+            attemptState,
+            jobId,
+            functionName
+        );
+#pragma warning restore CA2025
+    }
+
+    private async Task _ObserveAbandonedAttemptAsync(
+        Task attemptTask,
+        Task? cancelTask,
+        CancellationTokenSource attemptLinkedCts,
+        CancellationTokenSource timeoutOnlyCts,
+        JobAttemptState attemptState,
+        Guid jobId,
+        string functionName
+    )
+    {
+        try
+        {
+            await attemptTask.ConfigureAwait(false);
+            _logger.LogAbandonedAttemptCompletedLate(jobId, functionName);
+        }
+        catch (OperationCanceledException)
+        {
+            // Cooperative handler observed cancellation after the executor moved on.
+        }
+        catch (Exception lateException)
+        {
+            _logger.LogAbandonedAttemptFaultedLate(lateException, jobId, functionName);
+        }
+        finally
+        {
+            if (cancelTask is not null)
+            {
+#pragma warning disable ERP022 // CancelSafely already contains cancellation callback faults; awaiting only orders CTS disposal.
+                try
+                {
+                    await cancelTask.ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Contained in _CancelSafely.
+                }
+#pragma warning restore ERP022
+            }
+
+            attemptLinkedCts.Dispose();
+            timeoutOnlyCts.Dispose();
+            attemptState.Dispose();
+        }
+    }
+
+    private static void _CancelSafely(CancellationTokenSource cts)
+    {
+#pragma warning disable ERP022 // User cancellation callbacks must not crash the ThreadPool or block timeout settlement.
+        try
+        {
+            cts.Cancel();
+        }
+        catch
+        {
+            // AggregateException from user callbacks or ObjectDisposedException if already torn down.
+        }
+#pragma warning restore ERP022
+    }
+
+    /// <summary>
+    /// Single-winner latch arbitrating between attempt completion, per-attempt execution timeout, and run-level
+    /// cancellation so an attempt settles under exactly one cause.
+    /// </summary>
+    private sealed class AttemptTimeoutState(
+        CancellationTokenSource timeoutOnlyCts,
+        JobAttemptState attemptState,
+        CancellationToken runToken
+    )
+    {
+        internal const int OutcomeRunning = 0;
+        internal const int OutcomeCompleted = 1;
+        internal const int OutcomeTimedOut = 2;
+        internal const int OutcomeRunCancelled = 3;
+
+        private int _outcome;
+        private Task? _cancelTask;
+
+        public TaskCompletionSource WakeSignal { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Outcome => Volatile.Read(ref _outcome);
+
+        public Task? CancelTask => Volatile.Read(ref _cancelTask);
+
+        public void TryComplete()
+        {
+            Interlocked.CompareExchange(ref _outcome, OutcomeCompleted, OutcomeRunning);
+        }
+
+        public void TryAbandonCancelledRun()
+        {
+            if (Interlocked.CompareExchange(ref _outcome, OutcomeRunCancelled, OutcomeRunning) == OutcomeRunning)
+            {
+                attemptState.TryInvalidate();
+            }
+        }
+
+        public void OnTimerFired()
+        {
+            // If the run token (HostShutdown, DurableCancellation, LeaseLost, WorkflowDeadline) already fired,
+            // do not report a timeout and do not invalidate the attempt context yet: wake the executor so it can
+            // grant a bounded cleanup grace before abandoning an uncooperative handler.
+            if (runToken.IsCancellationRequested)
+            {
+                WakeSignal.TrySetResult();
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _outcome, OutcomeTimedOut, OutcomeRunning) != OutcomeRunning)
+            {
+                return;
+            }
+
+            // Invalidate the attempt context synchronously before waking the executor so no late SetResult, Decide,
+            // Fail, ReportProgress, SaveCheckpointAsync, or RegisterCompensationAsync can start after timeout.
+            attemptState.TryInvalidate();
+
+            // Cancel on the ThreadPool so a blocking user callback registered on the token cannot stall settlement,
+            // and store the cancel task so disposal always waits for it to finish.
+            Volatile.Write(ref _cancelTask, Task.Run(() => _CancelSafely(timeoutOnlyCts)));
+            WakeSignal.TrySetResult();
+        }
+    }
+
     // A handler that ends its run through TerminateExecutionException names the run's terminal status.
     private static JobAttemptOutcome _AttemptOutcomeOf(JobStatus status) =>
         status switch
@@ -3387,6 +3931,54 @@ internal static partial class JobsExecutionTaskHandlerLog
             + "the attempt records it closed."
     )]
     internal static partial void LogJobAttemptOpenFailed(
+        this ILogger logger,
+        Exception exception,
+        Guid jobId,
+        string function
+    );
+
+    [LoggerMessage(
+        EventId = 3137,
+        Level = LogLevel.Warning,
+        Message = "Job {JobId} ({Function}) attempt {Attempt} exceeded its execution timeout of {TimeoutSeconds:F3}s; "
+            + "cancellation was requested and the attempt is settling as failed."
+    )]
+    internal static partial void LogJobExecutionTimedOut(
+        this ILogger logger,
+        Guid jobId,
+        string function,
+        int attempt,
+        double timeoutSeconds
+    );
+
+    [LoggerMessage(
+        EventId = 3138,
+        Level = LogLevel.Warning,
+        Message = "An abandoned attempt of job {JobId} ({Function}) faulted after its execution timeout elapsed; "
+            + "the late fault was discarded."
+    )]
+    internal static partial void LogAbandonedAttemptFaultedLate(
+        this ILogger logger,
+        Exception exception,
+        Guid jobId,
+        string function
+    );
+
+    [LoggerMessage(
+        EventId = 3139,
+        Level = LogLevel.Debug,
+        Message = "An abandoned attempt of job {JobId} ({Function}) finished after its execution timeout elapsed; "
+            + "its result was discarded."
+    )]
+    internal static partial void LogAbandonedAttemptCompletedLate(this ILogger logger, Guid jobId, string function);
+
+    [LoggerMessage(
+        EventId = 3140,
+        Level = LogLevel.Warning,
+        Message = "Persisting the terminal failure of job {JobId} ({Function}) failed after retries; lease renewal "
+            + "has stopped and the stalled-reclaim sweep will recover the row per OnNodeDeath."
+    )]
+    internal static partial void LogJobTerminalFailureWriteFailed(
         this ILogger logger,
         Exception exception,
         Guid jobId,

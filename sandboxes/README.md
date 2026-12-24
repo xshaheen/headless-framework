@@ -74,6 +74,7 @@ short cadences (progress writes every 500 ms, a 30 s lease, a 5 s fallback poll)
 | `cancel-stubborn` | A time job that reports progress for 5 minutes and ignores its cancellation token | Cancel on a running job that never stops: the run reads `Cancelling…` until it ends |
 | `cancelled-before-start` | A time job scheduled an hour ahead and cancelled at once | A Cancelled run that never started |
 | `failing-timeout` | A `sandbox.times-out` job that fails at once with a `TimeoutException`, with no retries | A second exception type on the Failed list, beside `InvalidOperationException` |
+| `execution-timeout` | A `sandbox.hung-timeout` job with a 2 s execution timeout whose handler ignores cancellation and retries once | A `Failed` run showing `JobTimeoutException`, fingerprint `v1:execution-timed-out`, two timed-out attempts in History, and `Execution timeout` on the Function panel |
 | `messages`, `scheduled-message` | Ten published messages, two failing, and one delayed 10 minutes | The Messaging module's Published, Received, and Scheduled views |
 | `message-failures-by-cause` | Seven received messages that fail with two causes and a different order id in each message | Two Needs you items, one per cause, and an Operation over one group |
 | `message-contracts` | One consumed message of each declared contract: two on the Bus lane, two on the Queue lane | The Contracts and Consumers views, and the lane filter on the lists |

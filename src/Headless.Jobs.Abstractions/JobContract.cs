@@ -51,6 +51,30 @@ public static class JobContract
     /// </summary>
     internal static readonly TimeSpan MaxSafeWaitTimeout = TimeSpan.FromDays(365 * 1000);
 
+    /// <summary>
+    /// Upper bound for a per-job execution timeout in seconds (30 days), safely below .NET timer limits
+    /// (<c>uint.MaxValue - 1</c> ms ≈ 49.7 days) so <see cref="TimeProvider.CreateTimer"/> never throws at runtime.
+    /// </summary>
+    internal const int MaxExecutionTimeoutSeconds = 30 * 24 * 60 * 60;
+
+    /// <summary>Upper bound for a per-job execution timeout (30 days).</summary>
+    internal static readonly TimeSpan MaxExecutionTimeout = TimeSpan.FromSeconds(MaxExecutionTimeoutSeconds);
+
+    /// <summary>Validates a per-job execution timeout: positive, finite, and at most <see cref="MaxExecutionTimeout"/>.</summary>
+    internal static TimeSpan ValidateExecutionTimeout(TimeSpan timeout, string parameterName = "timeout")
+    {
+        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan || timeout > MaxExecutionTimeout)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                timeout,
+                $"Execution timeout must be greater than zero and at most {MaxExecutionTimeout} (30 days). Use NoTimeout() or TimeoutSeconds = 0 to disable a host default."
+            );
+        }
+
+        return timeout;
+    }
+
     /// <summary>Validates a workflow wait timeout: positive, finite, and non-overflowing.</summary>
     internal static TimeSpan ValidateWaitTimeout(TimeSpan timeout, string parameterName = "timeout")
     {

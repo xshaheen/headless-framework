@@ -575,8 +575,8 @@ setup.ConfigureStorage(o => o.PermissionGrantsProviderKeyMaxLength = 128);
   -- PostgreSQL: widening a varchar changes metadata only and keeps its indexes
   ALTER TABLE headless.permission_grants ALTER COLUMN provider_key TYPE character varying(128);
 
-  -- SQL Server: restate the nullability, or the column takes the session default
-  ALTER TABLE [headless].[PermissionGrants] ALTER COLUMN [ProviderKey] nvarchar(128) NOT NULL;
+  -- SQL Server: restate the collation and the nullability, or the column takes the database and session defaults
+  ALTER TABLE [headless].[PermissionGrants] ALTER COLUMN [ProviderKey] nvarchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL;
   ```
 
 Widen the column before, or together with, the code that writes longer values. Narrowing a column that holds longer values fails on both databases, so shorten the data first.
@@ -641,9 +641,9 @@ If your context derives from `HeadlessDbContext`, call `builder.Services.AddHead
 - `setup.UseEntityFramework<TContext>()` registers the EF storage provider.
 - `modelBuilder.ConfigureHeadlessPermissions(DbContext context)` maps the entities. It reads `PermissionsStorageOptions` from the context's service provider and picks snake_case on Npgsql, PascalCase on every other provider.
 - `modelBuilder.ConfigureHeadlessPermissions(PermissionsStorageOptions options, StorageNamingStyle style)` maps them from options you hold. Pass `HeadlessStorageNaming.ForProvider(Database.ProviderName)` (namespace `Headless.Hosting`) so the style matches the database.
-- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `PermissionGrantRecord.TenantId` to `Latin1_General_100_BIN2` so IDs that differ in case or accent identify separate tenants. If you pass `PermissionsStorageOptions` directly or map the entity yourself, set the column collation with `UseCollation("Latin1_General_100_BIN2")`.
-- Startup throws `InvalidOperationException` if the SQL Server model gives `PermissionGrantRecord.TenantId` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the column inherits it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
-- For an existing EF-managed SQL Server database, generate and apply a collation migration. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering the column. Recreate the index afterward. EF Core only rebuilds indexes that list `TenantId` as a key or included column.
+- On SQL Server, `ConfigureHeadlessPermissions(this)` sets `PermissionGrantRecord.TenantId` and `PermissionGrantRecord.ProviderKey` to `Latin1_General_100_BIN2`, so values that differ in case or accent identify separate tenants, roles, or users: a grant to `admin` never applies to `Admin`. If you pass `PermissionsStorageOptions` directly or map the entity yourself, set both column collations with `UseCollation("Latin1_General_100_BIN2")`.
+- Startup throws `InvalidOperationException` if the SQL Server model gives `PermissionGrantRecord.TenantId` or `PermissionGrantRecord.ProviderKey` a different or unspecified collation. The validator also accepts a model default of `Latin1_General_100_BIN2` when the columns inherit it. The check reads EF metadata, so apply the migration to bring the database into line with the model.
+- For an existing EF-managed SQL Server database, generate and apply a collation migration for both columns. In both migration directions, drop the index filtered by `TenantId IS NULL` before altering `TenantId`. Recreate the index afterward. EF Core only rebuilds indexes that list the altered column as a key or included column, and that index lists `ProviderKey` but not `TenantId`.
 
 ### Design and runtime behavior
 
@@ -750,7 +750,7 @@ builder.Services.AddHeadlessPermissions(setup =>
 
 `UseSqlServer` takes a connection string, an `IConfiguration` section, an `Action<SqlServerPermissionsOptions>`, an `Action<SqlServerPermissionsOptions, IServiceProvider>`, or nothing. With no argument it binds `Headless:Permissions:Storage:SqlServer` when present and falls back to the connection from `AddSqlServerSql` ([shared connection and schema](sql.md#shared-connection-and-schema-for-storage-features)).
 
-Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), and `Permissions/4` (advisory metadata columns on definitions) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
+Run `dotnet app.dll resources provision` (or `deploy`) on every release. It applies steps `Permissions/1` (tables and indexes), `Permissions/2` (ordinal tenant collation), `Permissions/3` (tenant-led grant index), `Permissions/4` (advisory metadata columns on definitions), and `Permissions/5` (ordinal provider key collation, which rebuilds the grant indexes) through the [schema runner](sql.md#schema-runner-apply-verify-and-deploy-time-scripts). A host start only verifies them and fails, naming `resources provision`, when a step is missing.
 
 **Verify:** `dotnet app.dll resources verify` reports `Ok` for the schema resource ([Resource provisioning](utilities.md#resource-provisioning)).
 

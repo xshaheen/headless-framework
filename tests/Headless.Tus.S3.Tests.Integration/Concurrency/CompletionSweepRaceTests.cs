@@ -20,7 +20,7 @@ public abstract class CompletionSweepRaceTestsBase(IS3TestBackend backend) : Tes
     private const int _MiB = 1024 * 1024;
 
     private readonly S3TestClient _client = backend.CreateClient();
-    private readonly FakeTimeProvider _clock = new(DateTimeOffset.UtcNow);
+    private readonly FakeTimeProvider _clock = new();
 
     private readonly TusS3StoreOptions _options = new()
     {
