@@ -271,6 +271,28 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private static RowLeaseSnapshot _BarrierLease(RowLeaseSnapshot lease, DateTimeOffset deadline) =>
         new(lease.Generation, RowLeaseState.Active, deadline, Holder: null, TakeoverCount: 0);
 
+    // A release whose answer was lost is sent again. The generation did release the row, so it is told so, and nothing
+    // is written.
+    private static bool _IsReplayedRelease(
+        RowLeaseSnapshot lease,
+        long generation,
+        JobExecutionState context,
+        DateTimeOffset now
+    )
+    {
+        var writesStatus = context.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status));
+        var releases =
+            (writesStatus && context.Status == JobStatus.Idle)
+            || (
+                context.PropertiesToUpdate.Contains(nameof(JobExecutionState.ReleaseLock))
+                && !(writesStatus && ChainRunConditionRules.IsTerminal(context.Status))
+            );
+
+        return releases
+            && RowLeaseRules.Release(lease, generation, now)
+                is { Status: LeaseSettlementStatus.Released, Wrote: false };
+    }
+
     private static bool _StartsExecution(JobExecutionState context) =>
         context.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status)) && context.Status == JobStatus.InProgress;
 
@@ -349,7 +371,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         {
             job.ExecutionTime = now.UtcDateTime;
         }
+    }
 
+    // A started member handed back to run again waits anew, so its dispatch grace restarts. A member that never started
+    // keeps its stamp, or the lack of one while its parent still runs.
+    private static void _RestampEligibleAt(TTimeJob job, DateTimeOffset now)
+    {
         if (job.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(job.Function))
         {
             job.EligibleAt = _ComputeEligibleAt(job, now);
@@ -1028,11 +1055,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         updated.ExecutionTime = now.UtcDateTime + remaining;
                     }
 
-                    if (updated.WorkflowId is not null && !JobContract.IsReservedWorkflowFunction(updated.Function))
-                    {
-                        updated.EligibleAt = _ComputeEligibleAt(updated, now);
-                    }
-
+                    _RestampEligibleAt(updated, now);
                     break;
             }
 
@@ -1169,6 +1192,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // cancellation request) is not a lost lease, and only the generation fence below may answer 0.
         while (_timeJobs.TryGetValue(row.Key, out var job))
         {
+            if (_IsReplayedRelease(job.Lease, row.Generation, functionContext, _timeProvider.GetUtcNow()))
+            {
+                return Task.FromResult(1);
+            }
+
             // Completion fence: only the claimed generation may write a non-terminal row, so a swept, reclaimed, or
             // revoked attempt's late completion does not clobber the row.
             if (!_IsNonTerminal(job.Status))
@@ -1222,7 +1250,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             {
                 updatedTicker.AttemptStartedAt = now;
             }
-            else if (!_IsNonTerminal(updatedTicker.Status))
+            else if (updatedTicker.Status == JobStatus.Idle || !_IsNonTerminal(updatedTicker.Status))
             {
                 updatedTicker.AttemptStartedAt = null;
             }
@@ -2639,7 +2667,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                         break;
                     }
                 }
-                else if (!_IsNonTerminal(updatedTicker.Status))
+                else if (updatedTicker.Status == JobStatus.Idle || !_IsNonTerminal(updatedTicker.Status))
                 {
                     updatedTicker.AttemptStartedAt = null;
                 }
@@ -3162,6 +3190,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             t.Status = JobStatus.Idle;
                             t.AttemptStartedAt = null;
                             _StampUntimedChainDescendant(t, now);
+                            _RestampEligibleAt(t, now);
                             if (attemptInFlight)
                             {
                                 t.RetryCount++;
@@ -4293,6 +4322,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                             t.Status = JobStatus.Idle;
                             t.AttemptStartedAt = null;
                             _StampUntimedChainDescendant(t, now);
+                            if (inProgressLapsed)
+                            {
+                                _RestampEligibleAt(t, now);
+                            }
+
                             if (consumesBudget)
                             {
                                 t.RetryCount++;
@@ -5916,6 +5950,11 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // cancellation request) is not a lost lease, and only the lease fence below may answer 0.
         while (_cronOccurrences.TryGetValue(row.Key, out var occurrence))
         {
+            if (_IsReplayedRelease(occurrence.Lease, row.Generation, functionContext, _timeProvider.GetUtcNow()))
+            {
+                return Task.FromResult(1);
+            }
+
             if (!_IsNonTerminal(occurrence.Status))
             {
                 if (

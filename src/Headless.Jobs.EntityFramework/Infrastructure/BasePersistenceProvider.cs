@@ -1780,7 +1780,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 x.WorkflowId != null
                                 && x.Function != JobContract.WorkflowCompletionFunction
                                 && x.Function != JobContract.WorkflowWaitFunction
-                                    ? (DateTimeOffset?)strandedNow
+                                    ? x.EligibleAt ?? strandedNow
                                     : x.EligibleAt
                         )
                         .EndLease(RowLeaseState.Abandoned)
@@ -2514,7 +2514,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                         .SetProperty(x => x.ExecutionTime, _ => DateTime.UtcNow)
                         .SetProperty(
                             x => x.EligibleAt,
-                            x => x.WorkflowId != null ? (DateTimeOffset?)joinNow : x.EligibleAt
+                            x => x.WorkflowId != null ? x.EligibleAt ?? joinNow : x.EligibleAt
                         )
                         .EndLease(RowLeaseState.Revoked)
                         .SetProperty(x => x.UpdatedAt, _ => DateTime.UtcNow),
@@ -3659,6 +3659,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                 setter
                                     .SetChangedAt()
                                     .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                    .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                     .EndLease(RowLeaseState.Revoked)
                                     .SetProperty(x => x.ExecutedAt, deadNodeNow)
                                     .SetProperty(x => x.UpdatedAt, deadNodeNow),
@@ -3692,6 +3693,7 @@ internal abstract partial class BasePersistenceProvider<TDbContext, TTimeJob, TC
                                     setter
                                         .SetChangedAt()
                                         .SetProperty(x => x.Status, JobStatus.Cancelled)
+                                        .SetProperty(x => x.AttemptStartedAt, (DateTimeOffset?)null)
                                         .EndLease(RowLeaseState.Revoked)
                                         .SetProperty(x => x.ExecutedAt, deadNodeNow)
                                         .SetProperty(x => x.UpdatedAt, deadNodeNow),
