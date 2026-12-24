@@ -2256,275 +2256,55 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 continue;
             }
 
-            // Workflow rows serialize with RetryWorkflowAsync, CancelWorkflowAsync, SignalAsync, and CompleteWorkflowAsync
-            // under _keyedOperations so a sweep never observes a half-published retry or acts on a stale parent status.
+            List<DiscardedWaitEarlyReply>? discarded = null;
+            List<Guid>? skippedIds = null;
+            DateTime? candidateEarliest;
+
             if (child.WorkflowId is not null)
             {
-                List<DiscardedWaitEarlyReply>? discarded = null;
-                List<Guid>? skippedIds = null;
-                DateTime? candidateEarliest = null;
-
+                // Workflow rows serialize with RetryWorkflowAsync, CancelWorkflowAsync, SignalAsync, and
+                // CompleteWorkflowAsync under _keyedOperations so a sweep never observes a half-published retry or
+                // acts on a stale parent status.
                 lock (_keyedOperations)
                 {
-                    if (
-                        !_timeJobs.TryGetValue(candidateId, out child)
-                        || child.Status != JobStatus.Idle
-                        || (child.ExecutionTime is null && !JobContract.IsWorkflowWaitFunction(child.Function))
-                        || child.ParentId is not { } lockedParentId
-                        || !ChainRunConditionRules.IsParentTerminalGated(child.RunCondition)
-                    )
-                    {
-                        _reconcileCandidates.TryRemove(candidateId, out _);
-                        continue;
-                    }
-
-                    if (parentId is { } lockedTarget && lockedParentId != lockedTarget)
-                    {
-                        continue;
-                    }
-
-                    if (
-                        !_timeJobs.TryGetValue(lockedParentId, out var lockedParent)
-                        || !ChainRunConditionRules.IsTerminal(lockedParent.Status)
-                    )
-                    {
-                        continue;
-                    }
-
-                    if (parentId is null && lockedParent.Status == JobStatus.Skipped)
-                    {
-                        continue;
-                    }
-
-                    if (
-                        ChainRunConditionRules.ParentTerminalMatches(
-                            child.RunCondition,
-                            lockedParent.Status,
-                            lockedParent.SelectedDecisionPath,
-                            child.DecisionPath
-                        )
-                    )
-                    {
-                        if (skipOnly || !_JoinGroupComplete(child))
-                        {
-                            continue;
-                        }
-
-                        if (parentId is null && child.JoinId is not null)
-                        {
-                            if (
-                                child.EligibleAt is null
-                                && child.ExecutionTime is not null
-                                && !JobContract.IsReservedWorkflowFunction(child.Function)
-                            )
-                            {
-                                var stamped = _CloneTicker(child);
-                                stamped.EligibleAt = _ComputeEligibleAt(stamped, now);
-                                stamped.UpdatedAt = now;
-                                stamped.ChangedAt = _NextChangeMarker();
-                                if (_TryUpdateTimeJob(child.Id, stamped, child))
-                                {
-                                    _SyncReconcileCandidate(stamped);
-                                }
-                            }
-
-                            continue;
-                        }
-
-                        if (JobContract.IsWorkflowWaitFunction(child.Function) && child.ExecutionTime is null)
-                        {
-                            discarded = [];
-                            candidateEarliest = _ArmWaitLocked(
-                                child.Id,
-                                lockedParent.ExecutedAt ?? now,
-                                now,
-                                discarded: discarded
-                            );
-                        }
-                        else
-                        {
-                            var peekWindowStart = now.UtcDateTime.AddSeconds(-1);
-                            candidateEarliest =
-                                parentId is null
-                                && child.ExecutionTime is { } due
-                                && due <= now.UtcDateTime
-                                && due > peekWindowStart
-                                && child.ChangedAt > peekWindowStart
-                                && (
-                                    child.EligibleAt is not null
-                                    || JobContract.IsReservedWorkflowFunction(child.Function)
-                                )
-                                    ? due
-                                    : _ReleaseMatchingTimedChild(child.Id, now);
-                        }
-                    }
-                    else
-                    {
-                        var isDecisionMismatch = child.RunCondition == RunCondition.OnDecision;
-                        var isCancelSkip = lockedParent.Status == JobStatus.Cancelled;
-                        skippedIds = [];
-                        _SkipRejectedBranchCore(
-                            child.Id,
-                            now,
-                            isCancelSkip ? ChainRunConditionRules.ParentCancelledSkipReason
-                                : isDecisionMismatch ? ChainRunConditionRules.DecisionPathNotSelectedReason
-                                : ChainRunConditionRules.RunConditionMismatchReason,
-                            isCancelSkip ? ChainRunConditionRules.ParentCancelledCascadeSkipReason
-                                : isDecisionMismatch ? ChainRunConditionRules.DecisionDescendantSkippedReason
-                                : _AncestorSkippedReason,
-                            requireUnscheduled: false,
-                            skippedIds
-                        );
-                        if (
-                            skippedIds.Count > 0
-                            && ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(
-                                lockedParent.Status,
-                                lockedParent.Function
-                            )
-                        )
-                        {
-                            _CloseSignalKeysForJobsLocked(skippedIds, now);
-                        }
-                    }
-                }
-
-                if (discarded is { Count: > 0 })
-                {
-                    _LogDiscardedEarlyReplies(discarded);
-                }
-
-                if (skippedIds is { Count: > 0 })
-                {
-                    skipped += skippedIds.Count;
-                    OnPrunedRowsSkipped?.Invoke(skippedIds);
-                }
-
-                if (candidateEarliest is { } wake && (earliest is null || wake < earliest))
-                {
-                    earliest = wake;
-                }
-
-                continue;
-            }
-
-            if (
-                !_timeJobs.TryGetValue(childParentId, out var parent)
-                || !ChainRunConditionRules.IsTerminal(parent.Status)
-            )
-            {
-                continue;
-            }
-
-            // All-parents reconciliation leaves workflow children of already-Skipped parents to the bounded
-            // FinishInterruptedSkipCascadesAsync sweep so a large interrupted cascade stays bounded.
-            if (parentId is null && child.WorkflowId is not null && parent.Status == JobStatus.Skipped)
-            {
-                continue;
-            }
-
-            if (
-                ChainRunConditionRules.ParentTerminalMatches(
-                    child.RunCondition,
-                    parent.Status,
-                    parent.SelectedDecisionPath,
-                    child.DecisionPath
-                )
-            )
-            {
-                if (skipOnly)
-                {
-                    continue; // the safety net never makes a child eligible early
-                }
-
-                if (!_JoinGroupComplete(child))
-                {
-                    continue;
-                }
-
-                // A fan-out branch row's ExecutionTime is only re-stamped by the reconcile of its own fan-out node,
-                // but if the worker crashed after parent commit and before that callback ran, all-parent recovery must
-                // still stamp missing EligibleAt so the dispatch-grace sweep can fail an unrunnable branch.
-                if (parentId is null && child.JoinId is not null)
-                {
-                    if (
-                        child.WorkflowId is not null
-                        && child.EligibleAt is null
-                        && child.ExecutionTime is not null
-                        && child.Status == JobStatus.Idle
-                        && !JobContract.IsReservedWorkflowFunction(child.Function)
-                    )
-                    {
-                        var stamped = _CloneTicker(child);
-                        stamped.EligibleAt = _ComputeEligibleAt(stamped, now);
-                        stamped.UpdatedAt = now;
-                        stamped.ChangedAt = _NextChangeMarker();
-                        if (_TryUpdateTimeJob(child.Id, stamped, child))
-                        {
-                            _SyncReconcileCandidate(stamped);
-                        }
-                    }
-
-                    continue;
-                }
-
-                if (JobContract.IsWorkflowWaitFunction(child.Function) && child.ExecutionTime is null)
-                {
-                    List<DiscardedWaitEarlyReply> discarded = [];
-                    DateTime? armedWake;
-                    lock (_keyedOperations)
-                    {
-                        armedWake = _ArmWaitLocked(child.Id, parent.ExecutedAt ?? now, now, discarded: discarded);
-                    }
-
-                    _LogDiscardedEarlyReplies(discarded);
-                    if (armedWake is { } wake && (earliest is null || wake < earliest))
-                    {
-                        earliest = wake;
-                    }
-
-                    continue;
-                }
-
-                // The all-parents pass repeats, so it leaves a child written within the scheduler's one-second peek
-                // window alone: re-stamping it there would make the claim lose its UpdatedAt check and keep the child
-                // too young for the fallback sweep.
-                var peekWindowStart = now.UtcDateTime.AddSeconds(-1);
-                var released =
-                    parentId is null
-                    && child.ExecutionTime is { } due
-                    && due <= now.UtcDateTime
-                    && due > peekWindowStart
-                    && child.ChangedAt > peekWindowStart
-                    && (
-                        child.EligibleAt is not null
-                        || child.WorkflowId is null
-                        || JobContract.IsReservedWorkflowFunction(child.Function)
-                    )
-                        ? due
-                        : _ReleaseMatchingTimedChild(child.Id, now);
-                if (released is { } releasedTime && (earliest is null || releasedTime < earliest))
-                {
-                    earliest = releasedTime;
+                    candidateEarliest = _ReconcileTerminalTimedChildCore(
+                        candidateId,
+                        parentId,
+                        skipOnly,
+                        now,
+                        holdsKeyedOperationsLock: true,
+                        ref discarded,
+                        ref skippedIds
+                    );
                 }
             }
             else
             {
-                var isDecisionMismatch = child.RunCondition == RunCondition.OnDecision;
-                var isCancelSkip = parent.Status == JobStatus.Cancelled;
-                skipped += _SkipRejectedBranch(
-                    child.Id,
+                candidateEarliest = _ReconcileTerminalTimedChildCore(
+                    candidateId,
+                    parentId,
+                    skipOnly,
                     now,
-                    isCancelSkip ? ChainRunConditionRules.ParentCancelledSkipReason
-                        : isDecisionMismatch ? ChainRunConditionRules.DecisionPathNotSelectedReason
-                        : ChainRunConditionRules.RunConditionMismatchReason,
-                    isCancelSkip ? ChainRunConditionRules.ParentCancelledCascadeSkipReason
-                        : isDecisionMismatch ? ChainRunConditionRules.DecisionDescendantSkippedReason
-                        : _AncestorSkippedReason,
-                    closeSignalKeys: ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(
-                        parent.Status,
-                        parent.Function
-                    )
+                    holdsKeyedOperationsLock: false,
+                    ref discarded,
+                    ref skippedIds
                 );
+            }
+
+            if (discarded is { Count: > 0 })
+            {
+                _LogDiscardedEarlyReplies(discarded);
+            }
+
+            if (skippedIds is { Count: > 0 })
+            {
+                skipped += skippedIds.Count;
+                OnPrunedRowsSkipped?.Invoke(skippedIds);
+            }
+
+            if (candidateEarliest is { } wake && (earliest is null || wake < earliest))
+            {
+                earliest = wake;
             }
         }
 
@@ -2540,6 +2320,165 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         }
 
         return (earliest, skipped);
+    }
+
+    private DateTime? _ReconcileTerminalTimedChildCore(
+        Guid candidateId,
+        Guid? parentId,
+        bool skipOnly,
+        DateTimeOffset now,
+        bool holdsKeyedOperationsLock,
+        ref List<DiscardedWaitEarlyReply>? discarded,
+        ref List<Guid>? skippedIds
+    )
+    {
+        if (
+            !_timeJobs.TryGetValue(candidateId, out var child)
+            || child.Status != JobStatus.Idle
+            || (child.ExecutionTime is null && !JobContract.IsWorkflowWaitFunction(child.Function))
+            || child.ParentId is not { } childParentId
+            || !ChainRunConditionRules.IsParentTerminalGated(child.RunCondition)
+        )
+        {
+            _reconcileCandidates.TryRemove(candidateId, out _);
+            if (!holdsKeyedOperationsLock && _timeJobs.TryGetValue(candidateId, out var latest))
+            {
+                _SyncReconcileCandidate(latest);
+            }
+
+            return null;
+        }
+
+        if (parentId is { } target && childParentId != target)
+        {
+            return null;
+        }
+
+        if (!_timeJobs.TryGetValue(childParentId, out var parent) || !ChainRunConditionRules.IsTerminal(parent.Status))
+        {
+            return null;
+        }
+
+        // All-parents reconciliation leaves workflow children of already-Skipped parents to the bounded
+        // FinishInterruptedSkipCascadesAsync sweep so a large interrupted cascade stays bounded.
+        if (parentId is null && child.WorkflowId is not null && parent.Status == JobStatus.Skipped)
+        {
+            return null;
+        }
+
+        if (
+            ChainRunConditionRules.ParentTerminalMatches(
+                child.RunCondition,
+                parent.Status,
+                parent.SelectedDecisionPath,
+                child.DecisionPath
+            )
+        )
+        {
+            if (skipOnly || !_JoinGroupComplete(child))
+            {
+                return null;
+            }
+
+            // A fan-out branch row's ExecutionTime is only re-stamped by the reconcile of its own fan-out node,
+            // but if the worker crashed after parent commit and before that callback ran, all-parent recovery must
+            // still stamp missing EligibleAt so the dispatch-grace sweep can fail an unrunnable branch.
+            if (parentId is null && child.JoinId is not null)
+            {
+                if (
+                    child.WorkflowId is not null
+                    && child.EligibleAt is null
+                    && child.ExecutionTime is not null
+                    && !JobContract.IsReservedWorkflowFunction(child.Function)
+                )
+                {
+                    var stamped = _CloneTicker(child);
+                    stamped.EligibleAt = _ComputeEligibleAt(stamped, now);
+                    stamped.UpdatedAt = now;
+                    stamped.ChangedAt = _NextChangeMarker();
+                    if (_TryUpdateTimeJob(child.Id, stamped, child))
+                    {
+                        _SyncReconcileCandidate(stamped);
+                    }
+                }
+
+                return null;
+            }
+
+            if (JobContract.IsWorkflowWaitFunction(child.Function) && child.ExecutionTime is null)
+            {
+                discarded ??= [];
+                if (holdsKeyedOperationsLock)
+                {
+                    return _ArmWaitLocked(child.Id, parent.ExecutedAt ?? now, now, discarded: discarded);
+                }
+
+                lock (_keyedOperations)
+                {
+                    return _ArmWaitLocked(child.Id, parent.ExecutedAt ?? now, now, discarded: discarded);
+                }
+            }
+
+            // The all-parents pass repeats, so it leaves a child written within the scheduler's one-second peek
+            // window alone: re-stamping it there would make the claim lose its UpdatedAt check and keep the child
+            // too young for the fallback sweep.
+            var peekWindowStart = now.UtcDateTime.AddSeconds(-1);
+            return
+                parentId is null
+                && child.ExecutionTime is { } due
+                && due <= now.UtcDateTime
+                && due > peekWindowStart
+                && child.ChangedAt > peekWindowStart
+                && (
+                    child.EligibleAt is not null
+                    || child.WorkflowId is null
+                    || JobContract.IsReservedWorkflowFunction(child.Function)
+                )
+                ? due
+                : _ReleaseMatchingTimedChild(child.Id, now);
+        }
+
+        var isDecisionMismatch = child.RunCondition == RunCondition.OnDecision;
+        var isCancelSkip = parent.Status == JobStatus.Cancelled;
+        var reason =
+            isCancelSkip ? ChainRunConditionRules.ParentCancelledSkipReason
+            : isDecisionMismatch ? ChainRunConditionRules.DecisionPathNotSelectedReason
+            : ChainRunConditionRules.RunConditionMismatchReason;
+        var cascadeReason =
+            isCancelSkip ? ChainRunConditionRules.ParentCancelledCascadeSkipReason
+            : isDecisionMismatch ? ChainRunConditionRules.DecisionDescendantSkippedReason
+            : _AncestorSkippedReason;
+        var closeSignalKeys = ChainRunConditionRules.ShouldCloseWaitSignalForNonSkippedAncestor(
+            parent.Status,
+            parent.Function
+        );
+
+        skippedIds ??= [];
+        if (holdsKeyedOperationsLock)
+        {
+            _SkipRejectedBranchCore(child.Id, now, reason, cascadeReason, requireUnscheduled: false, skippedIds);
+            if (skippedIds.Count > 0 && closeSignalKeys)
+            {
+                _CloseSignalKeysForJobsLocked(skippedIds, now);
+            }
+        }
+        else if (closeSignalKeys)
+        {
+            lock (_keyedOperations)
+            {
+                _SkipRejectedBranchCore(child.Id, now, reason, cascadeReason, requireUnscheduled: false, skippedIds);
+                if (skippedIds.Count > 0)
+                {
+                    _CloseSignalKeysForJobsLocked(skippedIds, now);
+                }
+            }
+        }
+        else
+        {
+            _SkipRejectedBranchCore(child.Id, now, reason, cascadeReason, requireUnscheduled: false, skippedIds);
+        }
+
+        return null;
     }
 
     private DateTime? _FindEarliestWakeUnderSucceededWaitChildren(Guid parentId)

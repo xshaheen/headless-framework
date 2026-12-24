@@ -6,6 +6,7 @@ using System.Xml.Linq;
 using Headless.Jobs;
 using Headless.Jobs.Infrastructure;
 using Headless.Testing;
+using Headless.Testing.Testcontainers;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -194,55 +195,63 @@ public sealed class SqlServerWorkflowRetryConformanceTests(SqlServerJobsCoordina
 
         var targetRevision = (await store.GetWorkflowAsync(targetWfId, ct))!.Revision;
 
-        // Execute RetryWorkflowAsync so SQL Server compiles and caches the UPDLOCK statements.
-        var res = await store.RetryWorkflowAsync(
-            targetWfId,
-            new JobWorkflowRepair
-            {
-                ExpectedRevision = targetRevision,
-                Actor = "ops",
-                Reason = "plan-check",
-            },
-            null,
-            false,
-            ct
-        );
-        res.Accepted.Should().BeTrue();
-
-        // Inspect cached plans for all four FORCESEEK/UPDLOCK queries:
-        // Level 2 members, Level 3 completion, Level 4 compensation descriptors, and Level 4 signal keys.
+        // Capture all four FORCESEEK/UPDLOCK query plans in this database's Query Store rather than the server-wide
+        // plan cache DMVs so concurrent database drops or memory pressure cannot evict or hide them.
         await using var conn = (SqlConnection)Fixture.CreateConnection();
         await conn.OpenAsync(ct);
 
-        var lockQueries = new (string Label, string Pattern)[]
+        IReadOnlyList<SqlServerQueryStorePlan> capturedPlans;
+        await SqlServerQueryStore.EnableAsync(conn, ct);
+        try
         {
-            ("Level 2 member lock", "%WITH (UPDLOCK, INDEX(%FORCESEEK, ROWLOCK)%<> @completionFunction%"),
-            ("Level 3 completion lock", "%WITH (UPDLOCK, INDEX(%FORCESEEK, ROWLOCK)%= @completionFunction%"),
-            (
-                "Level 4 compensation descriptor lock",
-                "%JobCompensationDescriptors%WITH (UPDLOCK, INDEX(%FORCESEEK, ROWLOCK)%"
+            var res = await store.RetryWorkflowAsync(
+                targetWfId,
+                new JobWorkflowRepair
+                {
+                    ExpectedRevision = targetRevision,
+                    Actor = "ops",
+                    Reason = "plan-check",
+                },
+                null,
+                false,
+                ct
+            );
+            res.Accepted.Should().BeTrue();
+
+            capturedPlans = await SqlServerQueryStore.ReadAsync(conn, "WITH (UPDLOCK, INDEX(", ct);
+        }
+        finally
+        {
+            await SqlServerQueryStore.DisableAsync(conn, CancellationToken.None);
+        }
+
+        var lockQueries = new (string Label, Func<string, bool> Match)[]
+        {
+            ("Level 2 member lock", static text =>
+                text.Contains("FORCESEEK, ROWLOCK)", StringComparison.OrdinalIgnoreCase)
+                && text.Contains("<> @completionFunction", StringComparison.OrdinalIgnoreCase)
             ),
-            ("Level 4 signal key lock", "%JobSignalKeys%WITH (UPDLOCK, INDEX(%FORCESEEK, ROWLOCK)%"),
+            ("Level 3 completion lock", static text =>
+                text.Contains("FORCESEEK, ROWLOCK)", StringComparison.OrdinalIgnoreCase)
+                && text.Contains("= @completionFunction", StringComparison.OrdinalIgnoreCase)
+                && !text.Contains("<> @completionFunction", StringComparison.OrdinalIgnoreCase)
+            ),
+            ("Level 4 compensation descriptor lock", static text =>
+                text.Contains("JobCompensationDescriptors", StringComparison.OrdinalIgnoreCase)
+                && text.Contains("FORCESEEK, ROWLOCK)", StringComparison.OrdinalIgnoreCase)
+            ),
+            ("Level 4 signal key lock", static text =>
+                text.Contains("JobSignalKeys", StringComparison.OrdinalIgnoreCase)
+                && text.Contains("FORCESEEK, ROWLOCK)", StringComparison.OrdinalIgnoreCase)
+            ),
         };
 
-        foreach (var (label, pattern) in lockQueries)
+        foreach (var (label, match) in lockQueries)
         {
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                SELECT TOP (1) CAST(qp.query_plan AS NVARCHAR(MAX))
-                FROM sys.dm_exec_query_stats qs
-                CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
-                CROSS APPLY sys.dm_exec_query_plan(qs.plan_handle) qp
-                WHERE st.text LIKE @pattern
-                  AND st.text NOT LIKE '%sys.dm_exec_query_stats%'
-                ORDER BY qs.last_execution_time DESC;
-                """;
-            cmd.Parameters.AddWithValue("@pattern", pattern);
+            var matchedPlan = capturedPlans.FirstOrDefault(p => match(p.QueryText));
+            matchedPlan.Should().NotBeNull($"{label} must be captured by SQL Server Query Store");
 
-            var planXml = (string?)await cmd.ExecuteScalarAsync(ct);
-            planXml.Should().NotBeNullOrWhiteSpace($"{label} must produce a cached SQL Server plan");
-
-            var doc = XDocument.Parse(planXml!);
+            var doc = XDocument.Parse(matchedPlan!.Plan);
             var physicalOps = doc.Descendants(_ShowPlanNs + "RelOp")
                 .Select(static x => (string?)x.Attribute("PhysicalOp"))
                 .Where(static x => x is not null)
