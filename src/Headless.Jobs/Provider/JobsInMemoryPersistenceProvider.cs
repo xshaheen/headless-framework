@@ -238,8 +238,8 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
     // How a claimed run's own write moves its lease, judged on the row as the write would leave it: a terminal status
     // settles the attempt, a hand-back to Idle or an explicit lock release releases it, and any other write keeps the
-    // lease and needs the generation to be current. Null when the generation may no longer write; a retried settlement
-    // that already landed writes nothing, so it is refused too.
+    // lease and needs the generation to be current. Null when the generation may no longer write; callers answer
+    // a replay through _IsReplayedEnd first.
     private static RowLeaseSnapshot? _ClaimedWriteLease(
         RowLeaseSnapshot lease,
         long generation,
@@ -271,9 +271,9 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     private static RowLeaseSnapshot _BarrierLease(RowLeaseSnapshot lease, DateTimeOffset deadline) =>
         new(lease.Generation, RowLeaseState.Active, deadline, Holder: null, TakeoverCount: 0);
 
-    // A release whose answer was lost is sent again. The generation did release the row, so it is told so, and nothing
-    // is written.
-    private static bool _IsReplayedRelease(
+    // A write that ends a claim (a terminal status or a hand-back) is sent again when its answer was lost. The
+    // generation did end the claim, so it is told so, and nothing is written.
+    private static bool _IsReplayedEnd(
         RowLeaseSnapshot lease,
         long generation,
         JobExecutionState context,
@@ -281,14 +281,17 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     )
     {
         var writesStatus = context.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status));
-        var releases =
-            (writesStatus && context.Status == JobStatus.Idle)
-            || (
-                context.PropertiesToUpdate.Contains(nameof(JobExecutionState.ReleaseLock))
-                && !(writesStatus && ChainRunConditionRules.IsTerminal(context.Status))
-            );
 
-        return releases
+        if (writesStatus && ChainRunConditionRules.IsTerminal(context.Status))
+        {
+            return RowLeaseRules.Settle(lease, generation, now)
+                is { Status: LeaseSettlementStatus.Settled, Wrote: false };
+        }
+
+        return (
+                (writesStatus && context.Status == JobStatus.Idle)
+                || context.PropertiesToUpdate.Contains(nameof(JobExecutionState.ReleaseLock))
+            )
             && RowLeaseRules.Release(lease, generation, now)
                 is { Status: LeaseSettlementStatus.Released, Wrote: false };
     }
@@ -1192,7 +1195,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // cancellation request) is not a lost lease, and only the generation fence below may answer 0.
         while (_timeJobs.TryGetValue(row.Key, out var job))
         {
-            if (_IsReplayedRelease(job.Lease, row.Generation, functionContext, _timeProvider.GetUtcNow()))
+            if (_IsReplayedEnd(job.Lease, row.Generation, functionContext, _timeProvider.GetUtcNow()))
             {
                 return Task.FromResult(1);
             }
@@ -1201,17 +1204,6 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             // revoked attempt's late completion does not clobber the row.
             if (!_IsNonTerminal(job.Status))
             {
-                // Replayed terminal settlement for the same generation: acknowledge without rewriting values or attempts.
-                if (
-                    functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
-                    && !_IsNonTerminal(functionContext.Status)
-                    && job.Lease.Generation == row.Generation
-                    && job.Lease.State == RowLeaseState.Settled
-                )
-                {
-                    return Task.FromResult(1);
-                }
-
                 return Task.FromResult(0);
             }
 
@@ -2618,7 +2610,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
     )
     {
         Argument.IsNotNull(rows);
+
+        // Every id the fence accepted, and the ones this call wrote: a replay is acknowledged without its side effects.
+        var acceptedIds = new List<Guid>(rows.Length);
         var updatedIds = new List<Guid>(rows.Length);
+
+        // A state with no claim owner stamps nothing.
+        if (functionContext.ClaimOwner is not { Length: > 0 })
+        {
+            return Task.FromResult(Array.Empty<Guid>());
+        }
 
         // Starting execution needs the node to still be the claim owner.
         if (functionContext.Status == JobStatus.InProgress && !_IsLiveOwner(functionContext.ClaimOwner))
@@ -2628,10 +2629,16 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         var now = _timeProvider.GetUtcNow();
 
-        foreach (var row in rows)
+        foreach (var row in rows.DistinctBy(x => x.Key))
         {
             while (_timeJobs.TryGetValue(row.Key, out var job))
             {
+                if (_IsReplayedEnd(job.Lease, row.Generation, functionContext, now))
+                {
+                    acceptedIds.Add(row.Key);
+                    break;
+                }
+
                 // #316 claim→start recheck: the claimed generation must still be current under the claim owner, and
                 // the InProgress transition needs a row not yet running so a duplicate same-owner scheduler wrapper
                 // cannot revalidate a running row. Starting keeps the lease as it is.
@@ -2677,6 +2684,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
                 if (_TryUpdateTimeJob(row.Key, updatedTicker, job))
                 {
                     _SyncReconcileCandidate(updatedTicker);
+                    acceptedIds.Add(row.Key);
                     updatedIds.Add(row.Key);
                     break;
                 }
@@ -2704,7 +2712,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             OnPrunedRowsSkipped?.Invoke(updatedIds);
         }
 
-        return Task.FromResult(updatedIds.ToArray());
+        return Task.FromResult(acceptedIds.ToArray());
     }
 
     Task<TimeJobEntity[]> IJobImmediateAdmission<TCronJob>.QueueImmediateTimeJobsAsync(
@@ -5950,23 +5958,13 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         // cancellation request) is not a lost lease, and only the lease fence below may answer 0.
         while (_cronOccurrences.TryGetValue(row.Key, out var occurrence))
         {
-            if (_IsReplayedRelease(occurrence.Lease, row.Generation, functionContext, _timeProvider.GetUtcNow()))
+            if (_IsReplayedEnd(occurrence.Lease, row.Generation, functionContext, _timeProvider.GetUtcNow()))
             {
                 return Task.FromResult(1);
             }
 
             if (!_IsNonTerminal(occurrence.Status))
             {
-                if (
-                    functionContext.PropertiesToUpdate.Contains(nameof(JobExecutionState.Status))
-                    && !_IsNonTerminal(functionContext.Status)
-                    && occurrence.Lease.Generation == row.Generation
-                    && occurrence.Lease.State == RowLeaseState.Settled
-                )
-                {
-                    return Task.FromResult(1);
-                }
-
                 return Task.FromResult(0);
             }
 
@@ -6386,6 +6384,12 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         Argument.IsNotNull(rows);
         var updatedIds = new List<Guid>(rows.Length);
 
+        // A state with no claim owner stamps nothing.
+        if (functionContext.ClaimOwner is not { Length: > 0 })
+        {
+            return Task.FromResult(Array.Empty<Guid>());
+        }
+
         // Starting execution needs the node to still be the claim owner.
         if (functionContext.Status == JobStatus.InProgress && !_IsLiveOwner(functionContext.ClaimOwner))
         {
@@ -6394,12 +6398,18 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
 
         var now = _timeProvider.GetUtcNow();
 
-        foreach (var row in rows)
+        foreach (var row in rows.DistinctBy(x => x.Key))
         {
             if (_cronOccurrences.TryGetValue(row.Key, out var occurrence))
             {
                 lock (_GetCronDefinitionLock(occurrence.CronJobId))
                 {
+                    if (_IsReplayedEnd(occurrence.Lease, row.Generation, functionContext, now))
+                    {
+                        updatedIds.Add(row.Key);
+                        continue;
+                    }
+
                     // #316 — cron mirror of the strict claim→start recheck: the claimed generation must still be
                     // current under the claim owner.
                     var ownedNonTerminal =

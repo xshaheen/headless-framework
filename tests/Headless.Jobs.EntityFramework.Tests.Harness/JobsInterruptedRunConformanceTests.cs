@@ -80,6 +80,20 @@ public abstract class JobsInterruptedRunConformanceTests<TFixture>(TFixture fixt
             JobsInterruptedRunScenarios.ReplayedOccurrenceReleaseChangesNothingAsync(backend, AbortToken)
         );
 
+    [Theory]
+    [InlineData(JobStatus.Idle)]
+    [InlineData(JobStatus.Skipped)]
+    public virtual Task replayed_batched_end_changes_nothing(JobStatus status) =>
+        _RunAsync(backend =>
+            JobsInterruptedRunScenarios.ReplayedBatchedEndChangesNothingAsync(backend, status, AbortToken)
+        );
+
+    [Fact]
+    public virtual Task skipped_stranded_child_counts_its_takeover() =>
+        _RunAsync(backend =>
+            JobsInterruptedRunScenarios.SkippedStrandedChildCountsItsTakeoverAsync(backend, AbortToken)
+        );
+
     private async Task _RunAsync(Func<IChainReclaimScenarioBackend, Task> scenario)
     {
         await using var deadHost = await fixture.StartHostAsync(

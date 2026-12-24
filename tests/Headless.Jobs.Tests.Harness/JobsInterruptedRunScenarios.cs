@@ -434,6 +434,104 @@ public static class JobsInterruptedRunScenarios
             );
     }
 
+    /// <summary>
+    /// A batched write that ends its claims can be sent again too: the generation that ended the row is acknowledged, an
+    /// earlier one is refused, and neither changes the row.
+    /// </summary>
+    public static async Task ReplayedBatchedEndChangesNothingAsync(
+        IChainReclaimScenarioBackend backend,
+        JobStatus status,
+        CancellationToken cancellationToken
+    )
+    {
+        var store = backend.DeadNode;
+        var lease = _Lease(FixedInstants.FarFuture) with { Generation = 2 };
+        var job = _NewJob("replayed-batch", NodeDeathPolicy.Retry);
+        job.Status = JobStatus.InProgress;
+        job.Lease = lease;
+        await store.AddTimeJobsAsync([job], cancellationToken);
+        var cronJob = new CronJobEntity
+        {
+            Id = Guid.NewGuid(),
+            Function = "replayed-cron-batch",
+            Expression = "0 0 0 1 1 *",
+        };
+        await store.InsertCronJobsAsync([cronJob], cancellationToken);
+        var occurrence = new CronJobOccurrenceEntity<CronJobEntity>
+        {
+            Id = Guid.NewGuid(),
+            CronJobId = cronJob.Id,
+            Function = cronJob.Function,
+            ExecutionTime = FixedInstants.LongPastUtc,
+            Status = JobStatus.InProgress,
+            Lease = lease,
+        };
+        await store.InsertCronJobOccurrencesAsync([occurrence], cancellationToken);
+
+        (await endJobAsync(generation: 2)).Should().Equal(job.Id);
+        (await endOccurrenceAsync(generation: 2)).Should().Equal(occurrence.Id);
+        var endedJob = await _ReadAsync(backend, job.Id, cancellationToken);
+        var endedOccurrence = await _ReadOccurrenceAsync(backend, occurrence.Id, cancellationToken);
+        endedJob.Status.Should().Be(status);
+        endedOccurrence.Status.Should().Be(status);
+
+        (await endJobAsync(generation: 2)).Should().Equal([job.Id], "the generation did end the claim");
+        (await endOccurrenceAsync(generation: 2)).Should().Equal([occurrence.Id], "the generation did end the claim");
+        (await endJobAsync(generation: 1)).Should().BeEmpty("an earlier generation did not end this claim");
+        (await endOccurrenceAsync(generation: 1)).Should().BeEmpty("an earlier generation did not end this claim");
+
+        var replayedJob = await _ReadAsync(backend, job.Id, cancellationToken);
+        replayedJob.ChangedAt.Should().Be(endedJob.ChangedAt, "a replay writes nothing");
+        replayedJob.Lease.Should().Be(endedJob.Lease);
+        var replayedOccurrence = await _ReadOccurrenceAsync(backend, occurrence.Id, cancellationToken);
+        replayedOccurrence.ChangedAt.Should().Be(endedOccurrence.ChangedAt, "a replay writes nothing");
+        replayedOccurrence.Lease.Should().Be(endedOccurrence.Lease);
+
+        Task<Guid[]> endJobAsync(long generation) =>
+            store.UpdateTimeJobsWithUnifiedContextAsync(
+                [JobsLeaseTables.TimeJob(job.Id, generation)],
+                state(job.Function, JobType.TimeJob),
+                cancellationToken
+            );
+
+        Task<Guid[]> endOccurrenceAsync(long generation) =>
+            store.UpdateCronJobOccurrencesWithUnifiedContextAsync(
+                [JobsLeaseTables.CronOccurrence(occurrence.Id, generation)],
+                state(cronJob.Function, JobType.CronJobOccurrence),
+                cancellationToken
+            );
+
+        JobExecutionState state(string function, JobType type) =>
+            new JobExecutionState
+            {
+                FunctionName = function,
+                Type = type,
+                ClaimOwner = _DeadOwner,
+            }.SetProperty(x => x.Status, status);
+    }
+
+    /// <summary>
+    /// A lapsed child that had to start while its parent ran is skipped once the parent ended, and the lapse still
+    /// counts as a takeover.
+    /// </summary>
+    public static async Task SkippedStrandedChildCountsItsTakeoverAsync(
+        IChainReclaimScenarioBackend backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var root = _NewEndedRoot("skipped-stranded-root");
+        var child = _NewMember("skipped-stranded-child", root);
+        child.RunCondition = RunCondition.InProgress;
+        child.Lease = _Lease(FixedInstants.LongPast) with { Generation = 2, TakeoverCount = 1 };
+        await _AddWorkflowAsync(backend, root, cancellationToken);
+
+        await backend.LiveNode.ReclaimStalledTimeJobsAsync(cancellationToken);
+
+        var stored = await _ReadAsync(backend, child.Id, cancellationToken);
+        stored.Status.Should().Be(JobStatus.Skipped);
+        stored.Lease.Should().Be(child.Lease with { State = RowLeaseState.Abandoned, TakeoverCount = 2 });
+    }
+
     // Claims and starts a job as the scheduler does: the claim queues the row and the start stamps the attempt.
     private static async Task<TimeJobEntity> _StartAsync(
         IJobPersistenceProvider<TimeJobEntity, CronJobEntity> store,

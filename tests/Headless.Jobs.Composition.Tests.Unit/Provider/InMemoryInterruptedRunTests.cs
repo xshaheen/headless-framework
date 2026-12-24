@@ -64,6 +64,16 @@ public sealed class InMemoryInterruptedRunTests : TestBase
     public Task replayed_occurrence_release_changes_nothing() =>
         JobsInterruptedRunScenarios.ReplayedOccurrenceReleaseChangesNothingAsync(new _Backend(), AbortToken);
 
+    [Theory]
+    [InlineData(JobStatus.Idle)]
+    [InlineData(JobStatus.Skipped)]
+    public Task replayed_batched_end_changes_nothing(JobStatus status) =>
+        JobsInterruptedRunScenarios.ReplayedBatchedEndChangesNothingAsync(new _Backend(), status, AbortToken);
+
+    [Fact]
+    public Task skipped_stranded_child_counts_its_takeover() =>
+        JobsInterruptedRunScenarios.SkippedStrandedChildCountsItsTakeoverAsync(new _Backend(), AbortToken);
+
     // One process is the only node an in-memory store has, so it plays both nodes; advancing its clock lapses every lease.
     private sealed class _Backend : IChainReclaimScenarioBackend
     {
