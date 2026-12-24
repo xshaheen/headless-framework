@@ -13,7 +13,7 @@ namespace Headless.PushNotifications.Apns;
 /// checked at send time: an alert on a background push cannot be expressed.
 /// </remarks>
 [PublicAPI]
-public abstract record ApnsNotification
+public closed record ApnsNotification
 {
     // private protected rather than private: a private constructor is unreachable from top-level subtypes.
     private protected ApnsNotification() { }

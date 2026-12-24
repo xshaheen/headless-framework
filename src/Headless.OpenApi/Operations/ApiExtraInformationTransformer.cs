@@ -6,14 +6,12 @@ using Microsoft.OpenApi;
 namespace Headless.OpenApi;
 
 /// <summary>
-/// Copies API Explorer facts the native generator leaves out: deprecation, and model-metadata parameter
-/// descriptions.
+/// Copies the API Explorer fact the native generator leaves out: model-metadata parameter descriptions.
 /// </summary>
 /// <remarks>
-/// An operation is deprecated when its endpoint carries <see cref="ObsoleteAttribute"/>. A parameter without a
-/// description takes the model-metadata description (<c>[Display(Description = ...)]</c>). The native generator already
-/// marks a parameter required from the same API Explorer flag, so this transformer leaves the parameter's required flag
-/// alone.
+/// A parameter without a description takes the model-metadata description (<c>[Display(Description = ...)]</c>). The
+/// native generator already marks a parameter required and an <see cref="ObsoleteAttribute"/> endpoint deprecated, so
+/// this transformer leaves both alone.
 /// </remarks>
 internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransformer
 {
@@ -24,8 +22,6 @@ internal sealed class ApiExtraInformationTransformer : IOpenApiOperationTransfor
     )
     {
         var description = context.Description;
-
-        operation.Deprecated |= description.GetEndpointMetadata().OfType<ObsoleteAttribute>().Any();
 
         foreach (var parameter in operation.Parameters?.OfType<OpenApiParameter>() ?? [])
         {

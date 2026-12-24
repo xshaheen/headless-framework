@@ -11,10 +11,12 @@ namespace Headless.Xml;
 [PublicAPI]
 public static class XmlHelper
 {
-    // Hardened reader shared by both overloads: DtdProcessing.Ignore + XmlResolver=null skip any inline DTD,
+    // Hardened reader shared by every overload: DtdProcessing.Ignore + XmlResolver=null skip any inline DTD,
     // so entity-expansion (billion-laughs) and external-entity (XXE) payloads can never be processed.
+    // ReadAsync throws on a reader created without Async, and Read works on either kind.
     private static readonly XmlReaderSettings _SafeReaderSettings = new()
     {
+        Async = true,
         CheckCharacters = true,
         ConformanceLevel = ConformanceLevel.Document,
         DtdProcessing = DtdProcessing.Ignore,

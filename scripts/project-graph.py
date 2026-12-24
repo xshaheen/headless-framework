@@ -449,6 +449,11 @@ def _lock_packages(directory: str) -> frozenset[str] | None:
     return frozenset(package.lower() for frameworks in data.get("dependencies", {}).values() for package in frameworks)
 
 
+# The coverage settings exclude these packages (test helpers shipped as packages), so no suite can report their lines.
+# Matches UNMEASURED_ASSEMBLY in scripts/proof.py.
+UNMEASURED_PACKAGE = re.compile(r"\.Testing(\.[^.]+)?$")
+
+
 def select_affected(
     base: str,
     projects: dict[str, Project],
@@ -456,7 +461,15 @@ def select_affected(
     *,
     transitive: bool = False,
     narrow_package_versions: bool = False,
+    direct_suites: bool = False,
 ) -> dict[str, object]:
+    """The projects a change selects, by category.
+
+    DIRECT_SUITES serves a run that only collects coverage: it keeps the integration suites that reference an edited
+    package with an integration project directly, plus that package's own suite, and builds nothing but the suites that
+    run. A line only a more distant suite reaches then reads as uncovered. It changes nothing when no such package was
+    edited.
+    """
     if files is None:
         files = changed_files(base)
     changed: set[str] = set()
@@ -544,7 +557,11 @@ def select_affected(
     # reported as uncovered.
     by_name = {project.name: key for key, project in projects.items()}
     integration_packages = sorted(
-        key for key in edited if projects[key].kind == "src" and f"{projects[key].name}.Tests.Integration" in by_name
+        key
+        for key in edited
+        if projects[key].kind == "src"
+        and f"{projects[key].name}.Tests.Integration" in by_name
+        and not UNMEASURED_PACKAGE.search(projects[key].name)
     )
     integration_unit_tests = sorted(
         {dependent for key in integration_packages for dependent in projects[key].dependents if projects[dependent].kind == "unit"}
@@ -553,6 +570,13 @@ def select_affected(
     build_projects = of_kind(
         affected | covering, "src", "unit", "integration", "harness", "test-other", "demo", "benchmark"
     )
+    integration_tests = of_kind(covering, "integration")
+    if direct_suites and integration_packages:
+        integration_tests = sorted(
+            {by_name[f"{projects[key].name}.Tests.Integration"] for key in integration_packages}
+            | {dependent for key in integration_packages for dependent in projects[key].dependents if projects[dependent].kind == "integration"}
+        )
+        build_projects = sorted({*integration_tests, *integration_unit_tests})
 
     return {
         "base": base,
@@ -566,7 +590,7 @@ def select_affected(
         "build_projects": build_projects,
         "spa": builds_spa(build_projects, projects),
         "unit_tests": of_kind(covering, "unit"),
-        "integration_tests": of_kind(covering, "integration"),
+        "integration_tests": integration_tests,
         "integration_packages": integration_packages,
         "integration_unit_tests": integration_unit_tests,
     }
@@ -1071,7 +1095,8 @@ def ci_scope(event: str, base: str, head: str, out_dir: Path, solution: str, pro
 
     The narrowed scope is the transitive affected set, so a pull request gate never misses a project that the
     change breaks through a chain of references. Anything the project graph cannot attribute to a project, such
-    as a workflow, a script, the Makefile, a build-wide props file or package versions, runs everything.
+    as a workflow, a script, the Makefile, a build-wide props file or package versions, runs everything. The two
+    baselines are the exception: only the static checks read them, and CI runs those on every change.
     """
     solution_path = REPO_ROOT / solution
 
@@ -1109,7 +1134,11 @@ def ci_scope(event: str, base: str, head: str, out_dir: Path, solution: str, pro
     triggers: list[str] = report["global_triggers"]  # type: ignore[assignment]
     if triggers:
         return fall_back("build-wide file changed: " + ", ".join(triggers), pr_changed=set(changed))
-    outside = [file for file in report["unmapped_files"] if not is_documentation(file)]  # type: ignore[union-attr]
+    outside = [
+        file
+        for file in report["unmapped_files"]  # type: ignore[union-attr]
+        if not is_documentation(file) and file not in STATIC_CHECK_BASELINES
+    ]
     if outside:
         return fall_back(
             "path outside every project: " + ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else ""),
@@ -1175,10 +1204,12 @@ CATEGORIES = {
 INPUT_KEY_REPO_PATHS = ("eng", *sorted(GLOBAL_FILES))
 SOLUTION_FILE = "headless-framework.slnx"
 TEST_DISCIPLINE_BASELINE = "eng/test-discipline-baseline.txt"
+# No build and no test reads these: check-layering and test-discipline do.
+STATIC_CHECK_BASELINES = {"eng/namespace-baseline.txt", TEST_DISCIPLINE_BASELINE}
 # Read only by check-layering, which no proof runs, or keyed per entry by digest_shared_inputs, so another branch's
 # entry in them leaves this proof valid. eng/expected-packages.txt stays in the key: a unit test compares the messaging
 # rows of that manifest with a project file, so its pass depends on the manifest.
-INPUT_KEY_EXCLUDED_FILES = {"eng/namespace-baseline.txt", TEST_DISCIPLINE_BASELINE}
+INPUT_KEY_EXCLUDED_FILES = STATIC_CHECK_BASELINES
 
 
 def build_closure(starts: list[str], projects: dict[str, Project]) -> set[str]:
@@ -1642,6 +1673,12 @@ def main() -> int:
         action="store_true",
         help="select every transitive dependent of a changed project, not only its direct dependents",
     )
+    affected.add_argument(
+        "--direct-suites",
+        action="store_true",
+        help="for a coverage-only run: keep the integration suites that reference an edited package with an integration "
+        "project directly, and build only the suites that run",
+    )
 
     scope = commands.add_parser("ci-scope", help="choose the CI build and test scope; prints key=value lines")
     scope.add_argument("--event", default="", help="GitHub event name; only pull_request narrows the scope")
@@ -1784,7 +1821,14 @@ def main() -> int:
             files = sorted({line.strip() for line in stream if line.strip()})
     # Local gates narrow a version-only central package change to the projects that resolve those packages; CI's
     # ci-scope keeps the full run for any build-wide file.
-    report = select_affected(args.base, projects, files, transitive=args.transitive, narrow_package_versions=True)
+    report = select_affected(
+        args.base,
+        projects,
+        files,
+        transitive=args.transitive,
+        narrow_package_versions=True,
+        direct_suites=args.direct_suites,
+    )
     if args.out_dir:
         write_category_files(Path(args.out_dir), report, REPO_ROOT / args.solution)
         print(
