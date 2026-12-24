@@ -61,6 +61,8 @@ public class PostgreSqlJobsCoordinationFixture
         + "DROP TABLE IF EXISTS jobs_probe;"
         + "DROP TABLE IF EXISTS coordination_liveness, coordination_descriptor, coordination_node_generation CASCADE;";
 
+    public KeptJobsSchema KeptSchema { get; } = new();
+
     public string CreateProbeTableSql => "DROP TABLE IF EXISTS jobs_probe; CREATE TABLE jobs_probe (id integer);";
 
     public void ConfigureCoordination(HeadlessCoordinationSetupBuilder setup)
