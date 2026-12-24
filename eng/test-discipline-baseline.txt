@@ -1,6 +1,5 @@
 # Frozen test-discipline findings per file: <rule> <count> <path>. scripts/test-discipline.py states the rules.
 # A count may only fall. When it does, `make test-discipline-baseline` writes the lower count back.
-wall-clock 1 src/Headless.Dashboard/wwwroot/packages/sdk/test/components/date-range-field.test.tsx
 wall-clock 1 src/Headless.Jobs.Dashboard/wwwroot/test/runs.test.tsx
 wall-clock 1 tests/Headless.Api.Composition.Tests.Unit/Abstractions/HttpRequestContextTests.cs
 wall-clock 1 tests/Headless.Api.Composition.Tests.Unit/Abstractions/ProblemDetailsCreatorTests.cs
@@ -16,13 +15,7 @@ wall-clock 6 tests/Headless.AuditLog.Storage.EntityFramework.Tests.Unit/EfAuditC
 wall-clock 4 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/EntityFrameworkAuditLogMigrationTests.cs
 wall-clock 1 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/PostgreSqlAuditLogLeastPrivilegeTests.cs
 wall-clock 1 tests/Headless.AuditLog.Storage.SqlServer.Tests.Integration/SqlServerEntityFrameworkAuditLogAppendOnlyTests.cs
-wall-clock 2 tests/Headless.Blobs.Abstractions.Tests.Unit/BlobStorageExtensionsTests.cs
-wall-clock 2 tests/Headless.Blobs.Azure.Tests.Unit/AzureBlobStoragePresignedTests.cs
-wall-clock 2 tests/Headless.Blobs.S3.Tests.Unit/S3BlobStorageEngineTests.cs
-wall-clock 2 tests/Headless.Blobs.Tests.Harness/BlobStorageTestsBase.cs
 create-timer 1 tests/Headless.Caching.Tests.Harness/TimerSignalingTimeProvider.cs
-wall-clock 1 tests/Headless.Checks.Tests.Unit/ComparableTypesTests.cs
-wall-clock 1 tests/Headless.Checks.Tests.Unit/IsNotNullOrDefaultTests.cs
 wall-clock 1 tests/Headless.Coordination.Tests.Harness/MembershipOracleTests.cs
 create-timer 2 tests/Headless.Coordination.Tests.Unit/MembershipHeartbeatBackgroundServiceTests.cs
 create-timer 1 tests/Headless.Coordination.Tests.Unit/MembershipServiceTests.cs
@@ -44,7 +37,6 @@ wall-clock 1 tests/Headless.EntityFramework.Messaging.Tests.Integration/OutboxBr
 wall-clock 1 tests/Headless.EntityFramework.Messaging.Tests.Integration/OutboxBridgeIntegrationTests.Jobs.cs
 wall-clock 1 tests/Headless.EntityFramework.Tests.Integration/Fixture/TestDistributedMessage.cs
 create-timer 1 tests/Headless.Extensions.Tests.Unit/Threading/KeyedAsyncLockTests.cs
-wall-clock 1 tests/Headless.Features.Storage.SqlServer.Tests.Integration/SqlServerFeaturesStorageTests.cs
 wall-clock 1 tests/Headless.Fencing.Tests.Harness/FencedRowsConformanceTests.cs
 wall-clock 1 tests/Headless.Hashing.Tests.Unit/SecretHashing/SecretHasherTimingTests.cs
 create-timer 1 tests/Headless.Idempotency.ResponseReplay.Tests.Integration/IdempotencyTestApp.cs
@@ -142,21 +134,7 @@ create-timer 1 tests/Headless.Messaging.Tests.Unit/Simulation/LeaseRenewalStepTe
 create-timer 1 tests/Headless.Messaging.Tests.Unit/Transport/ReplyListenerSupervisorTests.cs
 create-timer 1 tests/Headless.PushNotifications.Firebase.Tests.Unit/Fakes/RecordingTimeProvider.cs
 wall-clock 2 tests/Headless.SchemaRunner.Tests.Harness/SchemaRunnerConformanceTests.cs
-wall-clock 1 tests/Headless.Settings.Storage.SqlServer.Tests.Integration/SqlServerSettingsStorageTests.cs
 create-timer 1 tests/Headless.Settings.Tests.Unit/Fakes/TimerCountingTimeProvider.cs
-wall-clock 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotChangeConsumerTests.cs
 create-timer 1 tests/Headless.Settings.Tests.Unit/Values/SettingsSnapshotHostedServiceTests.cs
 wall-clock 2 tests/Headless.Sql.Sqlite.Tests.Integration/SqliteDialectTests.cs
 wall-clock 2 tests/Headless.Sql.Tests.Harness/SqlDialectConformanceTests.cs
-wall-clock 4 tests/Headless.Tus.Azure.Tests.Integration/Concurrency/ConcurrentWriteFencingTests.cs
-wall-clock 2 tests/Headless.Tus.Azure.Tests.Integration/Concurrency/RequestMemoFencingTests.cs
-wall-clock 1 tests/Headless.Tus.Azure.Tests.Integration/TusAzureStoreTests.cs
-wall-clock 1 tests/Headless.Tus.Azure.Tests.Integration/TusAzureStoreValidateIdTests.cs
-wall-clock 1 tests/Headless.Tus.S3.Tests.Integration/Concurrency/CompletionSweepRaceTests.cs
-wall-clock 1 tests/Headless.Tus.S3.Tests.Integration/Flows/CorruptStateSweepTests.cs
-wall-clock 6 tests/Headless.Tus.S3.Tests.Integration/Flows/ExpirationSweepTests.cs
-wall-clock 1 tests/Headless.Tus.S3.Tests.Integration/RequestCounts/SweepRequestCountTests.cs
-wall-clock 4 tests/Headless.Tus.S3.Tests.Integration/Store/TusS3StoreTests.cs
-wall-clock 12 tests/Headless.Tus.Tests.Harness/TusExpirationConformanceTestsBase.cs
-wall-clock 4 tests/Headless.Tus.Tests.Harness/TusStoreConformanceTestsBase.cs
-wall-clock 2 tests/Headless.Tus.Tests.Unit/Azure/TusAzureFileTests.cs

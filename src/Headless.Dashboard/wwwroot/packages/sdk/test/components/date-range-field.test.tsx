@@ -195,7 +195,7 @@ describe('useTimeRangeSearch', () => {
     // A rolling window of seven days that ends at the moment it was picked.
     const [start, end] = shown('List range')!.split(' ').map(Date.parse)
     expect(end! - start!).toBe(7 * 86_400_000)
-    expect(Math.abs(end! - Date.now())).toBeLessThan(5_000)
+    expect(Math.abs(end! - vi.getMockedSystemTime()!.getTime())).toBeLessThan(5_000)
     expect(router.state.historyAction).toBe('PUSH')
 
     await user.click(within(dialog).getByRole('button', { name: 'Clear range' }))

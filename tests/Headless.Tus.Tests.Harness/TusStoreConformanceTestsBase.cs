@@ -21,6 +21,10 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         ITusReadableStore,
         ITusConcatenationStore
 {
+    // The store judges expiry by its own clock, so these instants are due and not due whenever the test runs.
+    private static readonly DateTimeOffset _FarPast = new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     /* Creation Store */
 
     // -- GetUploadMetadata
@@ -432,8 +436,7 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         var fileName = Faker.System.FileName();
         var metadata = $"filename {fileName.ToBase64()}";
         var fileId = await Store.CreateFileAsync(uploadLength, metadata, CancellationToken.None);
-        var expiration = TimeSpan.FromHours(1);
-        var expectedExpirationTime = DateTimeOffset.UtcNow.Add(expiration);
+        var expectedExpirationTime = _FarFuture;
         await Store.SetExpirationAsync(fileId, expectedExpirationTime, CancellationToken.None);
         // when
         var retrievedExpiration = await Store.GetExpirationAsync(fileId, CancellationToken.None);
@@ -454,19 +457,19 @@ public abstract class TusStoreConformanceTestsBase<TStore>(ITusConformanceBacken
         var fileName1 = Faker.System.FileName();
         var metadata1 = $"filename {fileName1.ToBase64()}";
         var fileId1 = await Store.CreateFileAsync(uploadLength, metadata1, CancellationToken.None);
-        var expiration1 = DateTimeOffset.UtcNow.AddMinutes(-10); // Expired 10 minutes ago
+        var expiration1 = _FarPast;
         await Store.SetExpirationAsync(fileId1, expiration1, CancellationToken.None);
 
         var fileName2 = Faker.System.FileName();
         var metadata2 = $"filename {fileName2.ToBase64()}";
         var fileId2 = await Store.CreateFileAsync(uploadLength, metadata2, CancellationToken.None);
-        var expiration2 = DateTimeOffset.UtcNow.AddMinutes(10); // Expires in 10 minutes
+        var expiration2 = _FarFuture;
         await Store.SetExpirationAsync(fileId2, expiration2, CancellationToken.None);
 
         var fileName3 = Faker.System.FileName();
         var metadata3 = $"filename {fileName3.ToBase64()}";
         var fileId3 = await Store.CreateFileAsync(uploadLength, metadata3, CancellationToken.None);
-        var expiration3 = DateTimeOffset.UtcNow.AddMinutes(-5); // Expired 5 minutes ago
+        var expiration3 = _FarPast;
         await Store.SetExpirationAsync(fileId3, expiration3, CancellationToken.None);
 
         // when

@@ -201,9 +201,11 @@ public sealed class SqlServerSettingsStorageTests(SqlServerSettingsFixture fixtu
         table.Columns.Add("ProviderKey", typeof(string));
         table.Columns.Add("CreatedAt", typeof(DateTimeOffset));
 
+        var createdAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
         for (var i = 0; i < totalRows; i++)
         {
-            table.Rows.Add(Guid.NewGuid(), $"Setting_{i:D4}", "true", "Global", "bulk", DateTimeOffset.UtcNow);
+            table.Rows.Add(Guid.NewGuid(), $"Setting_{i:D4}", "true", "Global", "bulk", createdAt);
         }
 
         await using var connection = new SqlConnection(fixture.ConnectionString);

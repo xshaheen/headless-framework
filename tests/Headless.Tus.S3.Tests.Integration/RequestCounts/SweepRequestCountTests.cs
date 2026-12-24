@@ -15,6 +15,8 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
 {
     private const int _InProgressUploads = 3;
 
+    private static readonly DateTimeOffset _FarFuture = new(3000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
     private readonly S3TestClient _client = backend.CreateClient();
 
     private readonly TusS3StoreOptions _options = new()
@@ -37,7 +39,7 @@ public abstract class SweepRequestCountTestsBase(IS3TestBackend backend) : TestB
         for (var i = 0; i < _InProgressUploads; i++)
         {
             var fileId = await _UploadAsync(length: 1000, Faker.Random.Bytes(100));
-            await _store.SetExpirationAsync(fileId, DateTimeOffset.UtcNow.AddHours(1), AbortToken);
+            await _store.SetExpirationAsync(fileId, _FarFuture, AbortToken);
         }
 
         for (var i = 0; i < 4; i++)

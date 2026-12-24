@@ -224,7 +224,7 @@ public sealed class SettingsSnapshotChangeConsumerTests : TestBase
             MessageId = Guid.NewGuid().ToString(),
             CorrelationId = null,
             Headers = new MessageHeader(new Dictionary<string, string?>(StringComparer.Ordinal)),
-            Timestamp = DateTimeOffset.UtcNow,
+            Timestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             MessageName = SettingChangedMessage.MessageName,
         };
     }
