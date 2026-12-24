@@ -574,7 +574,7 @@ internal sealed class MessagingCommands(
             return _Skipped(id, NotSupportedForOutboxes);
         }
 #pragma warning disable CA1031 // One row's failure, such as a failed receipt write, is reported on that row; the Operation runs on.
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
         {
             return _Failure(id, exception);
@@ -618,7 +618,7 @@ internal sealed class MessagingCommands(
             return (_Skipped(id, NotSupportedForOutboxes), true);
         }
 #pragma warning disable CA1031 // A failed write is reported on its row so the shell answers and logs it, instead of a 500.
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
         {
             // Not a refusal: the store may have written part of the change, such as the row without its receipt, so
@@ -775,7 +775,8 @@ internal sealed class MessagingCommands(
             return (applied, null);
         }
 #pragma warning disable CA1031 // The row already changed on the outbox; any receipt failure is reported beside that outcome, not as a failed write.
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
 #pragma warning restore CA1031
         {
             _services

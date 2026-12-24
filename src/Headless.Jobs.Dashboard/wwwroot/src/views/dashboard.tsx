@@ -410,6 +410,11 @@ function attentionPath(item: AttentionItem) {
 function JobsAttention() {
   const queryClient = useQueryClient()
   const { answer, items, stale } = useJobsAttention()
+  const retry = () => {
+    void answer.refetch()
+    // The same outage left the figures above unknown, and nothing else asks for them again on this page.
+    void queryClient.invalidateQueries({ queryKey: figuresKey })
+  }
 
   return (
     <Card
@@ -420,18 +425,11 @@ function JobsAttention() {
       action={items.length > 0 ? <Link to="/jobs/runs?status=Failed">All</Link> : undefined}
       empty={
         answer.isError ? (
-          <LoadError message={answer.error.message} onRetry={() => void answer.refetch()} />
+          <LoadError message={answer.error.message} onRetry={retry} />
         ) : answer.isPending ? (
           <Skeleton label="Loading what needs attention" rows={2} />
         ) : stale ? (
-          <LoadError
-            message="Jobs did not answer, so what needs attention is unknown."
-            onRetry={() => {
-              void answer.refetch()
-              // The same outage left the figures above unknown, and nothing else asks for them again on this page.
-              void queryClient.invalidateQueries({ queryKey: figuresKey })
-            }}
-          />
+          <LoadError message="Jobs did not answer, so what needs attention is unknown." onRetry={retry} />
         ) : (
           'Nothing in Jobs needs attention.'
         )

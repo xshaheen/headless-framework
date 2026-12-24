@@ -464,6 +464,27 @@ describe('jobs recurring jobs list', () => {
     })
   })
 
+  it('says the open recurring job no longer exists once it is deleted', async () => {
+    const job = cronJob()
+    const cronJobs = [job]
+    const view = open({ cronJobs }, { path: `cron-jobs?open=${job.id}` })
+    await screen.findByRole('tab', { name: 'Occurrences' })
+
+    cronJobs.length = 0
+    act(() =>
+      view.stream.push('change', {
+        module: 'jobs',
+        kind: 'cron-job',
+        id: job.id,
+        topic: 'jobs.cron-job',
+        version: '9223372036854775807',
+        projection: null,
+      }),
+    )
+
+    expect(await screen.findByText('This recurring job no longer exists.')).toBeTruthy()
+  })
+
   it('counts the stored occurrences again after a run change that carries no projection', async () => {
     const actor = user()
     const job = cronJob()

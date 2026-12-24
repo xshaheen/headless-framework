@@ -274,20 +274,20 @@ export default function CronJobsView() {
 
 function OpenCronJob({ id, row }: { id: string; row: CronJob | undefined }) {
   const detail = useCronJob(id)
+  // A read that finds the job gone keeps the job it read before, so the 404 wins over that job and over the list's row.
+  const gone = detail.error instanceof DashboardApiError && detail.error.status === 404
   const cronJob = detail.data ?? row
 
-  if (cronJob) {
+  if (cronJob && !gone) {
     return <CronPanel cronJob={cronJob} fires={detail.data?.nextFires} />
   }
 
   return (
     <DetailPanel label={`Cron job ${id}`} name="Recurring job" id={id}>
-      {detail.isError ? (
-        detail.error instanceof DashboardApiError && detail.error.status === 404 ? (
-          <EmptyState role="alert" title="This recurring job no longer exists." />
-        ) : (
-          <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
-        )
+      {gone ? (
+        <EmptyState role="alert" title="This recurring job no longer exists." />
+      ) : detail.isError ? (
+        <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
       ) : (
         <Skeleton label="Loading the recurring job" shape="fields" rows={3} />
       )}
