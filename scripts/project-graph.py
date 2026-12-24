@@ -45,6 +45,9 @@ GLOBAL_FILES = {"global.json", "dotnet-tools.json", "nuget.config"}
 # A change to one of these reaches every project in and under its directory.
 SCOPED_BUILD_FILES = {"Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", ".editorconfig"}
 
+# The scoped build files whose items reach every project below them.
+DIRECTORY_BUILD_FILES = ("Directory.Build.props", "Directory.Build.targets")
+
 # Packages every Abstractions package may reference. Headless.Serializer.Json is foundation by
 # decision: Blobs, Features and Settings abstractions expose its JSON options in their contracts.
 FOUNDATION_PACKAGES = {
@@ -69,6 +72,9 @@ class Project:
     # test compiles, or imports, such as eng/DashboardSpa.targets. A change to one changes what the project builds
     # or tests, but no directory match finds it.
     linked_inputs: set[str] = field(default_factory=set)
+    # Files that a Directory.Build.props or .targets above the project hands to every project below it as items, such as
+    # eng/BannedSymbols.Clocks.txt. No project file names them, and a change to one reaches as far as the build file.
+    shared_inputs: set[str] = field(default_factory=set)
     # Explicit <EnableConfigurationSchema>true|false</EnableConfigurationSchema> override in the project file.
     enable_configuration_schema: bool | None = None
 
@@ -150,6 +156,7 @@ def load_graph() -> dict[str, Project]:
     _add_implicit_resources_generator_references(projects)
     _add_implicit_configuration_schema_references(projects)
     _add_nested_probe_references(projects)
+    _add_shared_inputs(projects)
     # The repository-root pnpm workspace files sit outside every project directory, yet they decide what a member
     # dashboard's SPA build installs, so they select that project and enter its proof's input key.
     for key in NPM_WORKSPACE_PROJECTS:
@@ -161,7 +168,8 @@ def load_graph() -> dict[str, Project]:
 LINKED_ITEM_TAGS = {"None", "Content", "Compile", "EmbeddedResource", "AdditionalFiles"}
 # In a project file both properties name the project's own directory, with a trailing separator, so an import written
 # against either resolves like a relative path. Any other property stays unresolved and the import is skipped.
-PROJECT_DIRECTORY_PROPERTIES = ("$(MSBuildThisFileDirectory)", "$(MSBuildProjectDirectory)/", "$(MSBuildProjectDirectory)\\")
+THIS_FILE_DIRECTORY = "$(MSBuildThisFileDirectory)"
+PROJECT_DIRECTORY_PROPERTIES = (THIS_FILE_DIRECTORY, "$(MSBuildProjectDirectory)/", "$(MSBuildProjectDirectory)\\")
 
 
 RESOURCES_GENERATOR = "src/Headless.Generator.Resources/Headless.Generator.Resources.csproj"
@@ -228,6 +236,37 @@ def _add_nested_probe_references(projects: dict[str, Project]) -> None:
             for host in by_directory.get(parent.as_posix(), ()):
                 projects[host].references.add(key)
                 project.dependents.add(host)
+
+
+def _add_shared_inputs(projects: dict[str, Project]) -> None:
+    """Record the items each Directory.Build file links by its own directory, on every project below that file.
+
+    Conditions are not evaluated, so a project that opts out of an item is still selected. An item that names its file
+    through another property is skipped, as in a project file, and the change stays unmapped."""
+    globs = [f":(glob)**/{name}" for name in DIRECTORY_BUILD_FILES]
+    for file in {*git_lines("ls-files", "--", *globs), *git_lines("ls-files", "--others", "--exclude-standard", "--", *globs)}:
+        path = REPO_ROOT / file
+        if not path.is_file():
+            continue
+        shared: set[str] = set()
+        for element in read_project_xml(path).iter():
+            if element.tag.rsplit("}", 1)[-1] not in LINKED_ITEM_TAGS:
+                continue
+            for item in (element.get("Include") or "").split(";"):
+                item = item.strip()
+                # A bare relative path here resolves against each project's directory, which already owns it.
+                if not item.startswith(THIS_FILE_DIRECTORY):
+                    continue
+                relative = item[len(THIS_FILE_DIRECTORY) :].replace("\\", "/")
+                if "$(" in relative or "*" in relative or "?" in relative:
+                    continue
+                target = (path.parent / relative).resolve()
+                if target.is_relative_to(REPO_ROOT):
+                    shared.add(target.relative_to(REPO_ROOT).as_posix())
+        scope = PurePosixPath(file).parent
+        for project in projects.values():
+            if shared and scope in project.path.parents:
+                project.shared_inputs.update(shared)
 
 
 def _is_private_analyzer_reference(element: ET.Element) -> bool:
@@ -377,6 +416,10 @@ def select_affected(
     for key, project in projects.items():
         for linked in project.linked_inputs:
             by_linked_input.setdefault(linked, set()).add(key)
+    by_shared_input: dict[str, set[str]] = {}
+    for key, project in projects.items():
+        for shared in project.shared_inputs:
+            by_shared_input.setdefault(shared, set()).add(key)
 
     for file in files:
         path = PurePosixPath(file)
@@ -395,6 +438,10 @@ def select_affected(
             else:
                 global_triggers.append(file)
             changed.update(hits)
+            continue
+        if file in by_shared_input:
+            global_triggers.append(file)
+            changed.update(by_shared_input[file])
             continue
         owners = owning_projects(file, by_directory) | by_linked_input.get(file, set())
         if owners:
@@ -1079,13 +1126,14 @@ def build_closure(starts: list[str], projects: dict[str, Project]) -> set[str]:
 
 
 def closure_input_paths(closure: set[str], projects: dict[str, Project]) -> set[str]:
-    """The repository paths a build of CLOSURE reads: each project's directory, its linked inputs, the scoped build
-    files above it, and the repository-wide inputs."""
+    """The repository paths a build of CLOSURE reads: each project's directory, its linked and shared inputs, the
+    scoped build files above it, and the repository-wide inputs."""
     paths = set(INPUT_KEY_REPO_PATHS)
     for key in closure:
         project = projects[key]
         paths.add(project.directory.as_posix())
         paths.update(project.linked_inputs)
+        paths.update(project.shared_inputs)
         for parent in project.directory.parents:
             paths.update((parent / name).as_posix() for name in SCOPED_BUILD_FILES)
     return paths

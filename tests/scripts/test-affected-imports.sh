@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copyright (c) Mahmoud Shaheen. All rights reserved.
 # Exercises how scripts/project-graph.py selects projects for a change to a build file that project files <Import>:
-# it selects the importers and their dependents, not every project.
+# it selects the importers and their dependents, not every project. Also exercises a file that a Directory.Build file
+# hands to every project below it as an item, such as a banned-API list or the test runner's configuration.
 # The project files below hold MSBuild properties such as $(MSBuildThisFileDirectory), which the shell must not expand.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -34,6 +35,15 @@ write_project src/Headless.Relative/Headless.Relative.csproj '  <Import Project=
 write_project src/Headless.Spa.Consumer/Headless.Spa.Consumer.csproj \
   '  <ItemGroup><ProjectReference Include="..\Headless.Spa\Headless.Spa.csproj" /></ItemGroup>'
 write_project src/Headless.Unrelated/Headless.Unrelated.csproj '  <Import Project="$(SomeRoot)/eng/Other.targets" />'
+mkdir -p tests
+printf '{}\n' > tests/runner.json
+printf 'T:Banned\n' > eng/Banned.txt
+printf 'unread\n' > eng/Unread.txt
+printf '<Project>\n%s\n</Project>\n' \
+  '  <ItemGroup><AdditionalFiles Include="$(MSBuildThisFileDirectory)..\eng\Banned.txt" /></ItemGroup>' > src/Directory.Build.props
+printf '<Project>\n%s\n</Project>\n' \
+  '  <ItemGroup><Content Include="$(MSBuildThisFileDirectory)runner.json" /></ItemGroup>' > tests/Directory.Build.props
+write_project tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj ''
 git add -A
 git commit -qm 'Base'
 
@@ -54,3 +64,33 @@ echo 'PASS: imported build file adds the dependents'
 printf 'eng/Other.targets\n' | python3 scripts/project-graph.py affected --base HEAD --files-from - --list json | grep -q '"eng/Other.targets"' \
   || fail "an unresolvable import should leave the file unmapped"
 echo 'PASS: unresolvable import leaves the file unmapped'
+
+report() { printf '%s\n' "$1" | python3 scripts/project-graph.py affected --base HEAD --files-from - --list json; }
+changed_by() { printf '%s\n' "$1" | python3 scripts/project-graph.py affected --base HEAD --files-from - --list changed | tr '\n' ' '; }
+
+all_src=$(git ls-files 'src/*.csproj' | sort | tr '\n' ' ')
+[ "$(changed_by eng/Banned.txt)" = "$all_src" ] \
+  || fail "a file src/Directory.Build.props links should select every src project: $(changed_by eng/Banned.txt)"
+# A build-wide trigger, so the analyzers are not narrowed to the projects whose own files changed.
+report eng/Banned.txt | python3 -c 'import json, sys; sys.exit(json.load(sys.stdin)["global_triggers"] != ["eng/Banned.txt"])' \
+  || fail "a file a Directory.Build file links should count as build-wide"
+echo 'PASS: file linked by a Directory.Build file selects every project below it'
+
+[ "$(changed_by tests/runner.json)" = "tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj " ] \
+  || fail "a file tests/Directory.Build.props links should select the test projects only: $(changed_by tests/runner.json)"
+echo 'PASS: the selection stays below the Directory.Build file'
+
+[ -z "$(changed_by eng/Unread.txt)" ] || fail "a file nothing links should select nothing: $(changed_by eng/Unread.txt)"
+echo 'PASS: file nothing links selects nothing'
+
+# A test result is reused by the key of what its module reads, so the shared file must be part of that key.
+python3 - <<'PY' || fail "a proof key should cover a file a Directory.Build file links"
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("graph", "scripts/project-graph.py")
+graph = importlib.util.module_from_spec(spec)
+sys.modules["graph"] = graph
+spec.loader.exec_module(graph)
+key = "tests/Headless.Spa.Tests.Unit/Headless.Spa.Tests.Unit.csproj"
+sys.exit("tests/runner.json" not in graph.closure_input_paths({key}, graph.load_graph()))
+PY
+echo 'PASS: proof key covers a file linked by a Directory.Build file'
