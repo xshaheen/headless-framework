@@ -11,6 +11,13 @@ namespace Tests;
 public interface ICoordinationFixture
 {
     void ConfigureProvider(IServiceCollection services, HeadlessCoordinationSetupBuilder setup);
+
+    /// <summary>
+    /// Reads the store's current instant with the store's own command rather than through the membership store, so a
+    /// provider that stamps the wrong clock cannot agree with itself. The value is cut to the precision the provider
+    /// stamps a heartbeat with, so a beat taken after this read never falls before it.
+    /// </summary>
+    Task<DateTimeOffset> ReadStoreClockAsync(CancellationToken cancellationToken);
 }
 
 public static class CoordinationFixtureExtensions
