@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restoreRealTimers } from '@headless/dashboard-sdk/testing/timers'
 import { change, described, message, now, open, twoNodes, user, type FakeServer } from './fake-server.ts'
@@ -202,6 +202,24 @@ describe('messaging lists', () => {
         reason: 'broker back',
       }),
     )
+  })
+
+  it('says a message opened by a link no longer exists once it is purged', async () => {
+    const elsewhere = message('received', 'Succeeded', { name: 'a.elsewhere' })
+    const received = [elsewhere]
+    const view = list({ received }, `received?status=Failed&terminal=true&open=${elsewhere.id}`)
+    const panel = () => screen.getByRole('region', { name: `Message ${elsewhere.id}` })
+    await waitFor(() => expect(within(panel()).getAllByText('a.elsewhere').length).toBeGreaterThan(0))
+
+    received.length = 0
+    act(() =>
+      view.stream.push('change', {
+        ...change('received', { ...elsewhere, version: '9223372036854775807' }),
+        projection: null,
+      }),
+    )
+
+    expect(await screen.findByText('This message no longer exists.')).toBeTruthy()
   })
 
   it('keeps a row open when a live change moves it out of the filter, showing its new state', async () => {

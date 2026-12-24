@@ -391,6 +391,42 @@ describe('jobs runs list', () => {
     expect(await within(panel(loud.id)).findByText('12')).toBeTruthy()
   })
 
+  it('shows the failed payload read of a run that had no arguments when it was last opened', async () => {
+    const quiet = run('Succeeded', { function: 'a.quiet' })
+    const other = run('Succeeded', { function: 'a.other' })
+    const actor = user()
+    let answer: () => unknown = () => {
+      throw new DashboardApiError(404, 'Not found')
+    }
+    const view = list({
+      runs: [quiet, other],
+      extra: (request) => (request.path === 'payload' && request.query?.id === quiet.id ? answer() : undefined),
+    })
+    const reads = () =>
+      view.requests.filter((request) => request.path === 'payload' && request.query?.id === quiet.id).length
+
+    await actor.click(await screen.findByRole('row', { name: /a\.quiet/ }))
+    await waitFor(() => expect(reads()).toBe(1))
+    expect(within(panel(quiet.id)).queryByRole('tab', { name: 'Arguments' })).toBeNull()
+
+    // An edit may have given it some since, so a failed read cannot say it still has none.
+    answer = () => {
+      throw new DashboardApiError(504, 'The payload read timed out.')
+    }
+    await actor.click(screen.getByRole('row', { name: /a\.other/ }))
+    await actor.click(screen.getByRole('row', { name: /a\.quiet/ }))
+    await actor.click(await within(panel(quiet.id)).findByRole('tab', { name: 'Arguments' }))
+    expect(await within(panel(quiet.id)).findByText('The payload read timed out.')).toBeTruthy()
+
+    let release: (value: unknown) => void = () => undefined
+    answer = () => new Promise((resolve) => (release = resolve))
+    await actor.click(within(panel(quiet.id)).getByRole('button', { name: 'Retry' }))
+    expect(await within(panel(quiet.id)).findByRole('status', { name: 'Loading the arguments' })).toBeTruthy()
+
+    release({ content: '{"amount":12}', contentType: 'application/json' })
+    expect(await within(panel(quiet.id)).findByText('12')).toBeTruthy()
+  })
+
   it('shows a join its policy and where each branch of its group stands, and a branch its join', async () => {
     const start = run('Succeeded', { function: 'a.start' })
     const join = run('Idle', { function: 'a.join', parentId: start.id, joinPolicy: 'AllSucceeded' })
@@ -927,6 +963,20 @@ describe('jobs runs list', () => {
 
   it('says a run opened by a link no longer exists on 404', async () => {
     list({ runs: [run('Failed')] }, '?status=Failed&open=00000000-0000-0000-0000-00000000dead')
+
+    expect((await screen.findByRole('alert')).textContent).toBe('This run no longer exists.')
+  })
+
+  it('says a run opened by a link no longer exists once it is deleted', async () => {
+    const elsewhere = run('Succeeded', { function: 'a.elsewhere' })
+    const runs = [elsewhere]
+    const view = list({ runs }, `?status=Failed&open=${elsewhere.id}`)
+    await waitFor(() => expect(within(panel(elsewhere.id)).getAllByText('a.elsewhere').length).toBeGreaterThan(0))
+
+    runs.length = 0
+    act(() =>
+      view.stream.push('change', { ...change({ ...elsewhere, version: '9223372036854775807' }), projection: null }),
+    )
 
     expect((await screen.findByRole('alert')).textContent).toBe('This run no longer exists.')
   })

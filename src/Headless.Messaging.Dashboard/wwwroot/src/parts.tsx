@@ -352,6 +352,18 @@ interface AttentionSection {
   items: AttentionItem[]
 }
 
+/** The Messaging section of an Attention answer, and what the answer is missing. */
+function attentionGapsOf(sections: AttentionSection[] | undefined) {
+  const section = sections?.find((candidate) => candidate.id === 'messaging')
+
+  return {
+    section,
+    // No Messaging section in a successful answer means the module did not answer at all.
+    stale: sections !== undefined && (!section || section.stale),
+    unavailable: section?.unavailable ?? [],
+  }
+}
+
 /**
  * The Messaging items of the shell's Attention aggregate. The query key and answer shape are the Attention pill's own,
  * so both read one cached answer and the pill's refetch on `attention.changed` updates these too. `complete` holds only
@@ -363,11 +375,14 @@ export function useMessagingAttention() {
     queryKey: ['shell', 'attention'],
     queryFn: async () =>
       (await api.request<{ modules: AttentionSection[] }>({ method: 'GET', path: 'needs-you' })).modules,
+    // An answer with a gap is asked again by the next view that shows it; `attention.changed` keeps the rest current.
+    staleTime: (query) => {
+      const { stale, unavailable } = attentionGapsOf(query.state.data)
+
+      return stale || unavailable.length > 0 ? 0 : Infinity
+    },
   })
-  const section = answer.data?.find((candidate) => candidate.id === 'messaging')
-  // No Messaging section in a successful answer means the module did not answer at all.
-  const stale = answer.data !== undefined && (!section || section.stale)
-  const unavailable = section?.unavailable ?? []
+  const { section, stale, unavailable } = attentionGapsOf(answer.data)
 
   return {
     answer,

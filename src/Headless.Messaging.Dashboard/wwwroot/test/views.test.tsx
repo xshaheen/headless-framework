@@ -277,6 +277,24 @@ describe('messaging attention gaps', () => {
     expect(screen.queryByText('Nothing in Messaging needs attention.')).toBeNull()
   })
 
+  it.each([
+    { gap: { stale: true }, shown: 'Messaging did not answer, so what needs attention is unknown.' },
+    {
+      gap: { stale: false, unavailable: ['archive'] },
+      shown: 'Not answering: archive. Items from these may be missing.',
+    },
+  ])('asks again when the operator comes back after: $shown', async ({ gap, shown }) => {
+    let down = true
+    const view = open({ extra: (request) => answer(down ? gap : { stale: false })(request) }, { path: '' })
+    expect(await screen.findByText(shown)).toBeTruthy()
+
+    down = false
+    await act(() => view.navigate('consumers'))
+    await act(() => view.navigate(''))
+
+    expect(await screen.findByText('Nothing in Messaging needs attention.')).toBeTruthy()
+  })
+
   it('shows the items and names the stores that did not answer', async () => {
     open({ extra: answer({ stale: false, unavailable: ['archive'], items: [lane] }) }, { path: 'unknown-lanes' })
 

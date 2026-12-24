@@ -161,6 +161,90 @@ public sealed class MessagingCommandRuleTests : TestBase
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_fail_only_the_row_whose_write_times_out_when_a_command_runs_on_several_rows(
+        bool asOperation
+    )
+    {
+        // given: the store gives up on the first write by itself; the caller is still waiting
+        await using var main = _MainStore(out var real);
+        var slow = await MessagingRows.PublishedAsync(real, "invoice-1", StatusName.Failed, AbortToken);
+        var other = await MessagingRows.PublishedAsync(real, "invoice-2", StatusName.Failed, AbortToken);
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var primary = _FailingResend(real, slow.StorageId, () => new TaskCanceledException("The write timed out."));
+        var module = _Module(_Stores(primary), services);
+
+        // when
+        var rows = asOperation
+            ? (await _ResendFailedAsync(module, AbortToken)).Rows
+            : (await module.ExecuteAsync(_ResendRequest(slow, other), AbortToken)).Rows;
+
+        // then
+        rows.Select(row => (row.Id, row.Outcome, row.Reason))
+            .Should()
+            .BeEquivalentTo([
+                ($"node-a~primary~{slow.StorageId:D}", DashboardRowOutcome.Failed, "The write timed out."),
+                ($"node-a~primary~{other.StorageId:D}", DashboardRowOutcome.Done, (string?)null),
+            ]);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task should_cancel_the_command_and_reach_no_later_row_when_the_caller_cancels(
+        bool asOperation,
+        bool asCancellation
+    )
+    {
+        // given: the caller leaves during the first write; a store may report that as its own exception
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var main = _MainStore(out var real);
+        var first = await MessagingRows.PublishedAsync(real, "invoice-1", StatusName.Failed, AbortToken);
+        var second = await MessagingRows.PublishedAsync(real, "invoice-2", StatusName.Failed, AbortToken);
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        var primary = _FailingResend(real, storageId: null, () =>
+        {
+            request.Cancel();
+
+            return asCancellation
+                ? new OperationCanceledException(request.Token)
+                : new InvalidOperationException("The command was cancelled by the user.");
+        });
+        var module = _Module(_Stores(primary), services);
+
+        // when
+        var act = async () =>
+        {
+            if (asOperation)
+            {
+                _ = await _ResendFailedAsync(module, request.Token);
+            }
+            else
+            {
+                _ = await module.ExecuteAsync(_ResendRequest(first, second), request.Token);
+            }
+        };
+
+        // then
+        if (asCancellation)
+        {
+            await act.Should().ThrowAsync<OperationCanceledException>();
+        }
+        else
+        {
+            await act.Should().ThrowAsync<InvalidOperationException>();
+        }
+
+        await primary
+            .GetPublishedOperationsApi()
+            .Received(1)
+            .ResendAsync(Arg.Any<PublishedOperationRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
     [InlineData(MessagingCommands.ResendId, MessagingOperationType.Resend)]
     [InlineData(MessagingCommands.DeleteId, MessagingOperationType.Purge)]
     public async Task should_change_the_row_on_the_outbox_and_record_its_receipt_in_the_main_store_when_the_row_is_in_an_additional_outbox(
@@ -261,8 +345,12 @@ public sealed class MessagingCommandRuleTests : TestBase
         }
     }
 
-    [Fact]
-    public async Task should_keep_the_row_done_and_note_the_missing_receipt_when_the_main_store_receipt_write_fails_for_an_outbox_row()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task should_keep_the_row_done_and_note_the_missing_receipt_when_the_main_store_receipt_write_fails_for_an_outbox_row(
+        bool timesOut
+    )
     {
         // given
         await using var main = _MainStore(out var real);
@@ -276,7 +364,11 @@ public sealed class MessagingCommandRuleTests : TestBase
                 Arg.Any<PublishedOperationResult>(),
                 Arg.Any<CancellationToken>()
             )
-            .ThrowsAsync(new InvalidOperationException("The ledger is unreachable."));
+            .ThrowsAsync(
+                timesOut
+                    ? new TaskCanceledException("The ledger is unreachable.")
+                    : new InvalidOperationException("The ledger is unreachable.")
+            );
         await using var services = new ServiceCollection().BuildServiceProvider();
         var module = _Module(_Stores(primary, _Outbox(backing)), services);
         var id = $"node-a~billing~{row.StorageId:D}";
@@ -290,6 +382,58 @@ public sealed class MessagingCommandRuleTests : TestBase
         done.Reason.Should().Be("The receipt was not recorded: The ledger is unreachable.");
         var resent = await backing.GetMonitoringApi().GetPublishedMessageAsync(row.StorageId, AbortToken);
         resent!.NextRetryAt.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task should_record_the_receipt_and_tell_the_views_the_row_is_gone_when_the_caller_leaves_after_the_outbox_delete()
+    {
+        // given: the caller leaves once the outbox has deleted the row, before the main store records the receipt
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(AbortToken);
+        await using var main = _MainStore(out var primary);
+        await using var billing = _MainStore(out var backing);
+        var row = await MessagingRows.PublishedAsync(backing, "invoice-1", StatusName.Failed, AbortToken);
+        var outbox = _Outbox(backing);
+        var operations = backing.GetPublishedOperationsApi();
+        ((IAdditionalOutboxOperations)outbox)
+            .ApplyPublishedWithoutReceiptAsync(
+                MessagingOperationType.Purge,
+                Arg.Any<PublishedOperationRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call => purgeThenLeaveAsync(call.Arg<PublishedOperationRequest>()));
+        var stores = _Stores(primary, outbox);
+        var published = new RecordingEventPublisher();
+        await using var services = new ServiceCollection()
+            .AddSingleton(_ => new MessagingChangePublisher(
+                stores,
+                published,
+                NullLogger<MessagingChangePublisher>.Instance
+            ))
+            .BuildServiceProvider();
+        var module = _Module(stores, services);
+        var id = $"node-a~billing~{row.StorageId:D}";
+
+        // when
+        var result = await module.ExecuteAsync(_Request(MessagingCommands.DeleteId, id), request.Token);
+
+        // then
+        var done = result.Rows.Should().ContainSingle().Subject;
+        done.Outcome.Should().Be(DashboardRowOutcome.Done);
+        done.Reason.Should().BeNull();
+        (await _PublishedReceiptsAsync(primary)).Should().ContainSingle().Which.StorageId.Should().Be(row.StorageId);
+        published
+            .Changes.Where(change => change.Projection is null)
+            .Select(change => change.Target.Id)
+            .Should()
+            .Equal(id);
+
+        async ValueTask<PublishedOperationResult> purgeThenLeaveAsync(PublishedOperationRequest write)
+        {
+            var applied = await operations.PurgeAsync(write, AbortToken);
+            await request.CancelAsync();
+
+            return applied;
+        }
     }
 
     [Fact]
@@ -503,6 +647,85 @@ public sealed class MessagingCommandRuleTests : TestBase
                 CanReadPayload = true,
             },
             AbortToken
+        );
+    }
+
+    // The main store, whose re-send of one row, or of every row when no id is given, throws.
+    private static IDataStorage _FailingResend(IDataStorage real, Guid? storageId, Func<Exception> failure)
+    {
+        var storage = Substitute.For<IDataStorage>();
+        var operations = real.GetPublishedOperationsApi();
+        var published = Substitute.For<IPublishedOperationsApi>();
+        published
+            .ResendAsync(Arg.Any<PublishedOperationRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                var write = call.Arg<PublishedOperationRequest>();
+
+                return storageId is null || write.StorageId == storageId
+                    ? ValueTask.FromException<PublishedOperationResult>(failure())
+                    : operations.ResendAsync(write, call.Arg<CancellationToken>());
+            });
+        published
+            .CountOperationScopeAsync(Arg.Any<MessageOperationScope>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+                operations.CountOperationScopeAsync(
+                    call.Arg<MessageOperationScope>(),
+                    call.Arg<int>(),
+                    call.Arg<CancellationToken>()
+                )
+            );
+        published
+            .ReadOperationScopeAsync(
+                Arg.Any<MessageOperationScope>(),
+                Arg.Any<Guid?>(),
+                Arg.Any<int>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(call =>
+                operations.ReadOperationScopeAsync(
+                    call.Arg<MessageOperationScope>(),
+                    call.ArgAt<Guid?>(1),
+                    call.Arg<int>(),
+                    call.Arg<CancellationToken>()
+                )
+            );
+        storage.GetMonitoringApi().Returns(real.GetMonitoringApi());
+        storage.GetPublishedOperationsApi().Returns(published);
+        storage
+            .GetLatestMessageChangeMarkerAsync(Arg.Any<CancellationToken>())
+            .Returns(call => real.GetLatestMessageChangeMarkerAsync(call.Arg<CancellationToken>()));
+
+        return storage;
+    }
+
+    private static DashboardCommandRequest _ResendRequest(params MediumMessage[] rows) =>
+        _Request(MessagingCommands.ResendId, "") with
+        {
+            Ids = [.. rows.Select(row => $"node-a~primary~{row.StorageId:D}")],
+        };
+
+    private static async Task<DashboardOperationChunk> _ResendFailedAsync(
+        MessagingModule module,
+        CancellationToken cancellationToken
+    )
+    {
+        const string filter = """{ "status": "Failed" }""";
+        var scope = await _PrepareAsync(module, filter);
+        using var json = JsonDocument.Parse(filter);
+
+        return await module.RunChunkAsync(
+            new DashboardOperationChunkRequest
+            {
+                CommandId = MessagingCommands.ResendId,
+                Filter = json.RootElement.Clone(),
+                HighWaterMark = scope.HighWaterMark,
+                ChunkSize = 500,
+                Reason = "operator check",
+                User = _Operator(),
+                CanReadPayload = true,
+            },
+            cancellationToken
         );
     }
 

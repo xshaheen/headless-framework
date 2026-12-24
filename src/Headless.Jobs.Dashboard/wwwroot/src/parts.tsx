@@ -219,10 +219,18 @@ interface ModuleSection<T> {
   items: T[]
 }
 
+/** The Jobs section of an Attention answer, and whether the module did not answer. */
+function jobsAttentionOf(sections: ModuleSection<AttentionItem>[] | undefined) {
+  const section = sections?.find((candidate) => candidate.id === 'jobs')
+
+  // No Jobs section in a successful answer means the module did not answer at all.
+  return { section, stale: sections !== undefined && (!section || section.stale) }
+}
+
 /**
  * The Jobs items of the shell's Attention aggregate, and whether the module did not answer, so what needs attention is
- * unknown, never none. The query key and answer shape are the Attention pill's own, so
- * both read one cached answer and the pill's refetch on `attention.changed` updates these too.
+ * unknown, never none. The query key and answer shape are the Attention pill's own, so both read one cached answer and
+ * the pill's refetch on `attention.changed` updates these too.
  */
 export function useJobsAttention() {
   const { api } = useDashboard()
@@ -230,10 +238,10 @@ export function useJobsAttention() {
     queryKey: ['shell', 'attention'],
     queryFn: async () =>
       (await api.request<{ modules: ModuleSection<AttentionItem>[] }>({ method: 'GET', path: 'needs-you' })).modules,
+    // An unknown answer is asked again by the next view that shows it; `attention.changed` keeps a known one current.
+    staleTime: (query) => (jobsAttentionOf(query.state.data).stale ? 0 : Infinity),
   })
-  const section = answer.data?.find((candidate) => candidate.id === 'jobs')
-  // No Jobs section in a successful answer means the module did not answer at all.
-  const stale = answer.data !== undefined && (!section || section.stale)
+  const { section, stale } = jobsAttentionOf(answer.data)
 
   return { answer, items: stale ? [] : (section?.items ?? []), stale }
 }
@@ -796,12 +804,13 @@ function useRunPayload(runId: string, enabled = true) {
 
 /**
  * The Arguments tab's content. It takes the panel's own read: a second observer of a failed read starts it again when
- * it mounts, so opening the tab would hide the error it opened on.
+ * it mounts, so opening the tab would hide the error it opened on. A retry keeps an error over an earlier answer that
+ * found none, unlike one over no answer, so both show the skeleton.
  */
 function RunPayload({ payload }: { payload: ReturnType<typeof useRunPayload> }) {
   return (
     <section aria-label="Arguments">
-      {payload.isPending ? (
+      {payload.isPending || (payload.isError && payload.isFetching) ? (
         <Skeleton label="Loading the arguments" shape="lines" rows={4} />
       ) : payload.isError ? (
         <LoadError message={payload.error.message} onRetry={() => void payload.refetch()} />
@@ -953,9 +962,9 @@ export function RunPanel({ run, pending, page }: { run: Run; pending: Pending; p
   // The page read the permission when it loaded, so the server can refuse a user who has lost it since.
   const withheld =
     !isWait && (!canReadPayload || (payload.error instanceof DashboardApiError && payload.error.status === 403))
-  // A first read shows no tab until it answers, because most runs store no arguments. A failed one cannot tell, so its
-  // tab shows the error, and stays while Retry reads again.
-  const hasArguments = payload.isPending ? payload.errorUpdateCount > 0 : payload.data !== null
+  // A first read shows no tab until it answers, because most runs store no arguments. A failed one cannot tell, also
+  // when an earlier read found none, so its tab shows the error, and stays while Retry reads again.
+  const hasArguments = payload.isPending ? payload.errorUpdateCount > 0 : payload.isError || payload.data !== null
   const chain =
     run.parentId !== undefined ||
     run.workflowId !== undefined ||

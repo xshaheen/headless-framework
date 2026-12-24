@@ -813,18 +813,19 @@ function LookedUpRun({ id, pending }: { id: string; pending: Pending }) {
   const { api } = useDashboard()
   const detail = useDashboardObject({ topic: runsTopic, id, fetch: () => fetchRun(api, id) })
 
-  if (detail.data) {
+  // A read that finds the run gone keeps the run it read before, so the 404 wins over that run.
+  const gone = detail.error instanceof DashboardApiError && detail.error.status === 404
+
+  if (detail.data && !gone) {
     return <RunPanel run={detail.data} pending={pending} />
   }
 
   return (
     <DetailPanel label={`Run ${id}`} name="Run" id={id}>
-      {detail.isError ? (
-        detail.error instanceof DashboardApiError && detail.error.status === 404 ? (
-          <EmptyState role="alert" title="This run no longer exists." />
-        ) : (
-          <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
-        )
+      {gone ? (
+        <EmptyState role="alert" title="This run no longer exists." />
+      ) : detail.isError ? (
+        <LoadError message={detail.error.message} onRetry={() => void detail.refetch()} />
       ) : (
         <Skeleton label="Loading the run" shape="fields" rows={4} />
       )}
