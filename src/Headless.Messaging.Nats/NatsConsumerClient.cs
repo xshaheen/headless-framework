@@ -1495,6 +1495,7 @@ internal sealed class NatsConsumerClient(
             return;
         }
 
+        var budget = new TransportShutdownBudget(timeout, _timeProvider);
         PauseGate.Release();
         Ready.TrySetCanceled(CancellationToken.None);
         await _stopping.CancelAsync().ConfigureAwait(false);
@@ -1542,13 +1543,44 @@ internal sealed class NatsConsumerClient(
             // wait for it, but retain ownership until it settles so disposal cannot race socket setup.
             if (_connectTask?.IsCompleted != false)
             {
-                await _DisposeConnectionAsync(connection).ConfigureAwait(false);
+                await _CloseWithinAsync(budget, connection).ConfigureAwait(false);
             }
             else
             {
                 _DisposeConnectionAfterConnectAsync(connection, _connectTask).Forget();
             }
         }
+    }
+
+    private async Task _CloseWithinAsync(TransportShutdownBudget budget, NatsConnection connection)
+    {
+        // Disposing flushes pending commands to the server first, which a stalled connection never completes.
+        var closed = await budget
+            .TryCloseAsync(() => _DisposeConnectionAsync(connection).AsTask(), _LogLateCloseFailure)
+            .ConfigureAwait(false);
+
+        if (!closed)
+        {
+            OnLogCallback?.Invoke(
+                new LogMessageEventArgs
+                {
+                    LogType = MqLogType.ExceptionReceived,
+                    Reason =
+                        "NATS connection did not close within the shutdown timeout; it closes in the background, and unacknowledged messages will be redelivered.",
+                }
+            );
+        }
+    }
+
+    private void _LogLateCloseFailure(Exception exception)
+    {
+        OnLogCallback?.Invoke(
+            new LogMessageEventArgs
+            {
+                LogType = MqLogType.ExceptionReceived,
+                Reason = $"NATS connection failed to close after shutdown stopped waiting for it: {exception}",
+            }
+        );
     }
 
     private async Task _DisposeConnectionAfterConnectAsync(NatsConnection connection, Task? connectTask)

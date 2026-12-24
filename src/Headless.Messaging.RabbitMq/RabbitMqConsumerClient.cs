@@ -390,6 +390,7 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             return;
         }
 
+        var budget = new TransportShutdownBudget(timeout, _timeProvider);
         _pauseGate.Release();
         _ready.TrySetCanceled(CancellationToken.None);
 
@@ -417,9 +418,26 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
             }
         }
 
+        _semaphore.Dispose();
+
+        // Closing the channel and the connection waits for the broker's answer.
+        if (!await budget.TryCloseAsync(_CloseAsync, _LogLateCloseFailure).ConfigureAwait(false))
+        {
+            OnLogCallback?.Invoke(
+                new LogMessageEventArgs
+                {
+                    LogType = MqLogType.ExceptionReceived,
+                    Reason =
+                        "RabbitMQ did not confirm the channel close within the shutdown timeout; it closes in the background, and unacknowledged messages will be redelivered.",
+                }
+            );
+        }
+    }
+
+    private async Task _CloseAsync()
+    {
         _consumer?.Dispose();
         _channel?.Dispose();
-        _semaphore.Dispose();
 
         // A competing client leaves the pool's shared connection open for its other users. An every-instance client
         // closes its own, and the broker deletes the exclusive queue with it.
@@ -427,6 +445,17 @@ internal sealed class RabbitMqConsumerClient : IConsumerClient
         {
             await _CloseOwnedConnectionAsync(ownedConnection).ConfigureAwait(false);
         }
+    }
+
+    private void _LogLateCloseFailure(Exception exception)
+    {
+        OnLogCallback?.Invoke(
+            new LogMessageEventArgs
+            {
+                LogType = MqLogType.ExceptionReceived,
+                Reason = $"RabbitMQ consumer failed to close after shutdown stopped waiting for it: {exception}",
+            }
+        );
     }
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)

@@ -541,6 +541,7 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             return;
         }
 
+        var budget = new TransportShutdownBudget(timeout, TimeProvider.System);
         _ready.TrySetCanceled(CancellationToken.None);
 
         // Drain in-flight handlers while the consumer is still open, so each one can store its offset and the final
@@ -570,6 +571,26 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             _consumerClient = null;
         }
 
+        // Before the close, so a close that outlives the budget does not keep reporting this consumer's lag.
+        _lagTracker.Dispose();
+
+        // Close leaves the consumer group, and with cooperative-sticky assignment it first waits for a rebalance in
+        // progress to finish, so it can take far longer than the drain left.
+        if (!await budget.TryCloseAsync(() => _CloseAsync(consumerClient), _LogLateCloseFailure).ConfigureAwait(false))
+        {
+            OnLogCallback?.Invoke(
+                new LogMessageEventArgs
+                {
+                    LogType = MqLogType.ExceptionReceived,
+                    Reason =
+                        "Kafka consumer did not leave its group within the shutdown timeout; it closes in the background, and uncommitted records will be redelivered.",
+                }
+            );
+        }
+    }
+
+    private Task _CloseAsync(IConsumer<string, byte[]>? consumerClient)
+    {
         if (consumerClient is not null)
         {
             // Waits for the poll loop to leave Consume, which librdkafka does not allow to overlap Close.
@@ -598,7 +619,18 @@ internal sealed class KafkaConsumerClient : IConsumerClient
             }
         }
 
-        _lagTracker.Dispose();
+        return Task.CompletedTask;
+    }
+
+    private void _LogLateCloseFailure(Exception exception)
+    {
+        OnLogCallback?.Invoke(
+            new LogMessageEventArgs
+            {
+                LogType = MqLogType.ExceptionReceived,
+                Reason = $"Kafka consumer failed to close after shutdown stopped waiting for it: {exception}",
+            }
+        );
     }
 
     public void Connect()

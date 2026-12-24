@@ -31,7 +31,7 @@ A transport written outside the framework reaches parity with the shipped ones t
 | `IMessageProviderConfigBuilder<TMessage>`, `IConsumerProviderConfigBuilder`, `ConsumerRegistryExtensions.ResolveConsumerConfig<TConfig>` | Attach a per-contract or per-consumer config from a `Use{Provider}` extension, and read the consumer config back when a client opens a subscription |
 | `IProviderHeaderContributions`, `ProviderHeaderContribution`, `IProviderMissingPayloadValidation` | Optional capabilities of a per-contract config: headers computed from the payload at publish, and refusing a publish with no payload |
 | `TransportEnvelopeGate`, `EnvelopeArrival`, `NativeEnvelopeFacts` | Run the check every delivery passes before the core sees it, and complete a raw-payload envelope from broker metadata |
-| `ConsumerPauseGate`, `InFlightHandlerTracker` | Back `PauseAsync`/`ResumeAsync`, and drain running handlers before a client disposes what settlement needs |
+| `ConsumerPauseGate`, `InFlightHandlerTracker`, `TransportShutdownBudget` | Back `PauseAsync`/`ResumeAsync`, drain running handlers before a client disposes what settlement needs, and keep the drain and the broker close together inside the `ShutdownAsync` timeout |
 | `BrokerConnectGuard`, `BrokerFailures`, `BrokerReachabilityReporter` | Classify connect and receive failures the way the core counts [broker reachability](operations.md#broker-reachability) |
 | `BusNameBuilder`, `BusNameRules`, `TransportNaming` | Derive broker-legal subscription, queue, and stream names every process agrees on |
 | `RedeliveryBackoff`, `DeliverByEnvelope`, `TransportBody` | Delay a redelivery, read the `DeliverWithin` deadline (`DeliverByEnvelope.GetTimeToLive` gives a broker with a per-message TTL the time left until the earlier of that deadline and a request's reply deadline), and hand a body to a client that takes only arrays |
@@ -228,11 +228,23 @@ public sealed class MyBrokerConsumerClient(MessageLane lane, IMyBrokerSession se
 
     public async ValueTask ShutdownAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
+        var budget = new TransportShutdownBudget(timeout, TimeProvider.System);
         _pauseGate.Release();
 
         // Handlers settle against the session, so they finish before it closes. The budget is real time.
-        await _inFlight.DrainAsync(timeout, TimeProvider.System).ConfigureAwait(false);
-        await DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await _inFlight.DrainAsync(timeout, TimeProvider.System).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // A handler outlived the drain or faulted. Log it; its message is redelivered, and the session still closes.
+        }
+
+        // The close gets what the drain left, and finishes in the background when the broker needs longer.
+        await budget
+            .TryCloseAsync(() => DisposeAsync().AsTask(), exception => { /* log it */ })
+            .ConfigureAwait(false);
     }
 
     public async ValueTask DisposeAsync()

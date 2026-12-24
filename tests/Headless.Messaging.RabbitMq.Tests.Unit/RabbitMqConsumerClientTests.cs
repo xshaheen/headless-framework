@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Collections.Concurrent;
 using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.RabbitMq;
@@ -866,6 +867,42 @@ public sealed class RabbitMqConsumerClientTests : TestBase
             _ = _channel.BasicAckAsync(42ul, false, Arg.Any<CancellationToken>());
             _channel.Dispose();
         });
+    }
+
+    [Fact]
+    public async Task should_return_within_the_timeout_and_close_in_the_background_when_the_channel_close_blocks()
+    {
+        using var brokerAnswered = new ManualResetEventSlim();
+        var channelClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _channel
+            .When(channel => channel.Dispose())
+            .Do(_ =>
+            {
+                brokerAnswered.Wait(AbortToken);
+                channelClosed.TrySetResult();
+            });
+        var logs = new ConcurrentQueue<LogMessageEventArgs>();
+        await using var client = _CreateClient();
+        client.AttachCallbacks((_, _) => Task.CompletedTask, logs.Enqueue);
+        await client.ConnectAsync(AbortToken);
+
+        // Off the test's thread, because an unbounded close blocks its caller.
+        var shutdown = Task.Run(
+            () => client.ShutdownAsync(TimeSpan.FromMilliseconds(50), AbortToken).AsTask(),
+            AbortToken
+        );
+
+        try
+        {
+            await shutdown.Bounded();
+            logs.Should().ContainSingle(x => x.Reason!.Contains("did not confirm", StringComparison.Ordinal));
+        }
+        finally
+        {
+            brokerAnswered.Set();
+        }
+
+        await channelClosed.Task.Bounded();
     }
 
     [Theory]

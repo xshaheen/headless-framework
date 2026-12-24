@@ -361,10 +361,12 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
 
         // when: shutdown reaches its drain, which arms the drain's 5 s timer, and the budget runs out
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
+        var clientClosed = _ClientClosed();
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(5), AbortToken).AsTask();
         await drainArmed.Bounded();
         _time.Advance(TimeSpan.FromSeconds(5));
         await shutdown.Bounded();
+        await clientClosed.Bounded();
 
         // then: the two never handed over and the stuck one are made visible at once, then the client is disposed
         await listening.Bounded();
@@ -374,6 +376,64 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
             .Select(entry => entry.ReceiptHandle);
         released.Should().BeEquivalentTo("receipt-1", "receipt-2", "receipt-3");
         _sqs.Received(1).Dispose();
+    }
+
+    [Fact]
+    public async Task should_return_within_the_timeout_and_close_in_the_background_when_giving_messages_back_hangs()
+    {
+        // given: a message waiting behind a running handler, which the client gives back when it closes, and SQS never
+        // answers that call
+        _ReceiveOnce(_Message("receipt-1"), _Message("receipt-2"));
+        var releasing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sqsAnswered = new TaskCompletionSource<ChangeMessageVisibilityBatchResponse>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        _sqs.ChangeMessageVisibilityBatchAsync(
+                Arg.Any<string>(),
+                Arg.Any<List<ChangeMessageVisibilityBatchRequestEntry>>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(_ =>
+            {
+                releasing.TrySetResult();
+                return sqsAnswered.Task;
+            });
+        var handlerStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var client = _CreateClient(concurrency: 1);
+        client.OnMessageCallback = async (_, _) =>
+        {
+            handlerStarted.TrySetResult();
+            await finishHandler.Task;
+        };
+        var listening = client.ListeningAsync(TimeSpan.FromSeconds(1), AbortToken).AsTask();
+        await handlerStarted.Task.Bounded();
+        var clientClosed = _ClientClosed();
+
+        // when: the drain spends 1 of the 3 seconds, which leaves 2 for the close
+        var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(3));
+        var closeArmed = _time.WatchForTimer(TimeSpan.FromSeconds(2));
+        var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(3), AbortToken).AsTask();
+        await drainArmed.Bounded();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        finishHandler.SetResult();
+        await releasing.Task.Bounded();
+
+        // then: the budget ends before the 5 s the release itself may take
+        try
+        {
+            await closeArmed.Bounded();
+            _time.Advance(TimeSpan.FromSeconds(2));
+            await shutdown.Bounded();
+            _sqs.DidNotReceive().Dispose();
+        }
+        finally
+        {
+            sqsAnswered.TrySetResult(new ChangeMessageVisibilityBatchResponse());
+        }
+
+        await clientClosed.Bounded();
+        await listening.Bounded();
     }
 
     [Fact]
@@ -424,12 +484,14 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
         // gate and gives up after 5 s, so the test never depends on which of the two ran first.
         var loopReleaseArmed = _time.WatchForTimer(TimeSpan.FromSeconds(5));
         var drainArmed = _time.WatchForTimer(TimeSpan.FromSeconds(7));
+        var clientClosed = _ClientClosed();
         var shutdown = client.ShutdownAsync(TimeSpan.FromSeconds(7), AbortToken).AsTask();
         await Task.WhenAny(listening, loopReleaseArmed).Bounded();
         await drainArmed.Bounded();
         _time.Advance(TimeSpan.FromSeconds(7));
         finishBeat.TrySetResult(new ChangeMessageVisibilityBatchResponse());
         await shutdown.Bounded();
+        await clientClosed.Bounded();
         await listening.Bounded();
 
         // then: the messages the receive loop never handed over went back with the stuck one, whatever the loop was
@@ -568,5 +630,13 @@ public sealed class AmazonSqsConsumerVisibilityTests : TestBase
         typeof(AmazonSqsConsumerClient)
             .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly)!
             .SetValue(client, value);
+    }
+
+    // Once the drain has spent the shutdown's timeout, the client gives its messages back and closes in the background.
+    private Task _ClientClosed()
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _sqs.When(sqs => sqs.Dispose()).Do(_ => closed.TrySetResult());
+        return closed.Task;
     }
 }

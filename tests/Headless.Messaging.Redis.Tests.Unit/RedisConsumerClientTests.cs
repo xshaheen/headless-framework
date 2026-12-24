@@ -6,6 +6,7 @@ using Headless.Hosting;
 using Headless.Messaging;
 using Headless.Messaging.Redis;
 using Headless.Messaging.Transport;
+using Headless.Testing;
 using Headless.Testing.Tests;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -480,6 +481,49 @@ public sealed class RedisConsumerClientTests : TestBase
         finally
         {
             neverReleased.SetResult();
+        }
+    }
+
+    [Fact]
+    public async Task should_return_within_the_timeout_when_releasing_the_consumer_name_hangs()
+    {
+        // given: a server that never answers the release of the consumer's name
+        var time = new TimerSignalingFakeTimeProvider();
+        var serverAnswered = _Signal();
+        var releasing = _Signal();
+        var streams = new InMemoryConsumerNameLeases().Streams();
+        streams
+            .ReleaseConsumerNameLeaseAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                releasing.TrySetResult();
+                return serverAnswered.Task;
+            });
+        var names = new RedisConsumerNames("host-a", "", streams, Logger, time);
+        var logger = new CapturingLogger<RedisConsumerClient>();
+        await using var client = _CreateClient(
+            logger: logger,
+            timeProvider: time,
+            consumerName: await names.AcquireAsync(MessageLane.Queue, "orders", AbortToken)
+        );
+        var timeout = TimeSpan.FromSeconds(5);
+        var budgetArmed = time.WatchForTimer(timeout);
+
+        // when
+        var shutdown = client.ShutdownAsync(timeout, AbortToken).AsTask();
+        await releasing.Task.Bounded();
+
+        // then
+        try
+        {
+            await budgetArmed.Bounded();
+            time.Advance(timeout);
+            await shutdown.Bounded();
+            logger.Entries.Should().ContainSingle(log => log.EventId == 3025);
+        }
+        finally
+        {
+            serverAnswered.SetResult();
         }
     }
 

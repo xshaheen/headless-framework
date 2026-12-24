@@ -49,8 +49,10 @@ internal sealed class AmazonSqsConsumerClient(
     private readonly Lock _queueUrlsLock = new();
     private readonly AmazonSqsMessagingOptions _amazonSqsOptions = options.Value;
     private readonly ILogger _logger = logger;
+#pragma warning disable CA2213 // False positive: the shutdown budget runs _CloseAsync, which disposes it.
     private readonly SemaphoreSlim _semaphore = new(concurrency);
     private readonly SemaphoreSlim _inlineGate = new(1, 1);
+#pragma warning restore CA2213
     private readonly ConsumerPauseGate _pauseGate = new();
     private readonly BrokerReachabilityReporter _reachability = new();
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -81,12 +83,16 @@ internal sealed class AmazonSqsConsumerClient(
     private readonly InFlightHandlerTracker _inFlightHandlers = new();
     private readonly ConcurrentDictionary<string, SqsDeleteBatcher> _deleteBatchers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SqsRejectBatcher> _rejectBatchers = new(StringComparer.Ordinal);
+#pragma warning disable CA2213 // False positive: the shutdown budget runs _CloseAsync, which disposes it.
     private readonly CancellationTokenSource _stopReceiving = new();
     private readonly CancellationTokenSource _stopHeartbeat = new();
+#pragma warning restore CA2213
 
     // Orders every visibility change of this client: a heartbeat call that read a message as unsettled finishes before a
     // reject or release of that message is sent, so the extension can never land after it and hide the message again.
+#pragma warning disable CA2213 // False positive: the shutdown budget runs _CloseAsync, which disposes it.
     private readonly SemaphoreSlim _visibilityGate = new(1, 1);
+#pragma warning restore CA2213
     private Task? _heartbeat;
     private int _disposed;
     private string _queueUrl = string.Empty;
@@ -961,6 +967,7 @@ internal sealed class AmazonSqsConsumerClient(
             _disposed = 1;
         }
 
+        var budget = new TransportShutdownBudget(timeout, _timeProvider);
         _pauseGate.Release();
         _ready.TrySetCanceled(CancellationToken.None);
         await _stopReceiving.CancelAsync().ConfigureAwait(false);
@@ -979,6 +986,19 @@ internal sealed class AmazonSqsConsumerClient(
             _logger.SqsShutdownDrainIncomplete(ex, subscriptionName, _inFlightHandlers.Count);
         }
 
+        // Giving the rest back takes SQS calls, which a slow endpoint can hold longer than the drain left.
+        var closed = await budget
+            .TryCloseAsync(_CloseAsync, ex => _logger.SqsShutdownCloseFailed(ex, subscriptionName))
+            .ConfigureAwait(false);
+
+        if (!closed)
+        {
+            _logger.SqsShutdownCloseIncomplete(subscriptionName);
+        }
+    }
+
+    private async Task _CloseAsync()
+    {
         await _stopHeartbeat.CancelAsync().ConfigureAwait(false);
         if (_heartbeat is { } heartbeat)
         {
@@ -1537,6 +1557,26 @@ internal static partial class AmazonSqsConsumerClientLog
         Exception exception,
         string subscriptionName,
         int handlerCount
+    );
+
+    [LoggerMessage(
+        EventId = 4210,
+        EventName = "SqsShutdownCloseIncomplete",
+        Level = LogLevel.Warning,
+        Message = "SQS consumer for subscription {SubscriptionName} did not close within the shutdown timeout; it releases its unsettled messages in the background, and any it cannot release reappear once their visibility runs out."
+    )]
+    internal static partial void SqsShutdownCloseIncomplete(this ILogger logger, string subscriptionName);
+
+    [LoggerMessage(
+        EventId = 4211,
+        EventName = "SqsShutdownCloseFailed",
+        Level = LogLevel.Warning,
+        Message = "SQS consumer for subscription {SubscriptionName} failed to close after shutdown stopped waiting for it."
+    )]
+    internal static partial void SqsShutdownCloseFailed(
+        this ILogger logger,
+        Exception exception,
+        string subscriptionName
     );
 
     [LoggerMessage(
