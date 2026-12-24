@@ -371,7 +371,10 @@ public sealed class BlankFormValuesTests : TestBase
     [InlineData("/forms/note", "Note.Title", "none")]
     [InlineData("/forms/scanned-note", "Note.Title", null)]
     [InlineData("/forms/titled-scans", "Scans.Title", "none with 0 files")]
-    public async Task should_bind_null_to_a_blank_object_unless_it_holds_a_list_of_files(
+    [InlineData("/forms/tagged-note", "Note.Title", "no note")]
+    [InlineData("/forms/tagged-note", "Note.Tags[0]", "none with 1 tags")]
+    [InlineData("/forms/titled-tags", "Note.Tags[0]", null)]
+    public async Task should_bind_null_to_a_blank_object_unless_it_holds_a_list_of_files_or_a_blank_item(
         string url,
         string blank,
         string? expected
@@ -498,6 +501,10 @@ public sealed class BlankFormValuesTests : TestBase
         group.MapPost("/visitor", ([FromForm] Visitor visitor) => $"{visitor.Nickname} {visitor.Note ?? "none"}");
         group.MapPost("/note", ([FromForm] Noted<Note> form) => form.Note?.Title ?? "none");
         group.MapPost("/scanned-note", ([FromForm] Noted<ScannedNote> form) => form.Note?.Title ?? "none");
+        group.MapPost("/tagged-note", ([FromForm] Noted<TaggedNote> form) =>
+            form.Note is { } note ? $"{note.Title ?? "none"} with {note.Tags?.Count} tags" : "no note"
+        );
+        group.MapPost("/titled-tags", ([FromForm] Noted<TitledTags> form) => form.Note?.Title ?? "none");
         group.MapPost("/titled-scans", ([FromForm] TitledScansForm form) =>
             $"{form.Scans?.Title ?? "none"} with {form.Scans?.Files?.Count} files"
         );
@@ -558,6 +565,15 @@ public sealed class BlankFormValuesTests : TestBase
     public sealed record Note(string Title);
 
     public sealed record ScannedNote(string Title, IFormFileCollection Scans);
+
+    public sealed class TaggedNote
+    {
+        public string? Title { get; init; }
+
+        public List<string>? Tags { get; init; }
+    }
+
+    public sealed record TitledTags(string Title, List<string> Tags);
 
     public sealed class TitledScansForm
     {

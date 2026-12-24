@@ -224,9 +224,10 @@ public static class RouteBuilderExtensions
     /// <c>record Profile(string Name) { public string? Nickname { get; init; } }</c>.
     /// </para>
     /// <para>
-    /// An object whose fields are all blank binds <see langword="null"/>, unless it holds an
-    /// <see cref="IFormFileCollection"/> or an <c>IReadOnlyList&lt;IFormFile&gt;</c>. ASP.NET Core finds those in every form
-    /// and creates the object around them, so it answers 400 when a member it requires is blank.
+    /// An object whose fields are all blank binds <see langword="null"/>, with two exceptions. A blank collection item
+    /// inside it, such as <c>Filter.Tags[0]</c>, counts as sent. An object that holds an <see cref="IFormFileCollection"/>
+    /// or an <c>IReadOnlyList&lt;IFormFile&gt;</c> is created for every form, because ASP.NET Core finds those in every form.
+    /// In both cases the object exists, so it answers 400 when a member it requires is blank.
     /// </para>
     /// </remarks>
     /// <typeparam name="TBuilder">The endpoint convention builder type, such as a route group or a route handler.</typeparam>
