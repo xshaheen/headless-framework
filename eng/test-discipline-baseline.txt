@@ -16,10 +16,6 @@ wall-clock 6 tests/Headless.AuditLog.Storage.EntityFramework.Tests.Unit/EfAuditC
 wall-clock 4 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/EntityFrameworkAuditLogMigrationTests.cs
 wall-clock 1 tests/Headless.AuditLog.Storage.PostgreSql.Tests.Integration/PostgreSqlAuditLogLeastPrivilegeTests.cs
 wall-clock 1 tests/Headless.AuditLog.Storage.SqlServer.Tests.Integration/SqlServerEntityFrameworkAuditLogAppendOnlyTests.cs
-wall-clock 2 tests/Headless.Blobs.Abstractions.Tests.Unit/BlobStorageExtensionsTests.cs
-wall-clock 2 tests/Headless.Blobs.Azure.Tests.Unit/AzureBlobStoragePresignedTests.cs
-wall-clock 2 tests/Headless.Blobs.S3.Tests.Unit/S3BlobStorageEngineTests.cs
-wall-clock 2 tests/Headless.Blobs.Tests.Harness/BlobStorageTestsBase.cs
 create-timer 1 tests/Headless.Caching.Tests.Harness/TimerSignalingTimeProvider.cs
 wall-clock 1 tests/Headless.Checks.Tests.Unit/ComparableTypesTests.cs
 wall-clock 1 tests/Headless.Checks.Tests.Unit/IsNotNullOrDefaultTests.cs
