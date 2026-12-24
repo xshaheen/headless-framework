@@ -283,6 +283,20 @@ builder.Services.AddHeadlessJobs(jobs =>
 - **Advanced composition.** Use `UseEntityFramework(ef => ...)` with `ef.UseSqlServerClaims()` for the same cases as PostgreSQL. `UseSqlServerClaims()` has no options. For portable claims use `ef.UsePortableClaims(SqlServerDialect.Instance)` instead.
 - `modelConfiguration: ConfigurationType.IgnoreModelCustomizer` keeps an application-owned model customizer. You then add the Jobs mappings yourself.
 
+#### Turn on `READ_COMMITTED_SNAPSHOT`
+
+Run Jobs on a database with `READ_COMMITTED_SNAPSHOT` on. With it off, a plain read takes shared locks, so the store's reads and its job updates can deadlock with each other under load. The store retries the read, but SQL Server can take about five seconds to end a deadlock, and the job update waits for that long too.
+
+- EF Core turns the setting on when it creates the database (`Migrate` or `EnsureCreated`), and Azure SQL Database has it on by default. A SQL Server database that a script or an administrator created has it off unless they turned it on.
+- The setting covers the whole database. Your own reads also stop waiting for uncommitted writes and return the last committed row. Before you turn it on, check any code that relies on that wait, such as a read that decides a later write.
+- Stop every host first. The change waits until no other connection uses the database.
+
+```sql
+ALTER DATABASE [orders] SET READ_COMMITTED_SNAPSHOT ON;
+```
+
+**Verify:** `SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME();` returns `1`.
+
 ### Runtime behavior
 
 - Selects claim candidates with `UPDLOCK`, `READPAST`, `ROWLOCK`, and `READCOMMITTEDLOCK`, and returns winners through `OUTPUT inserted...`, at most 100 per transaction. Claims behave the same with or without `READ_COMMITTED_SNAPSHOT`.
