@@ -63,6 +63,15 @@ public sealed class AuthorizationPolicyDocumentTests : TestBase
             .Should()
             .Equal("forbidden", "tenantRequired");
 
+        // Requirement data adds to the fallback policy; it does not replace it.
+        document.Operation("/requirement-data", "get")["responses"]!["403"]!["content"]!["application/problem+json"]![
+            "examples"
+        ]!
+            .AsObject()
+            .Select(x => x.Key)
+            .Should()
+            .Equal("forbidden", "tenantRequired");
+
         // The handler lets AllowMissingTenant endpoints through, so only authentication can still fail.
         _ResponseCodes(document.Operation("/optional-tenant", "get"))
             .Should()

@@ -27,18 +27,11 @@ internal static class EndpointAuthorization
         // An app can generate a document without registering authorization services.
         var provider = services.GetService<IAuthorizationPolicyProvider>()
             ?? new DefaultAuthorizationPolicyProvider(services.GetRequiredService<IOptions<AuthorizationOptions>>());
-        var policy = await AuthorizationPolicy
-            .CombineAsync(provider, metadata.OfType<IAuthorizeData>(), metadata.OfType<AuthorizationPolicy>())
-            .ConfigureAwait(false);
-
-        // Like the middleware, apply requirement data after the fallback policy has been selected.
-        AuthorizationPolicyBuilder? combined = null;
-        foreach (var data in metadata.OfType<IAuthorizationRequirementData>())
-        {
-            (combined ??= new AuthorizationPolicyBuilder()).Requirements.AddRange(data.GetRequirements());
-        }
+        // The call the authorization middleware makes, so the document shows the policy the endpoint enforces.
+        var policy = await AuthorizationPolicy.CombineAsync(provider, metadata).ConfigureAwait(false);
 
         // MVC filters run separately, so they cannot suppress the middleware's default or fallback policy.
+        AuthorizationPolicyBuilder? combined = null;
         var filters = description.ActionDescriptor.FilterDescriptors;
         for (var i = filters.Count - 1; i >= 0; --i)
         {
