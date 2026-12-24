@@ -50,10 +50,6 @@ internal sealed record ApnsRequestHeaders(
             ApnsComplicationNotification complication => (ApnsNotificationType.Complication, complication.Priority),
             ApnsFileProviderNotification fileProvider => (ApnsNotificationType.FileProvider, fileProvider.Priority),
             ApnsRawNotification raw => (raw.Type, raw.Priority),
-            _ => throw new ArgumentException(
-                $"Unsupported APNs notification type '{notification.GetType().Name}'.",
-                nameof(notification)
-            ),
         };
 
         Argument.IsInEnum(type, paramName: nameof(notification));
