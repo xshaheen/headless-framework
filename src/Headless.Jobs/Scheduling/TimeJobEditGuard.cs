@@ -38,6 +38,7 @@ internal static class TimeJobEditGuard
         nameof(TimeJobEntity.AttemptStartedAt),
         nameof(TimeJobEntity.SelectedDecisionPath),
         nameof(TimeJobEntity.WaitArmedAt),
+        nameof(TimeJobEntity.AuthoredExecutionTime),
     ];
 
     /// <summary>
@@ -140,7 +141,8 @@ internal static class TimeJobEditGuard
 
     internal static bool HasCallerSuppliedWorkflowMetadata<TTimeJob>(TTimeJob job)
         where TTimeJob : TimeJobEntity<TTimeJob> =>
-        job.StepName is not null
+        job.AuthoredExecutionTime is not null
+        || job.StepName is not null
         || job.ResultName is not null
         || job.ResultVersion is not null
         || job.DecisionPath is not null

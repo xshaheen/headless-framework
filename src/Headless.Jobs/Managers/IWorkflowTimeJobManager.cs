@@ -41,6 +41,8 @@ internal interface IWorkflowTimeJobManager<TTimeJob>
 
     Task<bool> ResolveWorkflowAsync(Guid workflowId, JobWorkflowRepair repair, CancellationToken cancellationToken);
 
+    Task<bool> RetryWorkflowAsync(Guid workflowId, JobWorkflowRepair repair, CancellationToken cancellationToken);
+
     Task<JobSignalOutcome> SendWorkflowSignalAsync(
         string signalName,
         string version,

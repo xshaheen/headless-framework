@@ -3811,6 +3811,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
         job.SignalOccurrence = stored.SignalOccurrence;
         job.WaitTimeoutTicks = stored.WaitTimeoutTicks;
         job.WaitArmedAt = stored.WaitArmedAt;
+        job.AuthoredExecutionTime = stored.AuthoredExecutionTime;
         job.HasDirectWaitChild = stored.HasDirectWaitChild;
         job.HasStaticCompensation = stored.HasStaticCompensation;
         job.CompensationForStepId = stored.CompensationForStepId;
@@ -6801,6 +6802,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             IncompatibleBackoffUntil = job.IncompatibleBackoffUntil,
             AttemptStartedAt = job.AttemptStartedAt,
             ExecutionTime = job.ExecutionTime,
+            AuthoredExecutionTime = job.AuthoredExecutionTime,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
             Children = [],
@@ -7138,6 +7140,7 @@ internal sealed partial class JobsInMemoryPersistenceProvider<TTimeJob, TCronJob
             Culture = job.Culture,
             UICulture = job.UICulture,
             ExecutionTime = job.ExecutionTime,
+            AuthoredExecutionTime = job.AuthoredExecutionTime,
             InitIdentifier = job.InitIdentifier,
             Lease = job.Lease,
             OnNodeDeath = job.OnNodeDeath,
