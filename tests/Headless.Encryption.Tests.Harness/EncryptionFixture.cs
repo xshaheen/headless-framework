@@ -53,7 +53,10 @@ public static class EncryptionFixtureExtensions
         CancellationToken cancellationToken = default
     )
     {
-        var clock = new FakeTimeProvider(initialUtcNow ?? DateTimeOffset.UtcNow);
+        // The start is unrelated to the store's clock. A test that needs a set skew between the two reads the store's.
+        var clock = new FakeTimeProvider(
+            initialUtcNow ?? DateTimeOffset.Parse("2026-10-30T00:00:00Z", CultureInfo.InvariantCulture)
+        );
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<TimeProvider>(clock);
