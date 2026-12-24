@@ -91,12 +91,12 @@ public sealed class OrderPermissionProvider : IPermissionDefinitionProvider
 
 ### Grant Providers and Resolution Order
 
-Two built-in grant providers resolve a permission, from lowest to highest priority:
+Two built-in grant providers resolve a permission:
 
 1. **Role** (`PermissionGrantProviderNames.Role`) checks the grants of every role the current user holds, in one store read. A name any role prohibits is prohibited. Otherwise a name any role grants is granted. Role order never decides a conflict. A user with no roles gets `Undefined`.
 2. **User** (`PermissionGrantProviderNames.User`) checks the grants on the user's id. An anonymous principal gets `Undefined`.
 
-The last-registered provider has the highest priority, so User wins over Role. A provider you add with `services.AddPermissionGrantProvider<T>()` goes after both built-ins and outranks them.
+Every registered provider is asked, and order never decides the outcome: a prohibition from any provider denies, and otherwise a grant from any provider grants. A role prohibition therefore denies a user who holds a direct grant. A provider you add with `services.AddPermissionGrantProvider<T>()` joins on the same terms. Order only decides the order of `GrantedPermissionResult.Providers`.
 
 ### Grant States
 
@@ -114,6 +114,7 @@ The grant store caches each grant status in the registered `ICache`, keyed by th
 
 - **Writes update the cache.** `IPermissionManager.SetAsync` writes the new status into the cache, and `DeleteAsync` marks the deleted names undefined. A `unit.Permissions` write updates the cache only after its unit commits, under the tenant that made the write. A rolled-back unit leaves the cache as it was.
 - **A failed cache update drops the entry.** When a write through the store, `unit.Permissions`, or the EF `IPermissionGrantRepository` cannot update the cache after its commit, the written entries are removed, under the tenant that made the write, so the next check loads the committed status from storage. It logs the fault as warning `FailedToInvalidateGrantCacheAfterCommit` and never throws, because the write is durable. When the removal fails too, it logs error `FailedToRemoveGrantCacheAfterFailedSync`, and the old status stays cached until `GrantCacheExpiration`.
+- **Concurrent writers.** When a concurrent writer inserts or deletes one of the batch's rows during a grant or revoke, the store reads again and retries, up to three attempts. The last writer wins. A `unit.Permissions` write makes one attempt, because a failed statement can end the unit's transaction.
 - **Retrying a single write.** Granting or revoking one permission refreshes the cached status even when the database already holds the requested decision.
 - **Races resolve to the last commit.** A check that read the rows before a concurrent write never overwrites the newer status. Two writes to one grant leave the last committed status cached. Each write costs one extra repository read to guarantee this.
 - **Bypassing writes go stale.** A direct EF `IPermissionGrantRepository` write updates the cache too. Raw SQL, a direct `DbContext` write, or a direct PostgreSQL or SQL Server repository call does not, and the old status stays cached for `PermissionManagementOptions.GrantCacheExpiration` (default 5 hours).
@@ -251,6 +252,7 @@ The dynamic store reads definitions from the database. It is off by default (`Is
 
 - **Run it on every release.** The host start does not seed. Run `dotnet app.dll seed` (or `deploy`) in the deployment. In development, call `services.AddDeployStepsOnStartup(o => o.Resources = ResourceStartupAction.None)`. `HeadlessTestServer` seeds by default. See [Database Seeders](utilities.md#database-seeders).
 - **Retries.** A failed save retries up to 10 times with jittered exponential back-off capped at 30 seconds. Cancellation, `ArgumentException`, and `NotSupportedException` fail at once. The back-off waits real time, even under a `FakeTimeProvider`. A failed seed fails the `seed` verb, or the host start under `AddDeployStepsOnStartup`.
+- **Announcement.** When the definition rows commit but `DynamicPermissionDefinitionsChanged` cannot be published, the attempt fails and the next one announces the same names. A broker that stays down fails the seed after its last retry, with the definitions already saved.
 - **Cache refresh.** If the definition rows committed before the common cache stamp could be updated, the next seed attempt updates the stamp so warm peers can reload.
 - **Extra properties.** `ExtraProperties` are stored as JSON. Keys keep their case, and values read back as `string`, `bool`, `long`, `decimal`, or `JsonElement`. Read them with `GetProperty<T>(name)`. Re-seeding unchanged definitions writes nothing.
 - **Deleting definitions.** List removed names in `PermissionManagementProvidersOptions.DeletedPermissions` or `DeletedPermissionGroups` (`services.Configure<PermissionManagementProvidersOptions>(...)`). The next seed removes them.

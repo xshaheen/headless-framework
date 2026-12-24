@@ -1,5 +1,6 @@
 // Copyright (c) Mahmoud Shaheen. All rights reserved.
 
+using System.Data.Common;
 using Headless;
 using Headless.Caching;
 using Headless.MultiTenancy;
@@ -396,23 +397,20 @@ public sealed class PermissionGrantStoreTests : TestBase
         var newId = Guid.NewGuid();
         const string tenantId = "tenant-1";
         _currentTenant.Id.Returns(tenantId);
-        _repository
-            .FindAsync(permissionName, _ProviderName, _ProviderKey, AbortToken)
-            .Returns((PermissionGrantRecord?)null);
         _guidGenerator.Create().Returns(newId);
 
         await _WriteSingleAsync(isGranted, permissionName);
 
         await _repository
             .Received(1)
-            .InsertAsync(
-                Arg.Is<PermissionGrantRecord>(r =>
-                    r.Id == newId
-                    && string.Equals(r.Name, permissionName, StringComparison.Ordinal)
-                    && string.Equals(r.ProviderName, _ProviderName, StringComparison.Ordinal)
-                    && string.Equals(r.ProviderKey, _ProviderKey, StringComparison.Ordinal)
-                    && r.IsGranted == isGranted
-                    && string.Equals(r.TenantId, tenantId, StringComparison.Ordinal)
+            .InsertManyAsync(
+                Arg.Is<IEnumerable<PermissionGrantRecord>>(records =>
+                    records.Single().Id == newId
+                    && string.Equals(records.Single().Name, permissionName, StringComparison.Ordinal)
+                    && string.Equals(records.Single().ProviderName, _ProviderName, StringComparison.Ordinal)
+                    && string.Equals(records.Single().ProviderKey, _ProviderKey, StringComparison.Ordinal)
+                    && records.Single().IsGranted == isGranted
+                    && string.Equals(records.Single().TenantId, tenantId, StringComparison.Ordinal)
                 ),
                 AbortToken
             );
@@ -427,7 +425,7 @@ public sealed class PermissionGrantStoreTests : TestBase
         var newId = Guid.NewGuid();
         var existingRecord = _Record(permissionName, isGranted: !isGrant, tenantId: "tenant-1");
         _currentTenant.Id.Returns((string?)null);
-        _repository.FindAsync(permissionName, _ProviderName, _ProviderKey, AbortToken).Returns(existingRecord);
+        _SeedRows(existingRecord);
         _guidGenerator.Create().Returns(newId);
 
         await _WriteSingleAsync(isGrant, permissionName);
@@ -446,8 +444,8 @@ public sealed class PermissionGrantStoreTests : TestBase
                 Arg.Is<IReadOnlyCollection<PermissionGrantRecord>>(r => r.Single() == existingRecord),
                 AbortToken
             );
-        await _repository.DidNotReceiveWithAnyArgs().DeleteAsync(default!, AbortToken);
-        await _repository.DidNotReceiveWithAnyArgs().InsertAsync(default!, AbortToken);
+        await _repository.DidNotReceiveWithAnyArgs().DeleteManyAsync(default!, AbortToken);
+        await _repository.DidNotReceiveWithAnyArgs().InsertManyAsync(default!, AbortToken);
     }
 
     [Theory]
@@ -455,14 +453,12 @@ public sealed class PermissionGrantStoreTests : TestBase
     [InlineData("Users.Delete", false)]
     public async Task should_skip_when_already_in_target_state(string permissionName, bool isGranted)
     {
-        _repository
-            .FindAsync(permissionName, _ProviderName, _ProviderKey, AbortToken)
-            .Returns(_Record(permissionName, isGranted));
+        _SeedRows(_Record(permissionName, isGranted));
 
         await _WriteSingleAsync(isGranted, permissionName);
 
-        await _repository.DidNotReceiveWithAnyArgs().InsertAsync(default!, AbortToken);
-        await _repository.DidNotReceiveWithAnyArgs().DeleteAsync(default!, AbortToken);
+        await _repository.DidNotReceiveWithAnyArgs().InsertManyAsync(default!, AbortToken);
+        await _repository.DidNotReceiveWithAnyArgs().SaveAsync(default!, default!, AbortToken);
     }
 
     [Theory]
@@ -471,8 +467,12 @@ public sealed class PermissionGrantStoreTests : TestBase
     public async Task should_update_cache_on_single_write(bool isGrant)
     {
         const string permissionName = "Users.Create";
-        var existing = isGrant ? null : _Record(permissionName, isGranted: true);
-        _repository.FindAsync(permissionName, _ProviderName, _ProviderKey, AbortToken).Returns(existing);
+
+        if (!isGrant)
+        {
+            _SeedRows(_Record(permissionName, isGranted: true));
+        }
+
         _guidGenerator.Create().Returns(Guid.NewGuid());
 
         await _WriteSingleAsync(isGrant, permissionName);
@@ -503,7 +503,6 @@ public sealed class PermissionGrantStoreTests : TestBase
         const string name = "Users.Delete";
         var key = _CacheKey(name);
         _SeedRows(_Record(name, true));
-        _repository.FindAsync(name, _ProviderName, _ProviderKey, AbortToken).Returns(_ => _rows[name]);
         var cached = new PermissionGrantCacheItem(isGranted: true);
         var fail = true;
         _cache
@@ -550,6 +549,173 @@ public sealed class PermissionGrantStoreTests : TestBase
     }
 
     #endregion GrantAsync & RevokeAsync - Single
+
+    #region GrantAsync & RevokeAsync - Concurrent writers
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task should_plan_again_and_replace_when_a_concurrent_writer_inserted_the_opposite_state(bool single)
+    {
+        // given — the first read finds nothing, and another writer's denial lands before this grant does
+        const string name = "Users.Create";
+        var concurrent = _Record(name, isGranted: false);
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .InsertManyAsync(Arg.Any<IEnumerable<PermissionGrantRecord>>(), AbortToken)
+            .Returns(_ =>
+            {
+                _rows[name] = concurrent;
+
+                return Task.FromException(new InvalidOperationException("duplicate key"));
+            });
+
+        // when
+        await (single ? _WriteSingleAsync(isGrant: true, name) : _WriteBatchAsync(isGrant: true, [name]));
+
+        // then — the retry replaces the other writer's row, and the last writer wins
+        await _repository
+            .Received(1)
+            .SaveAsync(
+                Arg.Is<IReadOnlyCollection<PermissionGrantRecord>>(static r => r.Single().IsGranted),
+                Arg.Is<IReadOnlyCollection<PermissionGrantRecord>>(r => r.Single() == concurrent),
+                AbortToken
+            );
+        _AssertInsertedStatuses((_CacheKey(name), true));
+    }
+
+    [Fact]
+    public async Task should_accept_a_concurrent_writer_that_stored_the_same_state()
+    {
+        // given
+        const string name = "Users.Create";
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .InsertManyAsync(Arg.Any<IEnumerable<PermissionGrantRecord>>(), AbortToken)
+            .Returns(_ =>
+            {
+                _rows[name] = _Record(name, isGranted: true);
+
+                return Task.FromException(new InvalidOperationException("duplicate key"));
+            });
+
+        // when
+        await _WriteSingleAsync(isGrant: true, name);
+
+        // then — nothing is left to write
+        await _repository.ReceivedWithAnyArgs(1).InsertManyAsync(default!, AbortToken);
+        await _repository.DidNotReceiveWithAnyArgs().SaveAsync(default!, default!, AbortToken);
+        _AssertInsertedStatuses((_CacheKey(name), true));
+    }
+
+    [Fact]
+    public async Task should_rethrow_a_write_failure_when_no_other_writer_changed_the_rows()
+    {
+        // given
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .InsertManyAsync(Arg.Any<IEnumerable<PermissionGrantRecord>>(), AbortToken)
+            .Returns(_ =>
+            {
+                // The write rolls back, so the row it staged is not there on the next read.
+                _rows.Clear();
+
+                return Task.FromException(new InvalidOperationException("value too long"));
+            });
+
+        // when
+        var act = () => _WriteSingleAsync(isGrant: true, "Users.Create");
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+        await _repository.ReceivedWithAnyArgs(1).InsertManyAsync(default!, AbortToken);
+        _cache.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task should_plan_again_after_a_deadlock_whose_winner_has_not_committed_yet()
+    {
+        // given — the first write is the deadlock victim, and the re-read still shows what it read before
+        const string name = "Users.Create";
+        var stored = _Record(name, isGranted: false);
+        _SeedRows(stored);
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<PermissionGrantRecord>>(),
+                Arg.Any<IReadOnlyCollection<PermissionGrantRecord>>(),
+                AbortToken
+            )
+            .Returns(
+                _ =>
+                {
+                    // The victim rolls back, so its own write is not there on the next read.
+                    _rows[name] = stored;
+
+                    return Task.FromException(new DeadlockException());
+                },
+                static _ => Task.CompletedTask
+            );
+
+        // when
+        await _WriteSingleAsync(isGrant: true, name);
+
+        // then
+        await _repository.ReceivedWithAnyArgs(2).SaveAsync(default!, default!, AbortToken);
+    }
+
+    [Fact]
+    public async Task should_surface_the_write_failure_when_the_check_for_another_writer_fails_too()
+    {
+        // given
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .InsertManyAsync(Arg.Any<IEnumerable<PermissionGrantRecord>>(), AbortToken)
+            .Returns(_ =>
+            {
+                _repository
+                    .GetListAsync(Arg.Any<IReadOnlyCollection<string>>(), _ProviderName, _ProviderKey, AbortToken)
+                    .Returns(Task.FromException<List<PermissionGrantRecord>>(new TimeoutException("read failed")));
+
+                return Task.FromException(new InvalidOperationException("value too long"));
+            });
+
+        // when
+        var act = () => _WriteSingleAsync(isGrant: true, "Users.Create");
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("value too long");
+    }
+
+    [Fact]
+    public async Task should_give_up_after_three_attempts_when_every_write_collides()
+    {
+        // given — another writer replaces the row before every attempt lands
+        const string name = "Users.Create";
+        _SeedRows(_Record(name, isGranted: false));
+        _guidGenerator.Create().Returns(_ => Guid.NewGuid());
+        _repository
+            .SaveAsync(
+                Arg.Any<IReadOnlyCollection<PermissionGrantRecord>>(),
+                Arg.Any<IReadOnlyCollection<PermissionGrantRecord>>(),
+                AbortToken
+            )
+            .Returns(_ =>
+            {
+                _rows[name] = _Record(name, isGranted: false);
+
+                return Task.FromException(new InvalidOperationException("duplicate key"));
+            });
+
+        // when
+        var act = () => _WriteSingleAsync(isGrant: true, name);
+
+        // then
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        await _repository.ReceivedWithAnyArgs(3).SaveAsync(default!, default!, AbortToken);
+    }
+
+    #endregion GrantAsync & RevokeAsync - Concurrent writers
 
     #region GrantAsync & RevokeAsync - Batch
 
@@ -956,4 +1122,9 @@ public sealed class PermissionGrantStoreTests : TestBase
     }
 
     #endregion Helpers
+
+    private sealed class DeadlockException() : DbException("deadlock detected")
+    {
+        public override string SqlState => "40P01";
+    }
 }

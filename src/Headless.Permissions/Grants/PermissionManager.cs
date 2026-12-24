@@ -73,7 +73,8 @@ public sealed class PermissionManager(
         var existPermissions = new List<PermissionDefinition>();
         var undefinedPermissions = new List<string>();
 
-        foreach (var permissionName in permissionNames)
+        // One result per name: a grant provider keys its statuses by name and refuses a repeated one.
+        foreach (var permissionName in permissionNames.Distinct(StringComparer.Ordinal))
         {
             var permission = await definitionManager.FindAsync(permissionName, cancellationToken).ConfigureAwait(false);
 
